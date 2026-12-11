@@ -65,7 +65,6 @@ export function useChatViewProviderAccountActions(
     providerAccountSwitch,
     beginProviderAccountSwitch,
     requestProviderAccountSwitch,
-    clearProviderAccountSwitchState,
     showProviderAccountSwitch,
   } = timelineState;
   const { scheduleComposerFocus, canOverrideServerThreadEnvMode } = rightPanel;
@@ -187,7 +186,6 @@ export function useChatViewProviderAccountActions(
       providerAccountSwitch,
       newClaudeAccountLoginRef,
       beginProviderAccountSwitch,
-      clearProviderAccountSwitchState,
       onAccountAddedAndSignedIn: onProviderModelSelect,
       activeModel: providerUsageModelSelection?.model ?? null,
     });

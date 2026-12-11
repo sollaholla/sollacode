@@ -9,7 +9,10 @@ import { makeMuseAccountAuth, readMuseAuthStatus } from "./museAccountAuth.ts";
 import { museAuthFilePath, museConfigDir } from "./museProtocol.ts";
 
 const authUrl = "https://auth.meta.com/oauth/device/?code=FIXTURE";
-const newCredential = '{"providers":{"meta":{"user_email":"new@example.com"}}}';
+const newCredential =
+  '{"providers":{"meta":{"access_token":"tok-new","user_email":"new@example.com"}}}';
+const oldCredential =
+  '{"providers":{"meta":{"access_token":"tok-old","user_email":"old@example.com"}}}';
 
 it.effect.each([
   "before sign-in",
@@ -69,7 +72,7 @@ printf '%s\n' '${authUrl}'
         environment: {
           ...hostEnvironment,
           MUSE_TEST_MARKER: marker,
-          MUSE_TEST_ISOLATE: credentialTiming === "confirmed repair" ? "no" : "yes",
+          MUSE_TEST_ISOLATE: "yes",
           MUSE_TEST_RACE: credentialTiming === "during sign-in" ? "yes" : "no",
           MUSE_TEST_HOST_CREDENTIAL: hostCredential,
         },
@@ -111,6 +114,100 @@ printf '%s\n' '${authUrl}'
       }
       if (expectedLaunch) {
         expect(onProgress).toHaveBeenCalledWith({ authUrl });
+      }
+    }).pipe(
+      Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.effect.each([
+  "login exits 1",
+  "login writes no token",
+  "concurrent change",
+  "succeeds",
+] as const)(
+  "requires a new staged credential before reporting a confirmed Muse replacement (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-replace-" });
+      const command = configDir + "/fixture-muse";
+      const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+      const hostCredential = museAuthFilePath(hostEnvironment);
+      const concurrentCredential =
+        '{"providers":{"meta":{"access_token":"tok-concurrent","user_email":"other@example.com"}}}';
+      const emptyTokenCredential = '{"providers":{"meta":{"user_email":"new@example.com"}}}';
+
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment));
+      yield* fs.writeFileString(hostCredential, oldCredential);
+      yield* fs.writeFileString(
+        command,
+        `#!/bin/sh
+set -eu
+test "$1" = login
+test "$TBH_CREDENTIAL_BACKEND" = file
+test "$MUSE_AUTH_PATH" = "$XDG_CONFIG_HOME/muse/auth.json"
+printf '%s\n' '${authUrl}'
+if [ "$MUSE_TEST_SCENARIO" = "login exits 1" ]; then
+  exit 1
+fi
+if [ "$MUSE_TEST_SCENARIO" = "concurrent change" ]; then
+  printf '%s' '${concurrentCredential}' > "$MUSE_TEST_HOST_CREDENTIAL"
+fi
+destination="$MUSE_AUTH_PATH"
+/bin/mkdir -p "$(/usr/bin/dirname "$destination")"
+if [ "$MUSE_TEST_SCENARIO" = "login writes no token" ]; then
+  printf '%s' '${emptyTokenCredential}' > "$destination"
+else
+  printf '%s' '${newCredential}' > "$destination"
+fi
+`,
+      );
+      yield* fs.chmod(command, 0o700);
+
+      const onProgress = vi.fn();
+      const result = yield* makeMuseAccountAuth({
+        binaryPath: command,
+        environment: {
+          ...hostEnvironment,
+          MUSE_TEST_SCENARIO: scenario,
+          MUSE_TEST_HOST_CREDENTIAL: hostCredential,
+        },
+      })
+        .switchAccount({
+          wasAuthenticated: true,
+          allowLogout: true,
+          onProgress,
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+
+      expect(onProgress).toHaveBeenCalledWith({ authUrl });
+      if (scenario === "succeeds") {
+        expect(result).toMatchObject({
+          _tag: "Success",
+          success: { loggedIn: true, accountLabel: "new@example.com" },
+        });
+        expect(yield* fs.readFileString(hostCredential)).toBe(newCredential);
+      } else if (scenario === "login exits 1") {
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: { message: expect.stringContaining("did not complete") },
+        });
+        expect(yield* fs.readFileString(hostCredential)).toBe(oldCredential);
+      } else if (scenario === "login writes no token") {
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: { message: expect.stringContaining("no usable credential") },
+        });
+        expect(yield* fs.readFileString(hostCredential)).toBe(oldCredential);
+      } else {
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: { message: expect.stringContaining("was kept") },
+        });
+        expect(yield* fs.readFileString(hostCredential)).toBe(concurrentCredential);
       }
     }).pipe(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),

@@ -50,7 +50,11 @@ describe("describeProviderModelAccess", () => {
       }),
       { canSwitchAccount: true },
     );
-    expect(deepcode?.action).toEqual({ kind: "switch-account", label: "Sign in" });
+    expect(deepcode?.action).toEqual({
+      kind: "switch-account",
+      label: "Sign in",
+      intent: "sign-in",
+    });
 
     // A CLI that owns its own browser login gets the same button. The app runs
     // the login for the person - either through the in-app account switch or
@@ -62,8 +66,34 @@ describe("describeProviderModelAccess", () => {
       }),
       { canSwitchAccount: true },
     );
-    expect(muse?.action).toEqual({ kind: "switch-account", label: "Sign in" });
+    expect(muse?.action).toEqual({ kind: "switch-account", label: "Sign in", intent: "sign-in" });
   });
+
+  it.each([false, true])(
+    "routes current and legacy Muse repair to confirmation (legacy: %s)",
+    (legacy) => {
+      const notice = describeProviderModelAccess(
+        provider(
+          legacy
+            ? {
+                auth: { status: "unknown" },
+                modelAccess: {
+                  state: "signed-out",
+                  detail: "Sign in to your Meta account to load Muse models.",
+                },
+              }
+            : { auth: { status: "unknown", recovery: "repair-required" } },
+        ),
+        { canSwitchAccount: true, environmentLabel: "Workshop PC" },
+      );
+      expect(notice?.detail).toContain("Workshop PC");
+      expect(notice?.action).toEqual({
+        kind: "switch-account",
+        label: "Repair sign-in",
+        intent: "reauthenticate",
+      });
+    },
+  );
 
   it("never tells the person to run a command themselves", () => {
     // The regression this guards: the notice used to append

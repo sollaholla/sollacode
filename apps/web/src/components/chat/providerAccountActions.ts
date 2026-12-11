@@ -8,11 +8,24 @@ export type RequestProviderAccountAction = (
 
 export type ProviderAccountActionSurface = "claude" | "api-keys" | "confirmation" | "sign-in";
 
+export function providerNeedsAccountRepair(
+  provider: Pick<ServerProvider, "driver" | "auth" | "modelAccess"> | undefined,
+): boolean {
+  // Older Muse hosts reported an unreadable credential as unknown and signed out.
+  return (
+    provider?.auth.recovery === "repair-required" ||
+    (provider?.driver === "muse" &&
+      provider.auth.status === "unknown" &&
+      provider.modelAccess?.state === "signed-out")
+  );
+}
+
 export function providerAccountActionSurface(
-  provider: Pick<ServerProvider, "driver"> | undefined,
+  provider: Pick<ServerProvider, "driver" | "auth" | "modelAccess"> | undefined,
   intent: ProviderAccountActionIntent,
 ): ProviderAccountActionSurface {
   if (provider?.driver === "deepcode") return "api-keys";
+  if (providerNeedsAccountRepair(provider)) return "confirmation";
   if (intent === "sign-in") return "sign-in";
   if (intent === "choose" && provider?.driver === "claudeAgent") return "claude";
   return "confirmation";

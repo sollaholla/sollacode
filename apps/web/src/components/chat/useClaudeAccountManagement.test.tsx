@@ -13,26 +13,42 @@ import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { PendingClaudeAccountLogin } from "./useChatProviderAccountSwitch";
+import {
+  useChatProviderAccountSwitch,
+  type PendingClaudeAccountLogin,
+} from "./useChatProviderAccountSwitch";
 import { useClaudeAccountManagement } from "./useClaudeAccountManagement";
 
 const mocks = vi.hoisted(() => ({
   persistUpdateSettings: vi.fn(),
+  start: vi.fn(),
+  get: vi.fn(),
+  toastAdd: vi.fn(),
   updateEnvironmentSettings: vi.fn(),
 }));
 
 vi.mock("~/state/server", () => ({
   serverEnvironment: {
     createClaudeAccount: "createClaudeAccount",
+    startProviderAccountSwitch: "start",
+    getProviderAccountSwitch: "get",
   },
 }));
 
 vi.mock("~/state/use-atom-command", () => ({
-  useAtomCommand: () => mocks.persistUpdateSettings,
+  useAtomCommand: (command: string) =>
+    command === "start" ? mocks.start : command === "get" ? mocks.get : mocks.persistUpdateSettings,
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
   useUpdateEnvironmentSettings: () => mocks.updateEnvironmentSettings,
+}));
+
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => ({ _tag: "None" }),
+}));
+vi.mock("../ui/toast", () => ({
+  toastManager: { add: mocks.toastAdd },
 }));
 
 const ENV_MAC = EnvironmentId.make("env-mac");
@@ -79,6 +95,7 @@ describe("useClaudeAccountManagement", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.clearAllMocks();
+    mocks.get.mockResolvedValue({ _tag: "Success", value: null });
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -88,6 +105,7 @@ describe("useClaudeAccountManagement", () => {
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it("persists a new Claude account to the target environmentId, begins login, and selects it on success", async () => {
@@ -95,8 +113,11 @@ describe("useClaudeAccountManagement", () => {
       _tag: "Success",
       value: { instanceId: CLAUDE_2 },
     });
-    const beginProviderAccountSwitch = vi.fn(async () => undefined);
-    const clearProviderAccountSwitchState = vi.fn();
+    const newClaudeAccountLoginRef = { current: null as PendingClaudeAccountLogin | null };
+    const beginProviderAccountSwitch = vi.fn(async () => {
+      if (newClaudeAccountLoginRef.current)
+        newClaudeAccountLoginRef.current.switchId = "switch-new";
+    });
     const setComposerDraftModelSelection = vi.fn();
     const setPendingServerThreadEnvMode = vi.fn();
     const setPendingServerThreadBranch = vi.fn();
@@ -113,7 +134,6 @@ describe("useClaudeAccountManagement", () => {
       readonly providerStatuses: ReadonlyArray<ServerProvider>;
       readonly providerAccountSwitch: ProviderAccountSwitchState | null;
     }) {
-      const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
       const composerRef = useRef(null);
       type Inputs = Parameters<typeof useChatViewProviderAccountActions>;
       controller = useChatViewProviderAccountActions(
@@ -134,7 +154,6 @@ describe("useClaudeAccountManagement", () => {
         {
           providerAccountSwitch: props.providerAccountSwitch,
           beginProviderAccountSwitch,
-          clearProviderAccountSwitchState,
           providerTasks: [],
         } as unknown as Inputs[1],
         {
@@ -227,7 +246,6 @@ describe("useClaudeAccountManagement", () => {
         providerAccountSwitch: null,
         newClaudeAccountLoginRef: loginRef,
         beginProviderAccountSwitch: vi.fn(async () => undefined),
-        clearProviderAccountSwitchState: vi.fn(),
         onAccountAddedAndSignedIn: vi.fn(),
       });
       return null;
@@ -259,22 +277,27 @@ describe("useClaudeAccountManagement", () => {
     // The stale ENV_MAC failure must not clear ENV_WIN's in-flight add.
     expect(await controller.addClaudeAccount()).toBe(false);
   });
-  it.each([false, true])(
-    "waits for the cancelled Claude account's removal receipt (accepted: %s)",
-    async (accepted) => {
+  it.each(["remove", "keep", "stage", "dismiss", "navigate"] as const)(
+    "settles first login after the switch overlay is gone (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const cancelled = outcome === "remove" || outcome === "keep";
       let acknowledge!: (removed: boolean) => void;
       mocks.updateEnvironmentSettings.mockReturnValueOnce(
         new Promise((resolve) => {
           acknowledge = resolve;
         }),
       );
-      const clear = vi.fn();
-      const cancelled: ProviderAccountSwitchState = {
-        id: "cancelled-account",
+      mocks.persistUpdateSettings.mockResolvedValue({
+        _tag: "Success",
+        value: { instanceId: CLAUDE_2 },
+      });
+      const terminal: ProviderAccountSwitchState = {
+        id: "first-login",
         instanceId: CLAUDE_2,
         driver: ProviderDriverKind.make("claudeAgent"),
         intent: "sign-in",
-        status: "cancelled",
+        status: cancelled ? "cancelled" : "succeeded",
         message: null,
         authUrl: null,
         previousAccountLabel: null,
@@ -282,36 +305,78 @@ describe("useClaudeAccountManagement", () => {
         startedAt: "2026-11-11T15:00:00.000Z",
         updatedAt: "2026-11-11T15:00:01.000Z",
       };
-      const pending = {
-        environmentId: ENV_MAC,
-        instanceId: CLAUDE_2,
-        preferredModel: null,
-        target: undefined,
-      };
-      const newClaudeAccountLoginRef = { current: null as PendingClaudeAccountLogin | null };
-      const begin = vi.fn(async () => undefined);
-      function Harness(props: { providerAccountSwitch: ProviderAccountSwitchState | null }) {
-        useClaudeAccountManagement({
+      mocks.start.mockResolvedValue({ _tag: "Success", value: terminal });
+      const stage = vi.fn();
+      let controller!: ReturnType<typeof useClaudeAccountManagement<"reviewer">>;
+      let accountSwitch!: ReturnType<typeof useChatProviderAccountSwitch>;
+      function Harness({ scopeKey, modelsReady }: { scopeKey: string; modelsReady: boolean }) {
+        const login = useRef<PendingClaudeAccountLogin<"reviewer"> | null>(null);
+        const providerStatuses = [
+          baseClaude,
+          {
+            ...addedClaude,
+            models: modelsReady ? addedClaude.models : [],
+          },
+        ];
+        accountSwitch = useChatProviderAccountSwitch({
           environmentId: ENV_MAC,
-          providerStatuses: [baseClaude, addedClaude],
-          providerAccountSwitch: props.providerAccountSwitch,
-          newClaudeAccountLoginRef,
-          beginProviderAccountSwitch: begin,
-          clearProviderAccountSwitchState: clear,
+          providerStatuses,
+          activeProviderStatus: null,
+          discoverOtherClaudeAccounts: false,
+          newClaudeAccountLoginRef: login,
+        });
+        controller = useClaudeAccountManagement({
+          environmentId: ENV_MAC,
+          scopeKey,
+          providerStatuses,
+          providerAccountSwitch: accountSwitch.providerAccountSwitch,
+          newClaudeAccountLoginRef: login,
+          beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+          onAccountAddedAndSignedIn: stage,
         });
         return null;
       }
-      await act(async () => root.render(<Harness providerAccountSwitch={null} />));
-      newClaudeAccountLoginRef.current = pending;
-      await act(async () => root.render(<Harness providerAccountSwitch={cancelled} />));
-      expect(mocks.updateEnvironmentSettings).toHaveBeenCalledOnce();
-      expect(mocks.updateEnvironmentSettings).toHaveBeenCalledWith({
-        providerInstanceChanges: { [CLAUDE_2]: null },
+      await act(async () => root.render(<Harness scopeKey="original" modelsReady={false} />));
+      await act(async () => {
+        expect(
+          await controller.addClaudeAccount({
+            target: "reviewer",
+            preferredModel: "claude-sonnet-4-6",
+          }),
+        ).toBe(true);
       });
-      expect(clear).not.toHaveBeenCalled();
-      await act(async () => acknowledge(accepted));
-      if (accepted) expect(clear).toHaveBeenCalledWith(cancelled.id);
-      else expect(clear).not.toHaveBeenCalled();
+      expect(accountSwitch.providerAccountSwitch?.id).toBe(terminal.id);
+      if (outcome === "dismiss") {
+        await act(async () => accountSwitch.dismissProviderAccountSwitch());
+      }
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+      expect(accountSwitch.providerAccountSwitch).toBeNull();
+      expect(stage).not.toHaveBeenCalled();
+      expect(mocks.toastAdd).not.toHaveBeenCalled();
+      if (cancelled) {
+        expect(mocks.updateEnvironmentSettings).toHaveBeenCalledExactlyOnceWith({
+          providerInstanceChanges: { [CLAUDE_2]: null },
+        });
+        await act(async () => acknowledge(outcome === "remove"));
+        if (outcome === "keep") {
+          expect(mocks.toastAdd).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              description: expect.stringContaining("Remove account"),
+            }),
+          );
+        } else {
+          expect(mocks.toastAdd).not.toHaveBeenCalled();
+        }
+        return;
+      }
+      const scope = outcome === "navigate" ? "next" : "original";
+      if (outcome === "navigate") {
+        await act(async () => root.render(<Harness scopeKey={scope} modelsReady={false} />));
+      }
+      await act(async () => root.render(<Harness scopeKey={scope} modelsReady />));
+      await act(async () => root.render(<Harness scopeKey={scope} modelsReady />));
+      if (outcome === "navigate") expect(stage).not.toHaveBeenCalled();
+      else expect(stage).toHaveBeenCalledExactlyOnceWith(CLAUDE_2, "claude-sonnet-4-6", "reviewer");
     },
   );
 });

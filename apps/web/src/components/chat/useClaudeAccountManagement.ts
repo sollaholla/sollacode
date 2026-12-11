@@ -9,7 +9,6 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { toastManager } from "../ui/toast";
 import { chatActionErrorMessage } from "./chatViewHelpers";
-import { useLatestRef } from "../../hooks/useLatestRef";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -22,7 +21,6 @@ export interface UseClaudeAccountManagementInput<Target> {
   readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin<Target> | null>;
   readonly scopeKey?: string | undefined;
   readonly beginProviderAccountSwitch: (instanceId: ProviderInstanceId) => Promise<void>;
-  readonly clearProviderAccountSwitchState: (dismissedId?: string | null) => void;
   readonly onAccountAddedAndSignedIn?: (
     instanceId: ProviderInstanceId,
     model: string,
@@ -44,7 +42,6 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
     providerAccountSwitch,
     newClaudeAccountLoginRef,
     beginProviderAccountSwitch,
-    clearProviderAccountSwitchState,
     onAccountAddedAndSignedIn,
     activeModel,
   } = input;
@@ -55,15 +52,21 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   });
   const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin<Target> | null>(null);
   const pendingAddRef = useRef<object | null>(null);
-  const cancelledLoginCleanupRef = useRef<string | null>(null);
-  const latestSwitch = useLatestRef(providerAccountSwitch);
+  const [completion, setCompletion] = useState<{
+    readonly login: PendingClaudeAccountLogin<Target>;
+    readonly switchId: string;
+    readonly status: "succeeded" | "cancelled";
+  } | null>(null);
+  const scopeRef = useRef<object | null>(null);
 
   useLayoutEffect(() => {
     setPendingAdd(null);
+    setCompletion(null);
+    scopeRef.current = {};
     newClaudeAccountLoginRef.current = null;
     return () => {
       pendingAddRef.current = null;
-      cancelledLoginCleanupRef.current = null;
+      scopeRef.current = null;
     };
   }, [environmentId, scopeKey, newClaudeAccountLoginRef]);
 
@@ -138,48 +141,58 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
     [updateEnvironmentSettings],
   );
 
-  // The first sign-in of an account added from the switcher decides what
-  // happens to it: signed in, the caller uses it; cancelled, it was never
-  // wanted and leaves the list. A failure keeps it so "Try again" still works.
-  useEffect(() => {
-    const pendingLogin = newClaudeAccountLoginRef.current;
+  // Capture the terminal receipt before the independently timed overlay can close.
+  useLayoutEffect(() => {
+    const login = newClaudeAccountLoginRef.current;
     if (
-      pendingLogin === null ||
-      pendingLogin.environmentId !== environmentId ||
-      providerAccountSwitch?.instanceId !== pendingLogin.instanceId
-    ) {
+      !login ||
+      login.environmentId !== environmentId ||
+      !providerAccountSwitch ||
+      providerAccountSwitch.id !== login.switchId ||
+      providerAccountSwitch.instanceId !== login.instanceId
+    )
       return;
+    const { status, id } = providerAccountSwitch;
+    if (status === "succeeded" || status === "cancelled") {
+      setCompletion({ login, switchId: id, status });
     }
-    const { instanceId } = pendingLogin;
-    if (providerAccountSwitch.status === "cancelled") {
+  }, [environmentId, newClaudeAccountLoginRef, providerAccountSwitch]);
+
+  useEffect(() => {
+    if (
+      !completion ||
+      newClaudeAccountLoginRef.current !== completion.login ||
+      completion.login.switchId !== completion.switchId
+    )
+      return;
+    const { login, status } = completion;
+    if (status === "cancelled") {
+      const scope = scopeRef.current;
       newClaudeAccountLoginRef.current = null;
-      const switchId = providerAccountSwitch.id;
-      cancelledLoginCleanupRef.current = switchId;
-      void removeClaudeAccount(instanceId).then((removed) => {
-        if (cancelledLoginCleanupRef.current !== switchId) return;
-        cancelledLoginCleanupRef.current = null;
-        if (removed && latestSwitch.current?.id === switchId) {
-          clearProviderAccountSwitchState(switchId);
-        }
+      setCompletion(null);
+      void removeClaudeAccount(login.instanceId).then((removed) => {
+        if (removed || scopeRef.current !== scope) return;
+        toastManager.add({
+          type: "warning",
+          title: "Claude account kept",
+          description: "Use Remove account in the account chooser after reconnecting.",
+        });
       });
       return;
     }
-    if (providerAccountSwitch.status !== "succeeded") return;
-    const account = providerStatuses.find((provider) => provider.instanceId === instanceId);
-    if (account === undefined || account.models.length === 0) return;
-    newClaudeAccountLoginRef.current = null;
+    const account = providerStatuses.find((provider) => provider.instanceId === login.instanceId);
     const model =
-      account.models.find((candidate) => candidate.slug === pendingLogin.preferredModel)?.slug ??
-      account.models.find((candidate) => candidate.isDefault === true)?.slug ??
-      account.models[0]?.slug;
-    if (model !== undefined) onAccountAddedAndSignedIn?.(instanceId, model, pendingLogin.target);
+      account?.models.find((candidate) => candidate.slug === login.preferredModel)?.slug ??
+      account?.models.find((candidate) => candidate.isDefault === true)?.slug ??
+      account?.models[0]?.slug;
+    if (model === undefined) return;
+    newClaudeAccountLoginRef.current = null;
+    setCompletion(null);
+    onAccountAddedAndSignedIn?.(login.instanceId, model, login.target);
   }, [
-    clearProviderAccountSwitchState,
-    environmentId,
-    latestSwitch,
+    completion,
     newClaudeAccountLoginRef,
     onAccountAddedAndSignedIn,
-    providerAccountSwitch,
     providerStatuses,
     removeClaudeAccount,
   ]);

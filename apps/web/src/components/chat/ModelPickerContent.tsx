@@ -1,3 +1,4 @@
+import { useEnvironment } from "../../state/environments";
 import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
@@ -30,6 +31,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
+import { providerNeedsAccountRepair } from "./providerAccountActions";
 import { describeProviderModelAccess } from "./providerModelAccess";
 import {
   accountMeterWindows,
@@ -545,15 +547,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   // Why this provider's pane is empty, when the reason is something the person
   // can act on. Only for a single provider's pane: across "Favorites" or a
   // search there is no one provider to explain.
+  const accountEnvironment = useEnvironment(props.environmentId ?? null);
   const emptyPaneNotice = useMemo(() => {
-    if (filteredModelKeys.length > 0 || isSearching || selectedInstanceId === "favorites") {
+    if (isSearching || selectedInstanceId === "favorites") {
       return null;
     }
     const entry = instanceEntries.find((item) => item.instanceId === selectedInstanceId);
+    if (filteredModelKeys.length > 0 && !providerNeedsAccountRepair(entry?.snapshot)) return null;
     return describeProviderModelAccess(entry?.snapshot, {
+      ...(accountEnvironment ? { environmentLabel: accountEnvironment.label } : {}),
       canSwitchAccount: props.onSwitchProviderAccount !== undefined,
     });
   }, [
+    accountEnvironment,
     filteredModelKeys.length,
     isSearching,
     selectedInstanceId,
@@ -800,7 +806,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     className="mt-3 inline-flex items-center font-medium text-primary text-xs hover:underline"
                     onClick={() => {
                       props.onRequestClose?.();
-                      props.onSwitchProviderAccount?.(selectedInstanceId, "sign-in");
+                      const action = emptyPaneNotice.action;
+                      if (action?.kind === "switch-account")
+                        props.onSwitchProviderAccount?.(selectedInstanceId, action.intent);
                     }}
                   >
                     {emptyPaneNotice.action.label}

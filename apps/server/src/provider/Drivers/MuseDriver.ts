@@ -203,6 +203,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
               ? "unauthenticated"
               : "unknown",
           ...(authenticated ? { type: "Meta account" } : {}),
+          ...(needsCredentialRepair ? { recovery: "repair-required" as const } : {}),
           // The credential file carries the account's email. It was never read
           // before, so a signed-in card could say only *that* an account
           // existed, never which one - the thing you need when the question is
@@ -221,13 +222,11 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
                 url: MUSE_PLAN_URL,
               },
             }
-          : available && !authenticated
+          : available && authStatus.credential === "missing"
             ? {
                 modelAccess: {
                   state: "signed-out" as const,
-                  detail: needsCredentialRepair
-                    ? "To repair the Muse credential file, confirm an account replacement in provider settings."
-                    : "Sign in to your Meta account to load Muse models.",
+                  detail: "Sign in to your Meta account to load Muse models.",
                 },
               }
             : {}),

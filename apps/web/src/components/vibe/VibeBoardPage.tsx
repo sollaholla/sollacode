@@ -1380,7 +1380,6 @@ export function VibeBoardPage({
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
     newClaudeAccountLoginRef,
     beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
-    clearProviderAccountSwitchState: accountSwitch.clearProviderAccountSwitchState,
   });
 
   const { addClaudeAccount } = claudeAccounts;

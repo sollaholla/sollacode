@@ -1,4 +1,8 @@
 import type { ServerProvider } from "@t3tools/contracts";
+import {
+  providerNeedsAccountRepair,
+  type ProviderAccountActionIntent,
+} from "./providerAccountActions";
 
 /**
  * What to tell someone whose provider pane has no models in it.
@@ -12,7 +16,11 @@ export type ProviderModelAccessNotice = {
   readonly title: string;
   readonly detail: string;
   readonly action:
-    | { readonly kind: "switch-account"; readonly label: string }
+    | {
+        readonly kind: "switch-account";
+        readonly label: string;
+        readonly intent: ProviderAccountActionIntent;
+      }
     | { readonly kind: "link"; readonly label: string; readonly href: string }
     | null;
 };
@@ -32,7 +40,7 @@ function hasInAppAccountSwitch(driver: string, signInCommand: string | undefined
 
 export function describeProviderModelAccess(
   provider: ServerProvider | undefined,
-  options: { readonly canSwitchAccount: boolean },
+  options: { readonly canSwitchAccount: boolean; readonly environmentLabel?: string },
 ): ProviderModelAccessNotice | null {
   if (!provider) return null;
   if (!provider.enabled) {
@@ -57,6 +65,16 @@ export function describeProviderModelAccess(
     };
   }
 
+  if (providerNeedsAccountRepair(provider)) {
+    const host = options.environmentLabel ?? "this host";
+    return {
+      title: "Sign-in needs repair",
+      detail: `Confirm an account replacement to repair ${provider.displayName} on ${host}.`,
+      action: options.canSwitchAccount
+        ? { kind: "switch-account", label: "Repair sign-in", intent: "reauthenticate" }
+        : null,
+    };
+  }
   const access = provider.modelAccess;
   if (access?.state === "no-plan") {
     return {
@@ -74,7 +92,7 @@ export function describeProviderModelAccess(
       return {
         title: "Not signed in",
         detail,
-        action: { kind: "switch-account", label: "Sign in" },
+        action: { kind: "switch-account", label: "Sign in", intent: "sign-in" },
       };
     }
     // No command to run and no account screen: say what is true and stop.

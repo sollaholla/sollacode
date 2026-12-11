@@ -23,9 +23,8 @@ const authError = (message: string) => new MuseAccountAuthError({ message });
 /**
  * The account identity `muse login` writes beside the credential.
  *
- * Only the two display fields are decoded. The same file holds the bearer
- * material, which has no business leaving this module, so nothing else is
- * read and nothing read here is logged.
+ * Validate credential presence and read its display identity. Bearer material
+ * stays in this module and never appears in errors or logs.
  */
 const decodeMuseAuthFile = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -34,6 +33,8 @@ const decodeMuseAuthFile = Schema.decodeUnknownEffect(
         Schema.Struct({
           meta: Schema.optional(
             Schema.Struct({
+              access_token: Schema.optional(Schema.String),
+              api_key: Schema.optional(Schema.String),
               user_email: Schema.optional(Schema.String),
               user_full_name: Schema.optional(Schema.String),
             }),
@@ -108,69 +109,38 @@ export function makeMuseAccountAuth(config: {
 
       const fs = yield* FileSystem.FileSystem;
       const credentialPath = museAuthFilePath(config.environment);
-      let loginEnvironment = config.environment;
-
-      if (!input.allowLogout) {
+      const original = yield* fs.readFileString(credentialPath).pipe(Effect.result);
+      if (original._tag === "Failure" && original.failure.reason._tag !== "NotFound") {
+        return yield* authError("Could not verify the existing Muse credential.");
+      }
+      if (original._tag === "Success" && !input.allowLogout) {
         const current = yield* readMuseAuthStatus({ environment: config.environment, fs });
-        if (current.credential !== "missing") {
-          return yield* authError(
-            current.loggedIn
-              ? "Muse is already signed in. Confirm an account replacement to use a different login."
-              : credentialRepairMessage,
-          );
-        }
-
-        // Muse login may overwrite a credential after browser approval. Write
-        // into an isolated config directory, then install only if the real
-        // credential is still absent. Keeping both on the same volume allows
-        // an atomic no-replace install.
-        const path = yield* Path.Path;
-        const configDir = path.dirname(credentialPath);
-        const temporaryConfigHome = yield* Effect.gen(function* () {
-          yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
-          return yield* fs.makeTempDirectoryScoped({
-            directory: configDir,
-            prefix: ".solla-login-",
-          });
-        }).pipe(
-          Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
+        return yield* authError(
+          current.loggedIn
+            ? "Muse is already signed in. Confirm an account replacement to use a different login."
+            : credentialRepairMessage,
         );
-        loginEnvironment = {
-          ...config.environment,
-          XDG_CONFIG_HOME: temporaryConfigHome,
-          HOME: temporaryConfigHome,
-          USERPROFILE: temporaryConfigHome,
-          APPDATA: temporaryConfigHome,
-          LOCALAPPDATA: temporaryConfigHome,
-          // The launcher reads MUSE_AUTH_PATH. The native CLI uses XDG and
-          // otherwise can write to the user's OS credential store.
-          MUSE_AUTH_PATH: museAuthFilePath({ XDG_CONFIG_HOME: temporaryConfigHome }),
-          TBH_CREDENTIAL_BACKEND: "file",
-        };
       }
 
-      if (input.allowLogout && input.wasAuthenticated) {
-        // Best effort. A logout that fails must not strand the person on the
-        // old account with no way forward - `muse login` overwrites the
-        // credential anyway, so the switch can still succeed without it.
-        const logoutCommand = yield* resolveSpawnCommand(config.binaryPath, ["logout"], {
-          env: config.environment,
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (logoutCommand !== null) {
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const child = yield* spawner.spawn(
-                ChildProcess.make(logoutCommand.command, logoutCommand.args, {
-                  env: config.environment,
-                  extendEnv: false,
-                  shell: logoutCommand.shell,
-                }),
-              );
-              yield* child.exitCode;
-            }),
-          ).pipe(Effect.timeout("20 seconds"), Effect.ignore);
-        }
-      }
+      const path = yield* Path.Path;
+      const configDir = path.dirname(credentialPath);
+      const temporaryConfigHome = yield* Effect.gen(function* () {
+        yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
+        return yield* fs.makeTempDirectoryScoped({ directory: configDir, prefix: ".solla-login-" });
+      }).pipe(
+        Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
+      );
+      const loginEnvironment = {
+        ...config.environment,
+        XDG_CONFIG_HOME: temporaryConfigHome,
+        HOME: temporaryConfigHome,
+        USERPROFILE: temporaryConfigHome,
+        APPDATA: temporaryConfigHome,
+        LOCALAPPDATA: temporaryConfigHome,
+        // Keep both the launcher and native CLI away from the host's credentials.
+        MUSE_AUTH_PATH: museAuthFilePath({ XDG_CONFIG_HOME: temporaryConfigHome }),
+        TBH_CREDENTIAL_BACKEND: "file",
+      };
 
       const command = yield* resolveSpawnCommand(config.binaryPath, ["login"], {
         env: loginEnvironment,
@@ -229,28 +199,62 @@ export function makeMuseAccountAuth(config: {
         ),
       );
 
-      const status = yield* readMuseAuthStatus({ environment: loginEnvironment, fs });
-      if (!status.loggedIn) {
-        return yield* Effect.fail(
-          authError(
-            exitCode === 0
-              ? "Muse reported a completed sign-in but wrote no credential."
-              : "Muse sign-in did not complete. Approve the page in your browser, then try again.",
-          ),
+      if (exitCode !== 0) {
+        return yield* authError(
+          "Muse sign-in did not complete. Approve the page in your browser, then try again.",
         );
       }
-      if (!input.allowLogout) {
-        const newCredential = museAuthFilePath(loginEnvironment);
-        yield* fs.chmod(newCredential, 0o600).pipe(
-          Effect.andThen(fs.link(newCredential, credentialPath)),
-          Effect.mapError(() =>
-            authError(
-              "Could not install the new Muse login. Any credential already on this host was kept.",
-            ),
-          ),
+
+      const stagedPath = museAuthFilePath(loginEnvironment);
+      const parsed = yield* fs.readFileString(stagedPath).pipe(
+        Effect.flatMap(decodeMuseAuthFile),
+        Effect.orElseSucceed(() => null),
+      );
+      const meta = parsed?.providers?.meta;
+      if (!meta?.access_token?.trim() && !meta?.api_key?.trim()) {
+        return yield* authError(
+          "Muse reported a completed sign-in but wrote no usable credential.",
         );
       }
-      return status;
+
+      const installFailure = authError(
+        "Could not install the new Muse login. Any credential added during sign-in was kept. Try again.",
+      );
+      // A hard link never overwrites a destination. For a confirmed replacement,
+      // set aside the file briefly and verify the file moved was the one approved.
+      const install = fs.chmod(stagedPath, 0o600).pipe(
+        Effect.andThen(fs.link(stagedPath, credentialPath)),
+        Effect.mapError(() => installFailure),
+      );
+      if (original._tag === "Failure") {
+        yield* install;
+      } else {
+        const previousPath = path.join(temporaryConfigHome, "previous-credential");
+        yield* Effect.gen(function* () {
+          const current = yield* fs
+            .readFileString(credentialPath)
+            .pipe(Effect.mapError(() => installFailure));
+          if (current !== original.success) return yield* installFailure;
+          // Verify hard links are supported before moving the live credential.
+          yield* fs
+            .link(stagedPath, path.join(temporaryConfigHome, "staged-credential"))
+            .pipe(Effect.mapError(() => installFailure));
+          yield* fs
+            .rename(credentialPath, previousPath)
+            .pipe(Effect.mapError(() => installFailure));
+          yield* Effect.gen(function* () {
+            const moved = yield* fs
+              .readFileString(previousPath)
+              .pipe(Effect.mapError(() => installFailure));
+            if (moved !== original.success) return yield* installFailure;
+            yield* install;
+          }).pipe(Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)));
+        }).pipe(Effect.uninterruptible);
+      }
+      return {
+        loggedIn: true,
+        accountLabel: meta?.user_email?.trim() || meta?.user_full_name?.trim() || null,
+      };
     }),
   };
 }

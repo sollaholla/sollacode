@@ -291,20 +291,22 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
         observeRpcEffect(
           WS_METHODS.serverUpdateSettings,
-          Effect.gen(function* () {
-            if (patch.providerInstances !== undefined) {
-              return yield* new ServerSettingsError({
-                settingsPath: config.settingsPath,
-                operation: "normalize",
-                detail: "Update your Solla Code client to edit provider instances safely.",
-                cause: "The client sent a complete provider map without a revision.",
-              });
-            }
-            const update = serverSettings.updateSettings(patch);
-            const settings = yield* serverSettingsPatchRequiresTerminalScope(patch)
+          Effect.suspend(() => {
+            const update = Effect.gen(function* () {
+              if (patch.providerInstances !== undefined) {
+                return yield* new ServerSettingsError({
+                  settingsPath: "provider settings",
+                  operation: "normalize",
+                  detail: "Update your Solla Code client to edit provider instances safely.",
+                  cause: "The client sent a complete provider map without a revision.",
+                });
+              }
+              const settings = yield* serverSettings.updateSettings(patch);
+              return ServerSettings.redactServerSettingsForClient(settings);
+            });
+            return serverSettingsPatchRequiresTerminalScope(patch)
               ? ctx.authorizeEffect(AuthTerminalOperateScope, update)
               : update;
-            return ServerSettings.redactServerSettingsForClient(settings);
           }),
           {
             "rpc.aggregate": "server",

@@ -213,7 +213,7 @@ it("offers confirmed repair when the Muse credential needs attention", async () 
     instanceId: ProviderInstanceId.make("muse"),
     driver: ProviderDriverKind.make("muse"),
     displayName: "Muse Code",
-    auth: { status: "unknown" },
+    auth: { status: "unknown", recovery: "repair-required" },
   } satisfies ServerProvider;
   await act(async () =>
     root.render(
@@ -232,7 +232,7 @@ it("offers confirmed repair when the Muse credential needs attention", async () 
   expect(document.body.textContent).toContain(
     "The Muse credential file on Studio Mac needs repair.",
   );
-  await click("Switch account");
+  await click("Repair sign-in");
   expect(document.body.textContent).toContain("Sign out and switch provider account?");
   expect(fixture.begin).not.toHaveBeenCalled();
 });

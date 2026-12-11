@@ -38,6 +38,7 @@ export interface PendingClaudeAccountLogin<Target = unknown> {
   readonly instanceId: ProviderInstanceId;
   readonly preferredModel: string | null;
   readonly target: Target | undefined;
+  switchId?: string;
 }
 
 export interface UseChatProviderAccountSwitchInput {
@@ -65,7 +66,6 @@ export interface ChatProviderAccountSwitchController {
   readonly confirmProviderAccountSwitch: () => void;
   readonly clearPendingProviderAccountSwitch: () => void;
   readonly dismissProviderAccountSwitch: () => void;
-  readonly clearProviderAccountSwitchState: (dismissedId?: string | null) => void;
   readonly retryProviderAccountSwitch: () => void;
   readonly showProviderAccountSwitch: () => void;
   readonly cancelActiveProviderAccountSwitch: () => Promise<void>;
@@ -148,6 +148,7 @@ export function useChatProviderAccountSwitch(
   const startProviderAuthentication = useCallback(
     async (instanceId: ProviderInstanceId, intent: ProviderAccountAuthenticationIntent) => {
       const generation = environmentGenerationRef.current;
+      const pendingLogin = newClaudeAccountLoginRef.current;
       dismissedProviderAccountSwitchIdRef.current = null;
       setProviderAccountSwitchHidden(false);
       setProviderAccountSwitchCancelling(false);
@@ -168,9 +169,17 @@ export function useChatProviderAccountSwitch(
         });
         return;
       }
+      if (
+        intent === "sign-in" &&
+        pendingLogin?.environmentId === environmentId &&
+        pendingLogin.instanceId === instanceId &&
+        newClaudeAccountLoginRef.current === pendingLogin
+      ) {
+        pendingLogin.switchId = result.value.id;
+      }
       setProviderAccountSwitch(result.value);
     },
-    [environmentId, startProviderAccountSwitch],
+    [environmentId, newClaudeAccountLoginRef, startProviderAccountSwitch],
   );
 
   const routeProviderAccountAction = useCallback(
@@ -205,16 +214,6 @@ export function useChatProviderAccountSwitch(
 
   const clearPendingProviderAccountSwitch = useCallback(() => {
     setPendingProviderAccountAction(null);
-  }, []);
-
-  const clearProviderAccountSwitchState = useCallback((dismissedId?: string | null) => {
-    if (dismissedId !== undefined) {
-      dismissedProviderAccountSwitchIdRef.current = dismissedId;
-    }
-    setProviderAccountSwitch(null);
-    setProviderAccountSwitchHidden(false);
-    setProviderAccountSwitchCancelling(false);
-    setProviderAccountSwitchSubmittingCode(false);
   }, []);
 
   const retryProviderAccountSwitch = useCallback(() => {
@@ -568,7 +567,6 @@ export function useChatProviderAccountSwitch(
     confirmProviderAccountSwitch,
     clearPendingProviderAccountSwitch,
     dismissProviderAccountSwitch,
-    clearProviderAccountSwitchState,
     retryProviderAccountSwitch,
     showProviderAccountSwitch,
     cancelActiveProviderAccountSwitch,

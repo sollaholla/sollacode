@@ -16,6 +16,10 @@ import { useNavigate } from "@tanstack/react-router";
 import { LogInIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import {
+  providerAccountActionSurface,
+  providerNeedsAccountRepair,
+} from "../chat/providerAccountActions";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
@@ -102,7 +106,6 @@ function SettingsClaudeAccounts(props: {
     newClaudeAccountLoginRef,
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
     beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
-    clearProviderAccountSwitchState: accountSwitch.clearProviderAccountSwitchState,
     onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(instanceId),
   });
   const flow = accountSwitch.providerAccountSwitch;
@@ -206,10 +209,15 @@ function ProviderSettingsNativeSignIn(
       !isAgentsProjectId(project.id),
   );
   const needsProject = !props.supportsAccountSwitch && !matchingProject;
-  const needsCredentialRepair =
-    props.driver === "muse" && props.provider?.auth.status === "unknown";
-  const replacesLogin = props.signedIn || needsCredentialRepair;
-  const label = replacesLogin ? "Switch account" : `Sign in to ${props.displayName}`;
+  const needsCredentialRepair = providerNeedsAccountRepair(props.provider ?? undefined);
+  const replacesLogin =
+    props.signedIn ||
+    providerAccountActionSurface(props.provider ?? undefined, "sign-in") === "confirmation";
+  const label = needsCredentialRepair
+    ? "Repair sign-in"
+    : replacesLogin
+      ? "Switch account"
+      : `Sign in to ${props.displayName}`;
 
   const launchTerminalSignIn = async () => {
     if (!environment || launching) return;

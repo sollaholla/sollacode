@@ -2940,6 +2940,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
       assert.include(rejected.message, "Update your Solla Code client");
+      assert.notInclude(rejected.message, "settings.json");
+      assert.notMatch(rejected.message, /\/.*settings/);
       const next = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
       );
