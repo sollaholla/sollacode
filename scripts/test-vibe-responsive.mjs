@@ -242,10 +242,23 @@ async function checkPhone(width, height) {
       { touch: true },
     );
     await request.getByRole("tab", { name: "Manual" }).tap();
-    await checkBounds(request.getByRole("textbox", { name: "Add tag" }), {
-      touch: true,
-      editable: true,
-    });
+    const newTag = request.getByRole("textbox", { name: "Add tag" });
+    await checkBounds(newTag, { touch: true, editable: true });
+    if (width === 390) {
+      await newTag.tap();
+      const input = await newTag.elementHandle();
+      await page.setViewportSize({ width, height: 460 });
+      await page.waitForFunction((el) => {
+        const field = el.getBoundingClientRect();
+        const scrollArea = el.closest('[data-slot="scroll-area-viewport"]').getBoundingClientRect();
+        return (
+          document.activeElement === el &&
+          field.top >= scrollArea.top - 1 &&
+          field.bottom <= scrollArea.bottom + 1
+        );
+      }, input);
+      await page.setViewportSize({ width, height });
+    }
     await request.getByRole("button", { name: "Close", exact: true }).tap();
 
     await header.getByRole("button", { name: /^Filter/ }).tap();

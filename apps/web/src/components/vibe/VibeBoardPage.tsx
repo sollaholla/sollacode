@@ -1001,6 +1001,26 @@ function ColumnEmptyState({
   );
 }
 
+function keepFocusedTagInputVisible(input: HTMLInputElement | null) {
+  const scrollArea = input?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!input || !scrollArea || typeof ResizeObserver === "undefined") return;
+
+  // Safari can resize the sheet after focusing the field and leave the caret below its scroll area.
+  const observer = new ResizeObserver(() => {
+    if (input.ownerDocument.activeElement !== input) return;
+    const { top, bottom, height } = scrollArea.getBoundingClientRect();
+    const field = input.getBoundingClientRect();
+    const inset = Math.min(16, Math.max(0, (height - field.height) / 2));
+    if (field.bottom > bottom - inset) {
+      scrollArea.scrollTop += field.bottom - bottom + inset;
+    } else if (field.top < top + inset) {
+      scrollArea.scrollTop += field.top - top - inset;
+    }
+  });
+  observer.observe(scrollArea);
+  return () => observer.disconnect();
+}
+
 export function VibeBoardPage({
   environmentId,
   projectId,
@@ -3806,7 +3826,7 @@ export function VibeBoardPage({
                 </button>
               </div>
             </div>
-            <DialogDescription>
+            <DialogDescription className="max-md:in-[[data-keyboard-open=true]]:hidden">
               {createMode === "auto"
                 ? "Drop a quick bug report, tweak, or screenshots (⌘V). An agent routes it to the right active thread/item or creates a new card with the right tags."
                 : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
@@ -4069,6 +4089,7 @@ export function VibeBoardPage({
                     ))}
                     {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
                       <input
+                        ref={keepFocusedTagInputVisible}
                         type="text"
                         value={newTagDraft}
                         onChange={(event) => setNewTagDraft(event.target.value)}
@@ -4155,7 +4176,7 @@ export function VibeBoardPage({
               )}
             </div>
           </DialogPanel>
-          <DialogFooter className="sm:items-center sm:justify-between">
+          <DialogFooter className="sm:items-center sm:justify-between max-md:in-[[data-keyboard-open=true]]:py-2">
             <span className="hidden text-[11px] text-muted-foreground sm:inline">
               Press{" "}
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
@@ -4163,7 +4184,7 @@ export function VibeBoardPage({
               </kbd>{" "}
               {createMode === "auto" ? "to route" : "to queue"}
             </span>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:in-[[data-keyboard-open=true]]:flex-row max-md:in-[[data-keyboard-open=true]]:justify-end">
               <Button
                 touchTarget
                 type="button"
