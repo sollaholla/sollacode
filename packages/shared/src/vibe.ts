@@ -20,7 +20,30 @@ export function hasUnacknowledgedDeployFailure(
 export type VibeReleaseDeployOrderEntry = Pick<
   VibeReleaseHistoryEntry,
   "releaseId" | "baseBranch" | "status" | "createdAt" | "shippedAt" | "deployStatus"
->;
+> & {
+  readonly hasSucceededDeploy?: boolean | undefined;
+};
+
+/** Normalizes a release's target branch, falling back to the board/repo branch when unset. */
+export function normalizeVibeReleaseBranch(
+  baseBranch: string | null | undefined,
+  fallbackBranch?: string | null,
+): string | null {
+  const trimmed = typeof baseBranch === "string" ? baseBranch.trim() : "";
+  if (trimmed.length > 0) return trimmed;
+  const fallback = typeof fallbackBranch === "string" ? fallbackBranch.trim() : "";
+  return fallback.length > 0 ? fallback : null;
+}
+
+/** True when a shipped release is currently deployed or has a prior succeeded deploy attempt. */
+export function hasVibeReleaseEverDeployed(
+  entry: Pick<VibeReleaseDeployOrderEntry, "status" | "deployStatus" | "hasSucceededDeploy">,
+): boolean {
+  return (
+    entry.status === "shipped" &&
+    (entry.deployStatus === "succeeded" || entry.hasSucceededDeploy === true)
+  );
+}
 
 function compareIsoTimestamps(a: string, b: string): number {
   const aMs = Date.parse(a);
@@ -51,6 +74,35 @@ export function compareVibeReleaseOrder(
   return a.releaseId === b.releaseId ? 0 : a.releaseId < b.releaseId ? -1 : 1;
 }
 
+/** Precomputes the newest ever-deployed release per normalized branch in a single O(N) pass. */
+export function buildLatestDeployedByBranch<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  fallbackBranch?: string | null,
+): ReadonlyMap<string | null, T> {
+  const latestByBranch = new Map<string | null, T>();
+  for (const candidate of releases) {
+    if (!hasVibeReleaseEverDeployed(candidate)) continue;
+    const branch = normalizeVibeReleaseBranch(candidate.baseBranch, fallbackBranch);
+    const existing = latestByBranch.get(branch);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByBranch.set(branch, candidate);
+    }
+  }
+  return latestByBranch;
+}
+
+/** O(1) lookup against a precomputed per-branch latest-deployed map. */
+export function findSupersedingDeployedReleaseFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
+  latestByBranch: ReadonlyMap<string | null, T>,
+  fallbackBranch?: string | null,
+): T | null {
+  const branch = normalizeVibeReleaseBranch(target.baseBranch, fallbackBranch);
+  const latest = latestByBranch.get(branch);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
 /**
  * Returns the newest successfully deployed release on the same branch that is strictly newer
  * than `target`, or `null` when `target` is the latest deployed release, newer than it, or no
@@ -59,12 +111,39 @@ export function compareVibeReleaseOrder(
 export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderEntry>(
   target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
   releases: ReadonlyArray<T>,
+  fallbackBranch?: string | null,
 ): T | null {
-  const targetBranch = target.baseBranch ?? null;
+  return findSupersedingDeployedReleaseFromMap(
+    target,
+    buildLatestDeployedByBranch(releases, fallbackBranch),
+    fallbackBranch,
+  );
+}
+
+/** True when a strictly newer release on the same branch has already deployed successfully. */
+export function isVibeReleaseSupersededByDeploy(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
+  releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
+  fallbackBranch?: string | null,
+): boolean {
+  return findSupersedingDeployedRelease(target, releases, fallbackBranch) !== null;
+}
+
+/**
+ * Returns the newest queued or running release on the same branch that is strictly newer
+ * than `target`, or `null` when no strictly newer deploy is currently active.
+ */
+export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
+  releases: ReadonlyArray<T>,
+  fallbackBranch?: string | null,
+): T | null {
+  const targetBranch = normalizeVibeReleaseBranch(target.baseBranch, fallbackBranch);
   let latest: T | null = null;
   for (const candidate of releases) {
-    if (candidate.status !== "shipped" || candidate.deployStatus !== "succeeded") continue;
-    if ((candidate.baseBranch ?? null) !== targetBranch) continue;
+    if (candidate.status !== "shipped") continue;
+    if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
+    if (normalizeVibeReleaseBranch(candidate.baseBranch, fallbackBranch) !== targetBranch) continue;
     if (candidate.releaseId === target.releaseId) continue;
     if (compareVibeReleaseOrder(target, candidate) >= 0) continue;
     if (latest === null || compareVibeReleaseOrder(candidate, latest) > 0) {
@@ -72,14 +151,6 @@ export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderE
     }
   }
   return latest;
-}
-
-/** True when a strictly newer release on the same branch has already deployed successfully. */
-export function isVibeReleaseSupersededByDeploy(
-  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
-  releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
-): boolean {
-  return findSupersedingDeployedRelease(target, releases) !== null;
 }
 
 /** Rank of a grade: 0 is the best (`A+`). */

@@ -28,6 +28,8 @@ import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threadPause";
 import {
+  buildLatestDeployedByBranch,
+  findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   lowestVibeGrade,
   vibeGradeRank,
@@ -3254,6 +3256,37 @@ export const make = Effect.gen(function* () {
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
         if (runningDeployProjects.has(release.projectId)) return;
         if (board.status === "paused") return;
+        const fallbackBranch =
+          board.targetBranch ??
+          (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
+        const latestDeployed = yield* store
+          .listLatestDeployedReleases(release.projectId)
+          .pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
+        const latestByBranch = buildLatestDeployedByBranch(
+          latestDeployed.map((row) => ({ ...row, hasSucceededDeploy: true })),
+          fallbackBranch,
+        );
+        if (
+          findSupersedingDeployedReleaseFromMap(release, latestByBranch, fallbackBranch) !== null
+        ) {
+          yield* patchRelease(release, (latest) =>
+            latest.deployStatus === "queued" && latest.deployThreadId === null
+              ? {
+                  ...latest,
+                  deployStatus: null,
+                  deploySummary: null,
+                  deployError: null,
+                  deployStartedAt: null,
+                  deployCompletedAt: null,
+                  deployPromptMessageId: null,
+                  deployPromptDispatchedAt: null,
+                  deployPromptAttempts: NonNegativeInt.make(0),
+                  deployNudgedAt: null,
+                }
+              : null,
+          );
+          return;
+        }
         if (!hasVibeDeployConfig(board)) {
           yield* failDeploy(release, "Deploy instructions were cleared before deployment started.");
           return;

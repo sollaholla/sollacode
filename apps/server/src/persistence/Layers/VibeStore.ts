@@ -658,20 +658,40 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
-  const getLatestDeployedReleaseRow = SqlSchema.findOneOption({
-    Request: Schema.Struct({
-      projectId: ProjectId,
-      baseBranch: Schema.NullOr(Schema.String),
-    }),
+  const listLatestDeployedReleaseRows = SqlSchema.findAll({
+    Request: ProjectId,
     Result: ReleaseDbRow,
-    execute: ({ projectId, baseBranch }) => sql`
+    execute: (projectId) => sql`
+      WITH ever_deployed_ids AS (
+        SELECT release_id, base_branch, created_at, shipped_at
+        FROM vibe_releases
+        WHERE project_id = ${projectId}
+          AND status = 'shipped'
+          AND deploy_status = 'succeeded'
+        UNION
+        SELECT r.release_id, r.base_branch, r.created_at, r.shipped_at
+        FROM vibe_releases AS r
+        INNER JOIN vibe_deploy_attempts AS a
+          ON a.release_id = r.release_id AND a.deploy_status = 'succeeded'
+        WHERE r.project_id = ${projectId}
+          AND r.status = 'shipped'
+      ),
+      ranked AS (
+        SELECT
+          release_id,
+          ROW_NUMBER() OVER (
+            PARTITION BY NULLIF(TRIM(COALESCE(base_branch, '')), '')
+            ORDER BY
+              julianday(COALESCE(shipped_at, created_at)) DESC,
+              COALESCE(shipped_at, created_at) DESC,
+              julianday(created_at) DESC,
+              created_at DESC,
+              release_id DESC
+          ) AS branch_rank
+        FROM ever_deployed_ids
+      )
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
-      WHERE project_id = ${projectId}
-        AND status = 'shipped'
-        AND deploy_status = 'succeeded'
-        AND base_branch IS ${baseBranch}
-      ORDER BY COALESCE(shipped_at, created_at) DESC, created_at DESC, release_id DESC
-      LIMIT 1
+      WHERE release_id IN (SELECT release_id FROM ranked WHERE branch_rank = 1)
     `,
   });
 
@@ -1652,10 +1672,10 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map(Option.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.getReleaseByDeployThread")),
       ),
-    getLatestDeployedRelease: (projectId, baseBranch) =>
-      getLatestDeployedReleaseRow({ projectId, baseBranch }).pipe(
-        Effect.map(Option.map(toReleaseRecord)),
-        Effect.mapError(mapStoreError("VibeStore.getLatestDeployedRelease")),
+    listLatestDeployedReleases: (projectId) =>
+      listLatestDeployedReleaseRows(projectId).pipe(
+        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listLatestDeployedReleases")),
       ),
     listActiveDeploys: () =>
       listActiveDeployRows(undefined).pipe(

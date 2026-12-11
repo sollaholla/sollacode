@@ -10,7 +10,7 @@ import type {
   VibeReleaseId,
 } from "@t3tools/contracts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
-import { hasUnacknowledgedDeployFailure } from "@t3tools/shared/vibe";
+import { buildLatestDeployedByBranch, hasUnacknowledgedDeployFailure } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
@@ -453,16 +453,18 @@ export function VibeReleaseHistoryPages({
   environmentId,
   projectId,
   failuresOnly,
+  fallbackBranch,
   initialReleases,
   renderRelease,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly failuresOnly?: boolean;
+  readonly fallbackBranch?: string | null | undefined;
   readonly initialReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly renderRelease: (
     entry: VibeReleaseHistoryEntry,
-    pageReleases?: ReadonlyArray<VibeReleaseHistoryEntry>,
+    pageLatestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>,
   ) => ReactNode;
 }) {
   const [cursors, setCursors] = useState<ReadonlyArray<VibeReleaseHistoryCursor>>([]);
@@ -484,9 +486,17 @@ export function VibeReleaseHistoryPages({
   const page = Option.getOrNull(AsyncResult.value(result));
   const releases = page?.releases ?? (before ? [] : initialReleases);
   const next = page?.next;
+  const pageLatestDeployedByBranch = useMemo(() => {
+    const needsFallback = releases.some((entry) => entry.supersededByDeploy === undefined);
+    if (!needsFallback) return undefined;
+    return buildLatestDeployedByBranch(
+      releases === initialReleases ? releases : [...initialReleases, ...releases],
+      fallbackBranch,
+    );
+  }, [fallbackBranch, initialReleases, releases]);
   return (
     <div className="flex flex-col gap-2.5">
-      {releases.map((entry) => renderRelease(entry, releases))}
+      {releases.map((entry) => renderRelease(entry, pageLatestDeployedByBranch))}
       {AsyncResult.isFailure(result) ? (
         <Button size="xs" variant="outline" onClick={() => refresh()}>
           Reload {failuresOnly ? "deploy failures" : "release history"}

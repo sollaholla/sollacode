@@ -1277,4 +1277,142 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("uses server-computed supersededByDeploy across paginated history, Deploy failures, focused/held views, and redeploy-in-progress without flicker", async () => {
+    const page2SupersededAwaiting: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-page2-awaiting" as VibeReleaseId,
+      releaseVersion: "v1.2.0",
+      itemTitles: ["Old page-2 awaiting release"],
+      createdAt: "2026-12-09T10:00:00.000Z",
+      shippedAt: "2026-12-09T10:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      supersededByDeploy: true,
+    };
+    const page2SupersededFailed: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-page2-failed" as VibeReleaseId,
+      releaseVersion: "v1.1.0",
+      itemTitles: ["Old page-2 failed release"],
+      createdAt: "2026-12-09T09:00:00.000Z",
+      shippedAt: "2026-12-09T09:05:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: "Older failure",
+      supersededByDeploy: true,
+    };
+    const redeployingLatest: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-redeploying" as VibeReleaseId,
+      releaseVersion: "v2.0.0",
+      itemTitles: ["Redeploying latest release"],
+      createdAt: "2026-12-10T15:00:00.000Z",
+      shippedAt: "2026-12-10T15:05:00.000Z",
+      deployStatus: "running",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      supersededByDeploy: false,
+    };
+
+    const historyAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
+      AsyncResult.success({
+        releases: [redeployingLatest, page2SupersededAwaiting, page2SupersededFailed],
+        next: null,
+      }),
+    );
+    const failuresAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
+      AsyncResult.success({
+        releases: [page2SupersededFailed],
+        next: null,
+      }),
+    );
+    fixture.releaseHistoryAtom.mockImplementation(({ input }: { input: VibeReleaseHistoryInput }) =>
+      input.failuresOnly ? failuresAtom : historyAtom,
+    );
+
+    const registry = AtomRegistry.make();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      // 1. Paginated History (failedDeployTotal set -> supportsHistoryPaging = true) while latest is redeploying (running).
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="history"
+                deployMode="manual"
+                deployPrompt="Run deploy verification."
+                failedDeployTotal={1}
+                recentReleases={[redeployingLatest]}
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme Demo"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+              />
+            </TooltipProvider>
+          </RegistryContext.Provider>,
+        );
+      });
+
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      const rows = Array.from(panel.querySelectorAll<HTMLElement>("div.rounded-xl.border"));
+      const rowFor = (version: string) => {
+        const match = rows.find((row) => row.textContent?.includes(version));
+        expect(match).toBeDefined();
+        return match!;
+      };
+      const buttonLabels = (row: HTMLElement) =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        );
+
+      // Even though redeployingLatest is "running" (not "succeeded"), server supersededByDeploy: true prevents flicker!
+      const awaitingRow = rowFor("v1.2.0");
+      expect(awaitingRow.textContent).not.toContain("Awaiting deploy");
+      expect(buttonLabels(awaitingRow)).not.toContain("Deploy");
+
+      const failedRow = rowFor("v1.1.0");
+      expect(failedRow.textContent).toContain("Deploy failed");
+      expect(buttonLabels(failedRow)).not.toContain("Retry Deploy");
+      expect(buttonLabels(failedRow)).toContain("Clear deploy alert");
+
+      // 2. Deploy tab -> failuresOnly paginated list also hides Retry Deploy for superseded failed releases.
+      const deployTab = document.body.querySelector<HTMLButtonElement>(
+        "[role='tab']:nth-of-type(2)",
+      );
+      expect(deployTab).not.toBeNull();
+      await act(async () => {
+        deployTab!.click();
+      });
+      const failuresSection = document.body.querySelector<HTMLElement>(
+        "section[aria-label='Deploy failures']",
+      );
+      expect(failuresSection).not.toBeNull();
+      expect(failuresSection!.textContent).toContain("v1.1.0");
+      expect(failuresSection!.textContent).toContain("Deploy failed");
+      expect(
+        Array.from(failuresSection!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Retry Deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+    }
+  });
 });

@@ -451,26 +451,34 @@ it.effect(
               };
             }),
           deployRelease: (input) =>
-            Effect.succeed({
-              releaseId: input.releaseId,
-              projectId,
-              baseBranch: "main",
-              releaseVersion: "v1.0.0" as never,
-              status: "shipped" as const,
-              autoApproved: false,
-              itemIds: [],
-              itemTitles: [],
-              landedCommits: [],
-              createdAt: "2026-12-10T00:00:00.000Z",
-              shippedAt: "2026-12-10T00:05:00.000Z",
-              deployStatus: "queued" as const,
-              deployThreadId: null,
-              deploySummary: null,
-              deployError: null,
-              deployStartedAt: null,
-              deployCompletedAt: null,
-              deployFailureAcknowledgedAt: null,
-            }),
+            input.releaseId === ("rel-superseded" as never)
+              ? Effect.fail(
+                  new VibeInvalidRequestError({
+                    detail:
+                      "Cannot deploy a release older than the latest deployed release (v1.0.2).",
+                  }),
+                )
+              : Effect.succeed({
+                  releaseId: input.releaseId,
+                  projectId,
+                  baseBranch: "main",
+                  releaseVersion: "v1.0.0" as never,
+                  status: "shipped" as const,
+                  autoApproved: false,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  createdAt: "2026-12-10T00:00:00.000Z",
+                  shippedAt: "2026-12-10T00:05:00.000Z",
+                  deployStatus: "queued" as const,
+                  deployThreadId: null,
+                  deploySummary: null,
+                  deployError: null,
+                  deployStartedAt: null,
+                  deployCompletedAt: null,
+                  deployFailureAcknowledgedAt: null,
+                  supersededByDeploy: false,
+                }),
           releaseHistory: (input) => {
             assert.strictEqual(input.projectId, projectId);
             assert.strictEqual(input.failuresOnly, true);
@@ -549,6 +557,14 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
+
+      const supersededErr = yield* Effect.flip(
+        handleVibeBoard({
+          action: "deploy_release",
+          releaseId: "rel-superseded" as never,
+        }).pipe(Effect.provide(layer)),
+      );
+      assert.include(supersededErr.detail, "older than the latest deployed release");
 
       const history = yield* handleVibeBoard({
         action: "release_history",

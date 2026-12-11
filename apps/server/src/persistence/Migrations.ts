@@ -54,6 +54,7 @@ import Migration0117 from "./Migrations/117_VibeDeployFailureAcknowledgment.ts";
 import Migration0118 from "./Migrations/118_VibeDeployAttemptHistory.ts";
 import Migration0119 from "./Migrations/119_VibeDeployRecovery.ts";
 import Migration0120 from "./Migrations/120_VibeRecoveryOutcomes.ts";
+import Migration0121 from "./Migrations/121_VibeDeploySupersededIndexes.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -266,6 +267,7 @@ export const migrationEntries = [
   [118, "VibeDeployAttemptHistory", Migration0118],
   [119, "VibeDeployRecovery", Migration0119],
   [120, "VibeRecoveryOutcomes", Migration0120],
+  [121, "VibeDeploySupersededIndexes", Migration0121],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

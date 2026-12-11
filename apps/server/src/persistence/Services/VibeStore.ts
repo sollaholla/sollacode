@@ -371,11 +371,13 @@ export interface VibeStoreShape {
   readonly getReleaseByDeployThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
-  /** Most recently shipped release on the same project/branch with `deployStatus === "succeeded"`. */
-  readonly getLatestDeployedRelease: (
+  /**
+   * Most recently shipped release per normalized branch that is currently deployed
+   * (`deployStatus === "succeeded"`) or has an archived succeeded deploy attempt.
+   */
+  readonly listLatestDeployedReleases: (
     projectId: ProjectId,
-    baseBranch: string | null,
-  ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   /** Releases whose deploy is currently queued or running, oldest first. */
   readonly listActiveDeploys: () => Effect.Effect<
     ReadonlyArray<VibeReleaseRecord>,

@@ -22,9 +22,10 @@ import {
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
+  buildLatestDeployedByBranch,
+  findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
-  isVibeReleaseSupersededByDeploy,
   validateVibeDeployWorkflowPath,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -1245,12 +1246,22 @@ export function VibeReleaseDialog({
     }
   };
 
+  const fallbackLatestDeployedByBranch = useMemo(
+    () => buildLatestDeployedByBranch(recentReleases, effectiveTargetBranch),
+    [recentReleases, effectiveTargetBranch],
+  );
+
   const renderRelease = (
     entry: VibeReleaseHistoryEntry,
-    pageReleases?: ReadonlyArray<VibeReleaseHistoryEntry>,
+    pageLatestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>,
   ) => {
-    const knownReleases = pageReleases ? [...recentReleases, ...pageReleases] : recentReleases;
-    const supersededByDeploy = isVibeReleaseSupersededByDeploy(entry, knownReleases);
+    const supersededByDeploy =
+      entry.supersededByDeploy ??
+      findSupersedingDeployedReleaseFromMap(
+        entry,
+        pageLatestDeployedByBranch ?? fallbackLatestDeployedByBranch,
+        effectiveTargetBranch,
+      ) !== null;
     const isStrippedSummary =
       entry.itemIds.length === 0 &&
       entry.itemTitles.length === 0 &&
@@ -1528,6 +1539,7 @@ export function VibeReleaseDialog({
                         environmentId={environmentId}
                         projectId={projectId}
                         failuresOnly
+                        fallbackBranch={effectiveTargetBranch}
                         initialReleases={recentFailures}
                         renderRelease={renderRelease}
                       />
@@ -1897,6 +1909,7 @@ export function VibeReleaseDialog({
                 key="history"
                 environmentId={environmentId}
                 projectId={projectId}
+                fallbackBranch={effectiveTargetBranch}
                 initialReleases={recentReleases}
                 renderRelease={renderRelease}
               />

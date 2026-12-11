@@ -3390,15 +3390,162 @@ describe("VibeBoards", () => {
         const queuedStaging = yield* boards.deployRelease({ releaseId: stagingOlder.releaseId });
         assert.strictEqual(queuedStaging.deployStatus, "queued");
 
-        // Deploying a release newer than latestDeployed succeeds.
-        const queuedNewer = yield* boards.deployRelease({ releaseId: newerAwaiting.releaseId });
-        assert.strictEqual(queuedNewer.deployStatus, "queued");
-
         // Redeploying the latest deployed release itself is still allowed.
         const queuedRedeploy = yield* boards.deployRelease({
           releaseId: latestDeployed.releaseId,
         });
         assert.strictEqual(queuedRedeploy.deployStatus, "queued");
+        assert.strictEqual(queuedRedeploy.supersededByDeploy, false);
+
+        // Deploying a release newer than latestDeployed succeeds even while latestDeployed is queued.
+        const queuedNewer = yield* boards.deployRelease({ releaseId: newerAwaiting.releaseId });
+        assert.strictEqual(queuedNewer.deployStatus, "queued");
+
+        // Even while latestDeployed is redeploying (queued -> running -> failed), older releases remain blocked and superseded!
+        const stillBlockedWhileQueued = yield* Effect.flip(
+          boards.deployRelease({ releaseId: olderAwaiting.releaseId }),
+        );
+        assert.strictEqual(stillBlockedWhileQueued._tag, "VibeInvalidRequestError");
+        assert.include(stillBlockedWhileQueued.detail, "v1.0.4");
+
+        // Snapshot, releaseHistory, and releasePreview all report authoritative supersededByDeploy.
+        const snapDuringRedeploy = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          snapDuringRedeploy.recentReleases.find((r) => r.releaseId === olderAwaiting.releaseId)
+            ?.supersededByDeploy,
+          true,
+        );
+        assert.strictEqual(
+          snapDuringRedeploy.recentReleases.find((r) => r.releaseId === latestDeployed.releaseId)
+            ?.supersededByDeploy,
+          false,
+        );
+        assert.strictEqual(
+          snapDuringRedeploy.recentReleases.find((r) => r.releaseId === newerAwaiting.releaseId)
+            ?.supersededByDeploy,
+          false,
+        );
+        assert.strictEqual(
+          snapDuringRedeploy.recentReleases.find((r) => r.releaseId === stagingOlder.releaseId)
+            ?.supersededByDeploy,
+          false,
+        );
+
+        // Even if the redeploy fails, the archived succeeded attempt preserves the high-water mark.
+        yield* store.saveRelease({
+          ...Option.getOrUndefined(yield* store.getRelease(latestDeployed.releaseId))!,
+          deployStatus: "failed",
+          deployError: "Transient timeout",
+        });
+        const stillBlockedAfterFailedRedeploy = yield* Effect.flip(
+          boards.deployRelease({ releaseId: olderAwaiting.releaseId }),
+        );
+        assert.strictEqual(stillBlockedAfterFailedRedeploy._tag, "VibeInvalidRequestError");
+        assert.include(stillBlockedAfterFailedRedeploy.detail, "v1.0.4");
+
+        // Older release with baseBranch: null resolves via board.targetBranch ("main") and is also superseded.
+        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        const olderNullBranch = {
+          ...makeRelease("rel-null-branch", "v1.0.0", "2026-12-10T12:00:00Z", {
+            baseBranch: null,
+          }),
+          shippedAt: null,
+        };
+        yield* store.insertRelease(olderNullBranch);
+        const nullBranchErr = yield* Effect.flip(
+          boards.deployRelease({ releaseId: olderNullBranch.releaseId }),
+        );
+        assert.strictEqual(nullBranchErr._tag, "VibeInvalidRequestError");
+        assert.include(nullBranchErr.detail, "v1.0.4");
+
+        // Push 22 newer undeployed releases so latestDeployed falls outside the 20-item recentReleases window.
+        for (let i = 1; i <= 22; i++) {
+          const ts = `2026-12-10T17:${String(i).padStart(2, "0")}:00.000Z`;
+          yield* store.insertRelease(makeRelease(`rel-extra-${i}`, `v2.0.${i}`, ts));
+        }
+        // Paginated failuresOnly history & focusedRelease preview still report supersededByDeploy: true!
+        const failuresPage = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+        assert.strictEqual(
+          failuresPage.releases.find((r) => r.releaseId === olderFailed.releaseId)
+            ?.supersededByDeploy,
+          true,
+        );
+        const focusedPreview = yield* boards.releasePreview(projectId, olderAwaiting.releaseId);
+        assert.strictEqual(focusedPreview.focusedRelease?.supersededByDeploy, true);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "blocks queueing an older release while a newer deploy is active and cancels an older queued deploy in stepDeploy once a newer release succeeds",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployPrompt: "Deploy to production.",
+        });
+
+        const older = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("rel-race-1"),
+          projectId,
+          baseBranch: "main",
+          releaseVersion: "v1.0.1" as never,
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: ["Older item"],
+          landedCommits: [],
+          createdAt: "2026-12-10T14:00:00.000Z",
+          shippedAt: "2026-12-10T14:01:00.000Z",
+        });
+        const newer = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("rel-race-2"),
+          projectId,
+          baseBranch: "main",
+          releaseVersion: "v1.0.2" as never,
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: ["Newer item"],
+          landedCommits: [],
+          createdAt: "2026-12-10T15:00:00.000Z",
+          shippedAt: "2026-12-10T15:01:00.000Z",
+        });
+        yield* store.insertRelease(older);
+        yield* store.insertRelease(newer);
+
+        // Queue newer first -> queueing older while newer is queued/running is rejected.
+        yield* boards.deployRelease({ releaseId: newer.releaseId });
+        const activeBlock = yield* Effect.flip(
+          boards.deployRelease({ releaseId: older.releaseId }),
+        );
+        assert.strictEqual(activeBlock._tag, "VibeInvalidRequestError");
+        assert.include(activeBlock.detail, "v1.0.2");
+
+        // Simulate a queued older release remaining when newer has already succeeded -> stepDeploy cancels older without launching a Deploy Agent or creating a failure/hold.
+        yield* store.saveRelease({
+          ...newer,
+          deployStatus: "succeeded",
+          deployCompletedAt: "2026-12-10T15:05:00.000Z",
+        });
+        yield* store.saveRelease({
+          ...older,
+          deployStatus: "queued",
+        });
+        yield* scheduler.drain;
+
+        const olderAfter = Option.getOrUndefined(yield* store.getRelease(older.releaseId));
+        assert.strictEqual(olderAfter?.deployStatus, null);
+        assert.strictEqual(olderAfter?.deployThreadId, null);
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.failedDeployCount, 0);
+        assert.strictEqual(snap.deployHolds?.length ?? 0, 0);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
