@@ -128,7 +128,7 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
             data-slot="vibe-git-info-chip"
             aria-label={`Git branch ${redactedBranchLabel}, ${workingTreeSummary}, ${syncSummary}`}
             className={cn(
-              "inline-flex h-7 min-w-0 max-w-40 shrink-0 cursor-default items-center gap-1 rounded-[10px] border border-border/75 bg-background/70 px-1.5 text-xs text-foreground transition-colors hover:border-border focus-visible:outline-2 focus-visible:outline-ring",
+              "inline-flex h-7 min-w-0 max-w-40 shrink-0 cursor-default items-center gap-1 rounded-[10px] border border-[var(--line-strong)] bg-transparent px-2 text-xs text-foreground transition-[background-color,border-color,color] duration-150 hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               className,
             )}
           />

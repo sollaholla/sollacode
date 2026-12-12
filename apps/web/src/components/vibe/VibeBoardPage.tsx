@@ -211,6 +211,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
@@ -262,6 +263,12 @@ const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
+const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
+const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
+  VIBE_TOPBAR_ACTION_BASE_CLASS,
+  TOOLBAR_CONTROL_OUTLINE_SURFACE,
+  "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+);
 const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
 const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
 const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
@@ -3885,7 +3892,10 @@ export function VibeBoardPage({
                         size="xs"
                         variant={isSchedulerEnabled ? "outline" : "default"}
                         aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                        className="h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2"
+                        className={cn(
+                          "h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2",
+                          isSchedulerEnabled && TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                        )}
                         onClick={() =>
                           void updateBoard({
                             environmentId,
@@ -3962,8 +3972,9 @@ export function VibeBoardPage({
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
                         : readyToReleaseItems.length > 0
                           ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
-                          : activeDeployCount > 0 &&
-                            "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200",
+                          : activeDeployCount > 0
+                            ? "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200"
+                            : TOOLBAR_CONTROL_OUTLINE_SURFACE,
                     )}
                     onClick={() => openReleaseDialog()}
                   >
@@ -3989,8 +4000,9 @@ export function VibeBoardPage({
                       variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                       className={cn(
                         "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                        activeTagFilterCount > 0 &&
-                          "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5",
+                        activeTagFilterCount > 0
+                          ? "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5"
+                          : TOOLBAR_CONTROL_OUTLINE_SURFACE,
                       )}
                       onClick={() => setMobileTagFilterOpen(true)}
                     >
@@ -4011,8 +4023,9 @@ export function VibeBoardPage({
                     className={cn(
                       "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
                       dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
-                      (modelsSettingsOpen || dirtyRoleCount > 0) &&
-                        "border-primary/40 bg-primary/12 text-foreground",
+                      modelsSettingsOpen || dirtyRoleCount > 0
+                        ? "border-primary/40 bg-primary/12 text-foreground"
+                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
                     )}
                     aria-label="Models and board settings"
                     aria-expanded={modelsSettingsOpen}
@@ -4057,9 +4070,10 @@ export function VibeBoardPage({
                       }}
                     >
                       <SelectTrigger
+                        variant="toolbar"
                         size="sm"
                         aria-label="Concurrent agents"
-                        className="h-8 w-auto min-w-0 shrink-0 px-2 text-xs"
+                        className="shrink-0"
                       >
                         {board.maxConcurrentAgents}{" "}
                         {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
@@ -4091,9 +4105,10 @@ export function VibeBoardPage({
                       }}
                     >
                       <SelectTrigger
+                        variant="toolbar"
                         size="sm"
                         aria-label="Target grade"
-                        className="h-8 w-auto min-w-0 shrink-0 px-2 text-xs"
+                        className="shrink-0"
                       >
                         Target {board.targetGrade}
                       </SelectTrigger>
@@ -4130,7 +4145,10 @@ export function VibeBoardPage({
                                 ? "Auto-apply tags is already running"
                                 : "Auto-apply tags to untagged items"
                             }
-                            className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg md:before:rounded-[calc(var(--radius-lg)-1px)]"
+                            className={cn(
+                              "size-6.5 shrink-0 sm:size-6.5 md:size-7 md:rounded-[10px] [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                              TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                            )}
                             onClick={() => void handleAutoTagBoard()}
                           />
                         }
@@ -4157,6 +4175,12 @@ export function VibeBoardPage({
                     }
                     className={cn(
                       "max-md:hidden",
+                      VIBE_TOPBAR_ACTION_BASE_CLASS,
+                      !(
+                        readyToReleaseItems.length > 0 ||
+                        failedDeployCount > 0 ||
+                        activeDeployCount > 0
+                      ) && VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
                         : readyToReleaseItems.length > 0
@@ -4169,15 +4193,15 @@ export function VibeBoardPage({
                     <RocketIcon className="size-3.5" />
                     Release
                     {failedDeployCount > 0 ? (
-                      <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
                         Deploy failed
                       </span>
                     ) : readyToReleaseItems.length > 0 ? (
-                      <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
                         {readyToReleaseItems.length}
                       </span>
                     ) : shippingItemsCount > 0 ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
                         {shippingItemsCount}
                       </span>
                     ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
@@ -4193,7 +4217,12 @@ export function VibeBoardPage({
                     size="sm"
                     variant={isSchedulerEnabled ? "outline" : "default"}
                     aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                    className="max-md:hidden"
+                    className={cn(
+                      "max-md:hidden",
+                      isSchedulerEnabled
+                        ? VIBE_TOPBAR_OUTLINE_BUTTON_CLASS
+                        : VIBE_TOPBAR_ACTION_BASE_CLASS,
+                    )}
                     onClick={() =>
                       void updateBoard({
                         environmentId,
@@ -4212,7 +4241,7 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="sm"
-                    className="max-md:hidden"
+                    className={cn("max-md:hidden", VIBE_TOPBAR_ACTION_BASE_CLASS)}
                     onClick={() => setCreateOpen(true)}
                   >
                     <PlusIcon className="size-3.5" />
@@ -4449,9 +4478,10 @@ export function VibeBoardPage({
                   }}
                 >
                   <SelectTrigger
+                    variant="toolbar"
                     size="sm"
                     aria-label="Concurrent agents"
-                    className="h-9 w-full min-w-0 text-xs"
+                    className="h-9 min-h-9 w-full justify-between rounded-[10px] bg-background/80 px-3 text-xs sm:min-h-9 sm:text-xs dark:bg-background/80"
                   >
                     {board.maxConcurrentAgents}{" "}
                     {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
@@ -4483,9 +4513,10 @@ export function VibeBoardPage({
                   }}
                 >
                   <SelectTrigger
+                    variant="toolbar"
                     size="sm"
                     aria-label="Target grade"
-                    className="h-9 w-full min-w-0 text-xs"
+                    className="h-9 min-h-9 w-full justify-between rounded-[10px] bg-background/80 px-3 text-xs sm:min-h-9 sm:text-xs dark:bg-background/80"
                   >
                     Target {board.targetGrade}
                   </SelectTrigger>
@@ -4508,7 +4539,7 @@ export function VibeBoardPage({
                       input: { projectId, autoDequeue: !autoDequeue },
                     })
                   }
-                  className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+                  className="col-span-2 flex h-9 items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-3 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                 >
                   <span className="font-medium text-foreground">Auto-dequeue queue</span>
                   <span
