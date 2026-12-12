@@ -898,6 +898,22 @@ describe("VibeScheduler in a folder project", () => {
         let warningAt: string | undefined;
         for (let tick = 0; tick < 4; tick++) {
           yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+          // A different message in this chat must not resolve the cancelled
+          // prompt or cause its notification to fire again after it finishes.
+          if (state === "cancelled" && tick === 1) {
+            const shell = world.shells.get(threadId);
+            assert.ok(shell);
+            world.shells.set(threadId, {
+              ...shell,
+              latestTurn: {
+                turnId: TurnId.make("turn-unrelated"),
+                state: "running",
+              } as OrchestrationThreadShell["latestTurn"],
+            });
+          }
+          if (state === "cancelled" && tick === 2) {
+            yield* settleTurn(world, { threadId, messageId: "unrelated", state: "completed" });
+          }
           yield* scheduler.drain;
           const current = yield* getItem(item.itemId);
           const alerts = (yield* boards.overview).boards[0]?.attentionItems ?? [];

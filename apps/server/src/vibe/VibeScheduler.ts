@@ -4426,7 +4426,7 @@ export const make = Effect.gen(function* () {
           item.promptMessageId !== null;
         const active = vibeThreadHasActiveTurn(shell.value);
         const lateTurn =
-          !active && builderDispatch && item.promptMessageId !== null
+          builderDispatch && item.promptMessageId !== null
             ? Option.getOrNull(
                 yield* store
                   .getPromptTurn({
@@ -4436,10 +4436,13 @@ export const make = Effect.gen(function* () {
                   .pipe(Effect.orElseSucceed(() => Option.none())),
               )
             : null;
-        if (
-          active ||
-          (lateTurn?.turnId != null && lateTurn.turnId === shell.value.latestTurn?.turnId)
-        ) {
+        // A different message can run in the same chat without replacing
+        // the failed prompt. Only its own receipt proves a late start.
+        const resumed =
+          item.attention?.kind === "dispatch-failed"
+            ? lateTurn?.turnId != null && lateTurn.turnId === shell.value.latestTurn?.turnId
+            : active;
+        if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&
             latest.workerThreadId === item.workerThreadId &&
@@ -4465,6 +4468,8 @@ export const make = Effect.gen(function* () {
           }
           continue;
         }
+
+        if (active) continue;
 
         // 2. If the item stalled on a usage limit or provider/dispatch error and
         //    the user switched the board's Builder model/account, resume it
