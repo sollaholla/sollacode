@@ -15,21 +15,25 @@ import {
   cleanUpVibeItem,
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
+  countOrphanedVibeWorktreeDirs,
   detectVibeWorkspace,
   fastForwardTargetToWorktree,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
+  inspectOrphanedVibeWorktrees,
   inspectReviewerEdit,
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
   isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   landVibeItem,
+  normalizeWorktreePathKey,
   parseWorktreeList,
   pruneOrphanedVibeWorktrees,
   stashCheckedOutTargetChanges,
   sweepVibeCrashTempDirs,
   vibeBranchName,
+  vibeItemIdSuffix,
   workspaceFingerprint,
   type VibeGitRunner,
 } from "./vibeGit.ts";
@@ -1112,6 +1116,109 @@ describe("cleanUpVibeItem", () => {
         expect(git(repo, "branch", "--list", "vibe/inspect-dirty")).toBe("");
       }),
   );
+
+  it.effect(
+    "excludes cross-repo basename collisions, symlinked/nested tracked paths, protected branches/item prefixes, and reports full dirtyFileCount",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        // Second distinct repository sharing the exact same directory basename ("repo")
+        const secondParent = NodePath.join(scratch, "other-org");
+        const secondRepo = NodePath.join(secondParent, NodePath.basename(repo));
+        NodeFS.mkdirSync(secondRepo, { recursive: true });
+        git(secondRepo, "init", "--initial-branch=main");
+        git(secondRepo, "config", "user.name", "Test Author");
+        git(secondRepo, "config", "user.email", "work@example.com");
+        git(secondRepo, "config", "commit.gpgsign", "false");
+        write(secondRepo, "other.txt", "repo two\n");
+        git(secondRepo, "add", "--all");
+        git(secondRepo, "commit", "--message", "initial other");
+
+        const realWorktreesRoot = NodePath.join(scratch, "real-worktrees");
+        const symlinkWorktreesRoot = NodePath.join(scratch, "link-worktrees");
+        const repoBucket = NodePath.join(realWorktreesRoot, NodePath.basename(repo));
+        NodeFS.mkdirSync(repoBucket, { recursive: true });
+        NodeFS.symlinkSync(realWorktreesRoot, symlinkWorktreesRoot);
+
+        // 1. Worktree belonging to the OTHER repository in the same basename bucket.
+        const otherRepoWt = NodePath.join(repoBucket, "vibe-other-repo-11112222");
+        git(secondRepo, "worktree", "add", "-b", "vibe/other-repo-11112222", otherRepoWt, "main");
+        write(otherRepoWt, "wip.txt", "belongs to other repo\n");
+
+        // 2. Worktree tracked via symlinked path + nested subdirectory (monorepo thread).
+        const nestedTrackedWt = NodePath.join(repoBucket, "vibe-nested-tracked-33334444");
+        git(repo, "worktree", "add", "-b", "vibe/nested-tracked-33334444", nestedTrackedWt, "main");
+        NodeFS.mkdirSync(NodePath.join(nestedTrackedWt, "apps", "web"), { recursive: true });
+        const trackedViaSymlinkSubdir = NodePath.join(
+          symlinkWorktreesRoot,
+          NodePath.basename(repo),
+          "vibe-nested-tracked-33334444",
+          "apps",
+          "web",
+        );
+
+        // 3. Worktree whose itemId prefix / branch is protected (e.g. mid-setup before worktreePath saved).
+        const midSetupWt = NodePath.join(repoBucket, "vibe-large-checkout-abcd1234");
+        git(repo, "worktree", "add", "-b", "vibe/large-checkout-abcd1234", midSetupWt, "main");
+        write(midSetupWt, "partial.tmp", "in progress\n");
+
+        // 4. Genuine orphan with > 8 dirty files (verifies dirtyFileCount vs sampled dirtyFiles).
+        const genuineOrphanWt = NodePath.join(repoBucket, "vibe-true-orphan-99998888");
+        git(repo, "worktree", "add", "-b", "vibe/true-orphan-99998888", genuineOrphanWt, "main");
+        for (let idx = 0; idx < 12; idx += 1) {
+          write(genuineOrphanWt, `dirty-${String(idx).padStart(2, "0")}.txt`, `file ${idx}\n`);
+        }
+
+        const trackedPaths = new Set([trackedViaSymlinkSubdir]);
+        const protectedItemIdPrefixes = new Set([vibeItemIdSuffix("abcd1234-5678-90ab-cdef")]);
+
+        const count = yield* countOrphanedVibeWorktreeDirs({
+          root: repo,
+          worktreesDir: symlinkWorktreesRoot,
+          trackedWorktreePaths: trackedPaths,
+          protectedItemIdPrefixes,
+        });
+        expect(count).toBe(1);
+
+        const inspected = yield* inspectOrphanedVibeWorktrees(runner, {
+          root: repo,
+          worktreesDir: symlinkWorktreesRoot,
+          baseBranch: "main",
+          trackedWorktreePaths: trackedPaths,
+          protectedItemIdPrefixes,
+        });
+        expect(inspected).toHaveLength(1);
+        expect(inspected[0]?.itemId).toBeNull();
+        expect(inspected[0]?.reason).toBe("uncommitted-changes");
+        expect(inspected[0]?.dirtyFiles).toHaveLength(8);
+        expect(inspected[0]?.dirtyFileCount).toBe(12);
+
+        // Pruning must leave the other repo's worktree, nested-tracked worktree, mid-setup worktree, and dirty orphan intact.
+        const pruned = yield* pruneOrphanedVibeWorktrees(runner, {
+          root: repo,
+          worktreesDir: symlinkWorktreesRoot,
+          baseBranch: "main",
+          activeWorktreePaths: trackedPaths,
+          protectedItemIdPrefixes,
+        });
+        expect(pruned.removedWorktrees).toBe(0);
+        expect(pruned.keptWorktrees).toBe(1);
+        expect(NodeFS.existsSync(otherRepoWt)).toBe(true);
+        expect(NodeFS.existsSync(nestedTrackedWt)).toBe(true);
+        expect(NodeFS.existsSync(midSetupWt)).toBe(true);
+
+        // forceRemoveVibeWorktreeDetailed must refuse to delete the other repository's worktree even inside worktreesDir.
+        const refusedOtherRepo = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: otherRepoWt,
+          branch: null,
+          worktreesDir: symlinkWorktreesRoot,
+        });
+        expect(refusedOtherRepo.worktreeRemoved).toBe(false);
+        expect(refusedOtherRepo.notes.join(" ")).toContain("different Git repository");
+        expect(NodeFS.existsSync(otherRepoWt)).toBe(true);
+      }),
+  );
 });
 
 describe("inspectVibeItemChanges", () => {
@@ -1396,6 +1503,15 @@ describe("helpers", () => {
     ).toBe("/w/item/web");
     expect(itemWorkingDirectory({ projectRoot: "/r", repositoryRoot: "/r", worktree: "/w" })).toBe(
       "/w",
+    );
+  });
+
+  it("normalizes Windows drive-letter casing and slash forms consistently for worktree comparison", () => {
+    expect(normalizeWorktreePathKey("C:\\Users\\Me\\worktrees\\acme\\vibe-1\\")).toBe(
+      normalizeWorktreePathKey("c:/users/me/worktrees/acme/vibe-1"),
+    );
+    expect(normalizeWorktreePathKey("\\\\Server\\Share\\worktrees\\vibe-1\\")).toBe(
+      normalizeWorktreePathKey("\\\\server\\share\\worktrees\\vibe-1"),
     );
   });
 });

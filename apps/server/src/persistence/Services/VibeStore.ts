@@ -402,8 +402,31 @@ export interface VibeStoreShape {
   readonly countDoneItemsWithWorktrees: (
     projectId: ProjectId,
   ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
-  /** All worktree paths currently held by non-done items across every board. */
+  /** All worktree paths currently held by non-done or deploy-held items across every board. */
   readonly listAllActiveWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /** All non-null worktree paths referenced by any Vibe item (any status, any board). */
+  readonly listAllTrackedWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /**
+   * Minimal ownership metadata for every non-done or deploy-held Vibe item across all boards,
+   * used to protect in-flight, paused, queued, needs-you, in-review, ready-to-release, and
+   * deploy-held worktrees (including ones whose `worktreePath` has not yet been persisted).
+   */
+  readonly listAllProtectedItemWorktreeRefs: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly itemId: VibeItemId;
+      readonly branch: string | null;
+      readonly worktreePath: string | null;
+    }>,
+    ProjectionRepositoryError
+  >;
+  /** All worktree paths currently referenced by non-deleted, non-archived threads. */
+  readonly listActiveThreadWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
     ProjectionRepositoryError
   >;

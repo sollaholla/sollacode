@@ -3959,6 +3959,9 @@ describe("VibeBoardPage", () => {
       expect(dialog).toBeDefined();
       expect(dialog!.textContent).toContain("Orphaned");
       expect(dialog!.textContent).toContain("Unmerged commits");
+      expect(dialog!.textContent).toContain(
+        "No Vibe item or open chat thread references this worktree directory on disk.",
+      );
 
       const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
         (btn) => btn.textContent?.trim() === "Discard worktree",
@@ -4054,7 +4057,7 @@ describe("VibeBoardPage", () => {
         value: {
           removedWorktrees: 0,
           removedBranches: 0,
-          keptWorktrees: 1,
+          keptWorktrees: 2,
           cleanRemovableCount: 0,
           notes: [],
           keptDetails: [
@@ -4068,6 +4071,19 @@ describe("VibeBoardPage", () => {
               detail: "2 uncommitted or untracked changes in worktree.",
               removableCleanly: false,
               dirtyFiles: ["dist/bundle.js", "coverage/summary.json"],
+              dirtyFileCount: 2,
+            },
+            {
+              itemId: null,
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-orphan-vis-12345678",
+              branch: "vibe/orphan-vis-12345678",
+              mergedCommit: null,
+              reason: "uncommitted-changes",
+              detail: "142 uncommitted or untracked changes in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["build/a.js", "build/b.js", "build/c.js", "build/d.js", "build/e.js"],
+              dirtyFileCount: 142,
             },
           ],
         },
@@ -4161,6 +4177,10 @@ describe("VibeBoardPage", () => {
           const dialogRect = cleanupDialog!.getBoundingClientRect();
           expect(dialogRect.right).toBeLessThanOrEqual(width + 1);
           expect(dialogRect.left).toBeGreaterThanOrEqual(-1);
+          expect(cleanupDialog!.textContent).toContain(
+            "No Vibe item or open chat thread references this worktree directory on disk.",
+          );
+          expect(cleanupDialog!.textContent).toContain("+138 more");
 
           const discardBtn = Array.from(
             cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
@@ -4228,6 +4248,129 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("explains truly orphaned worktrees, displays full dirtyFileCount overflow, and suppresses stale orphan rows owned by active/held items", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: {
+        removedWorktrees: 0,
+        removedBranches: 0,
+        keptWorktrees: 3,
+        cleanRemovableCount: 0,
+        notes: [],
+        keptDetails: [
+          {
+            // Stale inspection row matching an active item's path with Windows slash/case variation -> must be suppressed.
+            itemId: null,
+            title: null,
+            worktreePath: "c:/users/me/worktrees/acme/vibe-active-work-11112222",
+            branch: "vibe/active-work-11112222",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "33138 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+            dirtyFiles: ["a.txt"],
+            dirtyFileCount: 33138,
+          },
+          {
+            // Stale inspection row matching a needs-you item whose worktreePath is null via its 8-char itemId suffix -> must be suppressed.
+            itemId: null,
+            title: null,
+            worktreePath: "/Users/me/worktrees/acme/vibe-setup-failed-abcd1234",
+            branch: "vibe/setup-failed-abcd1234",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "50 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+          },
+          {
+            // Truly orphaned worktree with large dirtyFileCount -> rendered with clear explanation and accurate +N more count.
+            itemId: null,
+            title: null,
+            worktreePath: "/Users/me/worktrees/acme/vibe-true-orphan-99990000",
+            branch: "vibe/true-orphan-99990000",
+            mergedCommit: null,
+            reason: "uncommitted-changes",
+            detail: "120 uncommitted or untracked changes in worktree.",
+            removableCleanly: false,
+            dirtyFiles: [
+              "src/a.ts",
+              "src/b.ts",
+              "src/c.ts",
+              "src/d.ts",
+              "src/e.ts",
+              "src/f.ts",
+              "src/g.ts",
+              "src/h.ts",
+            ],
+            dirtyFileCount: 120,
+          },
+        ],
+      },
+    }));
+
+    const activeItem: VibeItem = {
+      ...makeItem("11112222-aaaa-bbbb-cccc-000000000001", "working"),
+      workspaceKind: "worktree",
+      worktreePath: "C:\\Users\\Me\\worktrees\\acme\\vibe-active-work-11112222",
+      branch: "vibe/active-work-11112222",
+    };
+    const setupFailedItem: VibeItem = {
+      ...makeItem("abcd1234-aaaa-bbbb-cccc-000000000002", "needs-you"),
+      workspaceKind: null,
+      worktreePath: null,
+      branch: null,
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [activeItem, setupFailedItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Done cleanup & archive"),
+      );
+      expect(dialog).toBeDefined();
+      // Active and setup-failed items must NEVER appear as Orphaned or offer Discard worktree.
+      expect(dialog!.textContent).not.toContain("vibe-active-work-11112222");
+      expect(dialog!.textContent).not.toContain("vibe-setup-failed-abcd1234");
+      // Truly orphaned worktree IS shown with explicit explanation and accurate +116 more count (120 - 4 shown).
+      expect(dialog!.textContent).toContain("vibe-true-orphan-99990000");
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain(
+        "No Vibe item or open chat thread references this worktree directory on disk.",
+      );
+      expect(dialog!.textContent).toContain("+116 more");
+      expect(dialog!.textContent).not.toContain("+4 more");
+
+      const discardBtns = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).filter(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtns).toHaveLength(1);
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
 
   defineTest.runIf(inBrowser)(
     "renders a compact two-row mobile header across 375px-430px widths without inflated controls or overflow, while preserving desktop layout",

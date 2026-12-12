@@ -6173,7 +6173,41 @@ export function VibeBoardPage({
             const inspectedDetails = storageInspection?.keptDetails ?? [];
             const isInitialInspecting = inspectingStorage && storageInspection === null;
             const cleanRemovableCount = storageInspection?.cleanRemovableCount ?? 0;
-            const dirtyKeptDetails = inspectedDetails.filter((entry) => !entry.removableCleanly);
+            const protectedBoardItems = (snapshot?.items ?? []).filter(
+              (item) => item.status !== "done" || deployHoldItemIds.has(item.itemId),
+            );
+            const isOwnedByProtectedBoardItem = (entry: VibeKeptWorktreeDetail): boolean => {
+              if (entry.itemId !== null) {
+                return protectedBoardItems.some((item) => item.itemId === entry.itemId);
+              }
+              const dirNameLower = (
+                entry.worktreePath.split(/[\\/]/u).at(-1) ?? entry.worktreePath
+              ).toLowerCase();
+              return protectedBoardItems.some((item) => {
+                if (
+                  item.worktreePath !== null &&
+                  sameVibeWorkspacePath(item.worktreePath, entry.worktreePath)
+                ) {
+                  return true;
+                }
+                if (item.branch !== null && entry.branch !== null && item.branch === entry.branch) {
+                  return true;
+                }
+                if (item.worktreePath === null) {
+                  const suffix = item.itemId
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]/gu, "")
+                    .slice(0, 8);
+                  if (suffix.length === 8 && dirNameLower.endsWith(`-${suffix}`)) {
+                    return true;
+                  }
+                }
+                return false;
+              });
+            };
+            const dirtyKeptDetails = inspectedDetails.filter(
+              (entry) => !entry.removableCleanly && !isOwnedByProtectedBoardItem(entry),
+            );
             const shippedDirtyItemIds = dirtyKeptDetails
               .filter(
                 (entry): entry is VibeKeptWorktreeDetail & { readonly itemId: VibeItemId } =>
@@ -6185,14 +6219,22 @@ export function VibeBoardPage({
             const orphanedDirtyPaths = dirtyKeptDetails
               .filter((entry) => entry.itemId === null)
               .map((entry) => entry.worktreePath);
+            const orphanExplanationText = (entry: VibeKeptWorktreeDetail) =>
+              entry.reason === "unregistered"
+                ? "No Vibe item or open chat thread references this directory on disk, and Git no longer tracks it as a worktree."
+                : "No Vibe item or open chat thread references this worktree directory on disk.";
             const discardPromptText = (entry: VibeKeptWorktreeDetail) => {
+              const orphanPrefix =
+                entry.itemId === null
+                  ? "No Vibe item or open chat references this directory. "
+                  : "";
               if (entry.reason === "unmerged-commits") {
-                return "Discard this worktree and its unmerged commits? Those unmerged commits will be lost.";
+                return `${orphanPrefix}Discard this worktree and its unmerged commits? Those unmerged commits will be lost.`;
               }
               if (entry.reason === "unregistered") {
-                return "Remove this unregistered worktree directory from disk? Any local files inside it will be lost.";
+                return `${orphanPrefix}Remove this unregistered worktree directory from disk? Any local files inside it will be lost.`;
               }
-              return `Discard uncommitted files in this worktree? ${
+              return `${orphanPrefix}Discard uncommitted files in this worktree? ${
                 entry.mergedCommit
                   ? "Merged commits stay in Git."
                   : "Unmerged changes will be lost."
@@ -6334,7 +6376,10 @@ export function VibeBoardPage({
                                           Shipped
                                         </span>
                                       ) : entryItemId === null ? (
-                                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                        <span
+                                          title="Not referenced by any Vibe item or open chat thread"
+                                          className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                        >
                                           Orphaned
                                         </span>
                                       ) : null}
@@ -6343,6 +6388,11 @@ export function VibeBoardPage({
                                       </span>
                                     </div>
                                   </div>
+                                  {entryItemId === null ? (
+                                    <p className="text-[11px] leading-snug text-muted-foreground">
+                                      {orphanExplanationText(entry)}
+                                    </p>
+                                  ) : null}
                                   <p className="text-[11px] leading-snug text-muted-foreground">
                                     {entry.detail}
                                   </p>
@@ -6361,11 +6411,19 @@ export function VibeBoardPage({
                                           <RedactedInlineText text={file} />
                                         </span>
                                       ))}
-                                      {entry.dirtyFiles.length > 4 ? (
-                                        <span className="px-1 py-0.5 text-[10px] text-muted-foreground">
-                                          +{entry.dirtyFiles.length - 4} more
-                                        </span>
-                                      ) : null}
+                                      {(() => {
+                                        const totalDirtyCount = Math.max(
+                                          entry.dirtyFileCount ?? 0,
+                                          entry.dirtyFiles.length,
+                                        );
+                                        const remainingDirtyCount =
+                                          totalDirtyCount - Math.min(4, entry.dirtyFiles.length);
+                                        return remainingDirtyCount > 0 ? (
+                                          <span className="px-1 py-0.5 text-[10px] text-muted-foreground">
+                                            +{remainingDirtyCount.toLocaleString()} more
+                                          </span>
+                                        ) : null;
+                                      })()}
                                     </div>
                                   ) : null}
                                   {confirmingThis ? (

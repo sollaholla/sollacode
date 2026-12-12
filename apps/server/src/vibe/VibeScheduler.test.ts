@@ -8835,4 +8835,231 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect(
+    "cleanupStorage never misclassifies in-flight setup, unassigned active/needs-you/queued/reviewing/ready-to-release items, active open threads, or another project's worktrees as orphaned",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-orphan-protect-"));
+      const repo = NodePath.join(scratch, "acme");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const realWorktreesDir = NodePath.join(stateDir, "real-worktrees");
+      const symlinkWorktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(realWorktreesDir, { recursive: true });
+      NodeFS.symlinkSync(realWorktreesDir, symlinkWorktreesDir);
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir: symlinkWorktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const bucketDir = NodePath.join(realWorktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucketDir, { recursive: true });
+
+        // 1. Non-done items across every protected status (queued, working, reviewing, needs-you, ready-to-release)
+        //    with worktreePath stored via symlinked path OR still null after partial setup.
+        const setupFailedItem = yield* boards.createItem({
+          projectId,
+          title: "Large checkout interrupted",
+          description: "Partial worktree left before worktreePath persisted.",
+        });
+        const setupFailedSuffix = setupFailedItem.itemId
+          .toLowerCase()
+          .replace(/[^a-z0-9]/gu, "")
+          .slice(0, 8);
+        const partialSetupWt = NodePath.join(
+          bucketDir,
+          `vibe-large-checkout-interrupted-${setupFailedSuffix}`,
+        );
+        git(
+          repo,
+          "worktree",
+          "add",
+          "-b",
+          `vibe/large-checkout-interrupted-${setupFailedSuffix}`,
+          partialSetupWt,
+          "main",
+        );
+        NodeFS.writeFileSync(NodePath.join(partialSetupWt, "partial.tmp"), "mid-checkout\n");
+        const setupFailedStored = Option.getOrThrow(yield* store.getItem(setupFailedItem.itemId));
+        yield* store.saveItem({
+          ...setupFailedStored,
+          status: "needs-you",
+          worktreePath: null,
+          attention: {
+            kind: "setup-failed",
+            message: "Worktree checkout timed out.",
+            at: "2026-12-10T11:00:00.000Z",
+          },
+        });
+
+        const queuedWithWt = yield* boards.createItem({
+          projectId,
+          title: "Paused queued item with symlink path",
+          description: "Returned to queue while worktree stays on disk.",
+        });
+        const queuedWtReal = NodePath.join(bucketDir, "vibe-paused-queued-11223344");
+        const queuedWtSymlink = NodePath.join(
+          symlinkWorktreesDir,
+          NodePath.basename(repo),
+          "vibe-paused-queued-11223344",
+        );
+        git(repo, "worktree", "add", "-b", "vibe/paused-queued-11223344", queuedWtReal, "main");
+        NodeFS.writeFileSync(NodePath.join(queuedWtReal, "draft.txt"), "wip\n");
+        const queuedStored = Option.getOrThrow(yield* store.getItem(queuedWithWt.itemId));
+        yield* store.saveItem({
+          ...queuedStored,
+          status: "queued",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/paused-queued-11223344",
+          baseBranch: "main",
+          worktreePath: queuedWtSymlink,
+        });
+
+        // 2. Open (non-archived) thread still pointing inside a vibe-* worktree (including nested subdir).
+        const openThreadWt = NodePath.join(bucketDir, "vibe-open-thread-55667788");
+        git(repo, "worktree", "add", "-b", "vibe/open-thread-55667788", openThreadWt, "main");
+        NodeFS.mkdirSync(NodePath.join(openThreadWt, "apps", "web"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(openThreadWt, "notes.txt"), "active chat\n");
+        const openThreadId = ThreadId.make("thread-open-wt-1");
+        yield* sql`
+          INSERT INTO projection_threads
+            (thread_id, project_id, title, branch, worktree_path, created_at, updated_at,
+             runtime_mode, interaction_mode, is_side_chat, side_chat_parent_thread_id)
+          VALUES (
+            ${openThreadId},
+            ${projectId},
+            'Open chat in vibe worktree',
+            'vibe/open-thread-55667788',
+            ${NodePath.join(openThreadWt, "apps", "web")},
+            '2026-12-10T11:00:00.000Z',
+            '2026-12-10T11:00:00.000Z',
+            'full-access',
+            'default',
+            0,
+            NULL
+          )
+        `;
+
+        // 3. Another project sharing the same repository has a Done item with a kept worktree.
+        const siblingProjectId = ProjectId.make("project-sibling-vibe");
+        const siblingWt = NodePath.join(bucketDir, "vibe-sibling-done-aabbccdd");
+        git(repo, "worktree", "add", "-b", "vibe/sibling-done-aabbccdd", siblingWt, "main");
+        NodeFS.writeFileSync(NodePath.join(siblingWt, "sibling.log"), "kept on sibling board\n");
+        yield* boards.ensureBoard(siblingProjectId);
+        yield* store.insertItem({
+          ...queuedStored,
+          itemId: VibeItemId.make("sibling-done-item-1"),
+          projectId: siblingProjectId,
+          title: "Sibling project done item",
+          description: "Owned by another board.",
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/sibling-done-aabbccdd",
+          baseBranch: "main",
+          worktreePath: siblingWt,
+          mergedCommit: git(repo, "rev-parse", "main"),
+          completedAt: "2026-12-10T11:05:00.000Z",
+        });
+
+        // 4. In-flight worktree creation before DB persistence (simulated with withInFlightWorktree).
+        const inFlightWt = NodePath.join(bucketDir, "vibe-inflight-create-deadbeef");
+        git(repo, "worktree", "add", "-b", "vibe/inflight-create-deadbeef", inFlightWt, "main");
+        NodeFS.writeFileSync(NodePath.join(inFlightWt, "checkout.tmp"), "still checking out\n");
+
+        yield* boards.withInFlightWorktree(
+          {
+            worktreePath: NodePath.join(
+              symlinkWorktreesDir,
+              NodePath.basename(repo),
+              "vibe-inflight-create-deadbeef",
+            ),
+            branch: "vibe/inflight-create-deadbeef",
+          },
+          Effect.gen(function* () {
+            const snap = yield* boards.snapshot(projectId);
+            assert.strictEqual(snap.keptWorktreeCount, 0);
+
+            const dry = yield* boards.cleanupStorage({ projectId, dryRun: true });
+            assert.strictEqual(dry.keptWorktrees, 0);
+            assert.deepStrictEqual(dry.keptDetails ?? [], []);
+
+            // Even explicit forceRemovePaths must refuse every protected/tracked path.
+            const refused = yield* boards.cleanupStorage({
+              projectId,
+              forceRemovePaths: [partialSetupWt, queuedWtReal, openThreadWt, siblingWt, inFlightWt],
+            });
+            assert.strictEqual(refused.removedWorktrees, 0);
+            assert.isTrue(NodeFS.existsSync(partialSetupWt));
+            assert.isTrue(NodeFS.existsSync(queuedWtReal));
+            assert.isTrue(NodeFS.existsSync(openThreadWt));
+            assert.isTrue(NodeFS.existsSync(siblingWt));
+            assert.isTrue(NodeFS.existsSync(inFlightWt));
+          }),
+        );
+
+        // Once the open thread is archived and the in-flight registration ends, those two become
+        // truly orphaned and accurately inspectable + discardable via forceRemovePaths (even via symlinked worktreesDir).
+        yield* sql`
+          UPDATE projection_threads
+          SET archived_at = '2026-12-10T12:00:00.000Z'
+          WHERE thread_id = ${openThreadId}
+        `;
+        const dryAfterArchive = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dryAfterArchive.keptWorktrees, 2);
+        const orphanPaths = (dryAfterArchive.keptDetails ?? [])
+          .filter((entry) => entry.itemId === null)
+          .map((entry) => NodePath.basename(entry.worktreePath))
+          .toSorted();
+        assert.deepStrictEqual(orphanPaths, [
+          "vibe-inflight-create-deadbeef",
+          "vibe-open-thread-55667788",
+        ]);
+
+        // Explicitly discarding those two orphans removes only them and preserves every protected worktree.
+        const discarded = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: (dryAfterArchive.keptDetails ?? []).map((entry) => entry.worktreePath),
+        });
+        assert.strictEqual(discarded.removedWorktrees, 2);
+        assert.strictEqual(discarded.keptWorktrees, 0);
+        assert.isFalse(NodeFS.existsSync(openThreadWt));
+        assert.isFalse(NodeFS.existsSync(inFlightWt));
+        assert.isTrue(NodeFS.existsSync(partialSetupWt));
+        assert.isTrue(NodeFS.existsSync(queuedWtReal));
+        assert.isTrue(NodeFS.existsSync(siblingWt));
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });

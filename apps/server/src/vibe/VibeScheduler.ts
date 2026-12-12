@@ -78,6 +78,7 @@ import {
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
+  expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
   headCommit,
   isCleanZeroDriftReviewedWorktree,
@@ -1219,33 +1220,58 @@ export const make = Effect.gen(function* () {
             }
           }
           const branch = vibeBranchName(current.title, workspaceKey);
-          const created = yield* boards.git
-            .createWorktree({
-              cwd: context.workspaceRoot,
-              baseBranch: effectiveBaseBranch,
-              branch,
-            })
-            .pipe(Effect.result);
-          if (created._tag === "Failure") {
+          const expectedWorktreePath = Option.isSome(serverConfig)
+            ? expectedVibeWorktreePath({
+                root: context.workspaceRoot,
+                worktreesDir: serverConfig.value.worktreesDir,
+                branch,
+              })
+            : null;
+          const setupResult = yield* boards.withInFlightWorktree(
+            { worktreePath: expectedWorktreePath, branch },
+            Effect.gen(function* () {
+              const created = yield* boards.git
+                .createWorktree({
+                  cwd: context.workspaceRoot,
+                  baseBranch: effectiveBaseBranch,
+                  branch,
+                })
+                .pipe(Effect.result);
+              if (created._tag === "Failure") {
+                return { kind: "failed" as const, detail: created.failure.detail };
+              }
+              const baseBranch = effectiveBaseBranch;
+              const saved = yield* patchItem(current, (latest, now) => ({
+                ...latest,
+                workspaceKind: "worktree",
+                repositoryRoot: context.workspaceRoot,
+                branch,
+                baseBranch,
+                worktreePath: created.success,
+                updatedAt: now,
+              }));
+              if (saved === null) {
+                yield* cleanUpVibeItemDetailed(boards.git, {
+                  root: context.workspaceRoot,
+                  worktree: created.success,
+                  branch,
+                  deleteUnmergedBranch: true,
+                }).pipe(Effect.ignoreCause({ log: false }));
+                return { kind: "deleted" as const };
+              }
+              return { kind: "saved" as const, item: saved };
+            }),
+          );
+          if (setupResult.kind === "failed") {
             yield* needsYou(
               current,
               "setup-failed",
-              `Could not create the item's git worktree: ${created.failure.detail}`,
+              `Could not create the item's git worktree: ${setupResult.detail}`,
             );
             return;
           }
-          const baseBranch = effectiveBaseBranch;
-          const saved = yield* patchItem(current, (latest, now) => ({
-            ...latest,
-            workspaceKind: "worktree",
-            repositoryRoot: context.workspaceRoot,
-            branch,
-            baseBranch,
-            worktreePath: created.success,
-            updatedAt: now,
-          }));
-          if (saved === null || saved.status !== "working") return;
-          current = saved;
+          if (setupResult.kind === "deleted" || setupResult.item.status !== "working") return;
+          current = setupResult.item;
           yield* note(current, `Working on branch ${branch} in its own worktree.`);
         } else {
           if (current.deployRecovery) {
