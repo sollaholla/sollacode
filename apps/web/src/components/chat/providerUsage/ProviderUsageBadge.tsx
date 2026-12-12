@@ -7,6 +7,7 @@ import type {
 import { ChevronLeftIcon } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "~/hooks/useLatestRef";
+import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
@@ -150,13 +151,13 @@ export function ProviderUsageBadgeDetails(props: {
         aria-label="Claude accounts"
         tabIndex={-1}
         data-provider-usage-accounts
-        className="flex max-h-[min(36rem,calc(100vh-2rem))] w-[min(21rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto"
+        className="flex w-full min-w-0 flex-col gap-2.5 outline-none"
       >
         <button
           type="button"
           aria-label="Back to usage details"
           onClick={() => setAccountsOpen(false)}
-          className="relative flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
+          className="relative -ml-1 flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
         >
           <ChevronLeftIcon className="size-3.5" aria-hidden />
           Usage
@@ -167,10 +168,7 @@ export function ProviderUsageBadgeDetails(props: {
   }
 
   return (
-    <div
-      data-provider-usage-card-count="1"
-      className="max-h-[min(36rem,calc(100vh-2rem))] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto"
-    >
+    <div data-provider-usage-card-count="1" className="w-full min-w-0">
       <section data-provider-usage-card={name} data-provider-instance-id={provider.instanceId}>
         <ProviderUsageDetails
           name={name}
@@ -352,7 +350,11 @@ export function ProviderUsageBadge({
         side={detailsSide}
         sideOffset={8}
         aria-label={accountsOpen ? "Claude account chooser" : usageDetailsLabel}
-        className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
+        className="w-[min(22rem,calc(100vw-1rem))] border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
+        viewportClassName={cn(
+          "max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))]",
+          accountsOpen ? "p-3" : "p-4",
+        )}
       >
         <ProviderUsageBadgeDetails
           summary={summary}

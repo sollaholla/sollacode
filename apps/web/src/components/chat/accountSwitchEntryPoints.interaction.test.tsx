@@ -11,8 +11,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { providerAccountActionSurface, providerCanSwitchAccount } from "./providerAccountActions";
 import { ProviderAccountRecoveryButton } from "./ProviderAccountActionDialog";
-import { ClaudeAccountsPanel } from "./ProviderAccountSwitcher";
-import { deriveProviderUsageSummaries, ProviderUsageBadgeDetails } from "./ProviderUsageBar";
+import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "./ProviderAccountSwitcher";
+import {
+  compactProviderUsageMetric,
+  deriveProviderUsageSummaries,
+  ProviderUsageBadgeDetails,
+} from "./ProviderUsageBar";
+import { ProviderUsageBadge } from "./providerUsage/ProviderUsageBadge";
 
 const claude: ServerProvider = {
   instanceId: ProviderInstanceId.make("claude_2"),
@@ -240,4 +245,145 @@ it("keeps the Claude chooser for repair-required Claude and hides recovery butto
     ),
   );
   expect(document.querySelector("button")).toBeNull();
+});
+
+it("keeps ProviderUsageBadge popover auto-sized and scrollable without inner width overflow when switching to Claude accounts", async () => {
+  const accounts: ServerProvider[] = Array.from({ length: 5 }, (_, index) => ({
+    ...claude,
+    instanceId: ProviderInstanceId.make(index === 0 ? "claudeAgent" : `claude_${index + 1}`),
+    displayName: index === 0 ? "Claude" : `Claude ${index + 1}`,
+    auth: { status: "authenticated", label: "Claude Ultra", email: `acct${index + 1}@example.com` },
+    models: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+  }));
+  const [summary] = deriveProviderUsageSummaries(accounts, [], {}, Date.now());
+  const compactMetric = compactProviderUsageMetric(summary!, null);
+  expect(compactMetric).not.toBeNull();
+
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadge
+        summary={summary!}
+        compactMetric={compactMetric!}
+        detailsSide="bottom"
+        renderAccounts={(provider, close) => (
+          <ClaudeAccountsPanel
+            providers={accounts}
+            activeInstanceId={accounts[0]!.instanceId}
+            reauthInstanceId={provider.instanceId}
+            activeSwitch={null}
+            onSwitchUser={vi.fn()}
+            onUseAccount={vi.fn()}
+            onAddAccount={vi.fn(async () => false)}
+            onManageAccounts={vi.fn()}
+            close={close}
+          />
+        )}
+      />,
+    ),
+  );
+
+  const trigger = document.querySelector<HTMLButtonElement>(
+    '[data-provider-usage-compact-driver="claudeAgent"]',
+  );
+  expect(trigger).not.toBeNull();
+  await act(async () => trigger!.click());
+
+  const positioner = document.querySelector<HTMLElement>('[data-slot="popover-positioner"]');
+  const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]');
+  const viewport = document.querySelector<HTMLElement>('[data-slot="popover-viewport"]');
+  const usageWrapper = document.querySelector<HTMLElement>('[data-provider-usage-card-count="1"]');
+  expect(positioner).not.toBeNull();
+  expect(popup).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(usageWrapper).not.toBeNull();
+
+  // Positioner must not lock to Base UI Popover.Viewport's stale auto-resize variables.
+  expect(positioner!.className).not.toContain("w-(--positioner-width)");
+  expect(positioner!.className).not.toContain("h-(--positioner-height)");
+  expect(viewport!.querySelector("[data-current]")).toBeNull();
+
+  // Outer popup owns responsive width; viewport owns bounded vertical scrolling.
+  expect(popup!.className).toContain("w-[min(22rem,calc(100vw-1rem))]");
+  expect(viewport!.className).toContain("overflow-y-auto");
+  expect(viewport!.className).toContain("overflow-x-hidden");
+  expect(viewport!.className).toContain("p-4");
+  expect(usageWrapper!.className).toContain("w-full");
+  expect(usageWrapper!.className).not.toContain("w-80");
+  expect(usageWrapper!.className).not.toContain("overflow-y-auto");
+
+  await click("Switch account");
+
+  const accountsWrapper = document.querySelector<HTMLElement>("[data-provider-usage-accounts]");
+  const panel = document.querySelector<HTMLElement>("[data-claude-accounts-panel]");
+  const rows = document.querySelectorAll<HTMLLIElement>("[data-claude-account]");
+  expect(accountsWrapper).not.toBeNull();
+  expect(panel).not.toBeNull();
+  expect(rows).toHaveLength(5);
+
+  // Accounts view fills the popup viewport without fixed inner widths or nested scroll containers.
+  expect(viewport!.className).toContain("p-3");
+  expect(viewport!.className).toContain(
+    "max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))]",
+  );
+  expect(accountsWrapper!.className).toContain("w-full");
+  expect(accountsWrapper!.className).toContain("min-w-0");
+  expect(accountsWrapper!.className).not.toContain("w-[min(21rem");
+  expect(accountsWrapper!.className).not.toContain("overflow-y-auto");
+  expect(panel!.className).toContain("w-full");
+  expect(panel!.className).toContain("min-w-0");
+
+  // Card action buttons, Add account, and footer reauth link align proportionally.
+  const useButton = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Use account Claude 2"]',
+  );
+  const addButton = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "Add account",
+  );
+  const reauthButton = [...document.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("with a different login"),
+  );
+  expect(useButton?.className).toContain("w-full");
+  expect(useButton?.className).toContain("text-xs");
+  expect(useButton?.className).toContain("sm:text-xs");
+  expect(useButton?.className).not.toContain("sm:text-sm");
+  expect(addButton?.className).toContain("w-full");
+  expect(addButton?.className).toContain("text-xs");
+  expect(addButton?.className).toContain("sm:text-xs");
+  expect(addButton?.className).not.toContain("sm:text-sm");
+  expect(reauthButton?.className).toContain("max-w-full");
+  expect(reauthButton?.className).toContain("text-center");
+
+  // Switching back to Usage restores Usage padding cleanly.
+  await click("Usage");
+  expect(document.querySelector("[data-provider-usage-accounts]")).toBeNull();
+  expect(viewport!.className).toContain("p-4");
+});
+
+it("bounds ProviderAccountSwitcher Claude popup viewport height for tall account lists", async () => {
+  await act(async () =>
+    root.render(
+      <ProviderAccountSwitcher
+        providers={[claude]}
+        activeInstanceId={claude.instanceId}
+        activeSwitch={null}
+        onSwitchUser={vi.fn()}
+        onAddAccount={vi.fn(async () => false)}
+      />,
+    ),
+  );
+
+  const trigger = document.querySelector<HTMLButtonElement>(
+    '[data-chat-provider-account-switcher="true"]',
+  );
+  expect(trigger).not.toBeNull();
+  await act(async () => trigger!.click());
+
+  const popup = document.querySelector<HTMLElement>('[data-slot="popover-popup"]');
+  const viewport = document.querySelector<HTMLElement>('[data-slot="popover-viewport"]');
+  expect(popup?.className).toContain("w-[min(21rem,calc(100vw-1rem))]");
+  expect(viewport?.className).toContain(
+    "max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))]",
+  );
+  expect(viewport?.className).toContain("overflow-y-auto");
+  expect(viewport?.className).toContain("overflow-x-hidden");
 });

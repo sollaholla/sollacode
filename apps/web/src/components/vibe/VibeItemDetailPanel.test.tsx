@@ -2131,6 +2131,92 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
       await unmount();
     }
   });
+
+  it("renders Verification screenshots Load more in an unclipped footer outside the scroll region and paginates via click and guarded scroll-to-load", async () => {
+    const makeShots = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, index) => {
+        const id = `${prefix}-${index + 1}`;
+        fixture.assetUrls.set(id, `https://example.test/api/assets/${id}/shot.png`);
+        return {
+          threadId: "thread-worker-1" as ThreadId,
+          attachmentId: id,
+          title: `Capture ${index + 1}`,
+          createdAt: `2026-12-10T10:${String(20 - index).padStart(2, "0")}:00.000Z`,
+        };
+      });
+
+    fixture.itemImages = makeShots(14, "paged-shot");
+
+    const itemA = makeItem({ itemId: "item-shots-a" as VibeItemId, title: "Shots item A" });
+    const { container, rerender, unmount } = await renderPanel({ item: itemA });
+
+    try {
+      const scrollRegion = container.querySelector<HTMLElement>(
+        '[role="region"][aria-label="Verification screenshots"]',
+      )!;
+      expect(scrollRegion).not.toBeNull();
+      expect(scrollRegion.className).toContain("max-h-[16.5rem]");
+      expect(scrollRegion.className).toContain("overflow-y-auto");
+      expect(scrollRegion.querySelectorAll('button[aria-label^="Preview "]')).toHaveLength(4);
+
+      const section = scrollRegion.closest("section")!;
+      expect(section.textContent).toContain("Verification screenshots (14)");
+      expect(section.textContent).toContain("Showing 4 of 14");
+
+      const loadMoreButton = Array.from(section.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Load more (10 remaining)"),
+      );
+      expect(loadMoreButton).not.toBeUndefined();
+      // Keep the Load more action outside the bounded scroll viewport so it is never sliced off.
+      expect(scrollRegion.contains(loadMoreButton!)).toBe(false);
+      expect(loadMoreButton!.parentElement?.previousElementSibling).toBe(scrollRegion);
+
+      // Clicking Load more advances by one page (4 -> 8).
+      await act(async () => {
+        loadMoreButton!.click();
+      });
+      expect(section.textContent).toContain("Showing 8 of 14");
+      expect(scrollRegion.querySelectorAll('button[aria-label^="Preview "]')).toHaveLength(8);
+      expect(section.textContent).toContain("Load more (6 remaining)");
+
+      // Rapid back-to-back scroll events near the bottom only advance a single page (8 -> 12).
+      Object.defineProperty(scrollRegion, "scrollHeight", { value: 600, configurable: true });
+      Object.defineProperty(scrollRegion, "clientHeight", { value: 264, configurable: true });
+      Object.defineProperty(scrollRegion, "scrollTop", { value: 300, configurable: true });
+
+      await act(async () => {
+        scrollRegion.dispatchEvent(new Event("scroll", { bubbles: false }));
+        scrollRegion.dispatchEvent(new Event("scroll", { bubbles: false }));
+      });
+      expect(section.textContent).toContain("Showing 12 of 14");
+      expect(scrollRegion.querySelectorAll('button[aria-label^="Preview "]')).toHaveLength(12);
+      expect(section.textContent).toContain("Load more (2 remaining)");
+
+      // Scrolling again after commit loads the final remaining screenshots and removes the footer.
+      await act(async () => {
+        scrollRegion.dispatchEvent(new Event("scroll", { bubbles: false }));
+      });
+      expect(section.textContent).toContain("Showing 14 of 14");
+      expect(scrollRegion.querySelectorAll('button[aria-label^="Preview "]')).toHaveLength(14);
+      expect(section.textContent).not.toContain("Load more");
+
+      // Switching items resets pagination and omits the footer when <= 4 screenshots exist.
+      fixture.itemImages = makeShots(4, "small-shot");
+      await rerender({
+        item: makeItem({ itemId: "item-shots-b" as VibeItemId, title: "Shots item B" }),
+      });
+      const updatedRegion = container.querySelector<HTMLElement>(
+        '[role="region"][aria-label="Verification screenshots"]',
+      )!;
+      const updatedSection = updatedRegion.closest("section")!;
+      expect(updatedSection.textContent).toContain("Verification screenshots (4)");
+      expect(updatedSection.textContent).not.toContain("Showing ");
+      expect(updatedSection.textContent).not.toContain("Load more");
+      expect(updatedRegion.querySelectorAll('button[aria-label^="Preview "]')).toHaveLength(4);
+    } finally {
+      await unmount();
+    }
+  });
 });
 
 describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
