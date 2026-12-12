@@ -278,6 +278,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const content = (
     <ModelPickerContent
+      key={props.environmentId}
       activeInstanceId={activeInstanceId}
       model={props.model}
       lockedProvider={props.lockedProvider}

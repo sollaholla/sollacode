@@ -102,3 +102,13 @@ Selecting a model in the composer stages it locally and shows **Apply changes**.
 Resume persist that selection on the host as part of starting work with it; other connected devices
 then receive the accepted settings. A picker choice alone does not change the running agent or
 pretend it has already applied. Typed and voice messages use the composer's selected model.
+
+## Refreshing Codex models
+
+In the chat model picker, select the Codex account and use **Refresh Codex models** beside the
+search field. This checks the account on the chat’s environment. A Windows chat opened on a Mac
+uses the Windows catalog. Reconnecting also checks for changes.
+
+If the check fails, choose **Retry**. The last known models may still appear during a temporary
+failure. A successful check replaces discovered models with the current list from Codex and keeps
+your configured custom models.

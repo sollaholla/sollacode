@@ -165,6 +165,29 @@ describe("server state projection", () => {
         payload,
       }) as unknown as ServerConfigStreamEvent;
 
+    it("replaces a remote Codex catalog on a live patch and on reconnect", () => {
+      const catalog = (slug: string) => provider("codex", { models: [{ slug }] });
+      const remote = withProviders([catalog("gpt-6.2-sol")]);
+      const astra = catalog("gpt-6.3-astra");
+      const updated = applyServerConfigProjection(
+        remote,
+        patchEvent({
+          order: ["codex"],
+          upserted: [astra],
+          volatile: [],
+        }),
+      );
+      expect(Option.getOrThrow(updated).config.providers).toEqual([astra]);
+      const reconnected = applyServerConfigProjection(
+        updated,
+        snapshotEvent({
+          ...CONFIG,
+          providers: [catalog("gpt-6.2-sol")],
+        }),
+      );
+      expect(Option.getOrThrow(reconnected).config.providers).toEqual([catalog("gpt-6.2-sol")]);
+    });
+
     it("lays volatile fields over the provider already held, leaving its catalogue alone", () => {
       const held = provider("codex", { accountUsage: { used: 1 } });
       const next = applyServerConfigProjection(
@@ -394,7 +417,7 @@ describe("server state projection", () => {
 });
 
 it.effect(
-  "dispatches account authentication and key changes through the requested environment session",
+  "dispatches catalog refreshes and account changes through the requested environment session",
   () =>
     Effect.gen(function* () {
       const relay = new RelayConnectionTarget({
@@ -430,6 +453,9 @@ it.effect(
               return value;
             });
           const client = {
+            [WS_METHODS.serverRefreshProviders]: receive(WS_METHODS.serverRefreshProviders, {
+              providers: [],
+            }),
             [WS_METHODS.serverStartProviderAccountSwitch]: receive(
               WS_METHODS.serverStartProviderAccountSwitch,
               flow,
@@ -492,11 +518,15 @@ it.effect(
       const atoms = AtomRegistry.make();
       yield* Effect.addFinalizer(() => Effect.sync(() => atoms.dispose()));
       yield* Effect.promise(async () => {
+        const refresh = { instanceId: ProviderInstanceId.make("codex-work") };
         const start = { instanceId, intent: "sign-in" } as const;
         const open = { instanceId, switchId: flow.id };
         const code = { ...open, code: "fixture-code" };
         for (const target of [TARGET, relay, ssh]) {
           const environmentId = target.environmentId;
+          expect(
+            (await server.refreshProviders.run(atoms, { environmentId, input: refresh }))._tag,
+          ).toBe("Success");
           expect(
             (await server.startProviderAccountSwitch.run(atoms, { environmentId, input: start }))
               ._tag,
@@ -564,6 +594,7 @@ it.effect(
         );
         expect(calls).toEqual([
           ...[TARGET, relay, ssh].flatMap((target) => [
+            { target, tag: WS_METHODS.serverRefreshProviders, input: refresh },
             { target, tag: WS_METHODS.serverStartProviderAccountSwitch, input: start },
             { target, tag: WS_METHODS.serverOpenProviderAccountSwitchAuthLink, input: open },
             { target, tag: WS_METHODS.serverSubmitProviderAccountSwitchCode, input: code },
