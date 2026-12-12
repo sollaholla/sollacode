@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
 
+// happy-dom lacks Element.getAnimations, which @base-ui/react's ScrollArea (inside DialogPanel) calls.
+if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
 import { VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
@@ -3309,11 +3314,13 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         el.textContent?.includes("Accept Round 2"),
       );
       expect(dialog).toBeDefined();
+      const autoAcceptPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(autoAcceptPanel).not.toBeNull();
       expect(dialog!.textContent).toContain("12345678");
-      expect(dialog!.textContent).toContain(
+      expect(autoAcceptPanel!.textContent).toContain(
         "Safely queues behind the active merge to auto-merge into main.",
       );
-      expect(dialog!.textContent).toContain(
+      expect(autoAcceptPanel!.textContent).toContain(
         "Safe for the board: the active merge, the active deployment, and other queued items will not be interrupted.",
       );
       expect(dialog!.textContent).not.toContain("You are going to lose all in-progress work");
@@ -3346,11 +3353,13 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         el.textContent?.includes("Accept current work as Done?"),
       );
       expect(dialog).toBeDefined();
+      const manualAcceptPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(manualAcceptPanel).not.toBeNull();
       expect(dialog!.textContent).toContain("Stops this item's active Builder turn");
-      expect(dialog!.textContent).toContain(
+      expect(manualAcceptPanel!.textContent).toContain(
         "Stages on vibe/demo-feature in Done (Ready to release) until you ship into release/v2 from Release.",
       );
-      expect(dialog!.textContent).toContain(
+      expect(manualAcceptPanel!.textContent).toContain(
         "Safe for the board: 2 active deployments and other queued items will not be interrupted.",
       );
     } finally {

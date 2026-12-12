@@ -410,7 +410,8 @@ vi.mock("./VibeBoardTerminalDrawer", () => ({
   ),
 }));
 
-vi.mock("../../state/threads", () => ({
+vi.mock("../../state/threads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/threads")>()),
   threadEnvironment: {
     interruptTurn: { _tag: "interruptTurn" },
   },
@@ -3741,9 +3742,17 @@ describe("VibeBoardPage", () => {
         el.textContent?.includes("Done cleanup & archive"),
       );
       expect(dialog).toBeDefined();
-      expect(dialog!.textContent).toContain(
+      const cleanupPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(cleanupPanel).not.toBeNull();
+      expect(cleanupPanel!.textContent).toContain(
         "never touches active merges, deployments, queued or in-progress worktrees",
       );
+      expect(
+        cleanupPanel!.querySelector('section[aria-label="Kept worktrees on disk"]'),
+      ).not.toBeNull();
+      expect(
+        cleanupPanel!.querySelector('section[aria-label="Finished Done archive"]'),
+      ).not.toBeNull();
 
       const removeCleanBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
         (btn) => btn.textContent?.includes("Remove 2 clean worktrees"),
@@ -3774,6 +3783,74 @@ describe("VibeBoardPage", () => {
         _tag: "Success" as const,
         value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
       }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("wraps the sibling Accept as Done dialog body inside DialogPanel for consistent horizontal padding", async () => {
+    const needsYouItem: VibeItem = {
+      ...makeItem("item-accept-panel", "needs-you"),
+      title: "Verify accept dialog inset",
+      workspaceKind: "worktree",
+      branch: "vibe/accept-inset",
+      baseBranch: "main",
+      worktreePath: "/Users/me/worktrees/acme/vibe-accept-inset",
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached max review rounds.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const review: VibeReview = {
+      reviewId: "review-accept-panel-2" as VibeReview["reviewId"],
+      itemId: needsYouItem.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:accept-panel:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "UX", grade: "B+", findings: "Looks clean." }],
+      summary: "Solid implementation.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [needsYouItem], reviews: [review] }),
+      usesWorktrees: true,
+      activeDeployCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const actionsMenuBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find(
+        (btn) => btn.getAttribute("aria-label") === "Reorder or move Verify accept dialog inset",
+      );
+      expect(actionsMenuBtn).toBeDefined();
+      await act(async () => actionsMenuBtn!.click());
+
+      const acceptMenuItem = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Accept as Done"));
+      expect(acceptMenuItem).toBeDefined();
+      await act(async () => acceptMenuItem!.click());
+
+      const acceptDialog = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+      ).find((el) => el.textContent?.includes("Accept Round 2"));
+      expect(acceptDialog).toBeDefined();
+      expect(acceptDialog!.querySelector('[data-slot="dialog-header"]')).not.toBeNull();
+      expect(acceptDialog!.querySelector('[data-slot="dialog-footer"]')).not.toBeNull();
+      const acceptPanel = acceptDialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+      expect(acceptPanel).not.toBeNull();
+      expect(acceptPanel!.textContent).toContain("active deployment");
+    } finally {
       await unmount();
       container.remove();
     }
@@ -4211,8 +4288,61 @@ describe("VibeBoardPage", () => {
       const { render, unmount } = renderBoard(container);
       const hadDark = document.documentElement.classList.contains("dark");
       try {
+        const assertPaddedDialogAlignment = (
+          dialog: HTMLElement,
+          viewportWidth: number,
+          expectedChildSelectors: readonly string[],
+        ) => {
+          const dialogRect = dialog.getBoundingClientRect();
+          expect(dialogRect.right).toBeLessThanOrEqual(viewportWidth + 1);
+          expect(dialogRect.left).toBeGreaterThanOrEqual(-1);
+          expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+
+          const header = dialog.querySelector<HTMLElement>('[data-slot="dialog-header"]');
+          const panel = dialog.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
+          const footer = dialog.querySelector<HTMLElement>('[data-slot="dialog-footer"]');
+          expect(header).not.toBeNull();
+          expect(panel).not.toBeNull();
+          expect(footer).not.toBeNull();
+
+          const headerStyle = getComputedStyle(header!);
+          const panelStyle = getComputedStyle(panel!);
+          const footerStyle = getComputedStyle(footer!);
+          const headerPadLeft = Number.parseFloat(headerStyle.paddingLeft);
+          const headerPadRight = Number.parseFloat(headerStyle.paddingRight);
+          const panelPadLeft = Number.parseFloat(panelStyle.paddingLeft);
+          const panelPadRight = Number.parseFloat(panelStyle.paddingRight);
+          const footerPadLeft = Number.parseFloat(footerStyle.paddingLeft);
+          const footerPadRight = Number.parseFloat(footerStyle.paddingRight);
+
+          expect(panelPadLeft).toBeGreaterThanOrEqual(20);
+          expect(panelPadRight).toBeGreaterThanOrEqual(20);
+          expect(Math.abs(panelPadLeft - headerPadLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadRight - headerPadRight)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadLeft - footerPadLeft)).toBeLessThanOrEqual(1);
+          expect(Math.abs(panelPadRight - footerPadRight)).toBeLessThanOrEqual(1);
+          expect(panel!.scrollWidth).toBeLessThanOrEqual(panel!.clientWidth + 1);
+
+          const headerTitle = header!.querySelector<HTMLElement>('[data-slot="dialog-title"]');
+          expect(headerTitle).not.toBeNull();
+          const headerInsetLeft = headerTitle!.getBoundingClientRect().left - dialogRect.left;
+
+          for (const selector of expectedChildSelectors) {
+            const child = panel!.querySelector<HTMLElement>(selector);
+            expect(child, `missing ${selector} inside dialog-panel`).not.toBeNull();
+            const childRect = child!.getBoundingClientRect();
+            const leftInset = childRect.left - dialogRect.left;
+            const rightInset = dialogRect.right - childRect.right;
+            expect(leftInset).toBeGreaterThanOrEqual(20);
+            expect(rightInset).toBeGreaterThanOrEqual(20);
+            expect(Math.abs(leftInset - headerInsetLeft)).toBeLessThanOrEqual(2);
+          }
+        };
+
         for (const [width, height, dark] of [
           [1280, 800, false],
+          [1280, 800, true],
+          [375, 812, false],
           [375, 812, true],
         ] as const) {
           document.documentElement.classList.toggle("dark", dark);
@@ -4240,9 +4370,11 @@ describe("VibeBoardPage", () => {
             document.querySelectorAll<HTMLElement>('[role="dialog"]'),
           ).find((el) => el.textContent?.includes("Done cleanup & archive"));
           expect(cleanupDialog).toBeDefined();
-          const dialogRect = cleanupDialog!.getBoundingClientRect();
-          expect(dialogRect.right).toBeLessThanOrEqual(width + 1);
-          expect(dialogRect.left).toBeGreaterThanOrEqual(-1);
+          assertPaddedDialogAlignment(cleanupDialog!, width, [
+            ":scope > div",
+            'section[aria-label="Kept worktrees on disk"]',
+            'section[aria-label="Finished Done archive"]',
+          ]);
           expect(cleanupDialog!.textContent).toContain(
             "No Vibe item or open chat thread references this worktree directory on disk.",
           );
@@ -4270,37 +4402,35 @@ describe("VibeBoardPage", () => {
             ).find((btn) => btn.firstElementChild?.textContent === "Needs you");
             expect(needsTab).toBeDefined();
             await act(async () => needsTab!.click());
-
-            const actionsMenuBtn = Array.from(
-              container.querySelectorAll<HTMLButtonElement>("button"),
-            ).find(
-              (btn) => btn.getAttribute("aria-label") === "Reorder or move Polish archive controls",
-            );
-            expect(actionsMenuBtn).toBeDefined();
-            await act(async () => actionsMenuBtn!.click());
-
-            const acceptMenuItem = Array.from(
-              document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-            ).find((el) => el.textContent?.includes("Accept as Done"));
-            expect(acceptMenuItem).toBeDefined();
-            await act(async () => acceptMenuItem!.click());
-
-            const acceptDialog = Array.from(
-              document.querySelectorAll<HTMLElement>('[role="dialog"]'),
-            ).find((el) => el.textContent?.includes("Accept Round 2"));
-            expect(acceptDialog).toBeDefined();
-            expect(acceptDialog!.textContent).toContain("Safely queues behind the active merge");
-            expect(acceptDialog!.textContent).toContain("active deployment");
-            const acceptRect = acceptDialog!.getBoundingClientRect();
-            expect(acceptRect.right).toBeLessThanOrEqual(width + 1);
-            expect(acceptRect.left).toBeGreaterThanOrEqual(-1);
-
-            const cancelAccept = Array.from(
-              acceptDialog!.querySelectorAll<HTMLButtonElement>("button"),
-            ).find((btn) => btn.textContent?.trim() === "Cancel");
-            expect(cancelAccept).toBeDefined();
-            await act(async () => cancelAccept!.click());
           }
+
+          const actionsMenuBtn = Array.from(
+            container.querySelectorAll<HTMLButtonElement>("button"),
+          ).find(
+            (btn) => btn.getAttribute("aria-label") === "Reorder or move Polish archive controls",
+          );
+          expect(actionsMenuBtn).toBeDefined();
+          await act(async () => actionsMenuBtn!.click());
+
+          const acceptMenuItem = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+          ).find((el) => el.textContent?.includes("Accept as Done"));
+          expect(acceptMenuItem).toBeDefined();
+          await act(async () => acceptMenuItem!.click());
+
+          const acceptDialog = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+          ).find((el) => el.textContent?.includes("Accept Round 2"));
+          expect(acceptDialog).toBeDefined();
+          expect(acceptDialog!.textContent).toContain("Safely queues behind the active merge");
+          expect(acceptDialog!.textContent).toContain("active deployment");
+          assertPaddedDialogAlignment(acceptDialog!, width, [":scope > div"]);
+
+          const cancelAccept = Array.from(
+            acceptDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Cancel");
+          expect(cancelAccept).toBeDefined();
+          await act(async () => cancelAccept!.click());
         }
       } finally {
         document.documentElement.classList.toggle("dark", hadDark);

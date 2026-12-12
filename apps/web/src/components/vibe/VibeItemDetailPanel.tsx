@@ -102,6 +102,7 @@ import {
   DialogDescription,
   DialogFooter,
   DialogHeader,
+  DialogPanel,
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
@@ -2914,22 +2915,24 @@ export function VibeItemDetailPanel({
                     {outcome.snapshotSummary}
                   </DialogDescription>
                 </DialogHeader>
-                <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
-                  <div className="flex items-start gap-2 text-foreground">
-                    <RocketIcon
-                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">{outcome.destinationSummary}</span>
+                <DialogPanel className="flex flex-col gap-3">
+                  <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
+                    <div className="flex items-start gap-2 text-foreground">
+                      <RocketIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.destinationSummary}</span>
+                    </div>
+                    <div className="flex items-start gap-2 text-muted-foreground">
+                      <ShieldCheckIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
+                    </div>
                   </div>
-                  <div className="flex items-start gap-2 text-muted-foreground">
-                    <ShieldCheckIcon
-                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
-                  </div>
-                </div>
+                </DialogPanel>
                 <DialogFooter>
                   <Button
                     type="button"

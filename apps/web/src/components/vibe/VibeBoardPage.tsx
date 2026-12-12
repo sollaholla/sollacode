@@ -6300,14 +6300,14 @@ export function VibeBoardPage({
             return (
               <>
                 <DialogHeader>
-                  <DialogTitle className="text-base">Done cleanup &amp; archive</DialogTitle>
+                  <DialogTitle className="pr-8 text-base">Done cleanup &amp; archive</DialogTitle>
                   <DialogDescription className="text-xs leading-relaxed">
                     Manage leftover worktree directories on disk and clear finished Done cards from
                     this board.
                   </DialogDescription>
                 </DialogHeader>
 
-                <div className="flex flex-col gap-3.5">
+                <DialogPanel className="flex flex-col gap-3.5">
                   <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2.5 text-xs leading-relaxed">
                     <ShieldCheckIcon
                       className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
@@ -6683,7 +6683,7 @@ export function VibeBoardPage({
                       </div>
                     </section>
                   ) : null}
-                </div>
+                </DialogPanel>
 
                 <DialogFooter>
                   <Button
@@ -6812,27 +6812,29 @@ export function VibeBoardPage({
                     {outcome.snapshotSummary}
                   </DialogDescription>
                 </DialogHeader>
-                <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
-                  <div className="flex items-start gap-2 text-foreground">
-                    <RocketIcon
-                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">{outcome.destinationSummary}</span>
+                <DialogPanel className="flex flex-col gap-3">
+                  <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
+                    <div className="flex items-start gap-2 text-foreground">
+                      <RocketIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.destinationSummary}</span>
+                    </div>
+                    <div className="flex items-start gap-2 text-muted-foreground">
+                      <ShieldCheckIcon
+                        className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
+                    </div>
                   </div>
-                  <div className="flex items-start gap-2 text-muted-foreground">
-                    <ShieldCheckIcon
-                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
-                  </div>
-                </div>
-                {dropAcceptHeld ? (
-                  <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
-                    {queueHoldMessage}
-                  </p>
-                ) : null}
+                  {dropAcceptHeld ? (
+                    <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                      {queueHoldMessage}
+                    </p>
+                  ) : null}
+                </DialogPanel>
                 <DialogFooter>
                   <Button
                     type="button"
