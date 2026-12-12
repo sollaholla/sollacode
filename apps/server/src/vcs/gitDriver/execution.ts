@@ -230,6 +230,7 @@ const collectOutput = Effect.fnUntraced(function* (
   maxOutputBytes: number,
   appendTruncationMarker: boolean,
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
+  consume?: (chunk: Uint8Array) => void,
 ): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
   const decoder = new TextDecoder();
   let bytes = 0;
@@ -258,6 +259,10 @@ const collectOutput = Effect.fnUntraced(function* (
   });
 
   const processChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
+    if (consume) {
+      consume(chunk);
+      return;
+    }
     if (appendTruncationMarker && truncated) {
       return;
     }
@@ -372,6 +377,7 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
               maxOutputBytes,
               appendTruncationMarker,
               input.progress?.onStdoutLine,
+              input.consumeStdout,
             ),
             collectOutput(
               commandInput,

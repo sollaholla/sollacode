@@ -67,7 +67,15 @@ const addWorktree = (input: { cwd: string; baseBranch: string; branch: string })
 };
 
 const runner: VibeGitRunner = {
-  run: (cwd, args, options) => Effect.sync(() => runGit(cwd, args, options?.env)),
+  run: (cwd, args, options) =>
+    Effect.sync(() => {
+      const result = runGit(cwd, args, options?.env);
+      if (options?.consumeStdout) {
+        options.consumeStdout(Buffer.from(result.stdout));
+        result.stdout = "";
+      }
+      return result;
+    }),
   createWorktree: (input) => Effect.sync(() => addWorktree(input)),
 };
 
@@ -989,6 +997,110 @@ describe("cleanUpVibeItem", () => {
       expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
       expect(NodeFS.existsSync(activeWt)).toBe(true);
     }),
+  );
+
+  it.effect("keeps late ignored files created while checking inactivity", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(repo, ".git/info/exclude", ".env\n");
+      // Creating a file inside an existing subdirectory leaves the checkout
+      // root's timestamps unchanged. Only the final Git status sees that write.
+      NodeFS.mkdirSync(NodePath.join(worktree, "nested"));
+      for (const local of [".env", "nested/.env"]) {
+        const result = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch: "vibe/item-1",
+          baseBranch: "main",
+          stillInactive: Effect.sync(() => {
+            write(worktree, local, "local settings");
+            return true;
+          }),
+        });
+        expect(result.worktreeRemoved).toBe(false);
+        expect(read(worktree, local)).toBe("local settings");
+        NodeFS.unlinkSync(NodePath.join(worktree, local));
+      }
+    }),
+  );
+
+  it.effect("keeps a changed checkout identity after checking inactivity", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const result = yield* cleanUpVibeItemDetailed(runner, {
+        root: repo,
+        worktree,
+        branch: "vibe/item-1",
+        baseBranch: "main",
+        stillInactive: Effect.sync(() => {
+          git(worktree, "switch", "-c", "personal");
+          return true;
+        }),
+      });
+      expect(result.worktreeRemoved).toBe(false);
+      expect(git(worktree, "branch", "--show-current")).toBe("personal");
+    }),
+  );
+
+  it.effect("fails closed on incomplete flag streams and handles split records", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const inspect = (tail: string, stdoutTruncated = false) =>
+        inspectVibeWorktreeCleanupStatus(
+          {
+            ...runner,
+            run: (cwd, args, options) =>
+              args[0] !== "ls-files"
+                ? runner.run(cwd, args, options)
+                : Effect.sync(() => {
+                    for (const part of ["H", " ", "a\nb", "\0H ", tail])
+                      options?.consumeStdout?.(Buffer.from(part));
+                    return { exitCode: 0, stdout: "", stderr: "", stdoutTruncated };
+                  }),
+          },
+          { root: repo, worktree, branch: "vibe/item-1" },
+        );
+      expect((yield* inspect("end")).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0", true)).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0S file\0")).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0")).removableCleanly).toBe(true);
+    }),
+  );
+
+  it.effect("retires a large clean index but detects a hidden flag beyond the capture limit", () =>
+    Effect.gen(function* () {
+      initRepo();
+      // Empty blobs with long paths exceed 4 MiB without a large data fixture.
+      const prefix = "x".repeat(205);
+      const name = (n: number) => prefix + String(n).padStart(5, "0");
+      const count = 20000;
+      for (let i = 0; i < count; i++) write(repo, name(i), "");
+      git(repo, "add", "--all");
+      git(repo, "commit", "-q", "-m", "large index");
+      const worktree = makeItemWorktree();
+      const last = name(count - 1);
+      expect(count * last.length).toBeGreaterThan(4 * 1024 ** 2);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const production = makeVibeGitRunner(driver);
+      const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+      git(worktree, "update-index", "--assume-unchanged", last);
+      write(worktree, last, "hidden change");
+      expect((yield* cleanUpVibeItemDetailed(production, input)).worktreeRemoved).toBe(false);
+      expect(read(worktree, last)).toBe("hidden change");
+      git(worktree, "update-index", "--no-assume-unchanged", last);
+      git(worktree, "restore", last);
+      expect((yield* cleanUpVibeItemDetailed(production, input)).worktreeRemoved).toBe(true);
+    }).pipe(
+      Effect.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "vibe-git-index-test-" })),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
   );
 
   it.effect(

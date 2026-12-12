@@ -145,11 +145,15 @@ const makeRepository = (root: string) => {
 const gitLayer = (real: boolean, worktreesDir?: string) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
-      Effect.sync(() =>
-        real
-          ? (runGit(input.cwd, input.args, input.env) as never)
-          : ({ exitCode: 128, stdout: "", stderr: "not a git repository" } as never),
-      ),
+      Effect.sync(() => {
+        if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
+        const result = runGit(input.cwd, input.args, input.env);
+        if (input.consumeStdout) {
+          input.consumeStdout(Buffer.from(result.stdout));
+          result.stdout = "";
+        }
+        return result as never;
+      }),
     createWorktree: (input) =>
       Effect.sync(() => {
         const path = NodePath.join(
@@ -8670,6 +8674,26 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.runStorageMaintenance;
         assert.isTrue(NodeFS.existsSync(path));
         yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id='nested'`;
+
+        // A crashed staging operation can leave the only copy of the original
+        // index in the linked checkout's private admin directory.
+        const admin = git(path, "rev-parse", "--absolute-git-dir");
+        const recovery = NodeFS.mkdtempSync(NodePath.join(admin, "vibe-stage-"));
+        const backup = NodePath.join(recovery, "original-index");
+        const original = NodeFS.readFileSync(NodePath.join(admin, "index"));
+        NodeFS.writeFileSync(backup, original);
+        assert.strictEqual(git(path, "status", "--porcelain"), "");
+        yield* scheduler.runStorageMaintenance;
+        assert.deepStrictEqual(NodeFS.readFileSync(backup), original);
+        assert.strictEqual((yield* getItem(tracked.itemId)).worktreePath, path);
+        const unknown = NodePath.join(admin, "unknown-recovery");
+        NodeFS.renameSync(recovery, unknown);
+        yield* boards.cleanupStorage({ projectId });
+        assert.deepStrictEqual(
+          NodeFS.readFileSync(NodePath.join(unknown, "original-index")),
+          original,
+        );
+        NodeFS.rmSync(unknown, { recursive: true });
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(path));
         assert.isTrue(NodeFS.existsSync(orphan));
