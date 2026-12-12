@@ -30,7 +30,7 @@ const SOLLA_FEATURES = [
       "The project's autonomous Kanban board where queued items are worked, independently reviewed, and released.",
     tool: "vibe_board",
     guidance:
-      "Solla automates the normal Builder -> Reviewer -> Advisor loop, so manage the board/releases only when asked. Use get_board/list_boards/provider_usage to inspect boards and account headroom, create_item/update_item/move_item/delete_item/retry_item/requeue_item/start_item/accept_item for items, update_board to change status, concurrency, targetGrade, maxReviewRounds, autoDequeue, reuseChats, releaseApproval ('auto'|'manual'), deployMode ('manual'|'auto'), deployWorkflowFiles, deployPrompt, or builderModel/advisorModel/reviewerModel/releaseModel/deployModel, and preview_release/ship_release/reject_release/deploy_release/release_history/acknowledge_deploy_failure to manage releases and deploys.",
+      "Solla automates the normal Builder -> Reviewer -> Advisor loop, so manage the board/releases only when asked. Use get_board/list_boards/provider_usage to inspect boards and account headroom, create_item/update_item/move_item/delete_item/retry_item/requeue_item/start_item/accept_item for items, update_board to change status, concurrency, targetGrade, autoDequeue, reuseChats, releaseApproval ('auto'|'manual'), deployMode ('manual'|'auto'), deployWorkflowFiles, deployPrompt, or builderModel/advisorModel/reviewerModel/releaseModel/deployModel, and preview_release/ship_release/reject_release/deploy_release/release_history/acknowledge_deploy_failure to manage releases and deploys.",
   },
 ] as const;
 

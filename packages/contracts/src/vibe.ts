@@ -192,7 +192,7 @@ export const VibeAttentionKind = Schema.Literals([
   "review-commit-blocked",
   /** The acknowledged release checkout could not be committed. */
   "release-commit-blocked",
-  /** Every allowed review round failed. */
+  /** Legacy: every allowed review round failed (review rounds are now unlimited). */
   "review-cap",
   /** The passed work could not land on its base branch. */
   "merge-blocked",
@@ -238,6 +238,7 @@ export const VibeBoard = Schema.Struct({
   status: VibeBoardStatus,
   maxConcurrentAgents: NonNegativeInt,
   targetGrade: VibeGrade,
+  /** Legacy persisted field; review rounds are unlimited. */
   maxReviewRounds: NonNegativeInt,
   /** Builder model for new item chats; `null` uses the project's default model. */
   modelSelection: Schema.NullOr(ModelSelection),
@@ -335,6 +336,7 @@ export const VibeItem = Schema.Struct({
   baseBranch: Schema.NullOr(TrimmedNonEmptyString),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   reviewRound: NonNegativeInt,
+  /** Legacy persisted field; review rounds are unlimited. */
   reviewRoundLimit: NonNegativeInt,
   /** Highest review round invalidated by a merge conflict or deploy failure; rounds <= this cannot be accepted. */
   reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),

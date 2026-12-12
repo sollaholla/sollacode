@@ -572,6 +572,7 @@ it.effect(
       assert.strictEqual(updatedDefault.action, "update_board");
       assert.strictEqual(updatedDefault.board?.board.releaseApproval, "auto");
       assert.include(updatedDefault.detail, "releaseApproval=auto");
+      assert.notInclude(updatedDefault.detail, "maxReviewRounds");
 
       const updated = yield* handleVibeBoard({
         action: "update_board",

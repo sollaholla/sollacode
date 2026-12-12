@@ -2585,34 +2585,6 @@ export const make = Effect.gen(function* () {
           )
           .pipe(Effect.orElseSucceed(() => null));
 
-      const roundBudget = Math.max(1, board.maxReviewRounds);
-      // Enforce the item's review round cap before querying review history so
-      // non-converging tickets escalate to Needs you instead of looping forever.
-      const capped = yield* finalizeFailedReview((latest, now) =>
-        latest.reviewRoundLimit > 0 && review.round >= latest.reviewRoundLimit
-          ? {
-              ...latest,
-              status: "needs-you",
-              activeReviewId: null,
-              reviewAcknowledgment: null,
-              attention: {
-                kind: "review-cap",
-                message: `Reached the ${latest.reviewRoundLimit}-round review limit (lowest grade ${lowest}, target ${review.targetGrade}). Accept a reviewed snapshot, adjust the item or Builder model, or retry for another ${roundBudget} ${roundBudget === 1 ? "round" : "rounds"}.`,
-                at: now,
-              },
-              updatedAt: now,
-            }
-          : null,
-      );
-      if (capped !== null) {
-        yield* boards.changed(item.projectId);
-        yield* note(
-          capped,
-          `Needs you: Reached the ${capped.reviewRoundLimit}-round review limit (lowest grade ${lowest}, target ${review.targetGrade}).`,
-        );
-        return;
-      }
-
       const latestLowest = lowestVibeGrade(review.grades);
       const allItemReviews = yield* store.listReviews(item.projectId).pipe(
         Effect.map((reviews) =>
@@ -3314,7 +3286,6 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   activeReviewId: null,
-                  reviewRoundLimit: Math.max(latest.reviewRoundLimit, latest.reviewRound + 2),
                   reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
                   releaseDecision: null,
                   releaseThreadId: null,
@@ -4458,13 +4429,6 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
-                  reviewRoundLimit:
-                    latest.attention?.kind === "review-cap"
-                      ? Math.max(
-                          latest.reviewRoundLimit,
-                          latest.reviewRound + Math.max(1, board.maxReviewRounds),
-                        )
-                      : latest.reviewRoundLimit,
                   promptDispatchedAt: now,
                   updatedAt: now,
                 }

@@ -654,41 +654,47 @@ describe("VibeScheduler in a folder project", () => {
   );
 
   it.effect(
-    "pauses in Needs you at the review round cap and grants fresh rounds on retry or manual resume",
+    "allows unlimited review rounds without pausing in Needs you at reviewRoundLimit",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        // Even with a legacy low maxReviewRounds value persisted on the board/item,
+        // failed reviews return to working instead of pausing in Needs you (review-cap).
         yield* boards.updateBoard({ projectId, maxReviewRounds: 1 });
         const item = yield* startItem(world);
-        const review = yield* handInAndOpenReview(world, item.itemId);
-        yield* gradeAndSettle(world, review, failingGrades);
+        assert.strictEqual(item.reviewRoundLimit, 1);
 
-        const capped = yield* getItem(item.itemId);
-        assert.strictEqual(capped.status, "needs-you");
-        assert.strictEqual(capped.attention?.kind, "review-cap");
-        assert.strictEqual(capped.activeReviewId, null);
-        assert.strictEqual(capped.workerThreadId, item.workerThreadId, "it keeps its chat");
-        assert.include(capped.attention?.message ?? "", "1-round review limit");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(review1.round, 1);
+        yield* gradeAndSettle(world, review1, failingGrades);
+        const afterRound1 = yield* getItem(item.itemId);
+        assert.strictEqual(afterRound1.status, "working");
+        assert.strictEqual(afterRound1.attention, null);
+        assert.strictEqual(afterRound1.workerThreadId, item.workerThreadId, "it keeps its chat");
 
-        // Retrying grants another maxReviewRounds (1) round and resumes cleanly.
-        const retried = yield* boards.retryItem(item.itemId, "front");
-        assert.strictEqual(retried.status, "queued");
-        assert.strictEqual(retried.reviewRoundLimit, 2);
+        // Round 2 exceeds reviewRoundLimit (1) and still continues cleanly without capping.
         yield* scheduler.drain;
-        const workingAgain = yield* getItem(item.itemId);
-        assert.strictEqual(workingAgain.status, "working");
-
-        // Failing Round 2 hits the new cap of 2.
         const review2 = yield* handInAndOpenReview(world, item.itemId);
         assert.strictEqual(review2.round, 2);
         yield* gradeAndSettle(world, review2, failingGrades);
-        const cappedAgain = yield* getItem(item.itemId);
-        assert.strictEqual(cappedAgain.status, "needs-you");
-        assert.strictEqual(cappedAgain.attention?.kind, "review-cap");
+        const afterRound2 = yield* getItem(item.itemId);
+        assert.strictEqual(afterRound2.status, "working");
+        assert.strictEqual(afterRound2.attention, null);
 
-        // Manually resuming the worker chat bumps reviewRoundLimit so it isn't immediately re-capped.
+        // A legacy persisted review-cap item still resumes cleanly via manual chat resume
+        // and continues through further review rounds without ever re-capping.
+        yield* store.saveItem({
+          ...afterRound2,
+          status: "needs-you",
+          attention: {
+            kind: "review-cap",
+            message: "Legacy review cap alert.",
+            at: "2026-12-10T00:00:00.000Z",
+          },
+        });
         const shell = world.shells.get(item.workerThreadId!)!;
         world.shells.set(item.workerThreadId!, {
           ...shell,
@@ -698,7 +704,13 @@ describe("VibeScheduler in a folder project", () => {
         const resumed = yield* getItem(item.itemId);
         assert.strictEqual(resumed.status, "working");
         assert.strictEqual(resumed.attention, null);
-        assert.strictEqual(resumed.reviewRoundLimit, 3);
+
+        const review3 = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(review3.round, 3);
+        yield* gradeAndSettle(world, review3, failingGrades);
+        const afterRound3 = yield* getItem(item.itemId);
+        assert.strictEqual(afterRound3.status, "working");
+        assert.strictEqual(afterRound3.attention, null);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -731,7 +743,7 @@ describe("VibeScheduler in a folder project", () => {
   );
 
   it.effect(
-    "propagates maxReviewRounds changes to untouched queued items and does not false-trigger stall warning across a passed review",
+    "does not propagate legacy maxReviewRounds updates to queued items and does not false-trigger stall warning across a passed review",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -746,9 +758,9 @@ describe("VibeScheduler in a folder project", () => {
         });
         assert.strictEqual(queued.reviewRoundLimit, 6);
 
-        // Changing board maxReviewRounds updates untouched queued items.
-        yield* boards.updateBoard({ projectId, maxReviewRounds: 4 });
-        assert.strictEqual((yield* getItem(queued.itemId)).reviewRoundLimit, 4);
+        // Changing legacy maxReviewRounds does not mutate untouched queued items.
+        yield* boards.updateBoard({ projectId, maxReviewRounds: 2 });
+        assert.strictEqual((yield* getItem(queued.itemId)).reviewRoundLimit, 6);
 
         // Round 1 fails (B+), Round 2 passes (A), Round 3 fails (B) after a simulated reopen ->
         // previous review was Round 2 (passed), so Round 3 must NOT falsely trigger a stall warning.
@@ -2650,8 +2662,8 @@ describe("VibeScheduler deploy failure recovery", () => {
           );
 
           // Upgrading from a non-code Needs-you alert to a code `build` failure must transition cleanly
-          // out of Needs-you into queued/working with blocker priority, clearing stale run fields and
-          // bumping reviewRoundLimit if it had hit review-cap (never deadlocking in Needs-you).
+          // out of Needs-you into queued/working with blocker priority, clearing stale run fields
+          // including any legacy review-cap attention (never deadlocking in Needs-you).
           const staleNonCode = Option.getOrThrow(yield* store.getItem(alert.itemId));
           yield* store.saveItem({
             ...staleNonCode,
@@ -2685,7 +2697,6 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.strictEqual(upgraded.promptText, null);
           assert.strictEqual(upgraded.advisorThreadId, null);
           assert.strictEqual(upgraded.advisorPromptDispatchedAt, null);
-          assert.isAbove(upgraded.reviewRoundLimit, staleNonCode.reviewRoundLimit);
           assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
           assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
 
@@ -2914,7 +2925,7 @@ describe("VibeScheduler deploy failure recovery", () => {
             completedAt: "2026-12-10T01:00:00.000Z",
           });
 
-          // A new failed attempt on the same release reopens the done recovery item with a fresh +4 round budget.
+          // A new failed attempt on the same release reopens the done recovery item cleanly.
           const retryDeploy = yield* boards.deployRelease({ releaseId: deploy.releaseId });
           yield* scheduler.drain;
           const retryThread = (yield* boards.snapshot(projectId)).recentReleases.find(
@@ -2930,10 +2941,10 @@ describe("VibeScheduler deploy failure recovery", () => {
           const reopened = yield* getItem(fix.itemId);
           assert.strictEqual(reopened.status, "queued");
           assert.strictEqual(reopened.reviewRound, 4);
-          assert.strictEqual(reopened.reviewRoundLimit, 8);
 
           // First review on the reopened pass must send a full initial review prompt even when
-          // reusing the warm reviewer chat (never a delta-only diff against the earlier release commit).
+          // reusing the warm reviewer chat (never a delta-only diff against the earlier release commit),
+          // and failing it must continue to working without hitting any review-round cap.
           yield* scheduler.drain;
           yield* scheduler.drain;
           const commandsBefore = world.commands.length;
@@ -2951,6 +2962,10 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.notInclude(promptText, "Delta-only review scope");
           assert.notInclude(promptText, oldReviewedCommit);
           assert.include(promptText, "Choose the disciplines to grade yourself");
+          yield* gradeAndSettle(world, reopenedReview, failingGrades);
+          const afterReopenedFail = yield* getItem(fix.itemId);
+          assert.strictEqual(afterReopenedFail.status, "working");
+          assert.strictEqual(afterReopenedFail.attention, null);
         }),
       ),
   );
@@ -4577,7 +4592,6 @@ describe("VibeScheduler in a git project", () => {
         assert.strictEqual(kickedA.status, "working");
         assert.strictEqual(kickedA.mergePriority, true);
         assert.strictEqual(kickedA.priority, "blocker");
-        assert.isAtLeast(kickedA.reviewRoundLimit, kickedA.reviewRound + 2);
         assert.strictEqual(pausedB.status, "queued");
 
         // Even with maxConcurrentAgents=2, scheduler holds B queued while merge blocker A runs.
