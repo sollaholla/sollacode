@@ -1417,6 +1417,7 @@ describe("Vibe repository selection", () => {
           [127, "VibeAllowedTags"],
           [128, "VibeReviewAcceptCutoff"],
           [129, "VibeDeployAttemptOrder"],
+          [130, "VibeDeletedWorktrees"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -9172,8 +9173,76 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(path));
         assert.isTrue(NodeFS.existsSync(orphan));
+        // A retained Done card with only a branch is useful attribution, never
+        // authorization to remove a recreated checkout.
+        git(repo, "worktree", "add", "-b", "vibe/recorded", path, "main");
+        const incomplete = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        const partial = incomplete.keptDetails?.find((detail) => detail.worktreePath === path);
+        assert.strictEqual(partial?.itemId, tracked.itemId);
+        assert.isFalse(partial?.discardable);
+        yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [path, orphan],
+          forceRemoveItemIds: [tracked.itemId],
+        });
+        assert.isTrue(NodeFS.existsSync(path));
+        git(repo, "worktree", "remove", path);
         yield* boards.deleteItem(tracked.itemId);
         git(repo, "worktree", "remove", orphan);
+
+        // Ignored build output is local data. Deleting the card must preserve
+        // ownership for retries while protecting a nested chat and Git locks.
+        const retry = yield* boards.createItem({
+          projectId,
+          title: "Retry removal",
+          description: "Finished",
+        });
+        const retryPath = NodePath.join(bucketDir, "vibe-retry");
+        git(repo, "worktree", "add", "-b", "vibe/retry", retryPath, "main");
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nout/\ntarget/\n");
+        for (const dir of ["out", "target"]) {
+          NodeFS.mkdirSync(NodePath.join(retryPath, dir));
+          NodeFS.writeFileSync(NodePath.join(retryPath, dir, "cache"), "keep");
+        }
+        yield* store.saveItem({
+          ...finished,
+          itemId: retry.itemId,
+          branch: "vibe/retry",
+          worktreePath: retryPath,
+          mergedCommit: git(repo, "rev-parse", "main"),
+        });
+        const ignored = (yield* boards.cleanupStorage({ projectId, dryRun: true }))
+          .keptDetails?.[0];
+        assert.strictEqual(ignored?.itemId, retry.itemId);
+        assert.strictEqual(ignored?.ignoredFileCount, 2);
+        assert.strictEqual(ignored?.dirtyFileCount, 2);
+        assert.include(ignored?.detail ?? "", "2 ignored");
+        yield* boards.deleteItem(retry.itemId);
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(retryPath, "out/cache"), "utf8"),
+          "keep",
+        );
+        for (const dir of ["out", "target"])
+          NodeFS.rmSync(NodePath.join(retryPath, dir), { recursive: true });
+        yield* sql`UPDATE projection_threads SET archived_at=NULL,worktree_path=${retryPath} WHERE thread_id='nested'`;
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(retryPath));
+        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id='nested'`;
+        git(repo, "worktree", "lock", retryPath);
+        const locked = yield* boards.cleanupStorage({ projectId, forceRemovePaths: [retryPath] });
+        assert.strictEqual(locked.removedWorktrees, 0);
+        assert.strictEqual(locked.keptDetails?.[0]?.deletedItemId, retry.itemId);
+        assert.strictEqual(locked.keptDetails?.[0]?.discardable, false);
+        assert.include(locked.keptDetails?.[0]?.detail ?? "", "lock");
+        git(repo, "worktree", "unlock", retryPath);
+        const ready = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(ready.cleanRemovableCount, 1);
+        assert.strictEqual(ready.keptDetails?.[0]?.deletedItemId, retry.itemId);
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(retryPath));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+        assert.strictEqual((yield* boards.cleanupStorage(projectId)).removedWorktrees, 0);
 
         // 1. Deploy-held Done item with a clean worktree must be excluded from dryRun, snapshot count, auto-clean, and forceRemove.
         const heldItem = yield* boards.createItem({
@@ -9304,6 +9373,8 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual(dryOrphan.keptWorktrees, 1);
         assert.lengthOf(dryOrphan.keptDetails ?? [], 1);
         assert.strictEqual(dryOrphan.keptDetails?.[0]?.itemId, null);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.deletedItemId, dirtyItem.itemId);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.discardable, true);
         assert.strictEqual(dryOrphan.keptDetails?.[0]?.worktreePath, dirtyWt);
         assert.strictEqual(dryOrphan.keptDetails?.[0]?.reason, "uncommitted-changes");
         assert.include(dryOrphan.keptDetails?.[0]?.dirtyFiles ?? [], "leftover.log");
@@ -9318,6 +9389,33 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isFalse(NodeFS.existsSync(dirtyWt));
         assert.isTrue(NodeFS.existsSync(heldWt));
         assert.strictEqual((yield* boards.snapshot(projectId)).keptWorktreeCount, 0);
+
+        // Reusing the exact branch and path cannot transfer deletion authority.
+        const replaced = yield* boards.createItem({
+          projectId,
+          title: "Replaced",
+          description: "Old checkout",
+        });
+        const replacement = NodePath.join(bucketDir, "vibe-replace");
+        git(repo, "worktree", "add", "-b", "vibe/replace", replacement, "main");
+        yield* store.saveItem({
+          ...finished,
+          itemId: replaced.itemId,
+          branch: "vibe/replace",
+          worktreePath: replacement,
+          mergedCommit: git(repo, "rev-parse", "main"),
+        });
+        NodeFS.writeFileSync(NodePath.join(replacement, "local"), "keep");
+        yield* boards.deleteItem(replaced.itemId);
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 1);
+        NodeFS.rmSync(NodePath.join(replacement, "local"));
+        git(repo, "worktree", "remove", replacement);
+        git(repo, "worktree", "add", replacement, "vibe/replace");
+        yield* scheduler.runStorageMaintenance;
+        const stale = yield* boards.cleanupStorage({ projectId, forceRemovePaths: [replacement] });
+        assert.strictEqual(stale.removedWorktrees, 0);
+        assert.isUndefined(stale.keptDetails?.[0]?.deletedItemId);
+        assert.isTrue(NodeFS.existsSync(replacement));
       }).pipe(
         Effect.provide(
           makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
@@ -9593,8 +9691,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           }),
         );
 
-        // Once the open thread is archived and the in-flight registration ends, those two become
-        // truly orphaned and accurately inspectable + discardable via forceRemovePaths (even via symlinked worktreesDir).
+        // Ending a chat or setup removes protection but cannot prove deletion.
         yield* sql`
           UPDATE projection_threads
           SET archived_at = '2026-12-10T12:00:00.000Z'
@@ -9611,15 +9708,19 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           "vibe-open-thread-55667788",
         ]);
 
-        // Explicitly discarding those two orphans removes only them and preserves every protected worktree.
+        for (const detail of dryAfterArchive.keptDetails ?? []) {
+          assert.isUndefined(detail.deletedItemId);
+          assert.isFalse(detail.discardable);
+        }
+        // Even a stale client sending both unknown paths must fail closed.
         const discarded = yield* boards.cleanupStorage({
           projectId,
           forceRemovePaths: (dryAfterArchive.keptDetails ?? []).map((entry) => entry.worktreePath),
         });
-        assert.strictEqual(discarded.removedWorktrees, 2);
-        assert.strictEqual(discarded.keptWorktrees, 0);
-        assert.isFalse(NodeFS.existsSync(openThreadWt));
-        assert.isFalse(NodeFS.existsSync(inFlightWt));
+        assert.strictEqual(discarded.removedWorktrees, 0);
+        assert.strictEqual(discarded.keptWorktrees, 2);
+        assert.isTrue(NodeFS.existsSync(openThreadWt));
+        assert.isTrue(NodeFS.existsSync(inFlightWt));
         assert.isTrue(NodeFS.existsSync(partialSetupWt));
         assert.isTrue(NodeFS.existsSync(queuedWtReal));
         assert.isTrue(NodeFS.existsSync(siblingWt));

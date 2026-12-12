@@ -4141,7 +4141,7 @@ describe("VibeBoardPage", () => {
         ),
       ).toBe(false);
       expect(dialog!.textContent).toContain(
-        "No clean worktrees to auto-remove — 2 worktrees were kept because of uncommitted or unmerged changes.",
+        "No worktrees are ready for automatic removal. 2 worktrees were kept for review.",
       );
       expect(dialog!.textContent).toContain("Shipped feature A");
       expect(dialog!.textContent).toContain("dist/app.js");
@@ -4215,6 +4215,8 @@ describe("VibeBoardPage", () => {
               itemId: null,
               title: null,
               worktreePath: "/Users/me/worktrees/acme/vibe-orphan-unmerged",
+              deletedItemId: "deleted-card",
+              discardable: true,
               branch: "vibe/orphan-unmerged",
               mergedCommit: null,
               reason: "unmerged-commits",
@@ -4254,7 +4256,7 @@ describe("VibeBoardPage", () => {
       expect(dialog!.textContent).toContain("Orphaned");
       expect(dialog!.textContent).toContain("Unmerged commits");
       expect(dialog!.textContent).toContain(
-        "No Vibe item or open chat thread references this worktree directory on disk.",
+        "The owning item was deleted. Its worktree remains on disk.",
       );
 
       const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -4374,7 +4376,9 @@ describe("VibeBoardPage", () => {
               branch: "vibe/orphan-vis-12345678",
               mergedCommit: null,
               reason: "uncommitted-changes",
-              detail: "142 uncommitted or untracked changes in worktree.",
+              ignoredFileCount: 142,
+              detail:
+                "Local files or directories (142 ignored). Ignored paths may include build output or private settings.",
               removableCleanly: false,
               dirtyFiles: ["build/a.js", "build/b.js", "build/c.js", "build/d.js", "build/e.js"],
               dirtyFileCount: 142,
@@ -4526,11 +4530,10 @@ describe("VibeBoardPage", () => {
             'section[aria-label="Kept worktrees on disk"]',
             'section[aria-label="Finished Done archive"]',
           ]);
-          expect(cleanupDialog!.textContent).toContain(
-            "No Vibe item or open chat thread references this worktree directory on disk.",
-          );
+          expect(cleanupDialog!.textContent).toContain("Owner unknown");
+          expect(cleanupDialog!.textContent).toContain("Ignored files only");
+          expect(cleanupDialog!.textContent).not.toContain("Orphaned");
           expect(cleanupDialog!.textContent).toContain("+138 more");
-
           const discardBtn = Array.from(
             cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
           ).find((btn) => btn.textContent?.trim() === "Discard worktree");
@@ -4632,10 +4635,22 @@ describe("VibeBoardPage", () => {
             removableCleanly: false,
           },
           {
+            itemId: null,
+            title: null,
+            worktreePath: "/worktrees/acme/vibe-unknown",
+            branch: null,
+            mergedCommit: null,
+            reason: "remove-failed",
+            detail: "Missing deletion evidence.",
+            removableCleanly: false,
+          },
+          {
             // Truly orphaned worktree with large dirtyFileCount -> rendered with clear explanation and accurate +N more count.
             itemId: null,
             title: null,
             worktreePath: "/Users/me/worktrees/acme/vibe-true-orphan-99990000",
+            deletedItemId: "deleted-card",
+            discardable: true,
             branch: "vibe/true-orphan-99990000",
             mergedCommit: null,
             reason: "uncommitted-changes",
@@ -4699,8 +4714,13 @@ describe("VibeBoardPage", () => {
       expect(dialog!.textContent).toContain("vibe-true-orphan-99990000");
       expect(dialog!.textContent).toContain("Orphaned");
       expect(dialog!.textContent).toContain(
-        "No Vibe item or open chat thread references this worktree directory on disk.",
+        "The owning item was deleted. Its worktree remains on disk.",
       );
+      expect(dialog!.textContent).toContain("Owner unknown");
+      const unknown = dialog!.querySelector('[role="group"][aria-label="vibe-unknown"]');
+      expect(unknown?.textContent).toContain("Copy path");
+      expect(unknown?.textContent).not.toContain("Discard");
+      expect(dialog!.textContent).not.toContain("Discard all");
       expect(dialog!.textContent).toContain("+116 more");
       expect(dialog!.textContent).not.toContain("+4 more");
 

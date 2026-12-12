@@ -149,6 +149,7 @@ import {
   type VibeActiveDeploySummary,
   type VibeDeployAlertCandidate,
   type VibeItemRecord,
+  type DeletedWorktree,
   type VibeCheckoutSnapshot,
   type VibeLatestDeployedRelease,
   type VibeReleaseRecord,
@@ -176,7 +177,6 @@ import {
   stashCheckedOutTargetChanges,
   resetVibeWorktreeToCommit,
   vibeItemIdSuffix,
-  vibeWorktreeDirNameForBranch,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
@@ -963,13 +963,13 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const managedCheckout = (item: VibeItemRecord) =>
-    item.workspaceKind === "worktree" &&
+  type CleanupCandidate = VibeItemRecord | DeletedWorktree;
+  const managedCheckout = (item: CleanupCandidate) =>
+    ("checkoutId" in item || item.workspaceKind === "worktree") &&
     !!item.repositoryRoot &&
     !!item.worktreePath &&
     !!item.baseBranch &&
     item.branch?.startsWith("vibe/") &&
-    (item.status !== "done" || !!item.mergedCommit) &&
     (Option.isNone(serverConfig) ||
       sameVibeWorkspacePath(
         item.worktreePath,
@@ -980,62 +980,102 @@ export const make = Effect.gen(function* () {
         }),
       ));
 
+  // The linked checkout's .git file survives edits, but replacing the
+  // checkout at the same path must invalidate the deletion record.
+  const checkoutIdAt = (path: string) =>
+    Effect.tryPromise(async () => {
+      const dir = await NodeFSP.lstat(path, { bigint: true });
+      if (!dir.isDirectory()) return null;
+      const file = await NodeFSP.lstat(NodePath.join(path, ".git"), { bigint: true });
+      return file.isFile() ? `${dir.dev}:${dir.ino}:${file.ino}:${file.ctimeNs}` : null;
+    }).pipe(Effect.orElseSucceed(() => null));
+
+  const deletionRecord = Effect.fn("vibe.deletionRecord")(function* (item: VibeItemRecord) {
+    const { itemId, projectId, repositoryRoot, branch, worktreePath, baseBranch } = item;
+    if (!managedCheckout(item) || !repositoryRoot || !branch || !worktreePath || !baseBranch)
+      return null;
+    const checkoutId = yield* checkoutIdAt(worktreePath);
+    return checkoutId
+      ? { itemId, projectId, repositoryRoot, branch, worktreePath, baseBranch, checkoutId }
+      : null;
+  });
+
+  const stillInactive = Effect.fn("vibe.stillInactive")(
+    function* (item: CleanupCandidate, checkDone: boolean) {
+      const { worktreePath, branch } = item;
+      if (!worktreePath || !branch) return false;
+      const ownership = yield* loadWorktreeOwnershipState;
+      const deleted = "checkoutId" in item;
+      if (
+        ownership.protectedBranches.has(branch) ||
+        [...ownership.protectedItemIdPrefixes].some((prefix) => branch.endsWith(`-${prefix}`))
+      )
+        return false;
+      const matcher = yield* buildWorktreePathMatcher(
+        deleted ? ownership.orphanExcludedPaths : ownership.activeItemPaths,
+        {
+          matchDescendants: true,
+        },
+      );
+      if (yield* matcher.matches(worktreePath)) return false;
+      if (deleted) {
+        return (
+          (yield* checkoutIdAt(worktreePath)) === item.checkoutId &&
+          (yield* store.isCurrentDeletion(item))
+        );
+      }
+      if (!checkDone) return true;
+      const latest = yield* store.getItem(item.itemId);
+      return (
+        Option.isSome(latest) &&
+        latest.value.status === "done" &&
+        latest.value.worktreePath === worktreePath &&
+        latest.value.branch === branch &&
+        latest.value.repositoryRoot === item.repositoryRoot &&
+        latest.value.baseBranch === item.baseBranch &&
+        latest.value.updatedAt === item.updatedAt
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   const cleanUpItemWorktreeBestEffort = (
-    item: VibeItemRecord,
-    options?: { readonly clearItemRecord?: boolean },
+    item: CleanupCandidate,
+    options?: { readonly clearItemRecord?: boolean; readonly force?: boolean },
   ) =>
     Effect.gen(function* () {
-      if (item.worktreePath === null) {
-        return { worktreeRemoved: false, branchDeleted: false, notes: [] as ReadonlyArray<string> };
-      }
-      const repoRoot = item.repositoryRoot;
-      if (!repoRoot) {
-        return { worktreeRemoved: false, branchDeleted: false, notes: [] as ReadonlyArray<string> };
-      }
+      const { repositoryRoot: root, worktreePath: worktree, branch, baseBranch } = item;
       const kept = {
         worktreeRemoved: false,
         branchDeleted: false,
         notes: ["Kept the worktree because ownership or inactivity could not be verified."],
       };
-      if (!managedCheckout(item) || !item.branch) return kept;
-      const { worktreePath: worktree, branch } = item;
-      // A chat can open or an item can be revived during a long Git inspection.
-      const stillInactive = Effect.gen(function* () {
-        const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
-        if (!ownership || ownership.protectedBranches.has(branch)) return false;
-        const matcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
-          matchDescendants: true,
-        });
-        if (yield* matcher.matches(worktree)) return false;
-        if (options?.clearItemRecord) {
-          const latest = yield* store
-            .getItem(item.itemId)
-            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
-          if (
-            Option.isNone(latest) ||
-            latest.value.status !== "done" ||
-            latest.value.worktreePath !== item.worktreePath ||
-            latest.value.branch !== item.branch ||
-            latest.value.updatedAt !== item.updatedAt
-          )
-            return false;
-        }
-        return true;
-      });
-      const result = yield* cleanUpVibeItemDetailed(git, {
-        root: repoRoot,
-        worktree: item.worktreePath,
-        branch: item.branch,
-        baseBranch: item.baseBranch,
-        stillInactive,
-      }).pipe(
-        Effect.orElseSucceed(() => ({
-          worktreeRemoved: false,
-          branchDeleted: false,
-          notes: [] as ReadonlyArray<string>,
-        })),
-      );
+      if (
+        !managedCheckout(item) ||
+        !root ||
+        !worktree ||
+        !branch ||
+        (!options?.force && "status" in item && item.status === "done" && !item.mergedCommit)
+      )
+        return kept;
+      if ("checkoutId" in item && (yield* checkoutIdAt(worktree)) !== item.checkoutId) return kept;
+      const input = {
+        root,
+        worktree,
+        branch,
+        baseBranch,
+        stillInactive: stillInactive(item, options?.clearItemRecord === true),
+      };
+      const result = yield* (
+        options?.force
+          ? forceRemoveVibeWorktreeDetailed(git, input)
+          : cleanUpVibeItemDetailed(git, input)
+      ).pipe(Effect.orElseSucceed(() => kept));
       if (result.worktreeRemoved) {
+        if ("checkoutId" in item) {
+          yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));
+          return result;
+        }
         if (item.workerThreadId) {
           yield* clearThreadWorktreePath(item.workerThreadId);
         }
@@ -3618,6 +3658,15 @@ export const make = Effect.gen(function* () {
             detail: "An agent is working on this item. Stop it in its chat first.",
           });
         }
+        const holds = yield* store
+          .listDeployHolds(item.projectId)
+          .pipe(Effect.mapError(storeFailure("checking deploy holds")));
+        if (item.worktreePath && holds.some((hold) => hold.itemId === itemId)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Resolve the deploy hold before deleting this item.",
+          });
+        }
+        const record = yield* deletionRecord(item);
         const itemReviews = yield* store
           .listItemReviews(itemId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
@@ -3627,19 +3676,20 @@ export const make = Effect.gen(function* () {
               if (vibeItemAwaitsReviewerEditDecision(item)) {
                 yield* abandonActiveReview(item, yield* nowIso);
               }
+              if (record) yield* store.rememberDeletedWorktree(record);
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
-        return { item, itemReviews };
+        return { item, itemReviews, record };
       }),
     ).pipe(
-      Effect.tap(({ item, itemReviews }) =>
+      Effect.tap(({ item, itemReviews, record }) =>
         Effect.gen(function* () {
           yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
           yield* archiveDeletedItemThreads(item, itemReviews);
-          yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(item));
+          if (record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(record));
         }),
       ),
       Effect.flatMap(({ item }) => finishChange(item.projectId)),
@@ -4307,17 +4357,26 @@ export const make = Effect.gen(function* () {
             deleted: [] as ReadonlyArray<{
               readonly item: VibeItemRecord;
               readonly reviews: ReadonlyArray<VibeReviewRecord>;
+              readonly record: DeletedWorktree | null;
             }>,
           };
         }
         const withReviews = yield* Effect.forEach(doneItems, (item) =>
           store.listItemReviews(item.itemId).pipe(
             Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
-            Effect.map((reviews) => ({ item, reviews })),
+            Effect.flatMap((reviews) =>
+              deletionRecord(item).pipe(Effect.map((record) => ({ item, reviews, record }))),
+            ),
           ),
         );
         yield* store
-          .withTransaction(store.deleteItems(doneItems.map((entry) => entry.itemId)))
+          .withTransaction(
+            Effect.gen(function* () {
+              for (const { record } of withReviews)
+                if (record) yield* store.rememberDeletedWorktree(record);
+              yield* store.deleteItems(doneItems.map((entry) => entry.itemId));
+            }),
+          )
           .pipe(Effect.mapError(storeFailure("clearing done items")));
         return { deleted: withReviews };
       }),
@@ -4329,7 +4388,7 @@ export const make = Effect.gen(function* () {
           yield* removeUnreferencedAttachmentFiles(allAttachments);
           for (const entry of deleted) {
             yield* archiveDeletedItemThreads(entry.item, entry.reviews);
-            yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(entry.item));
+            if (entry.record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(entry.record));
           }
           yield* finishChange(input.projectId);
         }),
@@ -4339,8 +4398,7 @@ export const make = Effect.gen(function* () {
       })),
     );
 
-  // Background work only visits tracked, finished items. A board with no
-  // candidates does no Git or filesystem work, regardless of orphan count.
+  // Retry only recorded candidates. Never sweep unmatched directories in the background.
   let maintenanceCursor = 0;
   const retireDoneWorktrees: VibeBoardsShape["retireDoneWorktrees"] = (item) =>
     Effect.gen(function* () {
@@ -4351,7 +4409,10 @@ export const make = Effect.gen(function* () {
         if (result.worktreeRemoved) yield* changed(item.projectId);
         return result.notes;
       }
-      const items = yield* store.listDoneItemsWithWorktrees().pipe(Effect.orElseSucceed(() => []));
+      const items = [
+        ...(yield* store.listDoneItemsWithWorktrees().pipe(Effect.orElseSucceed(() => []))),
+        ...(yield* store.listDeletedWorktrees().pipe(Effect.orElseSucceed(() => []))),
+      ];
       // Rotate past dirty trees instead of rescanning the oldest ones on every retry.
       const touched = new Set<ProjectId>();
       for (let i = 0; i < Math.min(8, items.length); i++) {
@@ -4405,58 +4466,97 @@ export const make = Effect.gen(function* () {
       const isProtectedWorktreePath = (targetPath: string) =>
         protectedItemPathMatcher.matches(targetPath);
 
-      const inspectSingleDoneItem = (item: VibeItemRecord) =>
+      const deletedRecords = store
+        .listDeletedWorktrees(projectId)
+        .pipe(Effect.mapError(storeFailure("reading deleted worktrees")));
+      const currentDeleted = Effect.gen(function* () {
+        const records = yield* deletedRecords;
+        if (!records.length) return [];
+        const excluded = yield* buildWorktreePathMatcher(ownership.orphanExcludedPaths, {
+          matchDescendants: true,
+        });
+        const current: DeletedWorktree[] = [];
+        for (const record of records) {
+          if (
+            Option.isNone(contextOpt) ||
+            contextOpt.value.detection.kind !== "worktree" ||
+            !sameVibeWorkspacePath(contextOpt.value.workspaceRoot, record.repositoryRoot) ||
+            !managedCheckout(record) ||
+            ownership.protectedBranches.has(record.branch) ||
+            [...ownership.protectedItemIdPrefixes].some((prefix) =>
+              record.branch.endsWith(`-${prefix}`),
+            ) ||
+            (yield* excluded.matches(record.worktreePath)) ||
+            (yield* checkoutIdAt(record.worktreePath)) !== record.checkoutId
+          )
+            continue;
+          current.push(record);
+        }
+        return current;
+      });
+      const inspectCandidate = (item: CleanupCandidate) =>
         Effect.gen(function* () {
-          if (item.worktreePath === null) return null;
-          if (deployHoldItemIds.has(item.itemId)) return null;
-          if (yield* isProtectedWorktreePath(item.worktreePath)) return null;
-          const repoRoot =
-            item.repositoryRoot ??
-            (Option.isSome(contextOpt) ? yield* itemRepositoryRoot(item, contextOpt.value) : null);
-          if (!repoRoot) {
-            return {
-              itemId: item.itemId,
-              title: item.title,
-              worktreePath: item.worktreePath,
-              branch: item.branch,
-              mergedCommit: item.mergedCommit,
-              reason: "remove-failed" as const,
-              detail: "Repository root could not be resolved for this worktree.",
-              removableCleanly: false,
-            } satisfies VibeKeptWorktreeDetail;
+          if (
+            item.worktreePath === null ||
+            deployHoldItemIds.has(item.itemId) ||
+            (yield* isProtectedWorktreePath(item.worktreePath))
+          )
+            return null;
+          const deleted = "checkoutId" in item;
+          const inspection = item.repositoryRoot
+            ? yield* inspectVibeWorktreeCleanupStatus(git, {
+                root: item.repositoryRoot,
+                worktree: item.worktreePath,
+                baseBranch: item.baseBranch,
+                requireMergedAncestor: true,
+                branch: item.branch,
+              }).pipe(Effect.orElseSucceed(() => null))
+            : null;
+          const verified =
+            managedCheckout(item) &&
+            item.branch &&
+            !ownership.protectedBranches.has(item.branch) &&
+            inspection !== null &&
+            inspection.reason !== "unregistered" &&
+            inspection.reason !== "remove-failed";
+          // A lock or recovery index prevents removal but does not erase
+          // ownership. A different checkout or branch invalidates the match.
+          if (deleted && !verified) {
+            if (inspection?.reason !== "remove-failed") return null;
+            const ref = yield* git
+              .run(item.worktreePath, ["symbolic-ref", "--quiet", "HEAD"])
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              ref?.exitCode !== 0 ||
+              ref.stdoutTruncated ||
+              ref.stdout.trim() !== `refs/heads/${item.branch}`
+            )
+              return null;
           }
-          const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
-            root: repoRoot,
-            worktree: item.worktreePath,
-            baseBranch: item.baseBranch ?? storedBoard.targetBranch,
-            requireMergedAncestor: true,
-            branch: item.branch,
-          }).pipe(
-            Effect.orElseSucceed(() => ({
-              removableCleanly: false,
-              reason: "remove-failed" as const,
-              detail: "Could not inspect Git worktree status.",
-              dirtyFiles: [] as ReadonlyArray<string>,
-              dirtyFileCount: 0,
-            })),
+          const removableCleanly = !!(
+            verified &&
+            inspection?.removableCleanly &&
+            (deleted || item.mergedCommit)
           );
-          const unverified =
-            inspection.removableCleanly &&
-            (!managedCheckout(item) ||
-              (item.branch !== null && ownership.protectedBranches.has(item.branch)));
           return {
-            itemId: item.itemId,
-            title: item.title,
+            ...(deleted ? { deletedItemId: item.itemId } : {}),
+            itemId: deleted ? null : item.itemId,
+            title: deleted ? null : item.title,
             worktreePath: item.worktreePath,
             branch: item.branch,
-            mergedCommit: item.mergedCommit,
-            reason: unverified ? ("remove-failed" as const) : inspection.reason,
-            detail: unverified
-              ? "Could not verify worktree ownership and release."
-              : inspection.detail,
-            removableCleanly: !unverified && inspection.removableCleanly,
-            ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
-            ...(inspection.dirtyFileCount > 0
+            mergedCommit: deleted ? null : item.mergedCommit,
+            reason: inspection?.reason ?? (removableCleanly ? null : ("remove-failed" as const)),
+            detail:
+              !inspection || (inspection.removableCleanly && !removableCleanly)
+                ? "Could not verify worktree ownership and release."
+                : inspection.detail,
+            discardable: !!verified,
+            removableCleanly,
+            ...(inspection?.ignoredFileCount
+              ? { ignoredFileCount: NonNegativeInt.make(inspection.ignoredFileCount) }
+              : {}),
+            ...(inspection?.dirtyFiles.length ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
+            ...(inspection?.dirtyFileCount
               ? { dirtyFileCount: NonNegativeInt.make(inspection.dirtyFileCount) }
               : {}),
           } satisfies VibeKeptWorktreeDetail;
@@ -4465,8 +4565,8 @@ export const make = Effect.gen(function* () {
       const inspectAllKeptWorktrees = (items: ReadonlyArray<VibeItemRecord>) =>
         Effect.gen(function* () {
           const details: Array<VibeKeptWorktreeDetail> = [];
-          for (const item of items) {
-            const detail = yield* inspectSingleDoneItem(item);
+          for (const item of [...items, ...(yield* currentDeleted)]) {
+            const detail = yield* inspectCandidate(item);
             if (detail !== null) details.push(detail);
           }
           if (
@@ -4484,6 +4584,7 @@ export const make = Effect.gen(function* () {
             for (const item of items) {
               if (item.worktreePath !== null) trackedPaths.add(item.worktreePath);
             }
+            for (const detail of details) trackedPaths.add(detail.worktreePath);
             const orphanDetails = yield* inspectOrphanedVibeWorktrees(git, {
               root: contextOpt.value.workspaceRoot,
               worktreesDir: serverConfig.value.worktreesDir,
@@ -4492,7 +4593,32 @@ export const make = Effect.gen(function* () {
               protectedBranches: latestOwnership.protectedBranches,
               protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
             }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
-            details.push(...orphanDetails);
+            const owners = orphanDetails.length
+              ? yield* store
+                  .listDoneBranchOwners(projectId)
+                  .pipe(Effect.mapError(storeFailure("reading retained branches")))
+              : [];
+            const root = contextOpt.value.workspaceRoot;
+            for (const detail of orphanDetails) {
+              const matches = owners.filter(
+                (owner) =>
+                  detail.branch &&
+                  owner.branch === detail.branch &&
+                  owner.repositoryRoot &&
+                  sameVibeWorkspacePath(owner.repositoryRoot, root),
+              );
+              const owner = matches.length === 1 ? matches[0] : null;
+              details.push(
+                owner
+                  ? {
+                      ...detail,
+                      itemId: owner.itemId,
+                      title: owner.title,
+                      detail: `Recorded branch matches this item, but its checkout path is missing. ${detail.detail}`,
+                    }
+                  : detail,
+              );
+            }
           }
           const cleanRemovableCount = details.filter((entry) => entry.removableCleanly).length;
           return {
@@ -4518,194 +4644,30 @@ export const make = Effect.gen(function* () {
       let removedBranches = 0;
       const notes: Array<string> = [];
 
-      if (forceRemoveIds.size > 0 || forceRemovePaths.size > 0) {
-        const worktreesDir = Option.getOrUndefined(serverConfig)?.worktreesDir ?? null;
-        for (const item of doneWithWorktrees) {
-          if (!forceRemoveIds.has(item.itemId) || item.worktreePath === null) continue;
-          if (deployHoldItemIds.has(item.itemId)) {
-            notes.push(`Kept worktree for "${item.title}": item is held by an unresolved deploy.`);
-            continue;
-          }
-          if (yield* isProtectedWorktreePath(item.worktreePath)) {
-            notes.push(`Kept worktree for "${item.title}": worktree is in active use.`);
-            continue;
-          }
-          const repoRoot =
-            item.repositoryRoot ??
-            (Option.isSome(contextOpt) ? yield* itemRepositoryRoot(item, contextOpt.value) : null);
-          if (!repoRoot) {
-            notes.push(`Could not resolve repository root for "${item.title}".`);
-            continue;
-          }
-          const result = yield* forceRemoveVibeWorktreeDetailed(git, {
-            root: repoRoot,
-            worktree: item.worktreePath,
-            branch: item.branch,
-            worktreesDir,
-          }).pipe(
-            Effect.orElseSucceed(() => ({
-              worktreeRemoved: false,
-              branchDeleted: false,
-              notes: [`Could not discard worktree at ${item.worktreePath}.`],
-            })),
-          );
-          if (result.worktreeRemoved) {
-            removedWorktrees += 1;
-            if (item.branch !== null && result.branchDeleted) removedBranches += 1;
-            if (item.workerThreadId) {
-              yield* clearThreadWorktreePath(item.workerThreadId);
-            }
-            yield* withLock(
-              Effect.gen(function* () {
-                const latest = yield* store.getItem(item.itemId);
-                if (
-                  Option.isNone(latest) ||
-                  latest.value.status !== "done" ||
-                  latest.value.worktreePath !== item.worktreePath
-                ) {
-                  return;
-                }
-                yield* store.saveItem({
-                  ...latest.value,
-                  worktreePath: null,
-                  updatedAt: yield* nowIso,
-                });
-              }),
-            ).pipe(Effect.ignoreCause({ log: false }));
-          }
-          notes.push(...result.notes);
-        }
-
+      const force = forceRemoveIds.size > 0 || forceRemovePaths.size > 0;
+      for (const item of [...doneWithWorktrees, ...(yield* currentDeleted)]) {
         if (
-          forceRemovePaths.size > 0 &&
-          Option.isSome(contextOpt) &&
-          contextOpt.value.detection.kind === "worktree" &&
-          worktreesDir !== null
-        ) {
-          const repoRoot = contextOpt.value.workspaceRoot;
-          const bucketDir = NodePath.resolve(worktreesDir, NodePath.basename(repoRoot));
-          const canonicalBucketDir = yield* Effect.tryPromise(() =>
-            NodeFSP.realpath(bucketDir),
-          ).pipe(Effect.orElseSucceed(() => bucketDir));
-          const latestOwnership = yield* loadWorktreeOwnershipState.pipe(
-            Effect.mapError(storeFailure("verifying worktree ownership before discard")),
-          );
-          const orphanGuardPaths = new Set<string>([
-            ...protectedRawPaths,
-            ...latestOwnership.orphanExcludedPaths,
-          ]);
-          const orphanGuardMatcher = yield* buildWorktreePathMatcher(orphanGuardPaths, {
-            matchDescendants: true,
-          });
-          const protectedBranchDirNames = new Set<string>(
-            [...latestOwnership.protectedBranches].map((b) =>
-              vibeWorktreeDirNameForBranch(b).toLowerCase(),
-            ),
-          );
-          for (const candidatePath of forceRemovePaths) {
-            const candidateBase = NodePath.basename(candidatePath);
-            const candidateBaseLower = candidateBase.toLowerCase();
-            const matchesProtectedName =
-              protectedBranchDirNames.has(candidateBaseLower) ||
-              [...latestOwnership.protectedItemIdPrefixes].some((prefix) =>
-                candidateBaseLower.endsWith(`-${prefix}`),
-              );
-            if (matchesProtectedName || (yield* orphanGuardMatcher.matches(candidatePath))) {
-              notes.push(
-                `Kept worktree at ${candidatePath}: worktree is still referenced by a Vibe item or open chat thread.`,
-              );
-              continue;
-            }
-            const canonicalCandidate = yield* Effect.tryPromise(() =>
-              NodeFSP.realpath(candidatePath),
-            ).pipe(
-              Effect.catch(() =>
-                Effect.tryPromise(() => NodeFSP.realpath(NodePath.dirname(candidatePath))).pipe(
-                  Effect.map((realParent) =>
-                    NodePath.join(realParent, NodePath.basename(candidatePath)),
-                  ),
-                ),
-              ),
-              Effect.orElseSucceed(() => candidatePath),
-            );
-            const relToBucket = NodePath.relative(canonicalBucketDir, canonicalCandidate);
-            if (
-              relToBucket.length === 0 ||
-              relToBucket.startsWith("..") ||
-              NodePath.isAbsolute(relToBucket) ||
-              relToBucket.includes(NodePath.sep) ||
-              !NodePath.basename(canonicalCandidate).startsWith("vibe-")
-            ) {
-              notes.push(
-                `Refused to discard ${candidatePath}: path is outside this repository's managed Vibe worktrees directory.`,
-              );
-              continue;
-            }
-            const checkedOutBranchRes = yield* git
-              .run(canonicalCandidate, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-              .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-            const checkedOutBranch =
-              checkedOutBranchRes.exitCode === 0 ? checkedOutBranchRes.stdout.trim() : null;
-            if (
-              checkedOutBranch !== null &&
-              latestOwnership.protectedBranches.has(checkedOutBranch)
-            ) {
-              notes.push(
-                `Kept worktree at ${candidatePath}: branch ${checkedOutBranch} is still referenced by an active Vibe item.`,
-              );
-              continue;
-            }
-            const result = yield* forceRemoveVibeWorktreeDetailed(git, {
-              root: repoRoot,
-              worktree: canonicalCandidate,
-              branch: null,
-              worktreesDir,
-            }).pipe(
-              Effect.orElseSucceed(() => ({
-                worktreeRemoved: false,
-                branchDeleted: false,
-                notes: [`Could not discard orphaned worktree at ${candidatePath}.`],
-              })),
-            );
-            if (result.worktreeRemoved) {
-              removedWorktrees += 1;
-              if (result.branchDeleted) removedBranches += 1;
-            }
-            notes.push(...result.notes);
-          }
-        }
-
-        if (removedWorktrees > 0 || removedBranches > 0) {
-          yield* changed(projectId);
-        }
-        const remainingDone = yield* store
-          .listDoneItemsWithWorktrees(projectId)
-          .pipe(Effect.mapError(storeFailure("listing remaining done items with worktrees")));
-        const inspected = yield* inspectAllKeptWorktrees(remainingDone);
-        return {
-          removedWorktrees: NonNegativeInt.make(removedWorktrees),
-          removedBranches: NonNegativeInt.make(removedBranches),
-          keptWorktrees: inspected.keptWorktrees,
-          cleanRemovableCount: inspected.cleanRemovableCount,
-          notes,
-          keptDetails: inspected.keptDetails,
-        };
-      }
-
-      let keptWorktrees = 0;
-      for (const item of doneWithWorktrees) {
-        if (item.worktreePath === null) continue;
-        if (deployHoldItemIds.has(item.itemId)) continue;
-        if (yield* isProtectedWorktreePath(item.worktreePath)) continue;
-        const result = yield* cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true });
+          item.worktreePath === null ||
+          deployHoldItemIds.has(item.itemId) ||
+          (yield* isProtectedWorktreePath(item.worktreePath))
+        )
+          continue;
+        if (
+          force &&
+          !("checkoutId" in item
+            ? forceRemovePaths.delete(NodePath.resolve(item.worktreePath))
+            : forceRemoveIds.delete(item.itemId))
+        )
+          continue;
+        const result = yield* cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true, force });
         if (result.worktreeRemoved) {
           removedWorktrees += 1;
-          if (item.branch !== null && result.branchDeleted) removedBranches += 1;
-        } else {
-          keptWorktrees += 1;
+          if (result.branchDeleted) removedBranches += 1;
         }
         notes.push(...result.notes);
       }
+      if (forceRemovePaths.size || forceRemoveIds.size)
+        notes.push("Skipped worktrees without a verified inactive owner or deletion record.");
 
       const remainingDone = yield* store
         .listDoneItemsWithWorktrees(projectId)
@@ -4718,7 +4680,7 @@ export const make = Effect.gen(function* () {
       return {
         removedWorktrees: NonNegativeInt.make(removedWorktrees),
         removedBranches: NonNegativeInt.make(removedBranches),
-        keptWorktrees: NonNegativeInt.make(Math.max(keptWorktrees, inspected.keptWorktrees)),
+        keptWorktrees: inspected.keptWorktrees,
         cleanRemovableCount: inspected.cleanRemovableCount,
         notes,
         keptDetails: inspected.keptDetails,

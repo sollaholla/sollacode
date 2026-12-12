@@ -1197,6 +1197,8 @@ describe("cleanUpVibeItem", () => {
         git(repo, "worktree", "add", "-b", "vibe/inspect-clean", cleanWt, "main");
         git(repo, "worktree", "add", "-b", "vibe/inspect-dirty", dirtyWt, "main");
         NodeFS.mkdirSync(NodePath.join(dirtyWt, "dist"), { recursive: true });
+        write(repo, ".git/info/exclude", "dist/\n");
+        write(dirtyWt, "app.txt", "edited\n");
         write(dirtyWt, "dist/output.js", "artifact\n");
         write(dirtyWt, "notes.tmp", "temp\n");
         git(repo, "worktree", "add", "-b", "vibe/inspect-unmerged", unmergedWt, "main");
@@ -1219,7 +1221,11 @@ describe("cleanUpVibeItem", () => {
         });
         expect(dirtyStatus.removableCleanly).toBe(false);
         expect(dirtyStatus.reason).toBe("uncommitted-changes");
-        expect(dirtyStatus.dirtyFiles).toEqual(expect.arrayContaining(["dist/", "notes.tmp"]));
+        expect(dirtyStatus.ignoredFileCount).toBe(1);
+        expect(dirtyStatus.detail).toContain("1 tracked edit, 1 untracked, 1 ignored");
+        expect(dirtyStatus.dirtyFiles).toEqual(
+          expect.arrayContaining(["Ignored · dist/", "notes.tmp", "app.txt"]),
+        );
 
         const unmergedStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
           root: repo,

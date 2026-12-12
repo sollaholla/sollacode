@@ -58,6 +58,7 @@ import {
   type VibeActiveDeploySummary,
   type VibeImageRow,
   type VibeItemRecord,
+  type DeletedWorktree,
   type VibeLatestDeployedRelease,
   type VibePendingInterrupt,
   type VibeReleaseRecord,
@@ -2120,6 +2121,46 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toItemRecord)),
         Effect.mapError(mapStoreError("VibeStore.listDoneItemsWithWorktrees")),
       ),
+    rememberDeletedWorktree: (record) =>
+      sql`INSERT INTO vibe_deleted_worktrees
+        (item_id, project_id, repository_root, worktree_path, branch, base_branch, checkout_id, helper_ids)
+        SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId},
+          json_array(worker_thread_id, advisor_thread_id, release_thread_id,
+            (SELECT json_group_array(reviewer_thread_id) FROM vibe_reviews
+             WHERE item_id = ${record.itemId} AND status != 'running'))
+        FROM vibe_items WHERE item_id = ${record.itemId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.rememberDeletedWorktree")),
+      ),
+    listDeletedWorktrees: (projectId) =>
+      sql<DeletedWorktree>`SELECT item_id AS "itemId", project_id AS "projectId",
+        repository_root AS "repositoryRoot", worktree_path AS "worktreePath", branch,
+        base_branch AS "baseBranch", checkout_id AS "checkoutId"
+        FROM vibe_deleted_worktrees d
+        WHERE NOT EXISTS (SELECT 1 FROM vibe_items i WHERE i.item_id = d.item_id
+          OR (i.repository_root = d.repository_root AND i.branch = d.branch))
+        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+        ORDER BY rowid`.pipe(Effect.mapError(mapStoreError("VibeStore.listDeletedWorktrees"))),
+    isCurrentDeletion: (record) =>
+      sql`SELECT 1 FROM vibe_deleted_worktrees d WHERE d.item_id = ${record.itemId}
+        AND d.checkout_id = ${record.checkoutId}
+        AND NOT EXISTS (SELECT 1 FROM vibe_items i WHERE i.item_id = d.item_id
+          OR (i.repository_root = d.repository_root AND i.branch = d.branch))`.pipe(
+        Effect.map((rows) => rows.length === 1),
+        Effect.mapError(mapStoreError("VibeStore.isCurrentDeletion")),
+      ),
+    forgetDeletedWorktree: (record) =>
+      sql`DELETE FROM vibe_deleted_worktrees WHERE item_id = ${record.itemId}
+        AND checkout_id = ${record.checkoutId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.forgetDeletedWorktree")),
+      ),
+    listDoneBranchOwners: (projectId) =>
+      sql<Pick<VibeItemRecord, "itemId" | "title" | "repositoryRoot" | "branch">>`
+        SELECT item_id AS "itemId", title, repository_root AS "repositoryRoot", branch
+        FROM vibe_items WHERE project_id = ${projectId} AND status = 'done'
+        AND branch IS NOT NULL AND worktree_path IS NULL
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.listDoneBranchOwners"))),
     countDoneItemsWithWorktrees: (projectId) =>
       sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM vibe_items
@@ -2193,7 +2234,11 @@ const makeVibeStore = Effect.gen(function* () {
             s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
             OR (t.archived_at IS NULL AND NOT (
               ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
-              AND t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
+              AND (t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
+                OR EXISTS (
+                  SELECT 1 FROM vibe_deleted_worktrees d, json_tree(d.helper_ids) j
+                  WHERE d.worktree_path = t.worktree_path AND j.atom = t.thread_id
+                ))
             ))
           )
       `.pipe(

@@ -84,6 +84,16 @@ export const VibeItemRecord = Schema.Struct({
 });
 export type VibeItemRecord = typeof VibeItemRecord.Type;
 
+export interface DeletedWorktree {
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly repositoryRoot: string;
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly baseBranch: string;
+  readonly checkoutId: string;
+}
+
 /**
  * A review as stored. `workspaceFingerprint` is the item checkout's state when
  * the review started; a different one when it ends means the reviewer edited
@@ -404,6 +414,24 @@ export interface VibeStoreShape {
   readonly listDoneItemsWithWorktrees: (
     projectId?: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly rememberDeletedWorktree: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeletedWorktrees: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<DeletedWorktree>, ProjectionRepositoryError>;
+  readonly isCurrentDeletion: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly forgetDeletedWorktree: (
+    record: DeletedWorktree,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDoneBranchOwners: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<Pick<VibeItemRecord, "itemId" | "title" | "repositoryRoot" | "branch">>,
+    ProjectionRepositoryError
+  >;
   /** Number of Done items on the board that still have a `worktree_path` recorded. */
   readonly countDoneItemsWithWorktrees: (
     projectId: ProjectId,

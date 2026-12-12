@@ -1976,11 +1976,9 @@ export function VibeBoardPage({
           worktreePath: item.worktreePath!,
           branch: item.branch,
           mergedCommit: item.mergedCommit,
-          reason: keptCount > 0 ? ("uncommitted-changes" as const) : null,
-          detail:
-            keptCount > 0
-              ? "Kept because of uncommitted or unmerged changes."
-              : "Clean and safe to remove.",
+          discardable: false,
+          reason: keptCount > 0 ? ("remove-failed" as const) : null,
+          detail: keptCount > 0 ? "Inspection details unavailable." : "Clean and safe to remove.",
           removableCleanly: keptCount === 0,
         }));
       }
@@ -2123,7 +2121,7 @@ export function VibeBoardPage({
             : "No clean worktrees to remove",
         description:
           keptWorktrees > 0
-            ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept because of uncommitted or unmerged changes.`
+            ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept for review.`
             : undefined,
       });
     } finally {
@@ -6278,21 +6276,20 @@ export function VibeBoardPage({
                 (entry): entry is VibeKeptWorktreeDetail & { readonly itemId: VibeItemId } =>
                   entry.itemId !== null &&
                   entry.mergedCommit !== null &&
+                  entry.discardable !== false &&
                   !deployHoldItemIds.has(entry.itemId),
               )
               .map((entry) => entry.itemId);
             const orphanedDirtyPaths = dirtyKeptDetails
-              .filter((entry) => entry.itemId === null)
+              .filter(
+                (entry) =>
+                  entry.itemId === null && entry.deletedItemId && entry.discardable === true,
+              )
               .map((entry) => entry.worktreePath);
-            const orphanExplanationText = (entry: VibeKeptWorktreeDetail) =>
-              entry.reason === "unregistered"
-                ? "No Vibe item or open chat thread references this directory on disk, and Git no longer tracks it as a worktree."
-                : "No Vibe item or open chat thread references this worktree directory on disk.";
             const discardPromptText = (entry: VibeKeptWorktreeDetail) => {
-              const orphanPrefix =
-                entry.itemId === null
-                  ? "No Vibe item or open chat references this directory. "
-                  : "";
+              const orphanPrefix = entry.deletedItemId ? "The owning item was deleted. " : "";
+              if (entry.ignoredFileCount)
+                return "Discard all local files, including ignored files and directories? This cannot be undone.";
               if (entry.reason === "unmerged-commits") {
                 return `${orphanPrefix}Discard this worktree and its unmerged commits? Those unmerged commits will be lost.`;
               }
@@ -6383,7 +6380,7 @@ export function VibeBoardPage({
                                 : cleanRemovableCount > 0
                                   ? `${cleanRemovableCount} clean ${cleanRemovableCount === 1 ? "worktree is" : "worktrees are"} ready to remove safely.`
                                   : dirtyKeptDetails.length > 0
-                                    ? `No clean worktrees to auto-remove — ${dirtyKeptDetails.length} ${dirtyKeptDetails.length === 1 ? "worktree was" : "worktrees were"} kept because of uncommitted or unmerged changes.`
+                                    ? `No worktrees are ready for automatic removal. ${dirtyKeptDetails.length} ${dirtyKeptDetails.length === 1 ? "worktree was" : "worktrees were"} kept for review.`
                                     : keptWorktreeCount > 0
                                       ? `${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} on disk.`
                                       : "All finished worktrees are clean."}
@@ -6420,42 +6417,53 @@ export function VibeBoardPage({
                             {dirtyKeptDetails.map((entry) => {
                               const entryItemId = entry.itemId;
                               const entryKey = entryItemId ?? entry.worktreePath;
+                              const entryLabel =
+                                entry.title ??
+                                entry.worktreePath.split(/[\\/]/u).at(-1) ??
+                                entry.worktreePath;
                               const isDeployHeld =
                                 entryItemId !== null && deployHoldItemIds.has(entryItemId);
-                              const canDiscard = !isDeployHeld;
-                              const confirmingThis = confirmDiscardWorktree === entryKey;
+                              const canDiscard =
+                                !isDeployHeld &&
+                                (entryItemId !== null
+                                  ? entry.discardable !== false
+                                  : !!entry.deletedItemId && entry.discardable === true);
+                              const confirmingThis =
+                                canDiscard && confirmDiscardWorktree === entryKey;
                               return (
                                 <div
                                   key={entryKey}
+                                  role="group"
+                                  aria-label={entryLabel}
                                   className="flex flex-col gap-1.5 rounded-lg border border-amber-500/30 bg-background/80 p-2.5 text-xs"
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                                     <span className="min-w-0 truncate font-medium text-foreground">
-                                      {entry.title ??
-                                        entry.worktreePath.split(/[\\/]/u).at(-1) ??
-                                        entry.worktreePath}
+                                      <RedactedInlineText text={entryLabel} />
                                     </span>
-                                    <div className="flex shrink-0 flex-wrap items-center gap-1">
+                                    <div className="flex max-w-full flex-wrap items-center gap-1">
                                       {entry.mergedCommit ? (
                                         <span className="rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                                           Shipped
                                         </span>
                                       ) : entryItemId === null ? (
-                                        <span
-                                          title="Not referenced by any Vibe item or open chat thread"
-                                          className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                        >
-                                          Orphaned
+                                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                          {entry.deletedItemId ? "Orphaned" : "Owner unknown"}
                                         </span>
                                       ) : null}
                                       <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
-                                        {reasonBadgeLabel(entry.reason)}
+                                        {entry.ignoredFileCount &&
+                                        entry.ignoredFileCount === entry.dirtyFileCount
+                                          ? "Ignored files only"
+                                          : reasonBadgeLabel(entry.reason)}
                                       </span>
                                     </div>
                                   </div>
                                   {entryItemId === null ? (
                                     <p className="text-[11px] leading-snug text-muted-foreground">
-                                      {orphanExplanationText(entry)}
+                                      {entry.deletedItemId
+                                        ? "The owning item was deleted. Its worktree remains on disk."
+                                        : "No verified ownership record. This directory is excluded from cleanup."}
                                     </p>
                                   ) : null}
                                   <p className="text-[11px] leading-snug text-muted-foreground">
@@ -6493,7 +6501,7 @@ export function VibeBoardPage({
                                   ) : null}
                                   {confirmingThis ? (
                                     <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
-                                      <span className="min-w-0 text-destructive">
+                                      <span role="alert" className="min-w-0 text-destructive">
                                         {discardPromptText(entry)}
                                       </span>
                                       <div className="flex shrink-0 items-center gap-1.5">
@@ -6578,9 +6586,9 @@ export function VibeBoardPage({
                             confirmDiscardWorktree === "all-shipped" ? (
                               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
                                 <span className="min-w-0 text-destructive">
-                                  Discard leftover uncommitted files in all{" "}
-                                  {shippedDirtyItemIds.length} shipped worktrees? Merged commits in
-                                  Git remain intact.
+                                  Discard local files, including ignored files, and unmerged commits
+                                  in all {shippedDirtyItemIds.length} shipped worktrees? Merged
+                                  commits in Git remain intact.
                                 </span>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <Button
@@ -6630,8 +6638,8 @@ export function VibeBoardPage({
                               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
                                 <span className="min-w-0 text-destructive">
                                   Discard all {orphanedDirtyPaths.length} orphaned worktrees on
-                                  disk? Any uncommitted or unmerged changes inside them will be
-                                  lost.
+                                  disk? Local files, including ignored files, and unmerged commits
+                                  will be lost.
                                 </span>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   <Button
@@ -6703,8 +6711,8 @@ export function VibeBoardPage({
                           ) : null}
                           {dirtyKeptDetails.length > 0 ? (
                             <p className="text-[11px] text-muted-foreground">
-                              Kept worktrees with uncommitted or unmerged changes are never deleted
-                              by clearing Done items.
+                              Worktrees with local files or unmerged commits are never deleted by
+                              clearing Done items.
                             </p>
                           ) : null}
                         </div>

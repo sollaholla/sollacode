@@ -893,6 +893,11 @@ export const VibeKeptWorktreeReason = Schema.Literals([
 export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
 
 export const VibeKeptWorktreeDetail = Schema.Struct({
+  /** Present only when the checkout still matches a recorded item deletion. */
+  deletedItemId: Schema.optionalKey(VibeItemId),
+  /** False for incomplete metadata or an unsafe checkout. */
+  discardable: Schema.optionalKey(Schema.Boolean),
+  ignoredFileCount: Schema.optionalKey(NonNegativeInt),
   itemId: Schema.NullOr(VibeItemId),
   title: Schema.NullOr(Schema.String),
   worktreePath: Schema.String,

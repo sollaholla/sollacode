@@ -1795,6 +1795,7 @@ export const cleanUpVibeItem = (
 export interface VibeWorktreeCleanupInspection {
   readonly removableCleanly: boolean;
   readonly reason: VibeKeptWorktreeReason | null;
+  readonly ignoredFileCount?: number;
   readonly detail: string;
   readonly dirtyFiles: ReadonlyArray<string>;
   readonly dirtyFileCount: number;
@@ -1915,7 +1916,9 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         headCommit,
         targetRef,
       ]);
-      if (mergedIntoTarget.exitCode !== 0) {
+      if (mergedIntoTarget.exitCode !== 0 && mergedIntoTarget.exitCode !== 1)
+        return uncertain("Could not verify whether the recorded target contains this branch.");
+      if (mergedIntoTarget.exitCode === 1) {
         return {
           removableCleanly: false,
           reason: "unmerged-commits",
@@ -1953,14 +1956,28 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       .map((line) => line.trimEnd())
       .filter((line) => line.length > 0);
     if (dirtyLines.length > 0) {
+      const ignored = dirtyLines.filter((line) => line.startsWith("!! ")).length;
+      const untracked = dirtyLines.filter((line) => line.startsWith("?? ")).length;
+      const edits = dirtyLines.length - ignored - untracked;
+      const counts = [
+        edits && `${edits} tracked ${edits === 1 ? "edit" : "edits"}`,
+        untracked && `${untracked} untracked`,
+        ignored && `${ignored} ignored`,
+      ].filter(Boolean);
       const dirtyFiles = dirtyLines
         .slice(0, MAX_DIRTY_FILES_SAMPLE)
-        .map((line) => line.slice(3).trim())
+        .map((line) => {
+          const path = line.slice(3).trim();
+          return ignored > 0 && ignored < dirtyLines.length && line.startsWith("!! ")
+            ? `Ignored · ${path}`
+            : path;
+        })
         .filter((entry) => entry.length > 0);
       return {
         removableCleanly: false,
         reason: "uncommitted-changes",
-        detail: `${dirtyLines.length} uncommitted, ignored or untracked ${dirtyLines.length === 1 ? "change" : "changes"} in worktree.`,
+        ignoredFileCount: ignored,
+        detail: `Local files or directories (${counts.join(", ")}).${ignored ? " Ignored paths may include build output or private settings." : ""}`,
         dirtyFiles,
         dirtyFileCount: dirtyLines.length,
       };
@@ -1975,28 +1992,6 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
     };
   },
 );
-
-const isInsideDirectory = (parent: string, child: string, platform: NodeJS.Platform): boolean => {
-  const parentKey = normalizeWorktreePathKey(parent, platform);
-  const childKey = normalizeWorktreePathKey(child, platform);
-  const prefix = parentKey.endsWith("/") ? parentKey : `${parentKey}/`;
-  return childKey.length > prefix.length && childKey.startsWith(prefix);
-};
-
-const isInsideDirectoryCanonical = (parent: string, child: string): Effect.Effect<boolean> =>
-  Effect.gen(function* () {
-    const platform = yield* HostProcessPlatform;
-    if (isInsideDirectory(parent, child, platform)) return true;
-    const [realParent, realChild] = yield* Effect.all([
-      Effect.tryPromise(() => NodeFSP.realpath(parent)).pipe(Effect.orElseSucceed(() => null)),
-      Effect.tryPromise(() => NodeFSP.realpath(child)).pipe(Effect.orElseSucceed(() => null)),
-    ]);
-    return (
-      realParent !== null &&
-      realChild !== null &&
-      isInsideDirectory(realParent, realChild, platform)
-    );
-  });
 
 const resolveGitCommonDirKeysOnDisk = (repoRoot: string): Effect.Effect<ReadonlySet<string>> =>
   Effect.gen(function* () {
@@ -2157,6 +2152,7 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
       readonly worktree: string;
       readonly branch: string | null;
       readonly worktreesDir?: string | null;
+      readonly stillInactive?: Effect.Effect<boolean>;
     },
   ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
     const notes: Array<string> = [];
@@ -2167,104 +2163,39 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
       return { worktreeRemoved: false, branchDeleted: false, notes };
     }
 
-    let resolvedBranch = input.branch;
-    const exists = yield* pathExistsOnDisk(resolvedWorktree);
-    let worktreeRemoved = false;
-    if (!exists) {
-      worktreeRemoved = true;
-    } else {
-      const belongs = yield* isVibeWorktreeOfRepository(git, resolvedRoot, resolvedWorktree).pipe(
-        Effect.orElseSucceed(() => false),
-      );
-      if (belongs) {
-        if (resolvedBranch === null) {
-          const branchRes = yield* git
-            .run(resolvedWorktree, ["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
-          if (branchRes.exitCode === 0 && branchRes.stdout.trim().startsWith("vibe/")) {
-            resolvedBranch = branchRes.stdout.trim();
-          }
-        }
-        const forced = yield* git.run(resolvedRoot, [
-          "worktree",
-          "remove",
-          "--force",
-          "--",
-          resolvedWorktree,
-        ]);
-        if (forced.exitCode === 0) {
-          worktreeRemoved = true;
-        } else {
-          const doubleForced = yield* git.run(resolvedRoot, [
-            "worktree",
-            "remove",
-            "--force",
-            "--force",
-            "--",
-            resolvedWorktree,
-          ]);
-          if (doubleForced.exitCode === 0) {
-            worktreeRemoved = true;
-          } else {
-            notes.push(`Could not remove worktree ${input.worktree}: ${brief(doubleForced)}`);
-          }
-        }
-      } else if (
-        input.worktreesDir &&
-        (yield* isInsideDirectoryCanonical(input.worktreesDir, resolvedWorktree)) &&
-        NodePath.basename(resolvedWorktree).startsWith("vibe-")
-      ) {
-        const rootCommonKeys = yield* resolveGitCommonDirKeysOnDisk(resolvedRoot);
-        const ownership = yield* classifyCandidateRepoOwnership(rootCommonKeys, resolvedWorktree);
-        if (ownership.ownership === "other-repo") {
-          notes.push(
-            `Refused to force-remove ${input.worktree}: directory belongs to a different Git repository.`,
-          );
-        } else {
-          const deleted = yield* Effect.tryPromise(() =>
-            NodeFSP.rm(resolvedWorktree, { recursive: true, force: true }),
-          ).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
-          if (deleted) {
-            worktreeRemoved = true;
-          } else {
-            notes.push(`Could not remove unregistered worktree directory ${input.worktree}.`);
-          }
-        }
-      } else {
-        notes.push(
-          `Refused to force-remove ${input.worktree}: path is not a registered Vibe worktree of this repository.`,
-        );
-      }
+    const resolvedBranch = input.branch;
+    const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
+      ...input,
+      requireMergedAncestor: false,
+    });
+    // Confirmation overrides local edits, never a lock, an unknown repository
+    // or a different branch. A single --force still respects Git worktree locks.
+    if (
+      !resolvedBranch ||
+      (!inspection.removableCleanly && inspection.reason !== "uncommitted-changes")
+    ) {
+      return {
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: [
+          inspection.reason === "unregistered"
+            ? "Missing worktree or different Git repository."
+            : inspection.detail,
+        ],
+      };
     }
-
-    if (!worktreeRemoved) {
-      return { worktreeRemoved: false, branchDeleted: false, notes };
-    }
-
-    let branchDeleted = resolvedBranch === null;
-    if (resolvedBranch !== null) {
-      const refExists = yield* git.run(resolvedRoot, [
-        "show-ref",
-        "--verify",
-        "--quiet",
-        `refs/heads/${resolvedBranch}`,
-      ]);
-      if (refExists.exitCode !== 0) {
-        branchDeleted = true;
-      } else if (resolvedBranch.startsWith("vibe/")) {
-        const deleteBranch = yield* git.run(resolvedRoot, ["branch", "-D", "--", resolvedBranch]);
-        if (deleteBranch.exitCode === 0) {
-          branchDeleted = true;
-        } else {
-          notes.push(`Kept the branch ${resolvedBranch}: ${brief(deleteBranch)}`);
-        }
-      }
-    }
-
-    return { worktreeRemoved, branchDeleted, notes };
+    const forced = yield* git.run(resolvedRoot, [
+      "worktree",
+      "remove",
+      "--force",
+      "--",
+      resolvedWorktree,
+    ]);
+    if (forced.exitCode !== 0)
+      return { worktreeRemoved: false, branchDeleted: false, notes: [brief(forced)] };
+    const deleted = yield* git.run(resolvedRoot, ["branch", "-D", "--", resolvedBranch]);
+    if (deleted.exitCode !== 0) notes.push(`Kept the branch ${resolvedBranch}: ${brief(deleted)}`);
+    return { worktreeRemoved: true, branchDeleted: deleted.exitCode === 0, notes };
   },
 );
 
@@ -2308,7 +2239,7 @@ export const countOrphanedVibeWorktreeDirs = Effect.fn("countOrphanedVibeWorktre
   },
 );
 
-/** Orphans are visible for explicit review but lack a durable item ownership record. */
+/** A bucket scan finds unmatched directories, not proof of item deletion. */
 export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktrees")(function* (
   git: VibeGitRunner,
   input: {
@@ -2363,7 +2294,7 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
 
     const reason = inspection.reason ?? "remove-failed";
     const detail = inspection.removableCleanly
-      ? "No item record verifies ownership. Inspect before explicitly discarding."
+      ? "Git reports a clean checkout. Automatic cleanup requires verified ownership."
       : inspection.detail;
     const removableCleanly = false;
 
@@ -2382,6 +2313,10 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
 
     details.push({
       itemId: null,
+      discardable: false,
+      ...("ignoredFileCount" in inspection && inspection.ignoredFileCount
+        ? { ignoredFileCount: NonNegativeInt.make(inspection.ignoredFileCount) }
+        : {}),
       title: null,
       worktreePath: candidate,
       branch,
