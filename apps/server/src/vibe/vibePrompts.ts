@@ -402,9 +402,9 @@ export function vibeReleaseAgentPrompt(input: {
     versionChecklistLine,
     "",
     "Read only. Do not edit, create, delete, or commit any files in the worktree.",
-    "When finished, call the t3-code MCP tool `vibe_submit_release_decision` exactly once:",
+    "When finished, record your final decision via the t3-code MCP tool `vibe_submit_release_decision` (if a call is rejected by validation, fix the arguments and retry until it records):",
     '- If the final merge commit is clean and safe to ship: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
-    '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',
+    '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` (a string or list of strings) for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }

@@ -6293,58 +6293,119 @@ export const make = Effect.gen(function* () {
   const reconcileSuccessfulDeploy = Effect.fn("vibe.reconcileSuccessfulDeploy")(function* (
     release: VibeReleaseRecord,
     now: string,
+    scope?: VibeReleaseDeployScopeOptions,
   ) {
-    const itemId = yield* store.getDeployHold(release.releaseId);
-    if (itemId === null) return null;
-    yield* store.deleteDeployHold(release.releaseId);
-    const found = yield* store.getItem(itemId);
-    if (Option.isNone(found) || found.value.status === "done") return null;
-    const item = found.value;
-    const remaining = (yield* store.listDeployHolds(release.projectId)).filter(
-      (hold) => hold.itemId === itemId,
-    );
-    if (remaining.length > 0) {
-      yield* writeNote({
-        item,
-        kind: "system",
-        text: "A deploy retry succeeded. This board hold still has unresolved releases in Release History.",
+    const holds = yield* store.listDeployHolds(release.projectId);
+    if (holds.length === 0) return [] as ReadonlyArray<VibeItemRecord>;
+
+    const releaseKey = vibeReleaseDeployScopeKey(release, scope);
+    const clearedHolds: Array<{
+      readonly releaseId: VibeReleaseId;
+      readonly itemId: VibeItemId;
+      readonly superseded: boolean;
+    }> = [];
+    for (const hold of holds) {
+      if (hold.releaseId === release.releaseId) {
+        clearedHolds.push({
+          releaseId: hold.releaseId,
+          itemId: hold.itemId,
+          superseded: false,
+        });
+        continue;
+      }
+      if (release.status !== "shipped") continue;
+      const heldRelease = yield* store.getRelease(hold.releaseId);
+      if (
+        Option.isSome(heldRelease) &&
+        heldRelease.value.status === "shipped" &&
+        vibeReleaseDeployScopeKey(heldRelease.value, scope) === releaseKey &&
+        compareVibeReleaseOrder(release, heldRelease.value) > 0
+      ) {
+        clearedHolds.push({
+          releaseId: hold.releaseId,
+          itemId: hold.itemId,
+          superseded: true,
+        });
+      }
+    }
+    if (clearedHolds.length === 0) return [] as ReadonlyArray<VibeItemRecord>;
+
+    for (const cleared of clearedHolds) {
+      yield* store.deleteDeployHold(cleared.releaseId);
+    }
+
+    const clearedByItem = new Map<
+      VibeItemId,
+      { readonly direct: boolean; readonly superseded: boolean }
+    >();
+    for (const cleared of clearedHolds) {
+      const prior = clearedByItem.get(cleared.itemId);
+      clearedByItem.set(cleared.itemId, {
+        direct: (prior?.direct ?? false) || !cleared.superseded,
+        superseded: (prior?.superseded ?? false) || cleared.superseded,
       });
-      return null;
     }
-    const text = "Deploy retry succeeded and cleared this release’s recovery hold.";
-    if (item.status === "working" || item.status === "reviewing") {
-      yield* pauseActiveItems(release.projectId, now, {
-        only: itemId,
-        resumeNote: text,
-        activity: text,
-      });
+
+    const remainingHolds = yield* store.listDeployHolds(release.projectId);
+    const releaseLabel =
+      release.releaseVersion?.trim() || `release ${release.releaseId.slice(0, 8)}`;
+    const retired: Array<VibeItemRecord> = [];
+
+    for (const [itemId, clearKind] of clearedByItem) {
+      const found = yield* store.getItem(itemId);
+      if (Option.isNone(found) || found.value.status === "done") continue;
+      const item = found.value;
+      const remaining = remainingHolds.filter((hold) => hold.itemId === itemId);
+      if (remaining.length > 0) {
+        yield* writeNote({
+          item,
+          kind: "system",
+          text: clearKind.direct
+            ? "A deploy retry succeeded. This board hold still has unresolved releases in Release History."
+            : `A newer deploy (${releaseLabel}) succeeded on this target. This board hold still has unresolved releases in Release History.`,
+        });
+        continue;
+      }
+      const text = clearKind.direct
+        ? "Deploy retry succeeded and cleared this release’s recovery hold."
+        : `A newer deploy (${releaseLabel}) succeeded on this target and cleared this superseded recovery hold.`;
+      if (item.status === "working" || item.status === "reviewing") {
+        yield* pauseActiveItems(release.projectId, now, {
+          only: itemId,
+          resumeNote: text,
+          activity: text,
+        });
+      }
+      const stopped = yield* store.getItem(itemId);
+      if (Option.isNone(stopped)) continue;
+      const markingDone = item.status !== "merging";
+      // A merge may already be executing a Git operation. It can finish in place.
+      const savedItem: VibeItemRecord = {
+        ...stopped.value,
+        ...(markingDone
+          ? {
+              status: "done" as const,
+              completedAt: now,
+              promptText: null,
+              resumeNote: null,
+              releaseConflictFiles: [],
+              releaseAudit: null,
+              reviewAcknowledgment: null,
+            }
+          : {}),
+        mergePriority: false,
+        attention: null,
+        updatedAt: now,
+      };
+      yield* store.saveItem(savedItem);
+      if (item.status !== "working" && item.status !== "reviewing") {
+        yield* writeNote({ item, kind: "system", text });
+      }
+      if (markingDone && savedItem.worktreePath !== null) {
+        retired.push(savedItem);
+      }
     }
-    const stopped = yield* store.getItem(itemId);
-    if (Option.isNone(stopped)) return null;
-    const markingDone = item.status !== "merging";
-    // A merge may already be executing a Git operation. It can finish in place.
-    const savedItem: VibeItemRecord = {
-      ...stopped.value,
-      ...(markingDone
-        ? {
-            status: "done" as const,
-            completedAt: now,
-            promptText: null,
-            resumeNote: null,
-            releaseConflictFiles: [],
-            releaseAudit: null,
-            reviewAcknowledgment: null,
-          }
-        : {}),
-      mergePriority: false,
-      attention: null,
-      updatedAt: now,
-    };
-    yield* store.saveItem(savedItem);
-    if (item.status !== "working" && item.status !== "reviewing") {
-      yield* writeNote({ item, kind: "system", text });
-    }
-    return markingDone && savedItem.worktreePath !== null ? savedItem : null;
+    return retired;
   });
 
   /** Saves the deploy result and its board changes under the board lock. */
@@ -6378,6 +6439,40 @@ export const make = Effect.gen(function* () {
       storedBoard !== null && Option.isSome(context)
         ? yield* scopedBoard(storedBoard, context.value)
         : null;
+    let successScope: VibeReleaseDeployScopeOptions | undefined;
+    if (result.status === "succeeded") {
+      const existingHolds = yield* store
+        .listDeployHolds(release.projectId)
+        .pipe(Effect.mapError(storeFailure("reading deploy holds")));
+      if (existingHolds.length > 0) {
+        const heldReleases = yield* Effect.forEach(
+          existingHolds,
+          (hold) =>
+            store
+              .getRelease(hold.releaseId)
+              .pipe(Effect.mapError(storeFailure("reading held release"))),
+          { concurrency: 1 },
+        );
+        const candidates = [
+          updated,
+          ...heldReleases.flatMap((entry) => (Option.isSome(entry) ? [entry.value] : [])),
+        ];
+        if (candidates.some((entry) => !entry.workspaceRoot)) {
+          const boardForScope = yield* ensureBoard(release.projectId);
+          const scopeContext = yield* projectContext(release.projectId, {
+            gitRepoPath: boardForScope.gitRepoPath ?? null,
+            deployWorkspacePath: boardForScope.deployWorkspacePath ?? null,
+          });
+          if (Option.isSome(scopeContext)) {
+            successScope = (yield* resolveLegacyDeployScope(
+              boardForScope,
+              scopeContext.value,
+              candidates,
+            )).scope;
+          }
+        }
+      }
+    }
     const releaseWorkspaceRoot =
       release.workspaceRoot ??
       (result.status === "failed"
@@ -6393,8 +6488,8 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* store.saveRelease(updated);
           if (result.status === "succeeded") {
-            const retiredItem = yield* reconcileSuccessfulDeploy(updated, now);
-            return retiredItem ? [{ item: retiredItem, clearItemRecord: true }] : [];
+            const retiredItems = yield* reconcileSuccessfulDeploy(updated, now, successScope);
+            return retiredItems.map((item) => ({ item, clearItemRecord: true }));
           }
           if (board === null || Option.isNone(context)) return [];
           const isStandaloneWorkspaceDeploy =

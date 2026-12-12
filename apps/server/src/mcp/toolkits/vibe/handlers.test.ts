@@ -12,6 +12,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
@@ -20,9 +21,11 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
   handleVibeReportProgress,
+  handleVibeSubmitReleaseDecision,
   handleVibeSubmitReview,
   handleVibeSubmitWork,
 } from "./handlers.ts";
+import { VibeSubmitReleaseDecisionInput } from "./types.ts";
 
 const threadId = ThreadId.make("vibe-item:item-1:abcd");
 
@@ -1071,5 +1074,86 @@ it.effect(
       assert.strictEqual(err._tag, "VibeToolError");
       assert.include(err.message, "Review round 3 cannot be accepted");
       assert.deepStrictEqual(acceptedCalls, [{ itemId, reviewId: staleReviewId }]);
+    }),
+);
+
+const decodeReleaseDecisionInput = Schema.decodeUnknownEffect(VibeSubmitReleaseDecisionInput);
+
+it.effect(
+  "vibe_submit_release_decision accepts issues as an array of strings or a single string",
+  () =>
+    Effect.gen(function* () {
+      const releaseThreadId = ThreadId.make("vibe-release:item-1:abcd");
+      const decisions: Array<unknown> = [];
+      let wakes = 0;
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: releaseThreadId,
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["vibe"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          wake: Effect.sync(() => {
+            wakes += 1;
+          }),
+          submitReleaseDecision: (input) =>
+            Effect.sync(() => {
+              decisions.push(input);
+              return {} as VibeItem;
+            }),
+        }),
+      );
+
+      const decodedArray = yield* decodeReleaseDecisionInput({
+        verdict: "request_changes",
+        summary: "Merge conflict in docs/user/vibe.md.",
+        issues: [
+          "Preserve both documentation sections before Quick Start.",
+          "- Re-run targeted docs check.",
+        ],
+        blocker: true,
+      });
+      const arrayResult = yield* handleVibeSubmitReleaseDecision(decodedArray).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(arrayResult.status, "recorded");
+
+      const decodedString = yield* decodeReleaseDecisionInput({
+        verdict: "request_changes",
+        summary: "Single string issue.",
+        issues: "Fix merge conflict in docs/user/vibe.md.",
+        blocker: false,
+      });
+      const stringResult = yield* handleVibeSubmitReleaseDecision(decodedString).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(stringResult.status, "recorded");
+
+      assert.strictEqual(wakes, 2);
+      assert.deepStrictEqual(decisions, [
+        {
+          threadId: releaseThreadId,
+          verdict: "request_changes",
+          summary: "Merge conflict in docs/user/vibe.md.",
+          issues:
+            "- Preserve both documentation sections before Quick Start.\n- Re-run targeted docs check.",
+          blocker: true,
+          releaseVersion: undefined,
+        },
+        {
+          threadId: releaseThreadId,
+          verdict: "request_changes",
+          summary: "Single string issue.",
+          issues: "Fix merge conflict in docs/user/vibe.md.",
+          blocker: false,
+          releaseVersion: undefined,
+        },
+      ]);
     }),
 );

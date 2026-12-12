@@ -87,10 +87,17 @@ export const VibeSubmitReleaseDecisionInput = Schema.Struct({
     description: "Concise release audit verdict summarizing what you checked.",
   }),
   issues: Schema.optional(
-    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_REVIEW_SUMMARY_MAX_LENGTH))),
+    Schema.NullOr(
+      Schema.Union([
+        Schema.String.check(Schema.isMaxLength(VIBE_REVIEW_SUMMARY_MAX_LENGTH)),
+        Schema.Array(Schema.String.check(Schema.isMaxLength(VIBE_REVIEW_SUMMARY_MAX_LENGTH))).check(
+          Schema.isMaxLength(64),
+        ),
+      ]),
+    ),
   ).annotate({
     description:
-      "Concrete actionable issues, conflict resolutions, or regressions the Builder must fix when verdict='request_changes'.",
+      "Concrete actionable issues, conflict resolutions, or regressions the Builder must fix when verdict='request_changes'. Accepts a single string or an array of issue strings.",
   }),
   blocker: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:

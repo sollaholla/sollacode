@@ -2991,6 +2991,78 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   it.effect(
+    "clears a superseded deploy failure alert when a newer release deploys cleanly on the same target",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+
+          const failedDeploy = yield* launchTestDeploy("v9.1.0");
+          yield* boards.submitDeployResult({
+            threadId: failedDeploy.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Dirty working tree blocked local install.",
+          });
+
+          const snapAfterFail = yield* boards.snapshot(projectId);
+          const staleAlert = snapAfterFail.items.find(
+            (item) => item.deployRecovery?.releaseId === failedDeploy.releaseId,
+          );
+          assert.ok(staleAlert);
+          assert.strictEqual(staleAlert.status, "needs-you");
+          assert.strictEqual(
+            snapAfterFail.deployHolds?.find((hold) => hold.releaseId === failedDeploy.releaseId)
+              ?.itemId,
+            staleAlert.itemId,
+          );
+
+          // A release on a different branch must stay held when main succeeds.
+          const otherBranchDeploy = yield* launchTestDeploy("v9.1.0-branch", [], "release/9.1");
+          yield* boards.submitDeployResult({
+            threadId: otherBranchDeploy.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Other branch failed.",
+          });
+          const otherBranchAlert = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === otherBranchDeploy.releaseId,
+          );
+          assert.ok(otherBranchAlert);
+
+          // A newer release on the same target succeeds -> clears the superseded hold and closes the alert,
+          // without clearing the hold for the unrelated branch.
+          const newerDeploy = yield* launchTestDeploy("v9.1.1");
+          yield* boards.submitDeployResult({
+            threadId: newerDeploy.threadId,
+            status: "succeeded",
+            summary: "Newer release deployed cleanly on the same target.",
+          });
+
+          const cleared = yield* getItem(staleAlert.itemId);
+          assert.strictEqual(cleared.status, "done");
+          assert.strictEqual(cleared.attention, null);
+          assert.strictEqual(cleared.mergePriority, false);
+          assert.strictEqual((yield* getItem(otherBranchAlert.itemId)).status, "needs-you");
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
+            { releaseId: otherBranchDeploy.releaseId, itemId: otherBranchAlert.itemId },
+          ]);
+          const snapAfterSuccess = yield* boards.snapshot(projectId);
+          assert.ok(
+            snapAfterSuccess.notes.some(
+              (note) =>
+                note.itemId === staleAlert.itemId &&
+                note.kind === "system" &&
+                note.text.includes("v9.1.1") &&
+                note.text.includes("superseded recovery hold"),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
     "tracks multiple non-code deploy failures at capacity without dismissing unrelated holds on partial retry",
     () =>
       deployRecoveryFixture(() =>
@@ -3054,14 +3126,14 @@ describe("VibeScheduler deploy failure recovery", () => {
             });
           }
 
-          const deploy1 = yield* launchTestDeploy("v10.0.1");
+          const deploy1 = yield* launchTestDeploy("v10.0.1", [], "main");
           yield* boards.submitDeployResult({
             threadId: deploy1.threadId,
             status: "failed",
             failureCategory: "configuration",
             summary: "Disk full 1.",
           });
-          const deploy2 = yield* launchTestDeploy("v10.0.2");
+          const deploy2 = yield* launchTestDeploy("v10.0.2", [], "release/10.0");
           yield* boards.submitDeployResult({
             threadId: deploy2.threadId,
             status: "failed",
