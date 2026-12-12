@@ -17,7 +17,7 @@ const selectTriggerVariants = cva(
   {
     compoundVariants: [
       {
-        className: "h-7 min-h-7 gap-1.5 rounded-[10px] px-2.5 text-xs sm:min-h-7 sm:text-xs",
+        className: "h-7 min-h-7 gap-1.5 rounded-[10px] px-2.5 text-xs sm:h-7 sm:min-h-7 sm:text-xs",
         variant: "toolbar",
       },
     ],

@@ -17,7 +17,7 @@ export const TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL =
  * both light and dark themes.
  */
 export const TOOLBAR_CONTROL_OUTLINE_SURFACE =
-  "border-[var(--line-strong)] bg-transparent text-foreground shadow-none transition-[background-color,border-color,color] duration-150 before:hidden hover:border-foreground/60 [:hover,[data-pressed]]:bg-accent/50 data-pressed:border-foreground/60 data-pressed:bg-accent/50 aria-disabled:hover:border-[var(--line-strong)] aria-disabled:[:hover,[data-pressed]]:bg-transparent focus-visible:ring-gold-500/40 dark:bg-transparent dark:[:hover,[data-pressed]]:bg-accent/50";
+  "border-[var(--line-strong)] bg-transparent text-foreground shadow-none transition-[background-color,border-color,color] duration-150 before:hidden hover:border-foreground/60 [:hover,[data-pressed]]:bg-accent/50 data-pressed:border-foreground/60 data-pressed:bg-accent/50 aria-disabled:hover:border-[var(--line-strong)] aria-disabled:[:hover,[data-pressed]]:bg-transparent focus-visible:ring-gold-500/40 dark:bg-transparent dark:[:hover,[data-pressed]]:bg-accent/50 dark:aria-disabled:[:hover,[data-pressed]]:bg-transparent";
 
 /** Compact header actions share the agent glyph's rounded, outlined surface. */
 export function ToolbarControl({

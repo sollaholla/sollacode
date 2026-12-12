@@ -3,6 +3,7 @@
 import {
   ProviderDriverKind,
   ProviderInstanceId,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
@@ -24,6 +25,7 @@ import {
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
@@ -110,6 +112,13 @@ const fixture = vi.hoisted(() => ({
     _tag: "Success" as const,
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
+  interruptTurn: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause?: unknown }> => ({
+      _tag: "Success" as const,
+    }),
+  ),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   moveItem: vi.fn(
@@ -174,7 +183,24 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  Link: ({ children, ...rest }: { readonly children?: ReactNode }) => <a {...rest}>{children}</a>,
+  Link: ({
+    children,
+    to,
+    params,
+    ...rest
+  }: {
+    readonly children?: ReactNode;
+    readonly to?: string;
+    readonly params?: Record<string, unknown>;
+  }) => (
+    <a
+      {...rest}
+      data-to={typeof to === "string" ? to : undefined}
+      data-params={params ? JSON.stringify(params) : undefined}
+    >
+      {children}
+    </a>
+  ),
   useNavigate: () => vi.fn(),
 }));
 
@@ -384,6 +410,13 @@ vi.mock("./VibeBoardTerminalDrawer", () => ({
   ),
 }));
 
+vi.mock("../../state/threads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/threads")>()),
+  threadEnvironment: {
+    interruptTurn: { _tag: "interruptTurn" },
+  },
+}));
+
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     board: () => fixture.boardAtom,
@@ -411,6 +444,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "renameTag") return fixture.renameTag;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
+    if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
@@ -623,6 +657,8 @@ describe("VibeBoardPage", () => {
       _tag: "Success" as const,
       value: { threadId: "thread-intake-1" as ThreadId },
     }));
+    fixture.interruptTurn.mockReset();
+    fixture.interruptTurn.mockResolvedValue({ _tag: "Success" as const });
     fixture.createItem.mockReset();
     fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
     fixture.startProviderAccountSwitch.mockClear();
@@ -6153,6 +6189,270 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("renders active Auto-route intake chats in Queue with open-chat link, cancel action, and automatic clearing", async () => {
+    const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:abc123` as ThreadId;
+    const finishedIntakeId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:done99` as ThreadId;
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    fixture.projectThreads = [
+      {
+        id: intakeThreadId,
+        title: "Auto: Fix mobile keyboard overlap",
+        createdAt: "2026-12-10T11:59:30.000Z",
+        archivedAt: null,
+        session: { status: "running", activeTurnId: "turn-intake-1" },
+        latestTurn: {
+          state: "running",
+          startedAt: "2026-12-10T11:59:30.000Z",
+          completedAt: null,
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: "Inspecting existing Vibe items",
+      },
+      {
+        id: finishedIntakeId,
+        title: "Auto: Already routed request",
+        createdAt: "2026-12-10T11:50:00.000Z",
+        archivedAt: null,
+        session: { status: "ready", activeTurnId: null },
+        latestTurn: {
+          state: "completed",
+          startedAt: "2026-12-10T11:50:00.000Z",
+          completedAt: "2026-12-10T11:51:00.000Z",
+        },
+        pendingWork: null,
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Only the active Auto-route intake chat renders; the finished one does not.
+      const cards = container.querySelectorAll<HTMLElement>('[data-slot="vibe-auto-intake-card"]');
+      expect(cards).toHaveLength(1);
+      const card = cards[0]!;
+      expect(card.getAttribute("data-thread-id")).toBe(intakeThreadId);
+      expect(card.textContent).toContain("Auto-route");
+      expect(card.textContent).toContain("Routing…");
+      expect(card.textContent).toContain("Fix mobile keyboard overlap");
+      expect(card.textContent).toContain("Inspecting existing Vibe items");
+
+      // Empty state is suppressed while an active Auto-route card occupies Queue,
+      // while the Queue count badge still reflects 0 regular queued items.
+      expect(container.textContent).not.toContain("Queue is empty");
+      const queueTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (tab) => tab.textContent?.includes("Queue"),
+      );
+      expect(queueTab?.textContent).toContain("0");
+
+      // Open-chat link targets the exact environment + vibe-intake thread.
+      const openLink = card.querySelector<HTMLAnchorElement>("a");
+      expect(openLink).not.toBeNull();
+      expect(openLink?.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(openLink?.getAttribute("data-params") ?? "{}")).toEqual({
+        environmentId: ENV_ID,
+        threadId: intakeThreadId,
+      });
+
+      // Clicking Cancel interrupts the intake thread and switches the button into Cancelling…
+      let resolveInterrupt: ((value: { _tag: "Success" }) => void) | null = null;
+      fixture.interruptTurn.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInterrupt = resolve;
+          }),
+      );
+      const cancelBtn = card.querySelector<HTMLButtonElement>("button");
+      expect(cancelBtn?.textContent).toContain("Cancel");
+
+      await act(async () => {
+        cancelBtn?.click();
+      });
+      // Double-click while in flight does not dispatch twice.
+      await act(async () => {
+        cancelBtn?.click();
+      });
+      expect(fixture.interruptTurn).toHaveBeenCalledTimes(1);
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: intakeThreadId, turnId: "turn-intake-1" },
+      });
+      expect(cancelBtn?.disabled).toBe(true);
+      expect(card.textContent).toContain("Cancelling…");
+
+      await act(async () => {
+        resolveInterrupt?.({ _tag: "Success" });
+      });
+
+      // Once the intake chat stops/interrupts, the card clears and the empty state returns.
+      fixture.projectThreads = [
+        {
+          id: intakeThreadId,
+          title: "Auto: Fix mobile keyboard overlap",
+          createdAt: "2026-12-10T11:59:30.000Z",
+          archivedAt: null,
+          session: { status: "stopped", activeTurnId: null },
+          latestTurn: {
+            state: "interrupted",
+            startedAt: "2026-12-10T11:59:30.000Z",
+            completedAt: "2026-12-10T11:59:45.000Z",
+          },
+          pendingWork: null,
+          backgroundTasks: null,
+          latestToolSummary: null,
+        },
+      ];
+      await render();
+
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+      expect(container.textContent).toContain("Queue is empty");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("re-enables Cancel on interrupt failure and supports remote environment boards without interfering with regular queue ordering", async () => {
+    const remoteEnvId = "env-remote-2" as EnvironmentId;
+    const intakeThreadId = `${VIBE_INTAKE_THREAD_ID_PREFIX}${PROJECT_ID}:rem789` as ThreadId;
+    fixture.configs = new Map([
+      [remoteEnvId, { providers: [], environment: { label: "Remote Studio" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Acme Remote",
+        workspaceRoot: "/Users/me/acme-remote",
+        defaultModelSelection: null,
+      },
+    ];
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        status: "running",
+        items: [
+          { ...makeItem("item-q1", "queued"), title: "First queued task", position: 1 },
+          { ...makeItem("item-q2", "queued"), title: "Second queued task", position: 2 },
+        ],
+      }),
+    );
+    fixture.projectThreads = [
+      {
+        id: intakeThreadId,
+        title: "Auto: Triage remote crash",
+        createdAt: "2026-12-10T11:59:50.000Z",
+        archivedAt: null,
+        session: null,
+        latestTurn: null,
+        pendingWork: { state: "pending" },
+        backgroundTasks: null,
+        latestToolSummary: null,
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+
+      // Open-chat link encodes the remote environmentId.
+      const card = container.querySelector<HTMLElement>('[data-slot="vibe-auto-intake-card"]')!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain("Starting…");
+      expect(card.textContent).toContain("Triage remote crash");
+      const openLink = card.querySelector<HTMLAnchorElement>("a")!;
+      expect(JSON.parse(openLink.getAttribute("data-params") ?? "{}")).toEqual({
+        environmentId: remoteEnvId,
+        threadId: intakeThreadId,
+      });
+
+      // Regular Queue count stays at 2 (unaffected by the active Auto-route card).
+      const queueTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+        (tab) => tab.textContent?.includes("Queue"),
+      );
+      expect(queueTab?.textContent).toContain("2");
+
+      // Reordering regular queued items works cleanly with optimistic order alongside active Auto-route cards.
+      const queuedCardOrder = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button[id^="vibe-item-card-"]'),
+        ).map((el) => el.id);
+      expect(queuedCardOrder()).toEqual(["vibe-item-card-item-q1", "vibe-item-card-item-q2"]);
+      const reorderTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Second queued task"]',
+      );
+      expect(reorderTrigger).not.toBeNull();
+      await act(async () => reorderTrigger!.click());
+      const moveTop = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Move to top"));
+      expect(moveTop).toBeDefined();
+      await act(async () => moveTop!.click());
+      expect(fixture.moveItem).toHaveBeenCalledWith({
+        environmentId: remoteEnvId,
+        input: { itemId: "item-q2", beforeItemId: "item-q1" },
+      });
+      expect(queuedCardOrder()).toEqual(["vibe-item-card-item-q2", "vibe-item-card-item-q1"]);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(1);
+
+      // A failed Cancel dispatches against the remote environment without turnId (pending launch)
+      // and restores the Cancel button so the user can retry.
+      fixture.interruptTurn.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Remote unreachable")),
+      });
+      const cancelBtn = card.querySelector<HTMLButtonElement>("button")!;
+      await act(async () => {
+        cancelBtn.click();
+      });
+
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: remoteEnvId,
+        input: { threadId: intakeThreadId },
+      });
+      expect(cancelBtn.disabled).toBe(false);
+      expect(cancelBtn.textContent).toContain("Cancel");
+
+      // Stale backgroundTasks expiration clears the card on minute ticks.
+      fixture.projectThreads = [
+        {
+          id: intakeThreadId,
+          title: "Auto: Triage remote crash",
+          createdAt: "2026-12-10T11:59:50.000Z",
+          archivedAt: null,
+          session: { status: "ready", activeTurnId: null },
+          latestTurn: {
+            state: "completed",
+            startedAt: "2026-12-10T11:59:50.000Z",
+            completedAt: "2026-12-10T11:59:55.000Z",
+          },
+          pendingWork: null,
+          backgroundTasks: {
+            count: 1,
+            startedAt: "2026-12-10T11:59:55.000Z",
+            lastActivityAt: "2026-12-10T11:59:55.000Z",
+          },
+          latestToolSummary: null,
+        },
+      ];
+      await render(remoteEnvId);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(1);
+
+      fixture.nowMs += 60 * 60_000;
+      await render(remoteEnvId);
+      expect(container.querySelectorAll('[data-slot="vibe-auto-intake-card"]')).toHaveLength(0);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 
   it("applies unified toolbar sizing, radius, and border classes across desktop and mobile Vibe board header controls", async () => {
     const buildScript = {
