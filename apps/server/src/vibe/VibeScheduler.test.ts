@@ -8974,10 +8974,61 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.include(inspected.keptDetails?.[0]?.dirtyFiles ?? [], "artifact.tmp");
         assert.isTrue(NodeFS.existsSync(keptPath));
 
-        // Explicit forceRemoveItemIds removes ONLY the confirmed Done item worktree and ignores active items.
+        // A commit made while the dialog is open must survive both individual
+        // and bulk discard, even if Git now reports a clean checkout.
+        const originalToken = inspected.keptDetails![0]!.discardToken!;
+        assert.ok(originalToken);
+        git(keptPath, "add", "artifact.tmp");
+        git(keptPath, "commit", "-m", "Save local work");
+        const newTip = git(keptPath, "rev-parse", "HEAD");
+        const stale = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [doneItem.itemId],
+          discardTokens: [originalToken],
+        });
+        assert.strictEqual(stale.removedWorktrees, 0);
+        assert.strictEqual(stale.keptDetails?.[0]?.reason, "unmerged-commits");
+        assert.notStrictEqual(stale.keptDetails?.[0]?.discardToken, originalToken);
+        const legacy = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [doneItem.itemId],
+        });
+        assert.strictEqual(legacy.removedWorktrees, 0);
+        const other = yield* boards.createItem({
+          projectId,
+          title: "Other shipped work",
+          description: "Done",
+        });
+        const otherPath = NodePath.join(NodePath.dirname(keptPath), "vibe-other");
+        git(repo, "worktree", "add", "-b", "vibe/other", otherPath, "main");
+        NodeFS.writeFileSync(NodePath.join(otherPath, "other.tmp"), "local");
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(other.itemId)),
+          status: "done",
+          workspaceKind: "worktree",
+          baseBranch: "main",
+          repositoryRoot: repo,
+          completedAt: storedDone.completedAt,
+          mergedCommit: storedDone.mergedCommit,
+          worktreePath: otherPath,
+          branch: "vibe/other",
+        });
+        const batch = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        const otherToken = batch.keptDetails!.find(
+          (row) => row.itemId === other.itemId,
+        )!.discardToken!;
+        const partial = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [doneItem.itemId, other.itemId, activeItem.itemId],
+          discardTokens: [originalToken, otherToken],
+        });
+        assert.strictEqual(partial.removedWorktrees, 1);
+        assert.isFalse(NodeFS.existsSync(otherPath));
+        assert.strictEqual(git(keptPath, "rev-parse", "HEAD"), newTip);
         const forced = yield* boards.cleanupStorage({
           projectId,
           forceRemoveItemIds: [doneItem.itemId, activeItem.itemId],
+          discardTokens: [partial.keptDetails![0]!.discardToken!],
         });
         assert.strictEqual(forced.removedWorktrees, 1);
         assert.strictEqual(forced.keptWorktrees, 0);
@@ -9356,7 +9407,11 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         });
 
         // Remove unmerged item first so we isolate the cleared dirty orphan clearly.
-        yield* boards.cleanupStorage({ projectId, forceRemoveItemIds: [unmergedItem.itemId] });
+        yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [unmergedItem.itemId],
+          discardTokens: [dry1.keptDetails![0]!.discardToken!],
+        });
         yield* boards.deleteItem(unmergedItem.itemId);
 
         const cleared = yield* boards.clearDone({ projectId });
@@ -9379,10 +9434,25 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual(dryOrphan.keptDetails?.[0]?.reason, "uncommitted-changes");
         assert.include(dryOrphan.keptDetails?.[0]?.dirtyFiles ?? [], "leftover.log");
 
-        // User explicitly discards the orphaned worktree via forceRemovePaths (deploy-held path is still rejected).
+        // Path-based discard also requires a fresh confirmation. Ignored output
+        // remains present while a new unmerged tip changes the loss warning.
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "leftover.log\n");
+        const beforeCommit = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(beforeCommit.keptDetails?.[0]?.ignoredFileCount, 1);
+        git(dirtyWt, "commit", "--allow-empty", "-m", "Local commit");
+        const rejected = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [dirtyWt],
+          discardTokens: [beforeCommit.keptDetails![0]!.discardToken!],
+        });
+        assert.strictEqual(rejected.removedWorktrees, 0);
+        assert.strictEqual(rejected.keptDetails?.[0]?.reason, "unmerged-commits");
+        assert.strictEqual(rejected.keptDetails?.[0]?.ignoredFileCount, 1);
+        assert.isTrue(NodeFS.existsSync(NodePath.join(dirtyWt, "leftover.log")));
         const discardedOrphan = yield* boards.cleanupStorage({
           projectId,
           forceRemovePaths: [dirtyWt, heldWt],
+          discardTokens: [rejected.keptDetails![0]!.discardToken!],
         });
         assert.strictEqual(discardedOrphan.removedWorktrees, 1);
         assert.strictEqual(discardedOrphan.keptWorktrees, 0);
@@ -9411,6 +9481,47 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         NodeFS.rmSync(NodePath.join(replacement, "local"));
         git(repo, "worktree", "remove", replacement);
         git(repo, "worktree", "add", replacement, "vibe/replace");
+        // Missing checkouts must not consume the next eight Git attempts.
+        for (let n = 0; n < 8; n++) {
+          yield* sql`INSERT INTO vibe_deleted_worktrees
+            (item_id,project_id,repository_root,worktree_path,branch,base_branch,checkout_id,helper_ids)
+            VALUES (${"gone-" + n},${projectId},${repo},${NodePath.join(bucketDir, "vibe-gone-" + n)},${"vibe/gone-" + n},'main','missing','[]')`;
+        }
+        const live = yield* boards.createItem({
+          projectId,
+          title: "Live retry",
+          description: "Finished",
+        });
+        const livePath = NodePath.join(bucketDir, "vibe-live");
+        git(repo, "worktree", "add", "-b", "vibe/live", livePath, "main");
+        yield* store.saveItem({
+          ...finished,
+          itemId: live.itemId,
+          worktreePath: livePath,
+          branch: "vibe/live",
+          mergedCommit: git(repo, "rev-parse", "main"),
+        });
+        NodeFS.writeFileSync(NodePath.join(livePath, "local"), "keep");
+        yield* boards.deleteItem(live.itemId);
+        NodeFS.rmSync(NodePath.join(livePath, "local"));
+        yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 10);
+        // Inaccessible metadata must not be mistaken for a removed checkout.
+        if ((process.getuid?.() ?? 0) !== 0) {
+          const permissions = NodeFS.statSync(livePath).mode & 0o777;
+          NodeFS.chmodSync(livePath, 0);
+          yield* scheduler.runStorageMaintenance.pipe(
+            Effect.ensuring(Effect.sync(() => NodeFS.chmodSync(livePath, permissions))),
+          );
+          const remaining = yield* store.listDeletedWorktrees(projectId);
+          assert.deepStrictEqual(
+            remaining.map((record) => record.itemId),
+            [live.itemId],
+          );
+        }
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(livePath));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
         yield* scheduler.runStorageMaintenance;
         const stale = yield* boards.cleanupStorage({ projectId, forceRemovePaths: [replacement] });
         assert.strictEqual(stale.removedWorktrees, 0);

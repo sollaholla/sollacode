@@ -171,6 +171,7 @@ import {
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
   isValidVibeBranchName,
+  isMissingPathError,
   listLocalBranches,
   expectedVibeWorktreePath,
   snapshotVibeCheckout,
@@ -988,7 +989,21 @@ export const make = Effect.gen(function* () {
       if (!dir.isDirectory()) return null;
       const file = await NodeFSP.lstat(NodePath.join(path, ".git"), { bigint: true });
       return file.isFile() ? `${dir.dev}:${dir.ino}:${file.ino}:${file.ctimeNs}` : null;
-    }).pipe(Effect.orElseSucceed(() => null));
+    }).pipe(Effect.catch((error) => Effect.succeed(isMissingPathError(error) ? null : undefined)));
+
+  // Missing or replaced checkouts invalidate a deletion record permanently.
+  // A failed stat (permissions, I/O) only defers this attempt.
+  const checkDeletion = Effect.fn("vibe.checkDeletion")(function* (
+    record: DeletedWorktree,
+    dryRun: boolean,
+  ) {
+    const id = yield* checkoutIdAt(record.worktreePath);
+    if (id === undefined) return "unavailable" as const;
+    if (id === record.checkoutId) return "current" as const;
+    if (!dryRun)
+      yield* store.forgetDeletedWorktree(record).pipe(Effect.ignoreCause({ log: false }));
+    return "obsolete" as const;
+  });
 
   const deletionRecord = Effect.fn("vibe.deletionRecord")(function* (item: VibeItemRecord) {
     const { itemId, projectId, repositoryRoot, branch, worktreePath, baseBranch } = item;
@@ -1041,7 +1056,7 @@ export const make = Effect.gen(function* () {
 
   const cleanUpItemWorktreeBestEffort = (
     item: CleanupCandidate,
-    options?: { readonly clearItemRecord?: boolean; readonly force?: boolean },
+    options?: { readonly clearItemRecord?: boolean; readonly discardTokens?: ReadonlySet<string> },
   ) =>
     Effect.gen(function* () {
       const { repositoryRoot: root, worktreePath: worktree, branch, baseBranch } = item;
@@ -1055,20 +1070,28 @@ export const make = Effect.gen(function* () {
         !root ||
         !worktree ||
         !branch ||
-        (!options?.force && "status" in item && item.status === "done" && !item.mergedCommit)
+        !baseBranch ||
+        (!options?.discardTokens &&
+          "status" in item &&
+          item.status === "done" &&
+          !item.mergedCommit)
       )
         return kept;
-      if ("checkoutId" in item && (yield* checkoutIdAt(worktree)) !== item.checkoutId) return kept;
+      if ("checkoutId" in item) {
+        const state = yield* checkDeletion(item, false);
+        if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
+      }
       const input = {
         root,
         worktree,
         branch,
         baseBranch,
+        ownerId: item.itemId,
         stillInactive: stillInactive(item, options?.clearItemRecord === true),
       };
       const result = yield* (
-        options?.force
-          ? forceRemoveVibeWorktreeDetailed(git, input)
+        options?.discardTokens
+          ? forceRemoveVibeWorktreeDetailed(git, { ...input, discardTokens: options.discardTokens })
           : cleanUpVibeItemDetailed(git, input)
       ).pipe(Effect.orElseSucceed(() => kept));
       if (result.worktreeRemoved) {
@@ -4399,7 +4422,8 @@ export const make = Effect.gen(function* () {
     );
 
   // Retry only recorded candidates. Never sweep unmatched directories in the background.
-  let maintenanceCursor = 0;
+  let doneCursor = "";
+  let deletedCursor = 0;
   const retireDoneWorktrees: VibeBoardsShape["retireDoneWorktrees"] = (item) =>
     Effect.gen(function* () {
       if (item) {
@@ -4409,18 +4433,36 @@ export const make = Effect.gen(function* () {
         if (result.worktreeRemoved) yield* changed(item.projectId);
         return result.notes;
       }
-      const items = [
-        ...(yield* store.listDoneItemsWithWorktrees().pipe(Effect.orElseSucceed(() => []))),
-        ...(yield* store.listDeletedWorktrees().pipe(Effect.orElseSucceed(() => []))),
-      ];
-      // Rotate past dirty trees instead of rescanning the oldest ones on every retry.
+
+      // Look past up to eight stale records without spending Git slots on
+      // them. Keyset paging also works when successful removals shrink the list.
+      const budget = 8;
+      const items = yield* store
+        .listDoneItemsWithWorktrees({ after: doneCursor, limit: budget + 1 })
+        .pipe(Effect.orElseSucceed(() => []));
+      const page = yield* store
+        .listDeletedWorktrees(undefined, { after: deletedCursor, limit: budget * 2 })
+        .pipe(Effect.orElseSucceed(() => []));
       const touched = new Set<ProjectId>();
-      for (let i = 0; i < Math.min(8, items.length); i++) {
-        const candidate = items[maintenanceCursor % items.length]!;
-        maintenanceCursor = (maintenanceCursor + 1) % items.length;
-        const result = yield* withWorktreeDisk(
-          cleanUpItemWorktreeBestEffort(candidate, { clearItemRecord: true }),
-        );
+      const retry = (candidate: CleanupCandidate) =>
+        withWorktreeDisk(cleanUpItemWorktreeBestEffort(candidate, { clearItemRecord: true }));
+      const deletedBudget = budget - Math.min(items.length, budget / 2);
+      let attempted = 0;
+      let scanned = 0;
+      for (const record of page) {
+        const result = yield* retry(record);
+        scanned++;
+        const obsolete = "obsolete" in result && result.obsolete;
+        if (result.worktreeRemoved || obsolete) touched.add(record.projectId);
+        if (!obsolete) attempted++;
+        if (attempted >= deletedBudget) break;
+      }
+      const more = scanned < page.length || page.length === budget * 2;
+      deletedCursor = more ? page[scanned - 1]!.rowId : 0;
+      const doneBudget = budget - attempted;
+      doneCursor = items.length > doneBudget ? items[doneBudget - 1]!.itemId : "";
+      for (const candidate of items.slice(0, doneBudget)) {
+        const result = yield* retry(candidate);
         if (result.worktreeRemoved) touched.add(candidate.projectId);
       }
       for (const projectId of touched) yield* changed(projectId);
@@ -4487,7 +4529,7 @@ export const make = Effect.gen(function* () {
               record.branch.endsWith(`-${prefix}`),
             ) ||
             (yield* excluded.matches(record.worktreePath)) ||
-            (yield* checkoutIdAt(record.worktreePath)) !== record.checkoutId
+            (yield* checkDeletion(record, dryRun)) !== "current"
           )
             continue;
           current.push(record);
@@ -4510,6 +4552,7 @@ export const make = Effect.gen(function* () {
                 baseBranch: item.baseBranch,
                 requireMergedAncestor: true,
                 branch: item.branch,
+                ownerId: item.itemId,
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
           const verified =
@@ -4550,7 +4593,8 @@ export const make = Effect.gen(function* () {
               !inspection || (inspection.removableCleanly && !removableCleanly)
                 ? "Could not verify worktree ownership and release."
                 : inspection.detail,
-            discardable: !!verified,
+            discardable: !!(verified && inspection?.discard),
+            ...(verified && inspection?.discard ? { discardToken: inspection.discard.token } : {}),
             removableCleanly,
             ...(inspection?.ignoredFileCount
               ? { ignoredFileCount: NonNegativeInt.make(inspection.ignoredFileCount) }
@@ -4644,7 +4688,8 @@ export const make = Effect.gen(function* () {
       let removedBranches = 0;
       const notes: Array<string> = [];
 
-      const force = forceRemoveIds.size > 0 || forceRemovePaths.size > 0;
+      const discardTokens = new Set(normalized.discardTokens ?? []);
+      const force = forceRemoveIds.size > 0 || forceRemovePaths.size > 0 || discardTokens.size > 0;
       for (const item of [...doneWithWorktrees, ...(yield* currentDeleted)]) {
         if (
           item.worktreePath === null ||
@@ -4659,7 +4704,10 @@ export const make = Effect.gen(function* () {
             : forceRemoveIds.delete(item.itemId))
         )
           continue;
-        const result = yield* cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true, force });
+        const result = yield* cleanUpItemWorktreeBestEffort(item, {
+          clearItemRecord: true,
+          ...(force ? { discardTokens } : {}),
+        });
         if (result.worktreeRemoved) {
           removedWorktrees += 1;
           if (result.branchDeleted) removedBranches += 1;

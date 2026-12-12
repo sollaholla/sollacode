@@ -1046,6 +1046,58 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
+  it.effect("requires fresh confirmation when a target rewind leaves the same HEAD unmerged", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const original = git(repo, "rev-parse", "HEAD");
+      git(repo, "commit", "--allow-empty", "-m", "Landed change");
+      git(repo, "branch", "target");
+      const worktree = makeItemWorktree();
+      const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "target" };
+      write(worktree, "local.tmp", "keep");
+      const inspected = yield* inspectVibeWorktreeCleanupStatus(runner, {
+        ...input,
+        requireMergedAncestor: true,
+      });
+      expect(inspected.reason).toBe("uncommitted-changes");
+      git(repo, "branch", "-f", "target", original);
+      const rejected = yield* forceRemoveVibeWorktreeDetailed(runner, {
+        ...input,
+        discardTokens: new Set([inspected.discard!.token]),
+      });
+      expect(rejected.worktreeRemoved).toBe(false);
+      expect(read(worktree, "local.tmp")).toBe("keep");
+    }),
+  );
+
+  it.effect("keeps a branch advanced during confirmed worktree removal", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+      write(worktree, "local.tmp", "local");
+      const inspected = yield* inspectVibeWorktreeCleanupStatus(runner, {
+        ...input,
+        requireMergedAncestor: true,
+      });
+      const racing: VibeGitRunner = {
+        ...runner,
+        run: (cwd, args, options) => {
+          if (args[0] === "worktree" && args[1] === "remove")
+            git(worktree, "commit", "--allow-empty", "-m", "Concurrent change");
+          return runner.run(cwd, args, options);
+        },
+      };
+      const result = yield* forceRemoveVibeWorktreeDetailed(racing, {
+        ...input,
+        discardTokens: new Set([inspected.discard!.token]),
+      });
+      expect(result.worktreeRemoved).toBe(true);
+      expect(result.branchDeleted).toBe(false);
+      expect(git(repo, "log", "-1", "--format=%s", input.branch)).toBe("Concurrent change");
+    }),
+  );
+
   it.effect("keeps late ignored files created while checking inactivity", () =>
     Effect.gen(function* () {
       initRepo();
@@ -1217,6 +1269,8 @@ describe("cleanUpVibeItem", () => {
         const dirtyStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
           root: repo,
           worktree: dirtyWt,
+          branch: "vibe/inspect-dirty",
+          requireMergedAncestor: true,
           baseBranch: "main",
         });
         expect(dirtyStatus.removableCleanly).toBe(false);
@@ -1227,6 +1281,9 @@ describe("cleanUpVibeItem", () => {
           expect.arrayContaining(["Ignored · dist/", "notes.tmp", "app.txt"]),
         );
 
+        write(repo, ".git/info/exclude", "dist/\n.env\n");
+        write(unmergedWt, "app.txt", "edited\n");
+        write(unmergedWt, ".env", "local\n");
         const unmergedStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
           root: repo,
           worktree: unmergedWt,
@@ -1235,6 +1292,10 @@ describe("cleanUpVibeItem", () => {
         });
         expect(unmergedStatus.removableCleanly).toBe(false);
         expect(unmergedStatus.reason).toBe("unmerged-commits");
+        expect(unmergedStatus.dirtyFileCount).toBe(2);
+        expect(unmergedStatus.ignoredFileCount).toBe(1);
+        expect(unmergedStatus.detail).toContain("1 tracked edit, 1 ignored");
+        expect(unmergedStatus.dirtyFiles).toEqual(["app.txt", "Ignored · .env"]);
 
         const missingStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
           root: repo,
@@ -1248,7 +1309,8 @@ describe("cleanUpVibeItem", () => {
           root: repo,
           worktree: repo,
           branch: "main",
-          worktreesDir: worktreesRoot,
+          baseBranch: "main",
+          discardTokens: new Set([]),
         });
         expect(refusedRoot.worktreeRemoved).toBe(false);
         expect(NodeFS.existsSync(repo)).toBe(true);
@@ -1258,7 +1320,8 @@ describe("cleanUpVibeItem", () => {
           root: repo,
           worktree: dirtyWt,
           branch: "vibe/inspect-dirty",
-          worktreesDir: worktreesRoot,
+          baseBranch: "main",
+          discardTokens: new Set([dirtyStatus.discard!.token]),
         });
         expect(forced.worktreeRemoved).toBe(true);
         expect(forced.branchDeleted).toBe(true);
@@ -1352,7 +1415,8 @@ describe("cleanUpVibeItem", () => {
           root: repo,
           worktree: otherRepoWt,
           branch: null,
-          worktreesDir: symlinkWorktreesRoot,
+          baseBranch: "main",
+          discardTokens: new Set([]),
         });
         expect(refusedOtherRepo.worktreeRemoved).toBe(false);
         expect(refusedOtherRepo.notes.join(" ")).toContain("different Git repository");

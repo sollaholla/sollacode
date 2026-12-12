@@ -897,6 +897,8 @@ export const VibeKeptWorktreeDetail = Schema.Struct({
   deletedItemId: Schema.optionalKey(VibeItemId),
   /** False for incomplete metadata or an unsafe checkout. */
   discardable: Schema.optionalKey(Schema.Boolean),
+  /** Fingerprint of the checkout and losses presented for confirmation. */
+  discardToken: Schema.optionalKey(Schema.String),
   ignoredFileCount: Schema.optionalKey(NonNegativeInt),
   itemId: Schema.NullOr(VibeItemId),
   title: Schema.NullOr(Schema.String),
@@ -924,6 +926,8 @@ export const VibeCleanupStorageInput = Schema.Struct({
    * deploy-held items are never eligible.
    */
   forceRemoveItemIds: Schema.optionalKey(Schema.Array(VibeItemId)),
+  /** Each requested discard must still match a token from the inspected rows. */
+  discardTokens: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * Explicit orphaned Vibe worktree paths (under the repository's managed worktrees
    * directory) that the user has confirmed discarding. Active and deploy-held

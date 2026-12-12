@@ -4043,6 +4043,8 @@ describe("VibeBoardPage", () => {
               title: "Shipped feature A",
               worktreePath: "/Users/me/worktrees/acme/vibe-dirty-1",
               branch: "vibe/dirty-1",
+              discardToken: "token-dirty-1",
+              discardable: true,
               mergedCommit: "aaaa1111bbbb",
               reason: "uncommitted-changes",
               detail: "2 uncommitted or untracked changes in worktree.",
@@ -4054,6 +4056,8 @@ describe("VibeBoardPage", () => {
               title: "Shipped feature B",
               worktreePath: "/Users/me/worktrees/acme/vibe-dirty-2",
               branch: "vibe/dirty-2",
+              discardToken: "token-dirty-2",
+              discardable: true,
               mergedCommit: "cccc2222dddd",
               reason: "uncommitted-changes",
               detail: "1 uncommitted or untracked change in worktree.",
@@ -4167,6 +4171,7 @@ describe("VibeBoardPage", () => {
         input: {
           projectId: PROJECT_ID,
           forceRemoveItemIds: ["item-dirty-1", "item-dirty-2"],
+          discardTokens: ["token-dirty-1", "token-dirty-2"],
         },
       });
     } finally {
@@ -4218,9 +4223,14 @@ describe("VibeBoardPage", () => {
               deletedItemId: "deleted-card",
               discardable: true,
               branch: "vibe/orphan-unmerged",
+              discardToken: "token-orphan-unmerged",
               mergedCommit: null,
               reason: "unmerged-commits",
-              detail: "Branch has commits not yet merged into main.",
+              detail:
+                "Branch has commits not yet merged into main. Local files or directories (1 tracked edit, 1 ignored).",
+              dirtyFileCount: 2,
+              ignoredFileCount: 1,
+              dirtyFiles: ["app.ts", "Ignored · .env"],
               removableCleanly: false,
             },
           ],
@@ -4267,9 +4277,10 @@ describe("VibeBoardPage", () => {
         discardBtn!.click();
       });
       expect(dialog!.textContent).toContain(
-        "Discard this worktree and its unmerged commits? Those unmerged commits will be lost.",
+        "You will lose its unmerged commits and local files, including ignored files and directories.",
       );
-      expect(dialog!.textContent).not.toContain("Discard uncommitted files");
+      expect(dialog!.textContent).toContain("1 tracked edit, 1 ignored");
+      expect(dialog!.textContent).toContain("Ignored · .env");
 
       // Simulate live WebSocket board updates arriving while the inline confirmation is open.
       for (let tick = 1; tick <= 3; tick += 1) {
@@ -4297,6 +4308,7 @@ describe("VibeBoardPage", () => {
         input: {
           projectId: PROJECT_ID,
           forceRemovePaths: ["/Users/me/worktrees/acme/vibe-orphan-unmerged"],
+          discardTokens: ["token-orphan-unmerged"],
         },
       });
 
@@ -4362,11 +4374,15 @@ describe("VibeBoardPage", () => {
               title: "Shipped feature with dirty build output",
               worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
               branch: "vibe/done-vis",
+              discardToken: "token-done-vis",
+              discardable: true,
               mergedCommit: "abcdef123456",
-              reason: "uncommitted-changes",
-              detail: "2 uncommitted or untracked changes in worktree.",
+              reason: "unmerged-commits",
+              detail:
+                "Branch has commits not yet merged into main. Local files or directories (1 tracked edit, 1 ignored).",
               removableCleanly: false,
-              dirtyFiles: ["dist/bundle.js", "coverage/summary.json"],
+              ignoredFileCount: 1,
+              dirtyFiles: ["app.ts", "Ignored · .env"],
               dirtyFileCount: 2,
             },
             {
@@ -4541,6 +4557,11 @@ describe("VibeBoardPage", () => {
           expect(discardBtn!.getBoundingClientRect().height).toBeLessThan(36);
           await act(async () => discardBtn!.click());
           expect(cleanupDialog!.textContent).toContain("Confirm discard");
+          expect(cleanupDialog!.textContent).toContain(
+            "unmerged commits and local files, including ignored files",
+          );
+          const alert = cleanupDialog!.querySelector<HTMLElement>('[role="alert"]')!;
+          expect(alert.scrollWidth).toBeLessThanOrEqual(alert.clientWidth + 1);
           const confirmDiscardRect = cleanupDialog!.getBoundingClientRect();
           expect(confirmDiscardRect.right).toBeLessThanOrEqual(width + 1);
 
@@ -4652,6 +4673,7 @@ describe("VibeBoardPage", () => {
             deletedItemId: "deleted-card",
             discardable: true,
             branch: "vibe/true-orphan-99990000",
+            discardToken: "token-true-orphan-99990000",
             mergedCommit: null,
             reason: "uncommitted-changes",
             detail: "120 uncommitted or untracked changes in worktree.",

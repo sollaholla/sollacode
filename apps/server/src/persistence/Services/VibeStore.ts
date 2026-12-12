@@ -412,14 +412,18 @@ export interface VibeStoreShape {
   >;
   /** Done items that still have a `worktree_path` recorded, optionally scoped to one project. */
   readonly listDoneItemsWithWorktrees: (
-    projectId?: ProjectId,
+    projectOrPage: ProjectId | { readonly after: string; readonly limit: number },
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   readonly rememberDeletedWorktree: (
     record: DeletedWorktree,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly listDeletedWorktrees: (
     projectId?: ProjectId,
-  ) => Effect.Effect<ReadonlyArray<DeletedWorktree>, ProjectionRepositoryError>;
+    page?: { readonly after: number; readonly limit: number },
+  ) => Effect.Effect<
+    ReadonlyArray<DeletedWorktree & { readonly rowId: number }>,
+    ProjectionRepositoryError
+  >;
   readonly isCurrentDeletion: (
     record: DeletedWorktree,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
