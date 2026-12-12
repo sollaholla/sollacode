@@ -35,6 +35,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -90,6 +91,13 @@ const hasModelCapabilities = (model: ServerProvider["models"][number]): boolean 
   (model.capabilities?.optionDescriptors?.length ?? 0) > 0;
 
 const shouldRetainMissingProviderModels = (provider: ServerProvider): boolean => {
+  // Codex reads every page of model/list before reporting ready. Keep the
+  // last discovery only through pending checks and transient probe failures.
+  if (provider.driver === ProviderDriverKind.make("codex")) {
+    return (
+      provider.enabled && provider.status !== "ready" && provider.auth.status !== "unauthenticated"
+    );
+  }
   if (provider.driver !== ProviderDriverKind.make("opencode")) {
     return true;
   }
@@ -695,7 +703,23 @@ export const ProviderRegistryLive = Layer.effect(
       return yield* refreshOneSource(providerSource);
     });
 
-    const refreshStale = Effect.fn("refreshStale")(function* (maxAgeMs: number) {
+    // A reconnect may end before its CLI probe does. Let the registry own
+    // that work so the next subscriber can receive the same status push.
+    const registryScope = yield* Effect.scope;
+    const connecting = new Set<ProviderInstanceId>();
+    const refreshConnectingCodex = Effect.fn("refreshConnectingCodex")(function* (
+      source: ProviderSnapshotSource,
+    ) {
+      if (connecting.has(source.instanceId)) return;
+      connecting.add(source.instanceId);
+      const probe = yield* refreshOneSource(source).pipe(
+        Effect.ensuring(Effect.sync(() => connecting.delete(source.instanceId))),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(registryScope),
+      );
+      yield* Fiber.await(probe);
+    });
+    const refreshStale = Effect.fn("refreshStale")(function* (maxAgeMs: number, onConnect = false) {
       const nowMs = yield* Clock.currentTimeMillis;
       const providers = yield* Ref.get(providersRef);
       const sources = yield* getLiveSources;
@@ -703,10 +727,17 @@ export const ProviderRegistryLive = Layer.effect(
         const provider = providers.find((candidate) => candidate.instanceId === source.instanceId);
         if (provider === undefined) return true;
         if (!provider.enabled) return false;
+        if (onConnect && source.driverKind === ProviderDriverKind.make("codex")) {
+          return true;
+        }
         const checkedAtMs = Date.parse(provider.checkedAt);
         return !Number.isFinite(checkedAtMs) || nowMs - checkedAtMs >= maxAgeMs;
       });
-      yield* Effect.forEach(stale, (source) => refreshOneSource(source), {
+      const check = (source: ProviderSnapshotSource) =>
+        onConnect && source.driverKind === ProviderDriverKind.make("codex")
+          ? refreshConnectingCodex(source)
+          : refreshOneSource(source).pipe(Effect.asVoid);
+      yield* Effect.forEach(stale, check, {
         concurrency: "unbounded",
         discard: true,
       });
@@ -1052,8 +1083,8 @@ export const ProviderRegistryLive = Layer.effect(
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
-      refreshStale: (maxAgeMs: number) =>
-        refreshStale(maxAgeMs).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshStale: (maxAgeMs: number, options) =>
+        refreshStale(maxAgeMs, options?.onConnect).pipe(Effect.catchCause(recoverRefreshFailure)),
       consumeUsageReset,
       applyUsageResetNotice,
       recordAccountUsage,

@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, it, assert } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -601,7 +602,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
         }),
       );
 
-      it.effect("retries a timed-out Codex status probe until it succeeds", () =>
+      it.effect("retries a timed-out Codex status probe once", () =>
         Effect.gen(function* () {
           const attempts = yield* Ref.make(0);
           const statusFiber = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
@@ -620,6 +621,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
           assert.strictEqual(status.status, "ready");
           assert.strictEqual(status.auth.status, "authenticated");
           assert.strictEqual(yield* Ref.get(attempts), 2);
+        }),
+      );
+
+      it.effect("returns a retryable failure when both Codex probes time out", () =>
+        Effect.gen(function* () {
+          const fiber = yield* checkCodexProviderStatus(
+            defaultCodexSettings,
+            () => Effect.never,
+          ).pipe(Effect.forkChild);
+          yield* TestClock.adjust("21 seconds");
+          const status = yield* Fiber.join(fiber);
+          assert.strictEqual(status.status, "error");
+          assert.match(status.message ?? "", /Timed out/);
         }),
       );
 
@@ -829,6 +843,39 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
             { ...previousProvider, models: [removedCustom] },
             { ...refreshedProvider, models: [] },
           ).models,
+          [],
+        );
+      });
+
+      it("replaces the Codex catalog on success and keeps it only through transient failures", () => {
+        const model = { slug: "gpt-6.2-sol", name: "Sol", isCustom: false, capabilities: null };
+        const astra = { ...model, slug: "gpt-6.3-astra", name: "GPT-6.3 Astra" };
+        const previous: ServerProvider = {
+          instanceId: ProviderInstanceId.make("codex-work"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-12-12T00:00:00.000Z",
+          version: null,
+          models: [model],
+          slashCommands: [],
+          skills: [],
+        };
+        const next = { ...previous, models: [astra] };
+        assert.deepStrictEqual(mergeProviderSnapshot(previous, next).models, [astra]);
+        const empty = { ...next, models: [] };
+        assert.deepStrictEqual(mergeProviderSnapshot(next, empty).models, []);
+        for (const status of ["warning", "error"] as const) {
+          assert.deepStrictEqual(mergeProviderSnapshot(next, { ...empty, status }).models, [astra]);
+        }
+        assert.deepStrictEqual(
+          mergeProviderSnapshot(next, {
+            ...empty,
+            status: "error",
+            auth: { status: "unauthenticated" },
+          }).models,
           [],
         );
       });
@@ -1582,11 +1629,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
       );
 
       it.effect(
-        "refreshes only enabled instances whose last check is old when asked for stale ones",
+        "checks stale providers and shares a fresh Codex probe across concurrent reconnects",
         () =>
           Effect.gen(function* () {
             yield* TestClock.setTime(Date.parse("2026-04-29T10:00:30.000Z"));
             const refreshed = yield* Ref.make<ReadonlyArray<string>>([]);
+            const started = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
             const makeInstance = (id: string, checkedAt: string, enabled: boolean) => {
               const driver = ProviderDriverKind.make(id);
               const instanceId = ProviderInstanceId.make(id);
@@ -1620,6 +1669,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
                   }),
                   getSnapshot: Effect.succeed(snapshot(checkedAt)),
                   refresh: Ref.update(refreshed, (ids) => [...ids, id]).pipe(
+                    Effect.andThen(
+                      id === "codex"
+                        ? Deferred.succeed(started, undefined).pipe(
+                            Effect.andThen(Deferred.await(release)),
+                          )
+                        : Effect.void,
+                    ),
                     Effect.as(snapshot("2026-04-29T10:00:30.000Z")),
                   ),
                   streamChanges: Stream.empty,
@@ -1667,9 +1723,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               const registry = yield* ProviderRegistry.ProviderRegistry;
               yield* registry.refreshStale(60_000);
               assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
-              // Just checked, so a second connect probes nothing.
               yield* registry.refreshStale(60_000);
               assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent"]);
+              const reconnect = registry.refreshStale(60_000, { onConnect: true });
+              const first = yield* reconnect.pipe(Effect.forkChild);
+              yield* Deferred.await(started);
+              yield* reconnect;
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(first);
+              assert.deepStrictEqual(yield* Ref.get(refreshed), ["claudeAgent", "codex"]);
             }).pipe(Effect.provide(runtimeServices));
           }),
       );

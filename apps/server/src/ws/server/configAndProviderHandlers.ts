@@ -451,11 +451,10 @@ export const makeConfigAndProviderServerHandlers = (
               ),
             ).pipe(Stream.filter((event) => event.payload.availableEditors.length > 0));
 
-            // Only checks older than a minute: a client reconnecting in a
-            // loop re-probed every provider CLI on each connect, and on a
-            // busy host that work delayed pongs enough to drop it again.
+            // Refresh Codex catalogs even on quick reconnects. Keep the age
+            // gate for other CLIs so reconnect loops do not launch them all.
             yield* providerRegistry
-              .refreshStale(CONNECT_PROVIDER_REFRESH_MAX_AGE_MS)
+              .refreshStale(CONNECT_PROVIDER_REFRESH_MAX_AGE_MS, { onConnect: true })
               .pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
 
             const liveUpdates = Stream.merge(

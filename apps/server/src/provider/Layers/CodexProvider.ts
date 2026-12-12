@@ -709,7 +709,8 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     environment: resolvedEnvironment,
   });
   const probeResult = yield* Effect.gen(function* () {
-    while (true) {
+    // A hung app-server must release the instance refresh lock for the next request.
+    for (let attemptNumber = 1; ; attemptNumber++) {
       const attempt = yield* probeEffect.pipe(
         Effect.scoped,
         Effect.timeoutOption(Duration.millis(AUTH_PROBE_TIMEOUT_MS)),
@@ -717,6 +718,9 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       );
       if (Result.isFailure(attempt) || Option.isSome(attempt.success)) {
         return attempt;
+      }
+      if (attemptNumber === 2) {
+        return Result.fail(new Error("Timed out waiting for Codex after two attempts"));
       }
       yield* Effect.logDebug("Codex provider status probe timed out; retrying");
       yield* Effect.sleep(CODEX_PROVIDER_STATUS_RETRY_DELAY);
