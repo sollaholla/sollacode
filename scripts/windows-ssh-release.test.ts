@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the checked-in PowerShell helper as a fixture.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
@@ -139,6 +141,24 @@ describe("windows SSH desktop release", () => {
       "Windows release failed: windows failed\nmacOS release also failed: mac failed",
     );
   });
+
+  it("waits for late Windows exits and blocks persistent processes", ({ skip }) => {
+    const script = NodeURL.fileURLToPath(
+      new URL("./windows-release-install.test.ps1", import.meta.url),
+    );
+    for (const shell of ["powershell.exe", "pwsh"]) {
+      const result = NodeChildProcess.spawnSync(
+        shell,
+        ["-NoProfile", "-NonInteractive", "-File", script],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      if (result.error && "code" in result.error && result.error.code === "ENOENT") continue;
+      if (result.error) throw result.error;
+      expect(result.status, result.stderr).toBe(0);
+      return;
+    }
+    skip("PowerShell is unavailable");
+  }, 15_000);
 
   it("keeps the remote installer exact-PID scoped and verifies durable runtime health", () => {
     const installerUrl = new URL("./windows-release-install.ps1", import.meta.url);

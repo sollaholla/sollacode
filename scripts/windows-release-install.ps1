@@ -33,7 +33,7 @@ function Stop-ExactAppProcesses {
 
   foreach ($processInfo in $captured) {
     $process = Get-Process -Id ([int]$processInfo.ProcessId) -ErrorAction SilentlyContinue
-    if ($null -ne $process -and $process.MainWindowHandle -ne 0) {
+    if ($null -ne $process -and $process.Path -eq $appExecutable -and $process.MainWindowHandle -ne 0) {
       $null = $process.CloseMainWindow()
     }
   }
@@ -44,25 +44,37 @@ function Stop-ExactAppProcesses {
     $remaining = @(Get-AppProcesses)
   } while ($remaining.Count -gt 0 -and (Get-Date) -lt $gracefulDeadline)
 
-  foreach ($processInfo in $remaining) {
-    # The process was selected by exact installed executable path. Re-read it
-    # immediately before stopping the captured PID so a recycled PID cannot
-    # target another application.
-    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f $processInfo.ProcessId) -ErrorAction SilentlyContinue
-    if ($null -ne $current -and $current.ExecutablePath -eq $appExecutable) {
-      Stop-Process -Id ([int]$current.ProcessId) -Force
+  # A busy Electron root can finish exiting during the minute previously
+  # spent restoring the old version. Give it that time before failing.
+  # Recheck for replacements halfway through, without killing a draining
+  # process twice or letting restarts extend the deadline indefinitely.
+  $stopped = @{}
+  for ($attempt = 0; $attempt -lt 2 -and $remaining.Count -gt 0; $attempt++) {
+    foreach ($processInfo in $remaining) {
+      $id = [int]$processInfo.ProcessId
+      if ($stopped.ContainsKey($id) -and $stopped[$id] -eq $processInfo.CreationDate) {
+        continue
+      }
+      $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f $id)
+      if ($null -ne $current -and $current.ExecutablePath -eq $appExecutable -and
+          $current.CreationDate -eq $processInfo.CreationDate) {
+        try {
+          Stop-Process -Id ([int]$current.ProcessId) -Force
+          $stopped[$id] = $current.CreationDate
+        } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+          if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+        }
+      }
     }
-  }
 
-  # A force-killed Electron main process can take well over 15s to go on a
-  # busy machine (seen 2026-11-23); giving up early only left the box stopped.
-  $forcedDeadline = (Get-Date).AddSeconds(60)
-  do {
-    Start-Sleep -Milliseconds 250
-    $remaining = @(Get-AppProcesses)
-  } while ($remaining.Count -gt 0 -and (Get-Date) -lt $forcedDeadline)
+    $forcedDeadline = (Get-Date).AddSeconds(60)
+    do {
+      Start-Sleep -Milliseconds 250
+      $remaining = @(Get-AppProcesses)
+    } while ($remaining.Count -gt 0 -and (Get-Date) -lt $forcedDeadline)
+  }
   if ($remaining.Count -gt 0) {
-    $summary = @($remaining | ForEach-Object { "PID $($_.ProcessId): $($_.CommandLine)" }) -join '; '
+    $summary = @($remaining | ForEach-Object { "PID $($_.ProcessId)" }) -join '; '
     throw "Captured Solla Code processes did not stop: $summary"
   }
 }
