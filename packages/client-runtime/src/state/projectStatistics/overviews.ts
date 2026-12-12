@@ -66,7 +66,7 @@ export function projectStatisticsStatus(
   const since = environments
     .map((environment) => environment.result?.tokenTrackingSince ?? null)
     .filter((value): value is string => value !== null)
-    .toSorted();
+    .sort();
   return {
     isLoading: environments.some((environment) => environment.isLoading),
     error: environments.find((environment) => environment.error !== null)?.error ?? null,
@@ -120,7 +120,7 @@ export function storageCleanupThreads<
         cleanupIds.has(thread.projectId) &&
         (thread.archivedAt ?? null) === null,
     )
-    .toSorted((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""));
+    .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""));
 }
 
 /** Every agent across environments, largest first. */
@@ -137,7 +137,7 @@ export function joinAgentStatistics(
             ?.folder ?? null,
       })),
     )
-    .toSorted((left, right) => agentStorageBytes(right) - agentStorageBytes(left));
+    .sort((left, right) => agentStorageBytes(right) - agentStorageBytes(left));
 }
 
 /** Everything an agent takes: its chats and its own folder, as far as each is known. */
@@ -292,7 +292,7 @@ export function sortProjectOverviews(
     if (entry.statistics === null) return -1;
     return projectWindowTotalTokens(entry.statistics, "last30Days");
   };
-  return entries.toSorted((left, right) => {
+  return [...entries].sort((left, right) => {
     if (left.builtIn !== right.builtIn) return left.builtIn ? 1 : -1;
     if (key === "name") return byName(left, right);
     if (key === "recent") {

@@ -1,3 +1,4 @@
+import { ProjectStorageBrowser } from "./ProjectStorageBrowser";
 import {
   formatByteSize,
   formatTokenCount,
@@ -183,6 +184,12 @@ export function ProjectDetailSettingsPanel() {
         </div>
       </div>
 
+      {!builtIn && (
+        <ProjectStorageBrowser
+          key={JSON.stringify([project.environmentId, project.id])}
+          project={project}
+        />
+      )}
       {statistics ? (
         <>
           <TokenUsageSection

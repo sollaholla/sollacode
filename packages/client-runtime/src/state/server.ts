@@ -578,6 +578,14 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverAskChatsToCleanStorage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    projectStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-storage",
+      tag: WS_METHODS.serverProjectStorage,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
+      },
+    }),
     // Settings → Storage: the environment's state.sqlite and its compaction.
     databaseStorage: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:database-storage",

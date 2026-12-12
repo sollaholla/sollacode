@@ -526,7 +526,7 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.env?.API_TIMEOUT_MS, String(CLAUDE_PROXY_API_TIMEOUT_MS));
       assert.match(
         createInput?.options.env?.ANTHROPIC_BASE_URL ?? "",
-        /^http:\/\/127\.0\.0\.1:\d+$/u,
+        /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u,
       );
       assert.equal(
         createInput?.options.env?.T3CODE_CLAUDE_PROXY_BASE_URL,
@@ -944,7 +944,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.match(
         createInput?.options.env?.ANTHROPIC_BASE_URL ?? "",
-        /^http:\/\/127\.0\.0\.1:\d+$/u,
+        /^http:\/\/127\.0\.0\.1:\d+\/s\/[0-9a-f]{32}$/u,
       );
       yield* adapter.stopSession(THREAD_ID);
     }).pipe(

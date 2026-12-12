@@ -174,7 +174,7 @@ function finishMergedSlice(
       estimatedTokens: bucket.estimatedTokens,
     }))
     .filter((entry) => totalTokens(entry.usage) + entry.estimatedTokens > 0)
-    .toSorted(
+    .sort(
       (left, right) =>
         totalTokens(right.usage) +
         right.estimatedTokens -
@@ -302,7 +302,7 @@ export function mergeUsageAnalytics(
       ...finishMergedSlice(slice),
     }))
     .filter((entry) => combinedCacheTokens(entry.cache) > 0)
-    .toSorted(
+    .sort(
       (left, right) =>
         combinedCacheTokens(right.cache) - combinedCacheTokens(left.cache) ||
         String(left.provider).localeCompare(String(right.provider)),
