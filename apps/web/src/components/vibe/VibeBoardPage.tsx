@@ -4017,7 +4017,7 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
               >
-                <div className="mr-auto flex min-w-0 max-w-full flex-wrap items-center gap-1 md:gap-2">
+                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1 md:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
