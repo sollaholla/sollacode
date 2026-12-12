@@ -76,11 +76,10 @@ export function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
 ): WindowTitleBarOptions {
-  if (platform === "darwin") {
-    return {
-      titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 16, y: 18 },
-    };
+  // Keep the entire renderer (including portals and native preview views) inside
+  // the client area. The OS owns the caption through zoom and window state changes.
+  if (platform === "darwin" || platform === "win32") {
+    return { titleBarStyle: "default" };
   }
 
   return {

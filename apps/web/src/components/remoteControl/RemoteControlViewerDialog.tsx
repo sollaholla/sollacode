@@ -12,14 +12,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { useIsomorphicLayoutEffect, useLatestRef } from "~/hooks/useLatestRef";
-import { useMacosDesktopTrafficLightsInset } from "~/hooks/useMacosDesktopTrafficLightsInset";
 import { useOnScreenKeyboard } from "~/hooks/useOnScreenKeyboard";
 import { cn } from "~/lib/utils";
 import { useEnvironment } from "~/state/environments";
 import { remoteControlEnvironment } from "~/state/remoteControl";
 import { readPreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "~/workspaceTitlebar";
 
 import { usePreviewPageVisible } from "../preview/previewPageVisibility";
 import { RemoteClickMarkers } from "../preview/RemoteClickMarkers";
@@ -71,7 +69,6 @@ export function RemoteControlViewerDialog(props: {
   const { environmentId, environmentLabel, open, onOpenChange } = props;
   const environment = useEnvironment(environmentId);
   const pageVisible = usePreviewPageVisible();
-  const needsMacosTrafficLightsInset = useMacosDesktopTrafficLightsInset();
   const frameCanvasRef = useRef<HTMLCanvasElement>(null);
   const regionCanvasRef = useRef<HTMLCanvasElement>(null);
   const frameImageRef = useRef<HTMLImageElement>(null);
@@ -497,11 +494,6 @@ export function RemoteControlViewerDialog(props: {
                   isElectron &&
                     "drag-region wco:pl-[max(1.5rem,calc(env(titlebar-area-x,0px)+1rem))] wco:pr-[max(1.5rem,calc(100vw-env(titlebar-area-width,100vw)-env(titlebar-area-x,0px)+1rem))]",
                 )
-          }
-          style={
-            !pseudoFullScreen && needsMacosTrafficLightsInset
-              ? { paddingLeft: MACOS_TRAFFIC_LIGHTS_LEFT_INSET, paddingTop: "0.875rem" }
-              : undefined
           }
         >
           <div className="min-w-0 space-y-1">
