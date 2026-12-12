@@ -1275,6 +1275,7 @@ describe("Vibe repository selection", () => {
           [126, "VibeReviewerEditDecisions"],
           [127, "VibeAllowedTags"],
           [128, "VibeReviewAcceptCutoff"],
+          [129, "VibeDeployAttemptOrder"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -1899,6 +1900,87 @@ const launchTestDeploy = (
   });
 
 describe("VibeScheduler deploy failure recovery", () => {
+  for (const cleared of [false, true]) {
+    for (const outcome of ["failed", "succeeded"] as const) {
+      it.effect(
+        `orders alerts by retry of an older release when the newer failure is ${cleared ? "cleared" : "open"} and the retry ${outcome}`,
+        () =>
+          deployRecoveryFixture(() =>
+            Effect.gen(function* () {
+              const boards = yield* VibeBoards;
+              const scheduler = yield* VibeScheduler;
+              const store = yield* VibeStore;
+              const check = Effect.fn("checkRetryAlerts")(function* (ids: string[]) {
+                const snapshot = yield* boards.snapshot(projectId);
+                assert.strictEqual(snapshot.failedDeployCount, ids.length);
+                const page = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+                assert.deepStrictEqual(
+                  page.releases.map((entry) => entry.releaseId),
+                  ids,
+                );
+                const overview = yield* boards.overview;
+                assert.deepStrictEqual(
+                  overview.boards[0]?.deployFailures?.map((entry) => entry.releaseId) ?? [],
+                  ids,
+                );
+              });
+              const fail = Effect.fn("failRelease")(function* (version: string) {
+                const deploy = yield* launchTestDeploy(version);
+                yield* boards.submitDeployResult({
+                  threadId: deploy.threadId,
+                  status: "failed",
+                  failureCategory: "configuration",
+                  summary: version,
+                  error: "Host unavailable",
+                });
+                return deploy;
+              });
+              const a = yield* fail("v1.0.0");
+              yield* TestClock.adjust(1000);
+              const b = yield* fail("v1.0.1");
+              yield* check([b.releaseId]);
+              if (cleared) {
+                const failed = Option.getOrThrow(yield* store.getRelease(b.releaseId));
+                yield* boards.acknowledgeDeployFailure({
+                  releaseId: b.releaseId,
+                  deployThreadId: b.threadId,
+                  deployCompletedAt: failed.deployCompletedAt,
+                });
+                yield* check([]);
+              }
+              // Retry in the same clock tick as B. Only the queue order distinguishes them.
+              const queued = yield* boards.deployRelease({ releaseId: a.releaseId });
+              assert.strictEqual(queued.deployStatus, "queued");
+              yield* check([]);
+              yield* scheduler.drain;
+              const running = Option.getOrThrow(yield* store.getRelease(a.releaseId));
+              assert.strictEqual(running.deployStatus, "running");
+              assert.ok(running.deployThreadId);
+              yield* check([]);
+              yield* boards.submitDeployResult({
+                threadId: running.deployThreadId,
+                status: outcome,
+                summary: "Retry result",
+                ...(outcome === "failed"
+                  ? { failureCategory: "configuration" as const, error: "Retry failed" }
+                  : {}),
+              });
+              yield* check(outcome === "failed" ? [a.releaseId] : []);
+              const refreshed = yield* boards.releaseHistory({ projectId });
+              const retry = refreshed.releases.find((r) => r.releaseId === a.releaseId);
+              assert.strictEqual(retry?.deployStatus, outcome);
+              assert.isNotTrue(retry?.deployFailureSuperseded);
+              assert.strictEqual(retry?.deploySummary, "Retry result");
+              const prior = refreshed.releases.find((r) => r.releaseId === b.releaseId);
+              assert.strictEqual(prior?.deployError, "Host unavailable");
+              assert.strictEqual(!!prior?.deployFailureAcknowledgedAt, cleared);
+              if (!cleared) assert.isTrue(prior?.deployFailureSuperseded);
+            }),
+          ),
+      );
+    }
+  }
+
   it.effect("pauses working and reviewing items and resumes both after the blocker lands", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {

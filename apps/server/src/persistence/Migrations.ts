@@ -62,6 +62,7 @@ import Migration0125 from "./Migrations/125_VibeReleaseApprovalAutoDefault.ts";
 import Migration0126 from "./Migrations/126_VibeReviewerEditDecisions.ts";
 import Migration0127 from "./Migrations/127_VibeAllowedTags.ts";
 import Migration0128 from "./Migrations/128_VibeReviewAcceptCutoff.ts";
+import Migration0129 from "./Migrations/129_VibeDeployAttemptOrder.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -282,6 +283,7 @@ export const migrationEntries = [
   [126, "VibeReviewerEditDecisions", Migration0126],
   [127, "VibeAllowedTags", Migration0127],
   [128, "VibeReviewAcceptCutoff", Migration0128],
+  [129, "VibeDeployAttemptOrder", Migration0129],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

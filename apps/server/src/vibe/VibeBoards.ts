@@ -1415,7 +1415,13 @@ export const make = Effect.gen(function* () {
     for (const row of candidates) {
       const key = vibeReleaseDeployScopeKey(row, scope);
       const prior = latest.get(key);
-      if (!prior || compareVibeReleaseOrder(row, prior) > 0) latest.set(key, row);
+      if (
+        !prior ||
+        row.attemptOrder > prior.attemptOrder ||
+        (row.attemptOrder === prior.attemptOrder && compareVibeReleaseOrder(row, prior) > 0)
+      ) {
+        latest.set(key, row);
+      }
     }
     return candidates.filter(
       (row) => row.unacknowledged && latest.get(vibeReleaseDeployScopeKey(row, scope)) === row,

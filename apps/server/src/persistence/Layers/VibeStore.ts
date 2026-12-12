@@ -72,12 +72,13 @@ const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
 
 const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
 
-// Keep release ordering identical for deployment eligibility and current alerts.
-const DEPLOY_SCOPE_RANK = `ROW_NUMBER() OVER (
+// Release eligibility follows ship order. Only alerts follow the latest attempt.
+const deployScopeRank = (order: "release" | "attempt") => `ROW_NUMBER() OVER (
   PARTITION BY project_id,
     NULLIF(TRIM(COALESCE(workspace_root, '')), ''),
     NULLIF(TRIM(COALESCE(base_branch, '')), '')
   ORDER BY
+    ${order === "attempt" ? "deploy_attempt_order DESC," : ""}
     julianday(COALESCE(shipped_at, created_at)) DESC,
     CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
       THEN COALESCE(shipped_at, created_at)
@@ -570,6 +571,22 @@ const makeVibeStore = Effect.gen(function* () {
   const runtimeEpoch = NodeCrypto.randomUUID();
   const sql = yield* SqlClient.SqlClient;
 
+  // Allocate in the same SQLite write as the queue transition. Repeated saves,
+  // worker starts, late completions and acknowledgments must retain this order.
+  const nextAttemptOrder = (projectId: ProjectId) => sql`(
+    SELECT COALESCE(MAX(deploy_attempt_order), 0) + 1 FROM vibe_releases
+    WHERE project_id = ${projectId}
+  )`;
+
+  const initialAttemptOrder = (release: VibeReleaseRecord) => {
+    const autoDeploy =
+      release.status === "shipping" &&
+      (release.deployExecution != null || release.deployStatus === "failed");
+    return release.deployStatus === "queued" || autoDeploy
+      ? nextAttemptOrder(release.projectId)
+      : 0;
+  };
+
   const getBoardRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ projectId: ProjectId }),
     Result: BoardDbRow,
@@ -902,7 +919,7 @@ const makeVibeStore = Effect.gen(function* () {
           created_at,
           shipped_at,
           deploy_status,
-          ${sql.literal(DEPLOY_SCOPE_RANK)} AS branch_rank
+          ${sql.literal(deployScopeRank("release"))} AS branch_rank
         FROM vibe_releases
         WHERE project_id = ${projectId}
           AND status = 'shipped'
@@ -1537,6 +1554,7 @@ const makeVibeStore = Effect.gen(function* () {
       workspaceRoot: NullableString,
       baseBranch: NullableString,
       shippedAt: Schema.NullOr(IsoDateTime),
+      attemptOrder: NonNegativeInt,
       unacknowledged: Schema.Number,
       releaseVersion: NullableString,
       deployError: NullableString,
@@ -1546,7 +1564,7 @@ const makeVibeStore = Effect.gen(function* () {
     }),
     execute: (projectId) => sql`
       WITH ranked AS (
-        SELECT release_id, ${sql.literal(DEPLOY_SCOPE_RANK)} AS scope_rank
+        SELECT release_id, ${sql.literal(deployScopeRank("attempt"))} AS scope_rank
         FROM vibe_releases
         WHERE project_id IN (
           SELECT project_id FROM vibe_releases
@@ -1564,6 +1582,7 @@ const makeVibeStore = Effect.gen(function* () {
         workspace_root AS "workspaceRoot",
         base_branch AS "baseBranch",
         shipped_at AS "shippedAt",
+        deploy_attempt_order AS "attemptOrder",
         CASE WHEN ${sql.literal(UNACKNOWLEDGED_DEPLOY)} THEN 1 ELSE 0 END AS unacknowledged,
         project_id AS "projectId",
         release_id AS "releaseId",
@@ -2429,6 +2448,7 @@ const makeVibeStore = Effect.gen(function* () {
             baseBranch: nonEmptyOrNull(row.baseBranch),
             createdAt: row.createdAt,
             shippedAt: row.shippedAt,
+            attemptOrder: row.attemptOrder,
             unacknowledged: row.unacknowledged === 1,
             projectId: row.projectId,
             releaseId: row.releaseId,
@@ -2644,7 +2664,7 @@ const makeVibeStore = Effect.gen(function* () {
     insertRelease: (release) =>
       sql`
         INSERT INTO vibe_releases (
-          workspace_root, workspace_identity, deploy_execution_json,
+          workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
           release_id, project_id, base_branch, release_version, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
@@ -2652,7 +2672,9 @@ const makeVibeStore = Effect.gen(function* () {
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
-          ${release.workspaceRoot ?? null}, ${release.workspaceIdentity ?? null}, ${release.deployExecution ? JSON.stringify(release.deployExecution) : null}, ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
+          ${release.workspaceRoot ?? null}, ${release.workspaceIdentity ?? null}, ${release.deployExecution ? JSON.stringify(release.deployExecution) : null},
+          ${initialAttemptOrder(release)},
+          ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
           ${release.releaseVersion ?? null}, ${release.status}, ${release.autoApproved ? 1 : 0},
           ${JSON.stringify(release.itemIds)}, ${JSON.stringify(release.itemTitles)},
           ${JSON.stringify(release.landedCommits)}, ${JSON.stringify(release.memberOutcomes ?? [])},
@@ -2685,6 +2707,12 @@ const makeVibeStore = Effect.gen(function* () {
           landed_commits_json = ${JSON.stringify(release.landedCommits)},
           member_outcomes_json = ${JSON.stringify(release.memberOutcomes ?? [])},
           shipped_at = ${release.shippedAt},
+          deploy_attempt_order = CASE
+            WHEN (${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued')
+              OR (${release.status === "shipping" && release.deployExecution ? 1 : 0} = 1 AND deploy_execution_json IS NULL)
+              THEN ${nextAttemptOrder(release.projectId)}
+            ELSE deploy_attempt_order
+          END,
           deploy_status = ${release.deployStatus ?? null},
           ever_deployed = CASE WHEN ever_deployed = 1 OR ${release.deployStatus === "succeeded" ? 1 : 0} = 1 THEN 1 ELSE 0 END,
           deploy_thread_id = ${release.deployThreadId ?? null},

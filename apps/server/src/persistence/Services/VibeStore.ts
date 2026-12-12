@@ -178,6 +178,7 @@ export interface VibeAttentionItemRow {
 }
 
 export interface VibeDeployAlertCandidate {
+  readonly attemptOrder: number;
   readonly workspaceRoot: string | null;
   readonly baseBranch: string | null;
   readonly createdAt: IsoDateTime;
