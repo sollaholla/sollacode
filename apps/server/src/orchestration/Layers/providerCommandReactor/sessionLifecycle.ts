@@ -19,7 +19,7 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 
 import { resolveThreadWorkspaceCwd } from "../../../checkpointing/Utils.ts";
-import { ProviderAdapterRequestError } from "../../../provider/Errors.ts";
+import { ProviderAdapterRequestError, ProviderValidationError } from "../../../provider/Errors.ts";
 import { outstandingBackgroundTasks } from "../../agentModeContinuation.ts";
 import {
   isProviderDriverKind,
@@ -244,10 +244,9 @@ export function makeSessionLifecycle(
       (activeThreadSession.providerInstanceId === undefined ||
         activeSession.providerInstanceId === undefined)
     ) {
-      return yield* new ProviderAdapterRequestError({
-        provider: providerErrorLabel(activeThreadSession.providerName ?? undefined),
-        method: "thread.turn.start",
-        detail: `Thread '${threadId}' has an active provider session without a provider instance id.`,
+      return yield* new ProviderValidationError({
+        operation: "thread.turn.start",
+        issue: `Thread '${threadId}' has an active provider session without a provider instance id.`,
       });
     }
     const currentInstanceId =

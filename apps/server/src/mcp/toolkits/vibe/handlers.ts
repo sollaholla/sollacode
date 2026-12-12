@@ -4,6 +4,7 @@ import {
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
+  VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   type ModelSelection,
   type ProjectId,
   type ServerProvider,
@@ -100,6 +101,24 @@ export const handleVibeSubmitReview = Effect.fn("VibeToolkit.submitReview")(func
   };
 });
 
+function normalizeReleaseDecisionIssues(
+  issues: VibeSubmitReleaseDecisionInput["issues"],
+): string | undefined {
+  if (typeof issues === "string") {
+    return issues;
+  }
+  if (!Array.isArray(issues)) {
+    return undefined;
+  }
+  const formatted = issues
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith("- ") ? entry : `- ${entry}`))
+    .join("\n")
+    .slice(0, VIBE_REVIEW_SUMMARY_MAX_LENGTH);
+  return formatted.length > 0 ? formatted : undefined;
+}
+
 export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitReleaseDecision")(
   function* (input: VibeSubmitReleaseDecisionInput) {
     const { threadId, boards } = yield* invokingVibeChat;
@@ -108,7 +127,7 @@ export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitRele
         threadId,
         verdict: input.verdict,
         summary: input.summary,
-        issues: input.issues ?? undefined,
+        issues: normalizeReleaseDecisionIssues(input.issues),
         blocker: input.blocker ?? undefined,
         releaseVersion: input.releaseVersion ?? undefined,
       })

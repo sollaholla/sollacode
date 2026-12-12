@@ -258,6 +258,9 @@ export function makeActiveTurnRecovery(
             findProviderAdapterRequestError(input.cause)?.method === "model.policy"
           ? { state: "cancelled", reason: `Provider rejected the request as invalid: ${detail}` }
           : yield* recoverThreadWorkFailure(input.context.threadId, input.cause, input.attempt);
+      // Sleeping work still owns the prompt. Publishing a session error here
+      // leaves a failure in replay even if the next attempt succeeds.
+      if (outcome.state === "sleeping") return outcome;
       const failedAt = yield* nowIso;
       yield* recordActiveTurnFailure({
         threadId: input.context.threadId,

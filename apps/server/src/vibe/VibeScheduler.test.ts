@@ -877,6 +877,131 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  for (const state of ["pending", "sleeping", "cancelled"] as const) {
+    it.effect(`respects ${state} provider delivery across Vibe stall windows`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const { workerThreadId: threadId, promptMessageId: messageId } = item;
+        assert.ok(threadId && messageId);
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const scheduler = yield* VibeScheduler;
+        yield* sql`
+          INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             next_attempt_at, created_at, updated_at)
+          VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+            ${state}, 'codex', ${state === "sleeping" ? now : null}, ${now}, ${now})
+        `;
+        let warningAt: string | undefined;
+        for (let tick = 0; tick < 4; tick++) {
+          yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+          // A different message in this chat must not resolve the cancelled
+          // prompt or cause its notification to fire again after it finishes.
+          if (state === "cancelled" && tick === 1) {
+            const shell = world.shells.get(threadId);
+            assert.ok(shell);
+            world.shells.set(threadId, {
+              ...shell,
+              latestTurn: {
+                turnId: TurnId.make("turn-unrelated"),
+                state: "running",
+              } as OrchestrationThreadShell["latestTurn"],
+            });
+          }
+          if (state === "cancelled" && tick === 2) {
+            yield* settleTurn(world, { threadId, messageId: "unrelated", state: "completed" });
+          }
+          yield* scheduler.drain;
+          const current = yield* getItem(item.itemId);
+          const alerts = (yield* boards.overview).boards[0]?.attentionItems ?? [];
+          assert.lengthOf(turnStarts(world), 1);
+          if (state === "cancelled") {
+            assert.strictEqual(current.status, "needs-you");
+            assert.lengthOf(alerts, 1);
+            assert.strictEqual(alerts[0]?.kind, "dispatch-failed");
+            assert.include(alerts[0]?.message ?? "", "retry");
+            warningAt ??= alerts[0]?.at;
+            assert.strictEqual(alerts[0]?.at, warningAt);
+          } else {
+            assert.strictEqual(current.status, "working");
+            assert.lengthOf(alerts, 0);
+          }
+        }
+        if (state === "cancelled") return;
+        yield* sql`UPDATE thread_work_obligations SET state = 'completed', next_attempt_at = NULL WHERE obligation_id = 'delivery'`;
+        yield* boards.submitWork({ threadId, summary: "Ready." });
+        yield* settleTurn(world, { threadId, messageId, state: "completed" });
+        // An old Vibe retry may have inserted a newer placeholder after delivery.
+        yield* sql`INSERT INTO projection_turns
+          (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${threadId}, NULL, ${messageId}, 'pending', ${now}, '[]')`;
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+        assert.lengthOf(
+          turnStarts(world).filter((start) => start.threadId === threadId),
+          1,
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
+  it.effect("does not resend while the chat starts before the provider turn is projected", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const shell = world.shells.get(item.workerThreadId);
+      assert.ok(shell);
+      world.shells.set(item.workerThreadId, {
+        ...shell,
+        session: {
+          threadId: item.workerThreadId,
+          status: "starting",
+          providerName: "codex",
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: DateTime.formatIso(yield* DateTime.now),
+        },
+      });
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+      yield* (yield* VibeScheduler).drain;
+      assert.lengthOf(turnStarts(world), 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("clears a persisted startup warning when the late builder finished offline", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      const { workerThreadId: threadId, promptMessageId: messageId } = item;
+      assert.ok(threadId && messageId);
+      const store = yield* VibeStore;
+      const scheduler = yield* VibeScheduler;
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* store.saveItem({
+        ...item,
+        status: "needs-you",
+        attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
+      });
+      yield* settleTurn(world, { threadId, messageId: "unrelated", state: "completed" });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      yield* settleTurn(world, { threadId, messageId, state: "completed" });
+      yield* scheduler.drain;
+      const recovered = yield* getItem(item.itemId);
+      assert.strictEqual(recovered.status, "working");
+      assert.isNull(recovered.attention);
+      assert.lengthOf((yield* boards.overview).boards[0]?.attentionItems ?? [], 0);
+      assert.lengthOf(turnStarts(world), 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect("re-sends a prompt that never started a turn, under a fresh command id", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -2866,6 +2991,78 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   it.effect(
+    "clears a superseded deploy failure alert when a newer release deploys cleanly on the same target",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+
+          const failedDeploy = yield* launchTestDeploy("v9.1.0");
+          yield* boards.submitDeployResult({
+            threadId: failedDeploy.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Dirty working tree blocked local install.",
+          });
+
+          const snapAfterFail = yield* boards.snapshot(projectId);
+          const staleAlert = snapAfterFail.items.find(
+            (item) => item.deployRecovery?.releaseId === failedDeploy.releaseId,
+          );
+          assert.ok(staleAlert);
+          assert.strictEqual(staleAlert.status, "needs-you");
+          assert.strictEqual(
+            snapAfterFail.deployHolds?.find((hold) => hold.releaseId === failedDeploy.releaseId)
+              ?.itemId,
+            staleAlert.itemId,
+          );
+
+          // A release on a different branch must stay held when main succeeds.
+          const otherBranchDeploy = yield* launchTestDeploy("v9.1.0-branch", [], "release/9.1");
+          yield* boards.submitDeployResult({
+            threadId: otherBranchDeploy.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Other branch failed.",
+          });
+          const otherBranchAlert = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === otherBranchDeploy.releaseId,
+          );
+          assert.ok(otherBranchAlert);
+
+          // A newer release on the same target succeeds -> clears the superseded hold and closes the alert,
+          // without clearing the hold for the unrelated branch.
+          const newerDeploy = yield* launchTestDeploy("v9.1.1");
+          yield* boards.submitDeployResult({
+            threadId: newerDeploy.threadId,
+            status: "succeeded",
+            summary: "Newer release deployed cleanly on the same target.",
+          });
+
+          const cleared = yield* getItem(staleAlert.itemId);
+          assert.strictEqual(cleared.status, "done");
+          assert.strictEqual(cleared.attention, null);
+          assert.strictEqual(cleared.mergePriority, false);
+          assert.strictEqual((yield* getItem(otherBranchAlert.itemId)).status, "needs-you");
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
+            { releaseId: otherBranchDeploy.releaseId, itemId: otherBranchAlert.itemId },
+          ]);
+          const snapAfterSuccess = yield* boards.snapshot(projectId);
+          assert.ok(
+            snapAfterSuccess.notes.some(
+              (note) =>
+                note.itemId === staleAlert.itemId &&
+                note.kind === "system" &&
+                note.text.includes("v9.1.1") &&
+                note.text.includes("superseded recovery hold"),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
     "tracks multiple non-code deploy failures at capacity without dismissing unrelated holds on partial retry",
     () =>
       deployRecoveryFixture(() =>
@@ -2929,14 +3126,14 @@ describe("VibeScheduler deploy failure recovery", () => {
             });
           }
 
-          const deploy1 = yield* launchTestDeploy("v10.0.1");
+          const deploy1 = yield* launchTestDeploy("v10.0.1", [], "main");
           yield* boards.submitDeployResult({
             threadId: deploy1.threadId,
             status: "failed",
             failureCategory: "configuration",
             summary: "Disk full 1.",
           });
-          const deploy2 = yield* launchTestDeploy("v10.0.2");
+          const deploy2 = yield* launchTestDeploy("v10.0.2", [], "release/10.0");
           yield* boards.submitDeployResult({
             threadId: deploy2.threadId,
             status: "failed",

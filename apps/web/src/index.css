@@ -4,6 +4,13 @@
 /* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
 @custom-variant wco (&:is(.wco, .wco *));
 
+/* An inert notification can still intercept taps on New Thread through its
+   pointer-enabled children. Keep it queued until the phone sidebar closes. */
+body:has([data-sidebar="sidebar"][data-mobile="true"][data-controlled-open="true"])
+  [data-slot="toast-portal"][data-base-ui-inert] {
+  display: none;
+}
+
 /* On mobile, morph the expanded hero composer into the compact docked
    composer while it moves; the rest of the app remains visually stationary. */
 html[data-mobile-composer-route-transition="true"]::view-transition-old(root),

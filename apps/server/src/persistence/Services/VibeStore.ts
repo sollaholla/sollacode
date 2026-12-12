@@ -136,7 +136,7 @@ export const VibeReleaseRecord = Schema.Struct({
 });
 export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
-/** The turn a prompt started, as the projection last saw it. */
+/** A provider turn, or its durable delivery state while there is no turn ID. */
 export interface VibePromptTurn {
   readonly turnId: TurnId | null;
   readonly state: string;
@@ -555,7 +555,7 @@ export interface VibeStoreShape {
   readonly getThreadState: (
     threadId: ThreadId,
   ) => Effect.Effect<VibeThreadState, ProjectionRepositoryError>;
-  /** The newest turn the prompt message started in the thread, if the projection has one. */
+  /** Prefer a bound provider turn over a later retry placeholder for the same prompt. */
   readonly getPromptTurn: (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;

@@ -4,7 +4,7 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { useProjects } from "../../state/entities";
@@ -23,6 +23,28 @@ interface VibeAttentionNotice {
   readonly isDeployFailure: boolean;
   readonly title: string;
   readonly message: string;
+}
+
+interface DisplayedGroup {
+  keys: string[];
+  readonly update: (lead: VibeAttentionNotice, count: number) => void;
+  readonly close: () => void;
+}
+
+function describeGroup(lead: VibeAttentionNotice, count: number) {
+  const title =
+    count > 1
+      ? `Vibe · ${count} items need attention`
+      : lead.isUsage
+        ? `Vibe · ${lead.projectTitle} paused on usage limit`
+        : lead.isDeployFailure
+          ? `Vibe · ${lead.projectTitle} deploy failed`
+          : `Vibe · ${lead.projectTitle} needs attention`;
+  const description =
+    count === 1
+      ? `${lead.title}: ${lead.message}`
+      : `${lead.title} and ${count - 1} more need attention.`;
+  return { title, description };
 }
 
 function EnvironmentVibeNotificationWatcher({
@@ -49,6 +71,15 @@ function EnvironmentVibeNotificationWatcher({
     }
     return map;
   }, [environmentId, projects]);
+
+  const [displayed] = useState(() => new Set<DisplayedGroup>());
+  useEffect(
+    () => () => {
+      for (const group of displayed) group.close();
+      displayed.clear();
+    },
+    [displayed],
+  );
 
   const seededRef = useRef(false);
   const seenKeysRef = useRef<Set<string>>(new Set());
@@ -82,6 +113,22 @@ function EnvironmentVibeNotificationWatcher({
           title: failure.releaseVersion ? `Release ${failure.releaseVersion}` : "Release deploy",
           message: redactSensitiveTextInline(failure.error),
         });
+      }
+    }
+
+    // Reconcile before deduplication. A reconnect snapshot may only remove
+    // attention, with no new notice to trigger another toast.
+    const active = new Map(allNotices.map((notice) => [notice.key, notice]));
+    for (const group of displayed) {
+      const remaining = group.keys.flatMap((key) => active.get(key) ?? []);
+      if (remaining.length === group.keys.length) continue;
+      const lead = remaining[0];
+      if (!lead) {
+        displayed.delete(group);
+        group.close();
+      } else {
+        group.keys = remaining.map((notice) => notice.key);
+        group.update(lead, remaining.length);
       }
     }
 
@@ -124,31 +171,27 @@ function EnvironmentVibeNotificationWatcher({
       });
       const lead = awayNotices[0];
       if (!lead) return;
-      const isUsage = lead.isUsage;
-      const title =
-        awayNotices.length === 1
-          ? isUsage
-            ? `Vibe · ${lead.projectTitle} paused on usage limit`
-            : lead.isDeployFailure
-              ? `Vibe · ${lead.projectTitle} deploy failed`
-              : `Vibe · ${lead.projectTitle} needs attention`
-          : `Vibe · ${awayNotices.length} items need attention`;
-      const description =
-        awayNotices.length === 1
-          ? `${lead.title}: ${lead.message}`
-          : `${lead.title} and ${awayNotices.length - 1} more need attention.`;
-      const toastId = toastManager.add({
-        type: isUsage ? "warning" : "error",
-        title,
-        description,
+      const toastProps = (notice: VibeAttentionNotice, count: number) => ({
+        ...describeGroup(notice, count),
+        type: notice.isUsage ? "warning" : "error",
         actionProps: {
           children: "Open board",
           onClick: () => {
             toastManager.close(toastId);
-            openBoard(lead);
+            openBoard(notice);
           },
         },
       });
+      const toastId = toastManager.add({
+        ...toastProps(lead, awayNotices.length),
+        onClose: () => displayed.delete(group),
+      });
+      const group: DisplayedGroup = {
+        keys: awayNotices.map((notice) => notice.key),
+        update: (next, count) => toastManager.update(toastId, toastProps(next, count)),
+        close: () => toastManager.close(toastId),
+      };
+      displayed.add(group);
       return;
     }
 
@@ -162,28 +205,38 @@ function EnvironmentVibeNotificationWatcher({
 
     const lead = fresh[0];
     if (!lead) return;
-    const title =
-      fresh.length === 1
-        ? lead.isUsage
-          ? `Vibe · ${lead.projectTitle} paused on usage limit`
-          : lead.isDeployFailure
-            ? `Vibe · ${lead.projectTitle} deploy failed`
-            : `Vibe · ${lead.projectTitle} needs attention`
-        : `Vibe · ${fresh.length} items need attention`;
-    const body =
-      fresh.length === 1
-        ? `${lead.title}: ${lead.message}`
-        : `${lead.title} and ${fresh.length - 1} more need attention.`;
-    const notification = new Notification(title, {
-      body,
-      tag: `vibe-attention:${environmentId}:${lead.projectId}`,
-    });
-    notification.addEventListener("click", () => {
-      window.focus();
-      openBoard(lead);
-      notification.close();
-    });
-  }, [environmentId, navigate, overview, pathname, projectTitles]);
+    // Browser notifications are immutable. Replace this group's notification
+    // silently and ignore close events from its previous instance.
+    const tag = `vibe-attention:${lead.key}`;
+    const show = (notice: VibeAttentionNotice, count: number, silent: boolean) => {
+      const { title, description } = describeGroup(notice, count);
+      const current = new Notification(title, {
+        body: description,
+        tag,
+        ...(silent ? { silent: true } : {}),
+      });
+      current.addEventListener("click", () => {
+        window.focus();
+        openBoard(notice);
+        current.close();
+      });
+      current.addEventListener("close", () => {
+        if (current === notification) displayed.delete(group);
+      });
+      return current;
+    };
+    let notification = show(lead, fresh.length, false);
+    const group: DisplayedGroup = {
+      keys: fresh.map((notice) => notice.key),
+      update: (next, count) => {
+        const previous = notification;
+        notification = show(next, count, true);
+        previous.close();
+      },
+      close: () => notification.close(),
+    };
+    displayed.add(group);
+  }, [displayed, environmentId, navigate, overview, pathname, projectTitles]);
 
   return null;
 }
