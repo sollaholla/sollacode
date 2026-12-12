@@ -1590,19 +1590,17 @@ describe("ProviderCommandReactor", () => {
     if (input.kind === "authentication-resume") {
       expect(obligation.state).toBe("blocked-authentication");
       expect(
-        await Effect.runPromise(
-          harness.threadWorkObligations.transition({
-            obligationId: obligation.obligationId,
-            expectedState: "blocked-authentication",
-            expectedAttempt: obligation.attempt,
-            state: "pending",
-            nextAttemptAt: null,
-            claimedAt: null,
-            leaseExpiresAt: null,
-            blockedReason: null,
-            updatedAt: "2026-01-01T00:00:05.000Z",
-          }),
-        ),
+        await harness.transitionObligation({
+          obligationId: obligation.obligationId,
+          expectedState: "blocked-authentication",
+          expectedAttempt: obligation.attempt,
+          state: "pending",
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          updatedAt: "2026-01-01T00:00:05.000Z",
+        }),
       ).toBe(true);
     }
 
@@ -2429,27 +2427,19 @@ describe("ProviderCommandReactor", () => {
 
     const cleanupSourceTurnId = activeTurnWorkSourceId(cleanupMessageId);
     await waitFor(async () => {
-      const cleanup = await Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({
-            threadId,
-            sourceTurnId: cleanupSourceTurnId,
-            kind: "active-turn-recovery",
-          })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      const cleanup = await harness.obligationByKey({
+        threadId,
+        sourceTurnId: cleanupSourceTurnId,
+        kind: "active-turn-recovery",
+      });
       return cleanup?.state === "cancelled";
     });
 
-    const cleanup = await Effect.runPromise(
-      harness.threadWorkObligations
-        .getByKey({
-          threadId,
-          sourceTurnId: cleanupSourceTurnId,
-          kind: "active-turn-recovery",
-        })
-        .pipe(Effect.map(Option.getOrUndefined)),
-    );
+    const cleanup = await harness.obligationByKey({
+      threadId,
+      sourceTurnId: cleanupSourceTurnId,
+      kind: "active-turn-recovery",
+    });
     expect(cleanup?.blockedReason).toContain("signed off with Agent stop");
     expect(harness.startSession).not.toHaveBeenCalled();
     expect(harness.sendTurn).not.toHaveBeenCalled();
@@ -2585,10 +2575,7 @@ describe("ProviderCommandReactor", () => {
       sourceTurnId: activeTurnWorkSourceId(queuedMessageId),
       kind: "active-turn-recovery" as const,
     };
-    const readDelivery = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations.getByKey(deliveryKey).pipe(Effect.map(Option.getOrUndefined)),
-      );
+    const readDelivery = () => harness.obligationByKey(deliveryKey);
     // A typed send is a direct steer candidate, so the provider call happens
     // off this obligation; what matters here is that the delivery settles
     // rather than being retired by the sign-off.
@@ -6183,11 +6170,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "agent-continuation" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "agent-continuation" });
     await waitFor(async () => (await readObligation())?.state === "sleeping");
     expect((await readObligation())?.blockedReason).toBe("provider continuation is not running");
   });
@@ -6526,11 +6509,7 @@ describe("ProviderCommandReactor", () => {
 
     await harness.startReactor();
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "agent-continuation" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "agent-continuation" });
     await waitFor(async () => (await readObligation())?.state === "cancelled");
 
     const obligation = await readObligation();
@@ -6819,11 +6798,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "authentication-resume" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "authentication-resume" });
     await waitFor(async () => (await readObligation())?.state === "sleeping");
     expect((await readObligation())?.blockedReason).toBe(
       "provider authentication resume is not running",
@@ -6892,15 +6867,11 @@ describe("ProviderCommandReactor", () => {
       await harness.startReactor();
       await waitFor(() => harness.sendTurn.mock.calls.length === 1);
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind,
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind,
+        });
       await waitFor(async () => (await readObligation())?.state === "sleeping");
 
       expect(nativeRouteCapabilityReads).toEqual([admittedProviderInstanceId]);
@@ -6989,15 +6960,11 @@ describe("ProviderCommandReactor", () => {
       await harness.startReactor();
       await waitFor(() => nativeAccepted);
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind,
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind,
+        });
       await Effect.runPromise(Effect.yieldNow);
       expect(await readObligation()).toMatchObject({ state: "executing" });
       expect(nativeRouteCapabilityReads).toEqual([admittedProviderInstanceId]);
@@ -7056,15 +7023,11 @@ describe("ProviderCommandReactor", () => {
     await harness.startReactor();
     await waitFor(() => harness.sendTurn.mock.calls.length === 1);
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({
-            threadId: work.threadId,
-            sourceTurnId: work.sourceTurnId,
-            kind: "agent-continuation",
-          })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({
+        threadId: work.threadId,
+        sourceTurnId: work.sourceTurnId,
+        kind: "agent-continuation",
+      });
     await waitFor(async () => (await readObligation())?.state === "executing");
 
     await Effect.runPromise(
@@ -7131,15 +7094,11 @@ describe("ProviderCommandReactor", () => {
 
       await harness.startReactor();
       const readObligation = () =>
-        Effect.runPromise(
-          harness.threadWorkObligations
-            .getByKey({
-              threadId: work.threadId,
-              sourceTurnId: work.sourceTurnId,
-              kind: "authentication-resume",
-            })
-            .pipe(Effect.map(Option.getOrUndefined)),
-        );
+        harness.obligationByKey({
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          kind: "authentication-resume",
+        });
       await waitFor(async () => (await readObligation())?.state === "cancelled");
 
       expect(harness.sendTurn).not.toHaveBeenCalled();
@@ -8451,11 +8410,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     // Each failure parks the obligation as sleeping(+15s). Flip it straight
     // back to schedulable so the scheduler burns through real attempts without
@@ -9134,19 +9089,19 @@ describe("ProviderCommandReactor", () => {
     );
 
     await waitFor(async () => {
-      const work = await Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      const work = await harness.obligationByKey({
+        threadId,
+        sourceTurnId,
+        kind: "active-turn-recovery",
+      });
       return work?.state === "cancelled";
     });
 
-    const cancelled = await Effect.runPromise(
-      harness.threadWorkObligations
-        .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-        .pipe(Effect.map(Option.getOrUndefined)),
-    );
+    const cancelled = await harness.obligationByKey({
+      threadId,
+      sourceTurnId,
+      kind: "active-turn-recovery",
+    });
     expect(cancelled?.attempt).toBe(1);
     expect(cancelled?.blockedReason).toContain("Provider startup timed out");
     expect(cancelled?.blockedReason).not.toContain("Gave up after");
@@ -9196,11 +9151,7 @@ describe("ProviderCommandReactor", () => {
     });
 
     const readWork = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
     await waitFor(async () => (await readWork())?.state === "cancelled");
     const cancelled = await readWork();
     expect(cancelled?.blockedReason).toBe(CLAUDE_CODE_NOT_INSTALLED_MESSAGE);
@@ -9459,11 +9410,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     const observedDelaysMs: Array<number> = [];
     await waitFor(async () => {
@@ -9557,11 +9504,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     await waitFor(async () => {
       const work = await readObligation();
@@ -9642,11 +9585,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     // Wait across two full silence windows: the watchdog queries runtime
     // liveness twice and must not misfire while heartbeats remain fresh.
@@ -9706,14 +9645,10 @@ describe("ProviderCommandReactor", () => {
         updatedAt: "2026-01-01T00:00:00.000Z",
       }),
     );
-    await Effect.runPromise(harness.threadWorkScheduler.wake());
+    await harness.wakeScheduler();
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     await waitFor(async () => {
       const work = await readObligation();
@@ -9769,11 +9704,7 @@ describe("ProviderCommandReactor", () => {
     );
 
     const readObligation = () =>
-      Effect.runPromise(
-        harness.threadWorkObligations
-          .getByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" })
-          .pipe(Effect.map(Option.getOrUndefined)),
-      );
+      harness.obligationByKey({ threadId, sourceTurnId, kind: "active-turn-recovery" });
 
     // The turn is genuinely dispatched...
     await waitFor(async () => harness.sendTurn.mock.calls.length > 0, 10_000);
