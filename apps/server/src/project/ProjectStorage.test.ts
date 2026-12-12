@@ -374,4 +374,45 @@ describe("project storage", () => {
       }
     },
   );
+  it.runIf(hasCleanupTools)("accepts only fully accounted clean ESLint results", async () => {
+    const request = await prepare();
+    const target = ".cache/.eslintcache";
+    const file = NodePath.join(root, target);
+    const source = NodePath.join(root, "app.js");
+    const result = {
+      filePath: "4",
+      messages: "5",
+      suppressedMessages: "6",
+      errorCount: 0,
+      fatalErrorCount: 0,
+      warningCount: 0,
+      fixableErrorCount: 0,
+      fixableWarningCount: 0,
+      usedDeprecatedRules: "7",
+    };
+    const table = [
+      { [source]: "1" },
+      { size: 22, mtime: 1000, results: "2", hashOfConfig: "3" },
+      result,
+      "abc123",
+      source,
+      [],
+      [],
+      [],
+    ];
+    async function review(value: unknown) {
+      await NodeFSP.writeFile(file, JSON.stringify(value), { mode: 0o600 });
+      await NodeFSP.utimes(file, 1, 1);
+      return run({ ...request, session: (await scan()).session, paths: [target] });
+    }
+    expect((await review(table)).kind).toBe("review");
+    expect((await review([...table, "notes"])).kind).toBe("blocked");
+    expect(
+      (
+        await review(
+          table.map((item) => (item === result ? { ...result, refresh_token: "hidden" } : item)),
+        )
+      ).kind,
+    ).toBe("blocked");
+  });
 });
