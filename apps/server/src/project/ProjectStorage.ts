@@ -113,9 +113,16 @@ async function inspect(root: string, relative: string): Promise<ProjectStorageRe
     const buffer = Buffer.alloc(4096);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     const preview = buffer.toString("utf8", 0, bytesRead);
+    const decoded = preview.replace(/\\u([0-9a-f]{4})/gi, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
     if (
-      /[\uFFFD\p{Cf}]|(?![\n\r\t])\p{Cc}|private key|password|api[_-]?key|bearer |secret|token\s*[:=]/iu.test(
-        preview,
+      /[\uFFFD\p{Cf}]|(?![\n\r\t])\p{Cc}/u.test(preview) ||
+      /private[ _-]?key|pass(?:word|wd|phrase)|api[_-]?key|access[_-]?key|authorization|bearer\s|basic\s+\S+|secret|credential|token["']?\s*[:=]|cookie["']?\s*[:=]/i.test(
+        decoded,
+      ) ||
+      /:\/\/[^\s/]+@|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)[\w-]{12,}|eyJ[\w-]+\.[\w-]+\./i.test(
+        decoded,
       )
     )
       return hidden;
@@ -139,6 +146,7 @@ function createScan(root: string, folder: string) {
     allocated = 0,
     cache = 0,
     limited = false,
+    candidatesLimited = false,
     done = false;
   async function* walk(directory: string, parent?: ProjectStorageEntry): AsyncGenerator<void> {
     const { file, stat } = await resolveEntry(root, directory);
@@ -200,11 +208,8 @@ function createScan(root: string, folder: string) {
               info.size <= 16777216 &&
               info.uid === process.getuid?.()
             ) {
-              if (candidates.length >= 100) {
-                limited = true;
-                break;
-              }
-              candidates.push({ entry: { ...item, reason }, identity: identity(info) });
+              if (candidates.length >= 10000) candidatesLimited = true;
+              else candidates.push({ entry: { ...item, reason }, identity: identity(info) });
             }
           }
         } catch {
@@ -230,7 +235,11 @@ function createScan(root: string, folder: string) {
   return {
     candidates,
     close: () => iterator.return(undefined),
-    async page(session: string, offset: number): Promise<ProjectStorageResult> {
+    async page(
+      session: string,
+      offset: number,
+      candidateOffset = 0,
+    ): Promise<ProjectStorageResult> {
       if (!done) {
         const until = Date.now() + 350;
         do {
@@ -238,7 +247,10 @@ function createScan(root: string, folder: string) {
         } while (!done && Date.now() < until);
         if (done) {
           entries.sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
-          candidates.sort((a, b) => b.entry.modified - a.entry.modified);
+          candidates.sort(
+            (a, b) =>
+              b.entry.modified - a.entry.modified || a.entry.path.localeCompare(b.entry.path),
+          );
         }
       }
       return {
@@ -256,11 +268,17 @@ function createScan(root: string, folder: string) {
           offset,
           offset + pageSize,
         ),
-        candidates: done && !limited ? candidates.map((c) => c.entry) : [],
+        candidatesLimited,
+        candidateOffset,
+        candidateCount: done && !limited && !candidatesLimited ? candidates.length : 0,
+        candidates:
+          done && !limited && !candidatesLimited
+            ? candidates.slice(candidateOffset, candidateOffset + pageSize).map((c) => c.entry)
+            : [],
       };
     },
     get complete() {
-      return done && !limited;
+      return done && !limited && !candidatesLimited;
     },
   };
 }
@@ -328,7 +346,10 @@ export function createProjectStorage() {
       const before = await available(root);
       const failures: string[] = [];
       for (const target of plan.targets) {
-        if (!(await stillIdle().catch(() => false)) || !(await validate(root, target, true)))
+        if (
+          !(await stillIdle().catch(() => false)) ||
+          (await validate(root, target, true)) !== null
+        )
           failures.push(target.entry.path);
       }
       const after = await available(root);
@@ -346,7 +367,9 @@ export function createProjectStorage() {
       discard(request.session);
       return { kind: "cancelled" };
     }
-    if (request.action === "page") return current.scan.page(request.session, request.offset);
+    if (request.action === "page")
+      return current.scan.page(request.session, request.offset, request.candidateOffset);
+    for (const [token, plan] of plans) if (plan.session === request.session) plans.delete(token);
     const targets = current.scan.candidates
       .slice(request.keep)
       .filter(
@@ -355,12 +378,14 @@ export function createProjectStorage() {
       );
     if (!current.scan.complete || targets.length !== request.paths.length)
       return fail("Selection changed or protected by retention.");
+    const failures: { path: string; reason: string }[] = [];
     for (const target of targets) {
-      if (!(await validate(root, target, false)))
-        return fail(
-          "A file changed, is active, or could not be verified as an ignored cache. Refresh and exclude it. Cleanup requires Git, Python 3 and lsof on this host.",
-        );
+      if (scans.get(request.session) !== current)
+        return fail("Scan cancelled. Refresh the folder.");
+      const reason = await validate(root, target, false);
+      if (reason) failures.push({ path: target.entry.path, reason });
     }
+    if (failures.length) return { kind: "blocked", failures };
     const confirmation = NodeCrypto.randomUUID();
     if (scans.get(request.session) !== current) return fail("Scan cancelled. Refresh the folder.");
     for (const [token, plan] of plans) if (plan.session === request.session) plans.delete(token);
@@ -382,9 +407,10 @@ export function createProjectStorage() {
 async function validate(root: string, target: Candidate, remove: boolean) {
   try {
     const { stat } = await resolveEntry(root, target.entry.path);
-    if (identity(stat) !== target.identity || stat.mtimeMs > Date.now() - day) return false;
+    if (identity(stat) !== target.identity || stat.mtimeMs > Date.now() - day)
+      return "File changed or is too recent.";
     return await checkCache(root, target, remove);
   } catch {
-    return false;
+    return "Path changed or inaccessible.";
   }
 }

@@ -1026,6 +1026,7 @@ export const ProjectStorageInput = Schema.Struct({
       action: Schema.Literal("page"),
       session: storageSession,
       offset: NonNegativeInt,
+      candidateOffset: Schema.optionalKey(NonNegativeInt),
     }),
     Schema.Struct({ action: Schema.Literal("cancel"), session: storageSession }),
     Schema.Struct({ action: Schema.Literal("inspect"), path: ProjectStoragePath }),
@@ -1063,13 +1064,22 @@ export const ProjectStorageResult = Schema.Union([
     allocated: Schema.Number,
     cache: Schema.Number,
     entries: Schema.Array(ProjectStorageEntry),
-    candidates: Schema.Array(ProjectStorageEntry),
+    candidateCount: NonNegativeInt,
+    candidateOffset: NonNegativeInt,
+    candidatesLimited: Schema.Boolean,
+    candidates: Schema.Array(ProjectStorageEntry).check(Schema.isMaxLength(40)),
     folders: NonNegativeInt,
   }),
   Schema.Struct({
     kind: Schema.Literal("file"),
     entry: ProjectStorageEntry,
     preview: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("blocked"),
+    failures: Schema.Array(
+      Schema.Struct({ path: ProjectStoragePath, reason: Schema.String }),
+    ).check(Schema.isMaxLength(20)),
   }),
   Schema.Struct({
     kind: Schema.Literal("review"),

@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { ProjectId, type ProjectStorageInput } from "@t3tools/contracts";
-import { cacheReason } from "./ProjectCache.ts";
+import { cacheReason, checkCache } from "./ProjectCache.ts";
 import { createProjectStorage } from "./ProjectStorage.ts";
 
 const hasCleanupTools =
@@ -54,7 +54,11 @@ describe("project storage", () => {
     });
   });
   const path = ".cache/app.tsbuildinfo";
-  const data = JSON.stringify({ version: "5.7.0", fileNames: ["app.ts"], fileInfos: ["hash"] });
+  const data = JSON.stringify({
+    version: "5.7.0",
+    fileNames: ["app.ts"],
+    fileInfos: ["a".repeat(64)],
+  });
   async function prepare() {
     git("init", "-q");
     git(
@@ -127,7 +131,7 @@ describe("project storage", () => {
       await NodeFSP.utimes(file, 1, 1);
       const result = await run({ action: "scan", path: "" });
       if (result.kind !== "listing") throw new Error();
-      await expect(run({ ...request, session: result.session })).rejects.toThrow();
+      expect(await run({ ...request, session: result.session })).toMatchObject({ kind: "blocked" });
       expect(await NodeFSP.readFile(file, "utf8")).toBe("uncommitted data");
     },
   );
@@ -198,6 +202,175 @@ describe("project storage", () => {
         expect(await NodeFSP.readFile(file, "utf8")).toBe(change === "replace" ? "new" : data);
       } finally {
         await handle?.close();
+      }
+    },
+  );
+  async function scan(folder = ".cache") {
+    let result = await run({ action: "scan", path: folder });
+    while (result.kind === "listing" && !result.done)
+      result = await run({ action: "page", session: result.session, offset: 0 });
+    if (result.kind !== "listing") throw new Error();
+    return result;
+  }
+  it("suppresses credentials in bounded previews", async () => {
+    for (const content of [
+      '{"access_token":"hidden"}',
+      String.raw`{"refresh_\u0074oken":"hidden"}`,
+      "'token': 'hidden'",
+      "Authorization: Basic hidden",
+      "postgres://user:hidden@host/db",
+      "AWS_ACCESS_KEY_ID=hidden",
+      "ghp_" + "x".repeat(36),
+      "private_key=hidden",
+    ]) {
+      await NodeFSP.writeFile(NodePath.join(root, "config.json"), content);
+      expect(await run({ action: "inspect", path: "config.json" })).toMatchObject({
+        preview: expect.stringContaining("unavailable"),
+      });
+    }
+  });
+  it.runIf(hasCleanupTools)(
+    "pages a flat cache directory without truncating totals or restarting retention",
+    async () => {
+      const request = await prepare();
+      for (let i = 0; i < 100; i++) {
+        const file = NodePath.join(root, ".cache", i + ".tsbuildinfo");
+        await NodeFSP.writeFile(file, data, { mode: 0o600 });
+        await NodeFSP.utimes(file, 2 + i, 2 + i);
+      }
+      await NodeFSP.writeFile(NodePath.join(root, ".cache/other"), "other");
+      const first = await scan();
+      expect(first).toMatchObject({
+        limited: false,
+        count: 102,
+        total: data.length * 101 + 5,
+        candidateCount: 101,
+      });
+      expect(first.candidates).toHaveLength(40);
+      const page = await run({
+        action: "page",
+        session: first.session,
+        offset: 80,
+        candidateOffset: 80,
+      });
+      if (page.kind !== "listing") throw new Error();
+      expect(page.candidates).toHaveLength(21);
+      expect(page.candidates.at(-1)?.path).toBe(path);
+      expect(page.entries.at(-1)?.path).toBe(".cache/other");
+      const review = { ...request, session: first.session, keep: 100 };
+      await expect(run({ ...review, paths: [page.candidates[0]!.path] })).rejects.toThrow();
+      expect(await run(review)).toMatchObject({ kind: "review" });
+    },
+  );
+  it.runIf(hasCleanupTools).each(["directory", "gitfile"])(
+    "rejects nested Git %s at review and after approval",
+    async (marker) => {
+      const request = await prepare();
+      const nested = NodePath.join(root, "apps/web");
+      await NodeFSP.mkdir(nested, { recursive: true, mode: 0o700 });
+      await NodeFSP.appendFile(NodePath.join(root, ".gitignore"), "apps/\n");
+      git(
+        "-C",
+        nested,
+        "init",
+        "-q",
+        ...(marker === "gitfile" ? ["--separate-git-dir", NodePath.join(root, "inner")] : []),
+      );
+      const file = NodePath.join(nested, "app.tsbuildinfo");
+      await NodeFSP.writeFile(file, "original", { mode: 0o600 });
+      git("-C", nested, "add", "app.tsbuildinfo");
+      git(
+        "-C",
+        nested,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "tracked",
+      );
+      await NodeFSP.writeFile(file, data);
+      await NodeFSP.utimes(file, 1, 1);
+      expect(git("-C", nested, "status", "--porcelain").toString()).toContain(" M app.tsbuildinfo");
+      const target = "apps/web/app.tsbuildinfo";
+      const review = { ...request, paths: [target], session: (await scan("apps/web")).session };
+      expect(await run(review)).toMatchObject({
+        kind: "blocked",
+        failures: [{ path: target, reason: expect.stringContaining("nested") }],
+      });
+      const boundary = NodePath.join(nested, ".git"),
+        held = NodePath.join(root, "held");
+      await NodeFSP.rename(boundary, held);
+      const plan = await run(review);
+      if (plan.kind !== "review") throw new Error();
+      await NodeFSP.rename(held, boundary);
+      expect(await run({ action: "delete", confirmation: plan.confirmation })).toMatchObject({
+        removed: 0,
+        failures: [target],
+      });
+      expect(await NodeFSP.readFile(file, "utf8")).toBe(data);
+    },
+  );
+  it.runIf(hasCleanupTools)(
+    "reports every unsafe target and preserves valid selections",
+    async () => {
+      const request = await prepare();
+      const tracked = ".cache/tracked.tsbuildinfo",
+        open = ".cache/open.tsbuildinfo";
+      for (const name of [tracked, open]) {
+        await NodeFSP.writeFile(NodePath.join(root, name), data, { mode: 0o600 });
+        await NodeFSP.utimes(NodePath.join(root, name), 1, 1);
+      }
+      git("add", "-f", tracked);
+      const handle = await NodeFSP.open(NodePath.join(root, open));
+      try {
+        const result = await run({
+          ...request,
+          session: (await scan()).session,
+          paths: [path, tracked, open],
+        });
+        expect(result).toMatchObject({
+          kind: "blocked",
+          failures: expect.arrayContaining([
+            { path: tracked, reason: expect.stringContaining("tracked") },
+            { path: open, reason: expect.stringContaining("open") },
+          ]),
+        });
+        expect(result).not.toHaveProperty("confirmation");
+      } finally {
+        await handle.close();
+      }
+    },
+  );
+  it.runIf(hasCleanupTools)(
+    "refuses unknown, duplicate, malformed and credential-bearing compiler fields at both stages",
+    async () => {
+      const request = await prepare();
+      const file = NodePath.join(root, path);
+      const valid = JSON.parse(data);
+      for (const invalid of [
+        JSON.stringify({ ...valid, fileInfos: [null], refresh_token: "hidden", notes: "keep" }),
+        JSON.stringify({ ...valid, notes: "keep" }),
+        JSON.stringify({ ...valid, fileInfos: [null] }),
+        JSON.stringify({ ...valid, fileInfos: [{ version: "a".repeat(64), other: true }] }),
+        JSON.stringify({ ...valid, options: { refresh_token: "hidden" } }),
+        data.replace("{", '{"version":"hidden",'),
+      ]) {
+        await NodeFSP.writeFile(file, invalid);
+        await NodeFSP.utimes(file, 1, 1);
+        const listing = await scan();
+        expect(await run({ ...request, session: listing.session })).toMatchObject({
+          kind: "blocked",
+        });
+        const stat = await NodeFSP.stat(file);
+        const identity = [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
+        expect(await checkCache(root, { entry: listing.candidates[0]!, identity }, true)).toContain(
+          "format",
+        );
+        expect(await NodeFSP.readFile(file, "utf8")).toBe(invalid);
       }
     },
   );
