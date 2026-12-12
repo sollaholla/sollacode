@@ -460,6 +460,20 @@ describe("composerDraftStore terminal contexts", () => {
     ).toBeUndefined();
   });
 
+  it("keeps the physical project ID when restoring a draft grouped by directory", () => {
+    const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("studio-id"));
+    const key = `${TEST_ENVIRONMENT_ID}:/workspace/studio`;
+    const draftId = DraftId.make("studio-draft");
+    useComposerDraftStore.getState().setLogicalProjectDraftThreadId(key, projectRef, draftId);
+    const state = useComposerDraftStore.getState();
+    const { partialize, merge } = useComposerDraftStore.persist.getOptions();
+    const restored = merge!(partialize!(state), state);
+    expect(restored.draftThreadsByThreadKey[draftId]).toMatchObject({
+      ...projectRef,
+      logicalProjectKey: key,
+    });
+  });
+
   it("hydrates persisted terminal contexts without in-memory snapshot text", () => {
     const persistApi = useComposerDraftStore.persist as unknown as {
       getOptions: () => {
