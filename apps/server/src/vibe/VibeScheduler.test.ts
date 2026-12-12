@@ -142,19 +142,25 @@ const makeRepository = (root: string) => {
 };
 
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
-const gitLayer = (real: boolean) =>
+const gitLayer = (real: boolean, worktreesDir?: string) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
-      Effect.sync(() =>
-        real
-          ? (runGit(input.cwd, input.args, input.env) as never)
-          : ({ exitCode: 128, stdout: "", stderr: "not a git repository" } as never),
-      ),
+      Effect.sync(() => {
+        if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
+        const result = runGit(input.cwd, input.args, input.env);
+        if (input.consumeStdout) {
+          input.consumeStdout(Buffer.from(result.stdout));
+          result.stdout = "";
+        }
+        return result as never;
+      }),
     createWorktree: (input) =>
       Effect.sync(() => {
         const path = NodePath.join(
-          NodePath.dirname(input.cwd),
-          `wt-${String(input.newRefName).replace(/\//gu, "-")}`,
+          worktreesDir
+            ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
+            : NodePath.dirname(input.cwd),
+          `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
         );
         const result = runGit(input.cwd, [
           "worktree",
@@ -170,7 +176,10 @@ const gitLayer = (real: boolean) =>
       }),
   });
 
-const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) => {
+const makeLayer = (
+  world: World,
+  options: { readonly worktreesDir?: string; readonly realGit?: boolean } = {},
+) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
       Effect.succeed(
@@ -272,6 +281,11 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
                   WHERE thread_id = ${command.threadId}
                 `.pipe(Effect.ignoreCause({ log: false }));
               }
+            } else if (command.type === "thread.settle") {
+              const now = DateTime.formatIso(yield* DateTime.now);
+              yield* sql`UPDATE projection_threads SET settled_override='settled', settled_at=${now} WHERE thread_id=${command.threadId}`.pipe(
+                Effect.orDie,
+              );
             } else if (command.type === "thread.archive") {
               const now = DateTime.formatIso(yield* DateTime.now);
               const existing = world.shells.get(command.threadId);
@@ -315,9 +329,11 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
     }),
   );
   const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
-  const hostLayer = Layer.mergeAll(projections, engine, gitLayer(options.realGit ?? false)).pipe(
-    Layer.provideMerge(storeLayer),
-  );
+  const hostLayer = Layer.mergeAll(
+    projections,
+    engine,
+    gitLayer(options.realGit ?? false, options.worktreesDir),
+  ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };
 
@@ -8194,7 +8210,12 @@ describe("VibeBoards", () => {
         assert.strictEqual(pausedLowDisk.worktreePath, null);
 
         // Restore disk headroom -> auto-requeues and starts worktree cleanly.
-        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "0";
+        assert.include(pausedLowDisk.attention!.message, "retry automatically");
+        yield* boards.updateBoard({ projectId, status: "paused" });
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "needs-you");
+        yield* boards.updateBoard({ projectId, status: "running" });
         yield* scheduler.drain;
         const resumedDisk = yield* getItem(diskItem.itemId);
         assert.strictEqual(resumedDisk.status, "working");
@@ -8357,7 +8378,9 @@ describe("VibeBoards", () => {
           }),
         ),
         Effect.provide(
-          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
         ),
       );
     },
@@ -8895,6 +8918,65 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const store = yield* VibeStore;
         const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
         NodeFS.mkdirSync(bucketDir, { recursive: true });
+
+        // A nested chat protects even a clean merged checkout. After archival,
+        // only the recorded checkout is eligible, never a lookalike orphan.
+        const sql = yield* SqlClient.SqlClient;
+        const scheduler = yield* VibeScheduler;
+        const tracked = yield* boards.createItem({
+          projectId,
+          title: "Released",
+          description: "Finished",
+        });
+        const path = NodePath.join(bucketDir, "vibe-recorded");
+        const orphan = NodePath.join(bucketDir, "vibe-personal");
+        git(repo, "worktree", "add", "-b", "vibe/recorded", path, "main");
+        git(repo, "worktree", "add", "-b", "vibe/personal", orphan, "main");
+        const finished = {
+          ...Option.getOrThrow(yield* store.getItem(tracked.itemId)),
+          status: "done" as const,
+          workspaceKind: "worktree" as const,
+          repositoryRoot: repo,
+          branch: "vibe/recorded",
+          baseBranch: "main",
+          worktreePath: path,
+          mergedCommit: null,
+          completedAt: "2026-12-10T11:00:00.000Z",
+        };
+        yield* store.saveItem(finished);
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(path));
+        yield* store.saveItem({ ...finished, mergedCommit: git(repo, "rev-parse", "main") });
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
+           VALUES ('nested',${projectId},'Open chat',${NodePath.join(path, "subdir")},${finished.completedAt},${finished.completedAt})`;
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(path));
+        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id='nested'`;
+
+        // A crashed staging operation can leave the only copy of the original
+        // index in the linked checkout's private admin directory.
+        const admin = git(path, "rev-parse", "--absolute-git-dir");
+        const recovery = NodeFS.mkdtempSync(NodePath.join(admin, "vibe-stage-"));
+        const backup = NodePath.join(recovery, "original-index");
+        const original = NodeFS.readFileSync(NodePath.join(admin, "index"));
+        NodeFS.writeFileSync(backup, original);
+        assert.strictEqual(git(path, "status", "--porcelain"), "");
+        yield* scheduler.runStorageMaintenance;
+        assert.deepStrictEqual(NodeFS.readFileSync(backup), original);
+        assert.strictEqual((yield* getItem(tracked.itemId)).worktreePath, path);
+        const unknown = NodePath.join(admin, "unknown-recovery");
+        NodeFS.renameSync(recovery, unknown);
+        yield* boards.cleanupStorage({ projectId });
+        assert.deepStrictEqual(
+          NodeFS.readFileSync(NodePath.join(unknown, "original-index")),
+          original,
+        );
+        NodeFS.rmSync(unknown, { recursive: true });
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(path));
+        assert.isTrue(NodeFS.existsSync(orphan));
+        yield* boards.deleteItem(tracked.itemId);
+        git(repo, "worktree", "remove", orphan);
 
         // 1. Deploy-held Done item with a clean worktree must be excluded from dryRun, snapshot count, auto-clean, and forceRemove.
         const heldItem = yield* boards.createItem({

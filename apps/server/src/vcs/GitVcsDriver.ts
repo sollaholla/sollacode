@@ -44,6 +44,8 @@ export interface ExecuteGitInput {
   readonly timeoutMs?: number | null;
   readonly maxOutputBytes?: number;
   readonly appendTruncationMarker?: boolean;
+  /** Consume raw stdout instead of capturing text or emitting line progress. Stderr stays bounded. */
+  readonly consumeStdout?: (chunk: Uint8Array) => void;
   readonly progress?: ExecuteGitProgress;
 }
 

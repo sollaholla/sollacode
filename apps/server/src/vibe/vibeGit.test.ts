@@ -29,9 +29,7 @@ import {
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
-  pruneOrphanedVibeWorktrees,
   stashCheckedOutTargetChanges,
-  sweepVibeCrashTempDirs,
   vibeBranchName,
   vibeItemIdSuffix,
   workspaceFingerprint,
@@ -69,7 +67,15 @@ const addWorktree = (input: { cwd: string; baseBranch: string; branch: string })
 };
 
 const runner: VibeGitRunner = {
-  run: (cwd, args, options) => Effect.sync(() => runGit(cwd, args, options?.env)),
+  run: (cwd, args, options) =>
+    Effect.sync(() => {
+      const result = runGit(cwd, args, options?.env);
+      if (options?.consumeStdout) {
+        options.consumeStdout(Buffer.from(result.stdout));
+        result.stdout = "";
+      }
+      return result;
+    }),
   createWorktree: (input) => Effect.sync(() => addWorktree(input)),
 };
 
@@ -905,135 +911,226 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
-  it.effect(
-    "removes a clean worktree containing an initialized submodule, but refuses if the submodule is dirty",
-    () =>
-      Effect.gen(function* () {
-        initRepo();
-        const subOrigin = NodePath.join(scratch, "sub-origin");
-        NodeFS.mkdirSync(subOrigin, { recursive: true });
-        git(subOrigin, "init", "--initial-branch=main");
-        git(subOrigin, "config", "user.email", "test@example.com");
-        git(subOrigin, "config", "user.name", "Test");
-        git(subOrigin, "config", "commit.gpgsign", "false");
-        write(subOrigin, "lib.txt", "v1\n");
-        git(subOrigin, "add", "--all");
-        git(subOrigin, "commit", "--message", "init sub");
-
-        git(repo, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub");
-        git(repo, "commit", "--message", "add submodule");
-
-        const dirtyWt = addWorktree({
-          cwd: repo,
-          baseBranch: "main",
-          branch: "vibe/item-sub-dirty",
-        });
-        git(
-          dirtyWt,
-          "-c",
-          "protocol.file.allow=always",
-          "submodule",
-          "update",
-          "--init",
-          "--recursive",
-        );
-        write(dirtyWt, "deps/sub/uncommitted.txt", "wip\n");
-
-        const dirtyResult = yield* cleanUpVibeItemDetailed(runner, {
-          root: repo,
-          worktree: dirtyWt,
-          branch: "vibe/item-sub-dirty",
-        });
-        expect(dirtyResult.worktreeRemoved).toBe(false);
-        expect(NodeFS.existsSync(dirtyWt)).toBe(true);
-
-        // Remove the dirty file so the submodule is clean, then retry cleanup.
-        NodeFS.rmSync(NodePath.join(dirtyWt, "deps/sub/uncommitted.txt"));
-        const cleanResult = yield* cleanUpVibeItemDetailed(runner, {
-          root: repo,
-          worktree: dirtyWt,
-          branch: "vibe/item-sub-dirty",
-        });
-        expect(cleanResult.worktreeRemoved).toBe(true);
-        expect(cleanResult.branchDeleted).toBe(true);
-        expect(cleanResult.notes).toEqual([]);
-        expect(NodeFS.existsSync(dirtyWt)).toBe(false);
-        expect(git(repo, "branch", "--list", "vibe/item-sub-dirty")).toBe("");
-      }),
-  );
-
-  it.effect(
-    "prunes orphaned clean merged vibe worktrees while preserving active, dirty, and unmerged ones",
-    () =>
-      Effect.gen(function* () {
-        initRepo();
-        const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
-        const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
-        NodeFS.mkdirSync(repoBucket, { recursive: true });
-
-        const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
-        const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
-        const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
-        const activeWt = NodePath.join(repoBucket, "vibe-active-item");
-
-        git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
-        git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
-        write(dirtyOrphan, "wip.txt", "dirty\n");
-        git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
-        write(unmergedOrphan, "unmerged.txt", "unmerged\n");
-        git(unmergedOrphan, "add", "--all");
-        git(unmergedOrphan, "commit", "--message", "unmerged");
-        git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
-
-        const result = yield* pruneOrphanedVibeWorktrees(runner, {
-          root: repo,
-          worktreesDir: worktreesRoot,
-          baseBranch: "main",
-          activeWorktreePaths: new Set([activeWt]),
-        });
-
-        expect(result.removedWorktrees).toBe(1);
-        expect(result.removedBranches).toBe(1);
-        expect(result.keptWorktrees).toBe(2);
-        expect(NodeFS.existsSync(cleanOrphan)).toBe(false);
-        expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
-        expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
-        expect(NodeFS.existsSync(activeWt)).toBe(true);
-      }),
-  );
-
-  it.effect("sweeps expired crash temp directories while preserving recent ones", () =>
+  it.effect("preserves initialized submodules even when Git reports the parent clean", () =>
     Effect.gen(function* () {
       initRepo();
-      const fakeTmp = NodePath.join(scratch, "tmp");
-      NodeFS.mkdirSync(fakeTmp, { recursive: true });
-      const oldIndex = NodePath.join(fakeTmp, "vibe-index-old");
-      const freshIndex = NodePath.join(fakeTmp, "vibe-index-fresh");
-      const oldStage = NodePath.join(repo, ".git", "vibe-stage-old");
-      const oldCheckpoint = NodePath.join(repo, ".git", "t3-checkpoint-index-old");
-      for (const dir of [oldIndex, freshIndex, oldStage, oldCheckpoint]) {
-        NodeFS.mkdirSync(dir, { recursive: true });
-      }
-      const nowMs = NodeFS.statSync(freshIndex).mtimeMs;
-      const oldSec = (nowMs - 4 * 60 * 60 * 1_000) / 1_000;
-      for (const dir of [oldIndex, oldStage, oldCheckpoint]) {
-        NodeFS.utimesSync(dir, oldSec, oldSec);
-      }
+      const subOrigin = NodePath.join(scratch, "sub-origin");
+      NodeFS.mkdirSync(subOrigin, { recursive: true });
+      git(subOrigin, "init", "--initial-branch=main");
+      git(subOrigin, "config", "user.email", "test@example.com");
+      git(subOrigin, "config", "user.name", "Test");
+      git(subOrigin, "config", "commit.gpgsign", "false");
+      write(subOrigin, "lib.txt", "v1\n");
+      git(subOrigin, "add", "--all");
+      git(subOrigin, "commit", "--message", "init sub");
 
-      const removed = yield* sweepVibeCrashTempDirs({
-        git: runner,
-        repoRoots: [repo],
-        tmpDir: fakeTmp,
-        nowMs,
-        maxAgeMs: 2 * 60 * 60 * 1_000,
+      git(repo, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub");
+      git(repo, "commit", "--message", "add submodule");
+
+      const dirtyWt = addWorktree({
+        cwd: repo,
+        baseBranch: "main",
+        branch: "vibe/item-sub-dirty",
       });
+      git(
+        dirtyWt,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+        "--recursive",
+      );
+      write(dirtyWt, "deps/sub/uncommitted.txt", "wip\n");
 
-      expect(removed).toBe(3);
-      expect(NodeFS.existsSync(oldIndex)).toBe(false);
-      expect(NodeFS.existsSync(oldStage)).toBe(false);
-      expect(NodeFS.existsSync(oldCheckpoint)).toBe(false);
-      expect(NodeFS.existsSync(freshIndex)).toBe(true);
+      const dirtyResult = yield* cleanUpVibeItemDetailed(runner, {
+        root: repo,
+        worktree: dirtyWt,
+        branch: "vibe/item-sub-dirty",
+      });
+      expect(dirtyResult.worktreeRemoved).toBe(false);
+      expect(NodeFS.existsSync(dirtyWt)).toBe(true);
+
+      // Remove the dirty file so the submodule is clean, then retry cleanup.
+      NodeFS.rmSync(NodePath.join(dirtyWt, "deps/sub/uncommitted.txt"));
+      const cleanResult = yield* cleanUpVibeItemDetailed(runner, {
+        root: repo,
+        worktree: dirtyWt,
+        branch: "vibe/item-sub-dirty",
+      });
+      expect(cleanResult.worktreeRemoved).toBe(false);
+      expect(NodeFS.existsSync(dirtyWt)).toBe(true);
     }),
+  );
+
+  it.effect("never offers automatic removal of an orphan, even with a merged Vibe branch", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
+      const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
+      NodeFS.mkdirSync(repoBucket, { recursive: true });
+
+      const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
+      const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
+      const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
+      const activeWt = NodePath.join(repoBucket, "vibe-active-item");
+
+      git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
+      git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
+      write(dirtyOrphan, "wip.txt", "dirty\n");
+      git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
+      write(unmergedOrphan, "unmerged.txt", "unmerged\n");
+      git(unmergedOrphan, "add", "--all");
+      git(unmergedOrphan, "commit", "--message", "unmerged");
+      git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
+
+      const result = yield* inspectOrphanedVibeWorktrees(runner, {
+        root: repo,
+        worktreesDir: worktreesRoot,
+        baseBranch: "main",
+        trackedWorktreePaths: new Set([activeWt]),
+      });
+      expect(result).toHaveLength(3);
+      expect(result.every((entry) => !entry.removableCleanly)).toBe(true);
+      expect(NodeFS.existsSync(cleanOrphan)).toBe(true);
+      expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
+      expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
+      expect(NodeFS.existsSync(activeWt)).toBe(true);
+    }),
+  );
+
+  it.effect("keeps late ignored files created while checking inactivity", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(repo, ".git/info/exclude", ".env\n");
+      // Creating a file inside an existing subdirectory leaves the checkout
+      // root's timestamps unchanged. Only the final Git status sees that write.
+      NodeFS.mkdirSync(NodePath.join(worktree, "nested"));
+      for (const local of [".env", "nested/.env"]) {
+        const result = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch: "vibe/item-1",
+          baseBranch: "main",
+          stillInactive: Effect.sync(() => {
+            write(worktree, local, "local settings");
+            return true;
+          }),
+        });
+        expect(result.worktreeRemoved).toBe(false);
+        expect(read(worktree, local)).toBe("local settings");
+        NodeFS.unlinkSync(NodePath.join(worktree, local));
+      }
+    }),
+  );
+
+  it.effect("keeps a changed checkout identity after checking inactivity", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const result = yield* cleanUpVibeItemDetailed(runner, {
+        root: repo,
+        worktree,
+        branch: "vibe/item-1",
+        baseBranch: "main",
+        stillInactive: Effect.sync(() => {
+          git(worktree, "switch", "-c", "personal");
+          return true;
+        }),
+      });
+      expect(result.worktreeRemoved).toBe(false);
+      expect(git(worktree, "branch", "--show-current")).toBe("personal");
+    }),
+  );
+
+  it.effect("fails closed on incomplete flag streams and handles split records", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const inspect = (tail: string, stdoutTruncated = false) =>
+        inspectVibeWorktreeCleanupStatus(
+          {
+            ...runner,
+            run: (cwd, args, options) =>
+              args[0] !== "ls-files"
+                ? runner.run(cwd, args, options)
+                : Effect.sync(() => {
+                    for (const part of ["H", " ", "a\nb", "\0H ", tail])
+                      options?.consumeStdout?.(Buffer.from(part));
+                    return { exitCode: 0, stdout: "", stderr: "", stdoutTruncated };
+                  }),
+          },
+          { root: repo, worktree, branch: "vibe/item-1" },
+        );
+      expect((yield* inspect("end")).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0", true)).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0S file\0")).removableCleanly).toBe(false);
+      expect((yield* inspect("end\0")).removableCleanly).toBe(true);
+    }),
+  );
+
+  it.effect("retires a large clean index but detects a hidden flag beyond the capture limit", () =>
+    Effect.gen(function* () {
+      initRepo();
+      // Empty blobs with long paths exceed 4 MiB without a large data fixture.
+      const prefix = "x".repeat(205);
+      const name = (n: number) => prefix + String(n).padStart(5, "0");
+      const count = 20000;
+      for (let i = 0; i < count; i++) write(repo, name(i), "");
+      git(repo, "add", "--all");
+      git(repo, "commit", "-q", "-m", "large index");
+      const worktree = makeItemWorktree();
+      const last = name(count - 1);
+      expect(count * last.length).toBeGreaterThan(4 * 1024 ** 2);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const production = makeVibeGitRunner(driver);
+      const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+      git(worktree, "update-index", "--assume-unchanged", last);
+      write(worktree, last, "hidden change");
+      expect((yield* cleanUpVibeItemDetailed(production, input)).worktreeRemoved).toBe(false);
+      expect(read(worktree, last)).toBe("hidden change");
+      git(worktree, "update-index", "--no-assume-unchanged", last);
+      git(worktree, "restore", last);
+      expect((yield* cleanUpVibeItemDetailed(production, input)).worktreeRemoved).toBe(true);
+    }).pipe(
+      Effect.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "vibe-git-index-test-" })),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  it.effect(
+    "preserves ignored recovery files, changed branch identity and commits outside the target",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+        write(repo, ".git/info/exclude", ".env\n");
+        write(worktree, ".env", "keep");
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        expect(read(worktree, ".env")).toBe("keep");
+        NodeFS.unlinkSync(NodePath.join(worktree, ".env"));
+        git(worktree, "update-index", "--assume-unchanged", "app.txt");
+        write(worktree, "app.txt", "hidden edit");
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        expect(read(worktree, "app.txt")).toBe("hidden edit");
+        git(worktree, "update-index", "--no-assume-unchanged", "app.txt");
+        git(worktree, "restore", "app.txt");
+        git(repo, "worktree", "lock", worktree);
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        git(repo, "worktree", "unlock", worktree);
+        git(worktree, "switch", "-c", "personal");
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        git(worktree, "switch", input.branch);
+        git(worktree, "commit", "--allow-empty", "-m", "local");
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(worktree)).toBe(true);
+      }),
   );
 
   it.effect(
@@ -1091,7 +1188,7 @@ describe("cleanUpVibeItem", () => {
           worktree: missingWt,
           baseBranch: "main",
         });
-        expect(missingStatus.removableCleanly).toBe(true);
+        expect(missingStatus.removableCleanly).toBe(false);
 
         // Force-removal refuses to touch the main repository checkout.
         const refusedRoot = yield* forceRemoveVibeWorktreeDetailed(runner, {
@@ -1193,16 +1290,6 @@ describe("cleanUpVibeItem", () => {
         expect(inspected[0]?.dirtyFiles).toHaveLength(8);
         expect(inspected[0]?.dirtyFileCount).toBe(12);
 
-        // Pruning must leave the other repo's worktree, nested-tracked worktree, mid-setup worktree, and dirty orphan intact.
-        const pruned = yield* pruneOrphanedVibeWorktrees(runner, {
-          root: repo,
-          worktreesDir: symlinkWorktreesRoot,
-          baseBranch: "main",
-          activeWorktreePaths: trackedPaths,
-          protectedItemIdPrefixes,
-        });
-        expect(pruned.removedWorktrees).toBe(0);
-        expect(pruned.keptWorktrees).toBe(1);
         expect(NodeFS.existsSync(otherRepoWt)).toBe(true);
         expect(NodeFS.existsSync(nestedTrackedWt)).toBe(true);
         expect(NodeFS.existsSync(midSetupWt)).toBe(true);

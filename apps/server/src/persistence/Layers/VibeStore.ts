@@ -2166,11 +2166,27 @@ const makeVibeStore = Effect.gen(function* () {
       ),
     listActiveThreadWorktreePaths: () =>
       sql<{ readonly worktreePath: string }>`
-        SELECT DISTINCT worktree_path AS "worktreePath"
-        FROM projection_threads
-        WHERE deleted_at IS NULL
-          AND archived_at IS NULL
-          AND worktree_path IS NOT NULL
+        WITH finished AS (
+          SELECT item_id, worker_thread_id, advisor_thread_id, release_thread_id
+          FROM vibe_items WHERE status = 'done' AND worktree_path IS NOT NULL
+        ), helpers(thread_id) AS (
+          SELECT worker_thread_id FROM finished UNION ALL
+          SELECT advisor_thread_id FROM finished UNION ALL
+          SELECT release_thread_id FROM finished UNION ALL
+          SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
+          WHERE r.status != 'running'
+        )
+        SELECT DISTINCT t.worktree_path AS "worktreePath"
+        FROM projection_threads AS t
+        LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
+        WHERE t.deleted_at IS NULL AND t.worktree_path IS NOT NULL
+          AND (
+            s.status IN ('starting', 'running') OR s.active_turn_id IS NOT NULL
+            OR (t.archived_at IS NULL AND NOT (
+              ((COALESCE(t.settled_override, '') = 'settled' AND t.settled_at IS NOT NULL) OR t.is_side_chat = 1)
+              AND t.thread_id IN (SELECT thread_id FROM helpers WHERE thread_id IS NOT NULL)
+            ))
+          )
       `.pipe(
         Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
         Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
