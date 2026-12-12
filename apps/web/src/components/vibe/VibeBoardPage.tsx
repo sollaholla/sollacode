@@ -3901,7 +3901,7 @@ export function VibeBoardPage({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
         <div
           data-slot="vibe-board-scrollport"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
         >
           {/* Top bar */}
           <header

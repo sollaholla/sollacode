@@ -1283,6 +1283,39 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  defineTest.runIf(inBrowser).each([767, 768, 769, 840, 1280])(
+    "keeps board scrolling below the collapsed sidebar controls at %i px",
+    async (width) => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      await page.viewport(width, 720);
+      fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        for (const open of [false, true, false]) {
+          await act(async () =>
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider open={open} className="h-full">
+                  <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
+                </SidebarProvider>
+              </TooltipProvider>,
+            ),
+          );
+          const scrollport = container.querySelector('[data-slot="vibe-board-scrollport"]')!;
+          const top = scrollport.getBoundingClientRect().top;
+          expect(top).toBeCloseTo(width >= 768 && !open ? 52 : 0, 0);
+        }
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
   defineTest.runIf(inBrowser)(
     "browser geometry clips cards in every column during scrolling",
     async () => {

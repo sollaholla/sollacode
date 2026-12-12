@@ -65,6 +65,7 @@ import {
   VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../provider/Errors.ts";
 import { CLAUDE_CODE_NOT_INSTALLED_MESSAGE } from "../../provider/providerFailureMessage.ts";
+import { PersistenceDecodeError } from "../../persistence/Errors.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
@@ -115,7 +116,10 @@ import {
 import { makeProviderCommandReactorLive } from "./ProviderCommandReactor.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import { ProviderCommandReactor } from "../Services/ProviderCommandReactor.ts";
-import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import {
+  ProjectionSnapshotQuery,
+  type ProjectionSnapshotQueryShape,
+} from "../Services/ProjectionSnapshotQuery.ts";
 import { ThreadWorkScheduler, type ThreadWorkHandler } from "../Services/ThreadWorkScheduler.ts";
 import { makeThreadWorkSchedulerLive } from "./ThreadWorkScheduler.ts";
 import {
@@ -609,6 +613,9 @@ describe("ProviderCommandReactor", () => {
     readonly providerSilenceRestartMs?: number;
     readonly providerMidTurnSilenceRestartMs?: number;
     readonly staleSteerReconcileGraceMs?: number;
+    readonly wrapProjectionSnapshotQuery?: (
+      query: ProjectionSnapshotQueryShape,
+    ) => ProjectionSnapshotQueryShape;
     readonly stopTaskEffect?: (input: {
       readonly threadId: ThreadId;
       readonly taskId: RuntimeTaskId;
@@ -980,10 +987,17 @@ describe("ProviderCommandReactor", () => {
       Layer.provide(RepositoryIdentityResolver.layer),
       Layer.provide(SqlitePersistenceMemory),
     );
-    const projectionSnapshotLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
+    const baseProjectionSnapshotLayer = OrchestrationProjectionSnapshotQueryLive.pipe(
       Layer.provide(RepositoryIdentityResolver.layer),
       Layer.provide(SqlitePersistenceMemory),
     );
+    const projectionSnapshotLayer =
+      input?.wrapProjectionSnapshotQuery === undefined
+        ? baseProjectionSnapshotLayer
+        : Layer.effect(
+            ProjectionSnapshotQuery,
+            Effect.map(ProjectionSnapshotQuery, input.wrapProjectionSnapshotQuery),
+          ).pipe(Layer.provide(baseProjectionSnapshotLayer));
     const threadWorkPersistenceLayer = ThreadWorkObligationRepositoryLive.pipe(
       Layer.provideMerge(SqlitePersistenceMemory),
     );
@@ -17697,4 +17711,70 @@ describe("ProviderCommandReactor", () => {
         expect(toolUpdates[1]?.summary).toBe("New Solla tool: thread_artifact");
       }),
   );
+
+  it("keeps routing subsequent user-input responses when a stream event read fails", async () => {
+    let failOnce = true;
+    const harness = await createHarness({
+      wrapProjectionSnapshotQuery: (query) => ({
+        ...query,
+        getThreadDetailById: (threadId, options) => {
+          if (failOnce && threadId === "thread-1") {
+            failOnce = false;
+            return Effect.fail(
+              new PersistenceDecodeError({
+                operation: "ProjectionSnapshotQuery.getThreadDetailById:listCheckpoints:decodeRows",
+                issue: 'Expected string, got null at [0]["completedAt"]',
+              }),
+            );
+          }
+          return query.getThreadDetailById(threadId, options);
+        },
+      }),
+    });
+    const now = "2026-01-01T00:00:00.000Z";
+
+    // Trigger resolveThread inside the streamDomainEvents consumer.
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-failing-read"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "full-access",
+        activeTurnId: TurnId.make("turn-failing-read"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.drain();
+    expect(failOnce).toBe(false);
+
+    // Subsequent user-input responses must still be consumed and resolved.
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-async-question-after-read-failure"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("async-question:call_after_failure"),
+      answers: { "Continue?": "Yes" },
+      createdAt: "2026-01-01T00:00:01.000Z",
+    });
+
+    const answerMessageId = "user-input-response:async-question:call_after_failure";
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return thread?.messages.some((message) => message.id === answerMessageId) === true;
+    });
+    const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+    expect(
+      thread?.activities.some(
+        (activity) =>
+          activity.kind === "user-input.resolved" &&
+          (activity.payload as { readonly requestId?: string }).requestId ===
+            "async-question:call_after_failure",
+      ),
+    ).toBe(true);
+  });
 });

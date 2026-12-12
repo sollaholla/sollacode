@@ -5,6 +5,7 @@ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog
 import { cn } from "~/lib/utils";
 import {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FOOTER_ACTIONS_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
   DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,
   DIALOG_POPUP_CLASS,
@@ -98,7 +99,8 @@ function AlertDialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" && "pb-6",
         className,
@@ -112,7 +114,10 @@ function AlertDialogFooter({
 function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Props) {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="alert-dialog-title"
       {...props}
     />
@@ -122,7 +127,7 @@ function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Pr
 function AlertDialogDescription({ className, ...props }: AlertDialogPrimitive.Description.Props) {
   return (
     <AlertDialogPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="alert-dialog-description"
       {...props}
     />

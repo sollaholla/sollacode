@@ -648,6 +648,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   .settings-search-scroll-fade {
     --settings-search-fade-start: 2.75rem;
     --settings-search-fade-end: 4.25rem;
+    /* The mask hides rows visually. Clip their hit targets under the pinned search field too. */
+    clip-path: inset(var(--settings-search-fade-start) 0 0);
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0,

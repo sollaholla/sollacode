@@ -95,6 +95,7 @@ const vibeGeometryTestProject = {
     include: [
       "src/components/vibe/{VibeBoardPage,VibeOverviewPage}.test.tsx",
       "src/components/ui/dialogGeometry.browser.tsx",
+      "src/components/settings/settingsGeometry.browser.tsx",
       "src/components/chat/ModelPickerContent.browser.tsx",
     ],
     browser: {

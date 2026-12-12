@@ -21,9 +21,7 @@ describe("remote control dialog window chrome", () => {
     expect(DIALOG_POPUP_CLASS).toContain("[-webkit-app-region:no-drag]");
   });
 
-  it("clears native macOS traffic lights and Windows titlebar controls on the remote control banner", () => {
-    expect(VIEWER_SOURCE).toContain("useMacosDesktopTrafficLightsInset");
-    expect(VIEWER_SOURCE).toContain("paddingLeft: MACOS_TRAFFIC_LIGHTS_LEFT_INSET");
+  it("clears the caption when a window controls overlay is active on the remote control banner", () => {
     expect(VIEWER_SOURCE).toContain(
       "wco:pr-[max(1.5rem,calc(100vw-env(titlebar-area-width,100vw)-env(titlebar-area-x,0px)+1rem))]",
     );

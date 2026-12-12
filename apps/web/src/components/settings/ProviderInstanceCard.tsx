@@ -122,7 +122,7 @@ function ProviderAuthEmail(props: {
   if (!trimmed) return null;
 
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
       {props.separator ? <span aria-hidden>·</span> : null}
       {props.prefix ? <span className="text-muted-foreground">{props.prefix}</span> : null}
       <RedactedSensitiveText
@@ -462,7 +462,7 @@ export function ProviderInstanceCard({
     ) : null;
 
   const authRowNode = (
-    <p className="min-w-0 text-[13px] leading-[1.45] text-muted-foreground">
+    <p className="min-w-0 wrap-anywhere text-[13px] leading-[1.45] text-muted-foreground">
       {hasAuthenticatedEmail ? (
         <>
           <span>Authenticated as </span>
@@ -539,8 +539,8 @@ export function ProviderInstanceCard({
       data-expanded={isExpanded ? "true" : undefined}
     >
       <div className={ITEM_ROW_CLASSNAME}>
-        <div className={ITEM_ROW_INNER_CLASSNAME}>
-          <div className="min-w-0 flex-1 space-y-1">
+        <div className={cn(ITEM_ROW_INNER_CLASSNAME, "sm:flex-wrap")}>
+          <div className="min-w-0 flex-1 space-y-1 sm:basis-60">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {titleHeadNode}
               {versionCodeNode}
@@ -571,7 +571,7 @@ export function ProviderInstanceCard({
               </p>
             ) : null}
           </div>
-          <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
+          <div className="flex w-full max-w-full flex-wrap items-center gap-x-2 gap-y-4 sm:ms-auto sm:w-auto sm:justify-end">
             {enabled && usage ? (
               <Button
                 size="sm"

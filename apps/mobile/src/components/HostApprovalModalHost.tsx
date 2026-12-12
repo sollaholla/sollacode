@@ -232,7 +232,7 @@ function ActiveMobileHostApprovalModal(props: {
           <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <View className="gap-3">
               <View className="flex-row items-center justify-between gap-2">
-                <Text className="text-xs font-t3-medium text-foreground-muted">
+                <Text className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-muted">
                   {hostApprovalKindLabel(prompt.kind, prompt.macosPrivacyPrompt)} ·{" "}
                   {environmentLabel}
                 </Text>
@@ -377,7 +377,7 @@ function ActiveMobileHostApprovalModal(props: {
 
               {error ? <Text className="text-xs text-danger-foreground">{error}</Text> : null}
 
-              <View className="mt-2 flex-row justify-end gap-2">
+              <View className="mt-2 flex-row flex-wrap justify-end gap-2">
                 {props.onBack ? (
                   <Pressable
                     accessibilityRole="button"

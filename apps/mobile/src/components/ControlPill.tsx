@@ -45,8 +45,8 @@ export function ControlPill(props: {
     isCircle
       ? "h-9 w-9 items-center justify-center rounded-full"
       : variant === "primary"
-        ? "h-9 flex-row items-center justify-center gap-1.5 rounded-full px-4"
-        : "h-9 flex-row items-center justify-center gap-1.5 rounded-full px-3",
+        ? "h-9 max-w-full shrink flex-row items-center justify-center gap-1.5 rounded-full px-4"
+        : "h-9 max-w-full shrink flex-row items-center justify-center gap-1.5 rounded-full px-3",
     variant === "primary"
       ? props.disabled
         ? "bg-subtle-strong"
@@ -56,7 +56,7 @@ export function ControlPill(props: {
         : "bg-subtle",
   );
   const labelClassName = cn(
-    "text-center text-xs font-t3-bold",
+    "min-w-0 shrink text-center text-xs font-t3-bold",
     variant === "primary"
       ? props.disabled
         ? "text-foreground-muted"
@@ -78,7 +78,11 @@ export function ControlPill(props: {
       ) : props.icon ? (
         <SymbolView name={props.icon} size={16} tintColor={iconTintColor} type="monochrome" />
       ) : null}
-      {props.label ? <Text className={labelClassName}>{props.label}</Text> : null}
+      {props.label ? (
+        <Text numberOfLines={1} className={labelClassName}>
+          {props.label}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }

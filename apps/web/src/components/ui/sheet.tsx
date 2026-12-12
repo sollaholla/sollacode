@@ -3,6 +3,7 @@
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
+import { DIALOG_FOOTER_ACTIONS_CLASS } from "./dialog-styles";
 import { Button } from "~/components/ui/button";
 import { useModalInertBackground } from "./modalInert";
 import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
@@ -101,6 +102,7 @@ function SheetPopup({
               "before:hidden sm:rounded-2xl sm:border sm:before:rounded-[calc(var(--radius-2xl)-1px)] sm:**:data-[slot=sheet-footer]:rounded-b-[calc(var(--radius-2xl)-1px)]",
             className,
           )}
+          data-has-close={showCloseButton || undefined}
           data-slot="sheet-popup"
           {...props}
         >
@@ -124,6 +126,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
+        "in-[[data-slot=sheet-popup][data-has-close]]:[&>:first-child]:me-6",
         "flex flex-col gap-2 p-6 in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pb-3 max-sm:pb-4",
         className,
       )}
@@ -143,7 +146,8 @@ function SheetFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" &&
           "in-[[data-slot=sheet-popup]:has([data-slot=sheet-panel])]:pt-3 pt-4 pb-6",
@@ -158,7 +162,10 @@ function SheetFooter({
 function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
   return (
     <SheetPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="sheet-title"
       {...props}
     />
@@ -168,7 +175,7 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
 function SheetDescription({ className, ...props }: SheetPrimitive.Description.Props) {
   return (
     <SheetPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="sheet-description"
       {...props}
     />

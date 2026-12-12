@@ -22,10 +22,8 @@ import { shouldShowVoiceOverlay } from "../orchestrator/mobilePresentation";
 import { describeVoiceIssue, shouldAnnounceVoiceIssue } from "../orchestrator/voiceErrorNotice";
 import { useOrchestratorSessionContext } from "../orchestrator/OrchestratorSessionProvider";
 import { getLocalStorageItem } from "../hooks/useLocalStorage";
-import { useMacosDesktopTrafficLightsInset } from "../hooks/useMacosDesktopTrafficLightsInset";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn } from "../lib/utils";
-import { MACOS_TRAFFIC_LIGHTS_LEFT_INSET } from "../workspaceTitlebar";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { readDocumentSelection, useComposerQuoteStore } from "../composerQuote";
 import { useOrchestratorThread } from "../orchestrator/useOrchestratorThread";
@@ -277,7 +275,6 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const isOnSettings = pathname === "/settings" || pathname.startsWith("/settings/");
   const useSidebarV2 = sidebarV2Enabled && !isOnSettings;
   const useSidebarV2Theme = useSidebarV2 || isOnSettings;
-  const needsMacosTrafficLightsInset = useMacosDesktopTrafficLightsInset();
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render
@@ -286,9 +283,6 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth);
   const sidebarProviderStyle = {
     "--sidebar-width": `${sidebarWidth}px`,
-    ...(needsMacosTrafficLightsInset
-      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-      : {}),
   } as CSSProperties;
 
   const orchestratorTarget = useOrchestratorThread();

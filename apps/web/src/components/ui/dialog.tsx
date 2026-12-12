@@ -8,6 +8,7 @@ import { Button } from "~/components/ui/button";
 import { useModalInertBackground } from "./modalInert";
 import {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FOOTER_ACTIONS_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
   DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,
   DIALOG_POPUP_CLASS,
@@ -105,6 +106,7 @@ function DialogPopup({
             bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
             className,
           )}
+          data-has-close={showCloseButton || undefined}
           data-slot="dialog-popup"
           initialFocus={effectiveInitialFocus}
           {...props}
@@ -129,6 +131,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
+        "in-[[data-slot=dialog-popup][data-has-close]]:[&>:first-child]:me-6",
         "flex flex-col gap-2 p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pb-3 max-sm:pb-4",
         className,
       )}
@@ -148,7 +151,8 @@ function DialogFooter({
   return (
     <div
       className={cn(
-        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        "flex flex-col-reverse gap-2 px-6 sm:flex-row sm:flex-wrap sm:justify-end sm:rounded-b-[calc(var(--radius-2xl)-1px)]",
+        DIALOG_FOOTER_ACTIONS_CLASS,
         variant === "default" && "border-t bg-muted/72 py-4",
         variant === "bare" && "py-4",
         className,
@@ -162,7 +166,10 @@ function DialogFooter({
 function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
-      className={cn("font-heading font-semibold text-xl leading-none", className)}
+      className={cn(
+        "min-w-0 wrap-anywhere font-heading font-semibold text-xl leading-none",
+        className,
+      )}
       data-slot="dialog-title"
       {...props}
     />
@@ -172,7 +179,7 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
 function DialogDescription({ className, ...props }: DialogPrimitive.Description.Props) {
   return (
     <DialogPrimitive.Description
-      className={cn("text-muted-foreground text-sm", className)}
+      className={cn("wrap-anywhere text-muted-foreground text-sm", className)}
       data-slot="dialog-description"
       {...props}
     />

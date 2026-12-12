@@ -28,7 +28,7 @@ export function AndroidHeaderIconButton(props: {
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       disabled={props.disabled}
-      hitSlop={8}
+      hitSlop={4}
       onPress={props.onPress}
       className={cn(
         "size-11 items-center justify-center rounded-full bg-subtle",
@@ -63,12 +63,12 @@ export function AndroidScreenHeader(props: {
         paddingTop: props.embedded ? 8 : Math.max(insets.top, 12),
       }}
     >
-      <View className="min-h-12 flex-row items-center gap-2">
+      <View className="min-h-12 flex-row flex-wrap items-center gap-2">
         {props.onBack ? (
           <Pressable
             accessibilityLabel="Navigate up"
             accessibilityRole="button"
-            hitSlop={8}
+            hitSlop={4}
             onPress={props.onBack}
             className="size-11 items-center justify-center"
           >
@@ -81,7 +81,7 @@ export function AndroidScreenHeader(props: {
           </Pressable>
         ) : null}
 
-        <View className={cn("min-w-0 flex-1", !props.onBack && "pl-1")}>
+        <View className={cn("min-w-20 flex-1", !props.onBack && "pl-1")}>
           <Text numberOfLines={1} className="text-lg font-t3-bold text-foreground">
             {props.title}
           </Text>

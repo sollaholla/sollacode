@@ -98,6 +98,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   // payloads and Deferreds during a burst from multiple clients.
   const commandQueue = yield* Queue.bounded<CommandEnvelope>(256);
   const eventPubSub = yield* PubSub.unbounded<OrchestrationEvent>();
+  const publishedResponseCommandIds = new Set<string>();
 
   const projectEventsOntoReadModel = (
     baseReadModel: OrchestrationReadModel,
@@ -170,6 +171,39 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             });
           }
           if (existingReceipt.value.status === "accepted") {
+            if (
+              (envelope.command.type === "thread.user-input.respond" ||
+                envelope.command.type === "thread.approval.respond") &&
+              !publishedResponseCommandIds.has(envelope.command.commandId) &&
+              existingReceipt.value.resultSequence > 0
+            ) {
+              // Deterministic response command IDs deduplicate double-clicks,
+              // but if a previous server process accepted the command and died
+              // before its reactor resolved the request, retrying after restart
+              // would silently no-op forever. Replay the persisted event once
+              // per process so the live reactor can finish resolving it (or
+              // ignore it if already resolved).
+              const expectedEventType =
+                envelope.command.type === "thread.user-input.respond"
+                  ? "thread.user-input-response-requested"
+                  : "thread.approval-response-requested";
+              const persistedEvent = yield* Stream.runHead(
+                eventStore.readThreadEventsFromSequence(
+                  envelope.command.threadId,
+                  existingReceipt.value.resultSequence - 1,
+                  1,
+                  existingReceipt.value.resultSequence,
+                ),
+              ).pipe(Effect.orElseSucceed(() => Option.none<OrchestrationEvent>()));
+              publishedResponseCommandIds.add(envelope.command.commandId);
+              if (
+                Option.isSome(persistedEvent) &&
+                persistedEvent.value.sequence === existingReceipt.value.resultSequence &&
+                persistedEvent.value.type === expectedEventType
+              ) {
+                yield* PubSub.publish(eventPubSub, persistedEvent.value);
+              }
+            }
             return {
               sequence: existingReceipt.value.resultSequence,
             };
@@ -348,6 +382,12 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           );
 
         commandReadModel = committedCommand.nextCommandReadModel;
+        if (
+          envelope.command.type === "thread.user-input.respond" ||
+          envelope.command.type === "thread.approval.respond"
+        ) {
+          publishedResponseCommandIds.add(envelope.command.commandId);
+        }
         for (const [index, event] of committedCommand.committedEvents.entries()) {
           yield* PubSub.publish(eventPubSub, event);
           if (index === 0) {

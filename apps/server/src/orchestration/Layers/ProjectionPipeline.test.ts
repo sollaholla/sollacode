@@ -10737,3 +10737,134 @@ it.layer(makeProjectionPipelinePrefixedTestLayer("t3-startup-resume-backfill-tes
     );
   },
 );
+
+it.effect(
+  "preserves checkpoint completedAt when an out-of-order running session-set arrives after turn-diff-completed",
+  () =>
+    Effect.gen(function* () {
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const eventStore = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-checkpoint-reopen");
+      const threadId = ThreadId.make("thread-checkpoint-reopen");
+      const turnId = TurnId.make("turn-checkpoint-reopen");
+
+      yield* eventStore.append({
+        type: "project.created",
+        eventId: EventId.make("evt-cp-reopen-1"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        occurredAt: "2026-01-01T00:00:00.000Z",
+        commandId: CommandId.make("cmd-cp-reopen-1"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-cp-reopen-1"),
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Checkpoint Reopen",
+          workspaceRoot: "/tmp/checkpoint-reopen",
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      });
+      yield* eventStore.append({
+        type: "thread.created",
+        eventId: EventId.make("evt-cp-reopen-2"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-01-01T00:00:01.000Z",
+        commandId: CommandId.make("cmd-cp-reopen-2"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-cp-reopen-2"),
+        metadata: {},
+        payload: {
+          threadId,
+          projectId,
+          title: "Thread",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5-codex",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-01-01T00:00:01.000Z",
+          updatedAt: "2026-01-01T00:00:01.000Z",
+        },
+      });
+      // CheckpointReactor can persist turn-diff-completed before a lagging
+      // ProviderRuntimeIngestion emits the earlier session-set(running).
+      yield* eventStore.append({
+        type: "thread.turn-diff-completed",
+        eventId: EventId.make("evt-cp-reopen-3"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-01-01T00:01:00.000Z",
+        commandId: CommandId.make("cmd-cp-reopen-3"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-cp-reopen-3"),
+        metadata: {},
+        payload: {
+          threadId,
+          turnId,
+          checkpointTurnCount: 1,
+          checkpointRef: CheckpointRef.make("refs/t3/checkpoints/test/turn/1"),
+          status: "ready",
+          files: [],
+          assistantMessageId: null,
+          completedAt: "2026-01-01T00:01:00.000Z",
+        },
+      });
+      yield* eventStore.append({
+        type: "thread.session-set",
+        eventId: EventId.make("evt-cp-reopen-4"),
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: "2026-01-01T00:00:10.000Z",
+        commandId: CommandId.make("cmd-cp-reopen-4"),
+        causationEventId: null,
+        correlationId: CorrelationId.make("cmd-cp-reopen-4"),
+        metadata: {},
+        payload: {
+          threadId,
+          session: {
+            threadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: turnId,
+            lastError: null,
+            updatedAt: "2026-01-01T00:00:10.000Z",
+          },
+        },
+      });
+
+      yield* projectionPipeline.bootstrap;
+
+      const rows = yield* sql<{
+        readonly state: string;
+        readonly checkpointTurnCount: number | null;
+        readonly completedAt: string | null;
+      }>`
+        SELECT
+          state,
+          checkpoint_turn_count AS "checkpointTurnCount",
+          completed_at AS "completedAt"
+        FROM projection_turns
+        WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+      `;
+      assert.deepEqual(rows, [
+        {
+          state: "running",
+          checkpointTurnCount: 1,
+          completedAt: "2026-01-01T00:01:00.000Z",
+        },
+      ]);
+    }).pipe(Effect.provide(BaseTestLayer)),
+);
