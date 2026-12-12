@@ -3897,7 +3897,7 @@ export function VibeBoardPage({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
         <div
           data-slot="vibe-board-scrollport"
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
         >
           {/* Top bar */}
           <header
@@ -4017,7 +4017,7 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
               >
-                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1 md:gap-2">
+                <div className="mr-auto flex min-w-0 max-w-full flex-wrap items-center gap-1 md:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={

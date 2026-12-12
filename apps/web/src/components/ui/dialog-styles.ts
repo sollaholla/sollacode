@@ -14,7 +14,11 @@ const DIALOG_MOBILE_SHEET_VIEWPORT_CLASS =
 const DIALOG_MOBILE_SHEET_CLASS =
   "max-sm:max-w-none max-sm:rounded-none max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:pb-(--dialog-bottom-safe-area) max-sm:opacity-[calc(1-min(var(--nested-dialogs),1))] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4";
 
+const DIALOG_FOOTER_ACTIONS_CLASS =
+  "[&>button]:max-w-full [&>button]:wrap-anywhere [&>button]:whitespace-normal [&>button]:h-auto [&>button]:min-h-8";
+
 export {
+  DIALOG_FOOTER_ACTIONS_CLASS,
   DIALOG_BACKDROP_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
   DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,

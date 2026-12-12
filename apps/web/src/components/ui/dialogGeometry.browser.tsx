@@ -2,13 +2,18 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { page } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
-import { phoneInset, simulateBottomSafeArea } from "../../../test/browserGeometry";
+import {
+  expectSeparateTargets,
+  phoneInset,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 import {
   AlertDialog,
   AlertDialogClose,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
+  AlertDialogHeader,
   AlertDialogTitle,
 } from "./alert-dialog";
 import {
@@ -17,8 +22,19 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from "./dialog";
+
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+  SheetHeader,
+  SheetDescription,
+  SheetFooter,
+} from "./sheet";
+import { Button } from "./button";
 
 const primitives = [
   {
@@ -27,6 +43,7 @@ const primitives = [
     Popup: DialogContent,
     Title: DialogTitle,
     Description: DialogDescription,
+    Header: DialogHeader,
     Footer: DialogFooter,
     Close: DialogClose,
   },
@@ -36,6 +53,7 @@ const primitives = [
     Popup: AlertDialogContent,
     Title: AlertDialogTitle,
     Description: AlertDialogDescription,
+    Header: AlertDialogHeader,
     Footer: AlertDialogFooter,
     Close: AlertDialogClose,
   },
@@ -122,6 +140,65 @@ it.each(primitives)(
       offsetTop.mockRestore();
       vi.unstubAllGlobals();
       restore();
+    }
+  },
+);
+
+it.each([
+  ...primitives,
+  {
+    name: "sheet",
+    Root: Sheet,
+    Popup: SheetContent,
+    Title: SheetTitle,
+    Header: SheetHeader,
+    Description: SheetDescription,
+    Footer: SheetFooter,
+  },
+] as const)(
+  "keeps long $name text and close/action hit targets separate",
+  async ({ name, Root, Popup, Title, Header, Description, Footer }) => {
+    await import("../../index.css");
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () =>
+        root.render(
+          <Root open>
+            <Popup>
+              <Header>
+                <Title>{"Workspace".repeat(9)}</Title>
+                <Description>Review the selected changes before continuing.</Description>
+              </Header>
+              <Footer>
+                <Button>Keep editing this workspace</Button>
+                <Button>Confirm and apply changes to every selected project</Button>
+              </Footer>
+            </Popup>
+          </Root>,
+        ),
+      );
+      const popup = document.querySelector<HTMLElement>(`[data-slot="${name}-popup"]`)!;
+      for (const width of [320, 375, 639, 640, 641, 767, 768, 769, 840, 1440]) {
+        await act(async () => {
+          await page.viewport(width, 800);
+          await new Promise(requestAnimationFrame);
+          await Promise.all(popup.getAnimations().map((animation) => animation.finished));
+        });
+        const buttons = [...popup.querySelectorAll("button")];
+        expect(buttons).toHaveLength(name === "alert-dialog" ? 2 : 3);
+        expect(popup.scrollWidth).toBeLessThanOrEqual(popup.clientWidth + 1);
+        const title = popup.querySelector(`[data-slot="${name}-title"]`)!;
+        expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth + 1);
+        for (const button of buttons) {
+          expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth + 1);
+          expect(button.scrollHeight).toBeLessThanOrEqual(button.clientHeight + 1);
+        }
+        expectSeparateTargets([title, ...buttons]);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
     }
   },
 );

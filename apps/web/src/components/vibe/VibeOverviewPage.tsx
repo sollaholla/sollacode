@@ -30,10 +30,10 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import { useActiveEnvironmentId, useProjects } from "../../state/entities";
@@ -347,7 +347,7 @@ function VibeProjectCard({
           </span>
         </div>
       ) : board && board.activeTitles.length > 0 ? (
-        <div className="truncate text-xs text-muted-foreground">
+        <div className="max-w-full truncate text-xs text-muted-foreground">
           Active:{" "}
           <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
         </div>
@@ -394,7 +394,7 @@ export function VibeOverviewPage() {
   const lastBoardEnvironmentId = useVibeNavigationStore(
     (state) => state.lastBoard?.environmentId ?? null,
   );
-  const isWideDesktop = useMediaQuery("xl");
+
   const projectOverviews = useProjectOverviews();
   const [boardsByEnv, setBoardsByEnv] = useState<
     ReadonlyMap<EnvironmentId, ReadonlyMap<ProjectId, VibeBoardSummary>>
@@ -433,19 +433,30 @@ export function VibeOverviewPage() {
     [activeEnvironmentId, lastBoardEnvironmentId, primaryEnvironmentId, vibeEnvironments],
   );
   const isMultiEnvironment = orderedStorageEnvironments.length > 1;
-  const headerStorageEnvironments = useMemo(() => {
-    if (orderedStorageEnvironments.length <= 1) {
-      return orderedStorageEnvironments;
-    }
-    if (isWideDesktop && orderedStorageEnvironments.length <= 2) {
-      return orderedStorageEnvironments;
-    }
-    return orderedStorageEnvironments.slice(0, 1);
-  }, [isWideDesktop, orderedStorageEnvironments]);
-  const overflowStorageEnvironments = useMemo(
-    () => orderedStorageEnvironments.slice(headerStorageEnvironments.length),
-    [headerStorageEnvironments.length, orderedStorageEnvironments],
-  );
+  const headerRow = useRef<HTMLDivElement>(null);
+  const hostCount = orderedStorageEnvironments.length;
+  const [layout, setLayout] = useState(() => vibeHeaderLayout(680, hostCount));
+  useLayoutEffect(() => {
+    const row = headerRow.current;
+    if (!row) return;
+    const measure = (width: number) => {
+      if (width === 0) return;
+      const next = vibeHeaderLayout(width, hostCount);
+      setLayout((prev) =>
+        prev.storageSlots === next.storageSlots && prev.inlineSummary === next.inlineSummary
+          ? prev
+          : next,
+      );
+    };
+    measure(row.clientWidth);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect.width);
+    });
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [hostCount]);
+  const headerStorageEnvironments = orderedStorageEnvironments.slice(0, layout.storageSlots);
+  const overflowStorageEnvironments = orderedStorageEnvironments.slice(layout.storageSlots);
 
   const projectsByEnv = useMemo(() => {
     const map = new Map<
@@ -602,7 +613,7 @@ export function VibeOverviewPage() {
     <main
       id="main-content"
       tabIndex={-1}
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background surface-grain outline-none max-md:pb-safe"
+      className="@container/overview flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background surface-grain outline-none max-md:pb-safe"
     >
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
@@ -615,7 +626,7 @@ export function VibeOverviewPage() {
         data-slot="vibe-overview-header"
         className={getVibeOverviewHeaderClassName(isElectron)}
       >
-        <div className="flex w-full min-w-0 items-center justify-between gap-2">
+        <div ref={headerRow} className="flex w-full min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
             <SidebarTrigger
               className="size-8 shrink-0 sm:size-8 md:hidden [&_svg]:size-4!"
@@ -642,7 +653,10 @@ export function VibeOverviewPage() {
               {hasProjects ? (
                 <div
                   data-testid="vibe-overview-summary"
-                  className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex wco:max-md:hidden"
+                  className={cn(
+                    "items-center gap-2.5 text-xs text-muted-foreground",
+                    layout.inlineSummary ? "flex" : "hidden",
+                  )}
                 >
                   <span>
                     <span className="font-medium tabular-nums text-foreground">
@@ -663,7 +677,7 @@ export function VibeOverviewPage() {
               {headerStorageEnvironments.length > 0 ? (
                 <div
                   data-slot="vibe-overview-host-vitals"
-                  className="flex shrink-0 items-center gap-1.5 empty:hidden"
+                  className="flex shrink-0 items-center gap-2 empty:hidden"
                 >
                   {headerStorageEnvironments.map((env) => (
                     <HostVitalsChip
@@ -724,7 +738,10 @@ export function VibeOverviewPage() {
           {hasProjects ? (
             <div
               data-testid="vibe-overview-mobile-summary"
-              className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden wco:max-md:flex"
+              className={cn(
+                "flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground",
+                layout.inlineSummary ? "hidden" : "flex",
+              )}
             >
               <span>
                 <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
@@ -742,7 +759,7 @@ export function VibeOverviewPage() {
           {overflowStorageEnvironments.length > 0 ? (
             <div
               data-slot="vibe-overview-overflow-host-vitals"
-              className="flex flex-wrap items-center gap-1.5 empty:hidden"
+              className="flex flex-wrap items-center gap-x-2 gap-y-3 empty:hidden"
             >
               {overflowStorageEnvironments.map((env) => (
                 <HostVitalsChip
@@ -764,7 +781,7 @@ export function VibeOverviewPage() {
               Add a project in the sidebar to start a Vibe board.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 @xl/overview:grid-cols-2 @5xl/overview:grid-cols-3">
               {sortedEntries.map((entry) => (
                 <VibeProjectCard
                   key={`${entry.environmentId}:${entry.project.id}`}

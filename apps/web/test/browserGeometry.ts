@@ -51,3 +51,46 @@ export function expectSafeScrollport(scrollport: HTMLElement, target: HTMLElemen
   expect(target.contains(document.elementFromPoint(x, edge - 4))).toBe(true);
   expect(scrollport.contains(document.elementFromPoint(x, edge + 8))).toBe(false);
 }
+
+/** Inspect siblings separately. A scrollWidth check misses text painted over another flex item. */
+export function expectSeparateTargets(
+  elements: readonly Element[],
+  reserved: readonly DOMRect[] = [],
+) {
+  const bounds = elements.flatMap((element) => {
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height) return [];
+    const button = element.matches("button");
+    // Include Button's coarse-pointer pseudo-element even in a fine-pointer test browser.
+    const dx = button ? Math.max(0, (36 - rect.width) / 2) : 0;
+    const dy = button ? Math.max(0, (36 - rect.height) / 2) : 0;
+    const hit = new DOMRect(
+      rect.left - dx,
+      rect.top - dy,
+      rect.width + 2 * dx,
+      rect.height + 2 * dy,
+    );
+    const label =
+      element.getAttribute("aria-label") ?? element.textContent?.slice(0, 32) ?? element.tagName;
+    if (button) {
+      expect(
+        element.contains(
+          document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2),
+        ),
+        label,
+      ).toBe(true);
+    }
+    return [{ hit, label }];
+  });
+  const occupied = reserved.map((hit) => ({ hit, label: "reserved area" }));
+  for (const { hit, label } of bounds) {
+    expect(hit.left, label).toBeGreaterThanOrEqual(0);
+    expect(hit.right, label).toBeLessThanOrEqual(innerWidth);
+    for (const other of occupied) {
+      const x = Math.min(hit.right, other.hit.right) - Math.max(hit.left, other.hit.left);
+      const y = Math.min(hit.bottom, other.hit.bottom) - Math.max(hit.top, other.hit.top);
+      expect(Math.min(x, y), label + " overlaps " + other.label).toBeLessThanOrEqual(0);
+    }
+    occupied.push({ hit, label });
+  }
+}

@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
   expectSafeScrollport,
+  expectSeparateTargets,
   inBrowser,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
@@ -782,6 +783,139 @@ describe("VibeOverviewPage", () => {
         );
         expect(Number.parseFloat(getComputedStyle(electronRefresh).marginRight)).toBeCloseTo(0, 0);
         expect(electronHeaderRect.right - electronRefreshRect.right).toBeGreaterThanOrEqual(139);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser).each([
+    { platform: "web", caption: 0, dark: false },
+    { platform: "win32", caption: 40, dark: true },
+    { platform: "darwin", caption: 32, dark: false },
+  ])(
+    "keeps Vibe, counts and live host controls separate after resizing on $platform",
+    async ({ platform, caption, dark }) => {
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      fixture.isElectron = platform !== "web";
+      const id = "env-1" as EnvironmentId;
+      fixture.configs.set("env-2", {
+        vibeBoards: true,
+        environment: { label: "RemoteWorkspace".repeat(12) },
+      });
+      fixture.activeEnvironmentId = "env-2" as EnvironmentId;
+      fixture.projects = Array.from({ length: 12 }, (_, index) => ({
+        environmentId: id,
+        id: ("project-" + index) as ProjectId,
+        title: "LongProjectLabel".repeat(5),
+        workspaceRoot: "/workspace/" + index,
+      }));
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: id, id: "project-0" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 29400000000 }] } },
+        },
+      ];
+      for (const host of fixture.configs.keys()) {
+        fixture.hostVitalsByEnv.set(host, {
+          readAt: DateTime.makeUnsafe(0),
+          battery: { percent: 100, pluggedIn: true },
+          storage: { freeBytes: 7800000000, totalBytes: 500000000000 },
+        });
+      }
+      const container = document.createElement("div");
+      container.classList.toggle("dark", dark);
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        const zoomByWidth = new Map([
+          [1024, 1.25],
+          [1600, 1.5],
+          [1281, 2],
+        ]);
+        for (const width of [
+          320, 375, 639, 640, 641, 767, 768, 769, 840, 1024, 1279, 1280, 1281, 1600, 1920, 840,
+        ]) {
+          const open = width >= 768 && width !== 1280;
+          const sidebar = open ? Math.min(288, Math.max(208, width - 640)) : 0;
+          // Exercise the caption on restore after fullscreen, and a narrower client at high DPI.
+          const scale = caption ? (zoomByWidth.get(width) ?? 1) : 1;
+          const top = width === 1920 ? 0 : caption * scale;
+          await act(async () => {
+            await page.viewport(width, 800);
+            container.style.cssText = `position:fixed;inset:${top}px 0 0 ${sidebar}px`;
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider open={open} className="h-full min-h-0!">
+                  <VibeOverviewPage />
+                </SidebarProvider>
+              </TooltipProvider>,
+            );
+          });
+          const header = container.querySelector("header")!;
+          // Browser-mode ESM captures the mocked environment flag at import.
+          header.className = getVibeOverviewHeaderClassName(fixture.isElectron);
+          header.style.transition = "none";
+          const wrapper = container.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]')!;
+          wrapper.style.zoom = String(scale);
+          await act(async () => {
+            await new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+          });
+          const summary = container.querySelector('[data-testid="vibe-overview-summary"]')!;
+          const secondary = container.querySelector(
+            '[data-testid="vibe-overview-mobile-summary"]',
+          )!;
+          expect(
+            [summary, secondary].filter((el) => el.getBoundingClientRect().width),
+          ).toHaveLength(1);
+          expect(header.querySelector("h1")!.getBoundingClientRect().width).toBeGreaterThan(20);
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(container.querySelectorAll('[data-slot="host-vitals-chip"] button')).toHaveLength(
+            2,
+          );
+          const parked = !open && width >= 768 ? 100 : sidebar;
+          const reserved = [new DOMRect(0, 0, width, top), new DOMRect(0, top, parked, 52)];
+          expectSeparateTargets(
+            [
+              ...header.querySelectorAll(
+                'button,h1,p,div[aria-hidden=true],[data-slot="host-vitals-chip"] > span',
+              ),
+              ...summary.children,
+              ...secondary.children,
+              ...container.querySelectorAll(
+                '[data-slot="vibe-overview-overflow-host-vitals"] button',
+              ),
+            ],
+            reserved,
+          );
+          const refresh = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Refresh stats"]',
+          )!;
+          await act(async () => refresh.focus({ preventScroll: true }));
+          expect(document.activeElement).toBe(refresh);
+          if (width === 840 && platform === "win32") {
+            // Also cover the original side-by-side caption layout with a docked sidebar.
+            container.classList.add("wco");
+            container.style.setProperty("--workspace-native-controls-inset", "150px");
+            await act(async () => {
+              await new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)),
+              );
+            });
+            expect(getComputedStyle(header).paddingRight).toBe("150px");
+            expectSeparateTargets(
+              [...header.querySelectorAll("h1,div[aria-hidden=true],button"), ...summary.children],
+              [...reserved, new DOMRect(width - 138, top, 138, 40)],
+            );
+            expect(secondary.getBoundingClientRect().width).toBeGreaterThan(0);
+            container.classList.remove("wco");
+            container.style.removeProperty("--workspace-native-controls-inset");
+          }
+        }
       } finally {
         await act(async () => root.unmount());
         container.remove();
