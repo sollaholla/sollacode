@@ -10,6 +10,8 @@ Tap a column tab to see its items, or tap a card to open the full item. Long bra
 
 The board keeps an item in progress while its chat is starting or waiting for an automatic retry. Previously, Vibe treated a missing provider turn ID as a lost prompt after two minutes, even when the server was still delivering it. Vibe now checks delivery for that specific message before resending it.
 
+If a local builder worker times out and closes before accepting the prompt, Solla automatically retries once with the same message.
+
 If the builder cannot start after recovery ends, open the item under **Needs you**, check its chat for the provider error, and retry the item. The startup warning clears when the board confirms recovery, including after reconnecting.
 
 ## Ask fewer questions

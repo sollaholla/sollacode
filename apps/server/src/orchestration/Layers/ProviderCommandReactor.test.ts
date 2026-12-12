@@ -633,6 +633,7 @@ describe("ProviderCommandReactor", () => {
       readonly sourceMessageId: MessageId | null;
       readonly reason?: string;
     }) => Effect.Effect<"compacted" | "discarded" | false>;
+    readonly initialThreadId?: ThreadId;
     readonly startSessionEffect?: (
       session: ProviderSession,
       runtimeSessions: Array<ProviderSession>,
@@ -1123,7 +1124,7 @@ describe("ProviderCommandReactor", () => {
       engine.dispatch({
         type: "thread.create",
         commandId: CommandId.make("cmd-thread-create"),
-        threadId: ThreadId.make("thread-1"),
+        threadId: input?.initialThreadId ?? ThreadId.make("thread-1"),
         projectId: asProjectId("project-1"),
         title: "Thread",
         modelSelection: modelSelection,
@@ -7953,22 +7954,40 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
-  it("recovers a Codex startup retry without publishing a failure or resending the prompt", async () => {
+  it.each([
+    {
+      name: "recovers a Codex startup retry without publishing a failure or resending the prompt",
+      builder: false,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe builder startup timeout once before delivery",
+      builder: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe builder startup timeout once before cancellation",
+      builder: true,
+      recovers: false,
+    },
+  ])("$name", async ({ builder, recovers }) => {
+    const threadId = ThreadId.make(builder ? "vibe-item:example:worker" : "thread-1");
     let failStartup = true;
     const harness = await createHarness({
+      initialThreadId: threadId,
       startReactor: false,
       startSessionEffect: (session) =>
         failStartup
           ? Effect.fail(
               new ProviderAdapterRequestError({
                 provider: "codex",
-                method: "thread.start",
+                method: builder ? "thread/start" : "thread.start",
+                ...(builder ? { failureKind: "local-control-timeout" as const } : {}),
                 detail: "temporary startup failure",
               }),
             )
           : Effect.succeed(session),
     });
-    const threadId = ThreadId.make("thread-1");
     const messageId = asMessageId("vibe:example:1");
     const now = "2026-01-01T00:00:01.000Z";
     await harness.dispatch({
@@ -8025,8 +8044,25 @@ describe("ProviderCommandReactor", () => {
       blockedReason: null,
       updatedAt: now,
     });
-    failStartup = false;
-    await harness.attemptWork(handler((await claim())!));
+    expect(
+      (await readThread())?.activities.filter(
+        (entry) => entry.kind === "provider.turn.start.failed",
+      ),
+    ).toHaveLength(0);
+    failStartup = !recovers;
+    const outcome = await harness.attemptWork(handler((await claim())!));
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    if (!recovers) {
+      expect(outcome.state).toBe("cancelled");
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+      expect(
+        (await readThread())?.activities.filter(
+          (entry) => entry.kind === "provider.turn.start.failed",
+        ),
+      ).toHaveLength(1);
+      return;
+    }
+    expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ messageId });
     expect(harness.sendTurn).toHaveBeenCalledTimes(1);
     const thread = await readThread();
     expect(thread?.session?.lastError).toBeNull();

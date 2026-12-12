@@ -225,7 +225,7 @@ export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerS
 
 type ChatObservation =
   | { readonly kind: "missing-thread" }
-  | { readonly kind: "not-started"; readonly cancelled: boolean }
+  | { readonly kind: "not-started"; readonly cancelled: boolean; readonly reason: string | null }
   | { readonly kind: "busy" }
   | {
       readonly kind: "settled";
@@ -233,6 +233,32 @@ type ChatObservation =
       readonly settledForMs: number;
       readonly shell: OrchestrationThreadShell;
     };
+
+// Keep raw provider diagnostics (which can include private host details) in the chat.
+function builderStartFailure(cancelled: boolean, reason: string | null): string {
+  if (!cancelled)
+    return "The builder prompt was not delivered. Check the chat connection, then retry the item.";
+  if (reason?.startsWith("Provider startup timed out")) {
+    return "The builder timed out while starting its provider. Check available resources on the host or switch models, then retry the item.";
+  }
+  if (reason?.startsWith("Provider rejected the request as invalid")) {
+    return "The provider rejected the builder request. Check the model and attachments, then retry the item.";
+  }
+  if (reason?.startsWith("Provider switch failed")) {
+    return "The builder could not switch providers. Check the selected account and model, then retry the item.";
+  }
+  if (reason?.startsWith("Gave up after")) {
+    return "The builder exhausted its provider retries. Check the provider status or switch models, then retry the item.";
+  }
+  return "Builder delivery was cancelled before a turn started. Check the builder chat, then retry the item.";
+}
+
+const sameBuilderAttempt = (current: VibeItemRecord, item: VibeItemRecord) =>
+  current.status === "working" &&
+  current.workerThreadId === item.workerThreadId &&
+  current.promptMessageId === item.promptMessageId &&
+  current.promptAttempts === item.promptAttempts &&
+  current.submittedAt === item.submittedAt;
 
 const VIBE_ADVISOR_GUIDANCE_MAX_LENGTH = 8_000;
 
@@ -699,11 +725,12 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     kind: VibeAttentionKind,
     message: string,
-    options?: { readonly invalidateReviews?: boolean },
+    options?: { readonly invalidateReviews?: boolean; readonly builderAttempt?: boolean },
   ) =>
     Effect.gen(function* () {
-      yield* patchItem(item, (current, now) =>
-        vibeItemHoldsAgentSlot(current.status)
+      const saved = yield* patchItem(item, (current, now) =>
+        vibeItemHoldsAgentSlot(current.status) &&
+        (!options?.builderAttempt || sameBuilderAttempt(current, item))
           ? {
               ...current,
               status: "needs-you",
@@ -716,7 +743,7 @@ export const make = Effect.gen(function* () {
             }
           : null,
       );
-      yield* note(item, `Needs you: ${message}`);
+      if (saved) yield* note(saved, `Needs you: ${message}`);
     });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
@@ -858,7 +885,18 @@ export const make = Effect.gen(function* () {
         if (!turn && (dispatched === null || now - dispatched < VIBE_PROMPT_START_STALL_MS)) {
           return { kind: "busy" };
         }
-        return { kind: "not-started", cancelled: turn?.state === "cancelled" };
+        // Let a matching late turn binding win over cancellation before alerting.
+        if (
+          input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
+          turn?.deliveryUpdatedAt &&
+          now - Date.parse(turn.deliveryUpdatedAt) < VIBE_SETTLE_STABLE_MS
+        )
+          return { kind: "busy" };
+        return {
+          kind: "not-started",
+          cancelled: turn?.state === "cancelled",
+          reason: turn?.blockedReason ?? null,
+        };
       }
       const waiting =
         latest === null ||
@@ -948,6 +986,7 @@ export const make = Effect.gen(function* () {
     readonly messageId: MessageId;
     readonly text: string;
     readonly modelSelection?: ModelSelection;
+    readonly builderRetry?: VibeItemRecord;
     readonly expectedActiveTurnId?: TurnId;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
   }) =>
@@ -957,6 +996,12 @@ export const make = Effect.gen(function* () {
         const itemId = itemIdOfVibeThread(input.threadId);
         if (itemId) {
           const item = yield* store.getItem(VibeItemId.make(itemId));
+          if (input.builderRetry) {
+            if (Option.isNone(item) || !sameBuilderAttempt(item.value, input.builderRetry)) return;
+            // Checkout verification can take long enough for the original dispatch to land.
+            const receipt = yield* store.getPromptTurn(input);
+            if (Option.isSome(receipt)) return;
+          }
           if (Option.isSome(item)) {
             if (item.value.status === "queued") return;
             if (item.value.status === "needs-you" || item.value.mergePriority) {
@@ -2198,26 +2243,30 @@ export const make = Effect.gen(function* () {
             yield* needsYou(
               item,
               "dispatch-failed",
-              "The builder could not start. Check its chat for provider errors, then retry the item.",
+              builderStartFailure(observed.cancelled, observed.reason),
+              { builderAttempt: true },
             );
             return;
           }
           const attempt = item.promptAttempts + 1;
           const saved = yield* patchItem(item, (latest, now) =>
-            latest.status === "working" &&
-            latest.workerThreadId === item.workerThreadId &&
-            latest.promptMessageId === item.promptMessageId &&
-            latest.promptAttempts === item.promptAttempts
+            sameBuilderAttempt(latest, item)
               ? { ...latest, promptAttempts: attempt, promptDispatchedAt: now, updatedAt: now }
               : null,
           );
           if (saved === null || saved.promptMessageId === null || saved.promptText === null) return;
           if (!(yield* verifyRevisionCheckout(saved, context))) return;
           yield* dispatchTurn({
+            builderRetry: saved,
             commandId: `vibe-turn:${saved.itemId}:${saved.promptSeq}:retry:${attempt}`,
             threadId: item.workerThreadId,
             messageId: saved.promptMessageId,
             text: saved.promptText,
+            ...(saved.promptSeq === 1 &&
+            saved.promptMessageId === `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${saved.itemId}:1` &&
+            saved.attachments
+              ? { attachments: saved.attachments }
+              : {}),
             ...(builderModel !== null ? { modelSelection: builderModel } : {}),
           }).pipe(
             Effect.tap(() => finishRevisionHandoff(saved)),
@@ -4440,7 +4489,10 @@ export const make = Effect.gen(function* () {
         // the failed prompt. Only its own receipt proves a late start.
         const resumed =
           item.attention?.kind === "dispatch-failed"
-            ? lateTurn?.turnId != null && lateTurn.turnId === shell.value.latestTurn?.turnId
+            ? lateTurn !== null &&
+              (lateTurn.turnId !== null
+                ? lateTurn.turnId === shell.value.latestTurn?.turnId
+                : ["pending", "claimed", "executing", "sleeping"].includes(lateTurn.state))
             : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>

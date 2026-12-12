@@ -2,7 +2,12 @@ import { providerTextOf } from "../../messageSender.ts";
 import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
 import { hasBackgroundHeldSelection, isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
-import { MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  isVibePromptMessageId,
+  isVibeWorkerThreadId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { AGENT_CONTINUE_PROMPT, emittedAgentStop } from "@t3tools/shared/agentMode";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import * as Cause from "effect/Cause";
@@ -218,6 +223,18 @@ export function makeActiveTurnRecovery(
         requestedInstanceId !== undefined &&
         thread !== undefined &&
         requestedInstanceId !== thread.modelSelection.instanceId;
+      // A local startup timeout closes the worker before any prompt is sent.
+      // Keep the same delivery owner through one backoff so Vibe never races
+      // a second turn against the first or publishes an interim failure.
+      if (
+        !manualProviderSwitchFailed &&
+        input.attempt < DEFERRED_RETRY_MAX_ATTEMPTS &&
+        isVibeWorkerThreadId(input.context.threadId) &&
+        isVibePromptMessageId(input.context.messageId) &&
+        isLocalProviderControlPlaneTimeout(input.cause)
+      ) {
+        return yield* retryFailureWork(detail, input.attempt);
+      }
       if (isRetryableUpstreamFailure(input.cause) && !manualProviderSwitchFailed) {
         return yield* retryTransientUpstreamWork(
           { threadId: input.context.threadId },

@@ -148,6 +148,8 @@ export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
 /** A provider turn, or its durable delivery state while there is no turn ID. */
 export interface VibePromptTurn {
+  readonly blockedReason: string | null;
+  readonly deliveryUpdatedAt: string | null;
   readonly turnId: TurnId | null;
   readonly state: string;
   readonly requestedAt: string;

@@ -895,6 +895,13 @@ describe("VibeScheduler in a folder project", () => {
           VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
             ${state}, 'codex', ${state === "sleeping" ? now : null}, ${now}, ${now})
         `;
+        if (state === "sleeping") {
+          yield* (yield* VibeStore).saveItem({
+            ...item,
+            status: "needs-you",
+            attention: { kind: "dispatch-failed", message: "Startup stalled.", at: now },
+          });
+        }
         let warningAt: string | undefined;
         for (let tick = 0; tick < 4; tick++) {
           yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
@@ -946,6 +953,76 @@ describe("VibeScheduler in a folder project", () => {
         );
       }).pipe(Effect.provide(makeLayer(world)));
     });
+  }
+
+  for (const lateSuccess of [true, false]) {
+    it.effect(
+      lateSuccess
+        ? "accepts a late builder binding before raising a startup warning"
+        : "reports terminal builder delivery once and ignores it after retry",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          const { workerThreadId: threadId, promptMessageId: messageId } = item;
+          assert.ok(threadId && messageId);
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const scheduler = yield* VibeScheduler;
+          yield* sql`
+          INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             blocked_reason, created_at, updated_at)
+          VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+            'cancelled', 'codex', 'Provider startup timed out and its worker was stopped: private diagnostic', ${now}, ${now})
+        `;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          if (lateSuccess) {
+            yield* settleTurn(world, { threadId, messageId, state: "completed" });
+            yield* boards.submitWork({ threadId, summary: "Finished" });
+            yield* drainSettled;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+            assert.lengthOf(
+              turnStarts(world).filter((start) => start.threadId === threadId),
+              1,
+            );
+          } else {
+            yield* drainSettled;
+            const card = (yield* boards.itemDetail(item.itemId)).item;
+            assert.strictEqual(card.status, "needs-you");
+            assert.include(card.attention?.message ?? "", "timed out");
+            assert.notInclude(card.attention?.message ?? "", "private diagnostic");
+            assert.strictEqual(
+              (yield* boards.overview).boards[0]?.attentionItems?.[0]?.message,
+              card.attention?.message,
+            );
+            assert.lengthOf(turnStarts(world), 1);
+            yield* boards.retryItem(item.itemId, "front");
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            assert.notStrictEqual(lastTurnStart(world).message.messageId, messageId);
+            yield* sql`UPDATE thread_work_obligations SET updated_at = ${DateTime.formatIso(yield* DateTime.now)} WHERE obligation_id = 'delivery'`;
+            yield* drainSettled;
+            assert.lengthOf(turnStarts(world), 2);
+            assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          }
+          const snapshot = (yield* boards.snapshot(projectId)).items.find(
+            (entry) => entry.itemId === item.itemId,
+          );
+          const detail = yield* boards.itemDetail(item.itemId);
+          assert.strictEqual(snapshot?.status, detail.item.status);
+          assert.isNull(snapshot?.attention);
+          assert.isNull(detail.item.attention);
+          assert.lengthOf((yield* boards.overview).boards[0]?.attentionItems ?? [], 0);
+          assert.lengthOf(
+            detail.notes.filter((note) => note.text.startsWith("Needs you:")),
+            lateSuccess ? 0 : 1,
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
   }
 
   it.effect("does not resend while the chat starts before the provider turn is projected", () => {
@@ -6134,6 +6211,12 @@ describe("VibeBoards", () => {
         yield* scheduler.drain;
         const firstPrompt = lastTurnStart(world);
         assert.strictEqual(firstPrompt.message.attachments.length, 1);
+
+        yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+        yield* scheduler.drain;
+        const retry = lastTurnStart(world);
+        assert.notStrictEqual(retry.commandId, firstPrompt.commandId);
+        assert.deepStrictEqual(retry.message, firstPrompt.message);
 
         // While actively working, update tags + add a second attachment -> notifies active Builder!
         const secondUpload: UploadChatImageAttachment = {

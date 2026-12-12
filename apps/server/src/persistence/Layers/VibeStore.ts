@@ -1609,6 +1609,8 @@ const makeVibeStore = Effect.gen(function* () {
       turnId: Schema.NullOr(TurnId),
       state: Schema.String,
       requestedAt: IsoDateTime,
+      blockedReason: Schema.NullOr(Schema.String),
+      deliveryUpdatedAt: Schema.NullOr(IsoDateTime),
     }),
     execute: ({ threadId, messageId }) => sql`
       WITH started AS (
@@ -1619,9 +1621,10 @@ const makeVibeStore = Effect.gen(function* () {
         ORDER BY COALESCE(started_at, requested_at) DESC, row_id DESC
         LIMIT 1
       )
-      SELECT turn_id AS "turnId", state, requested_at AS "requestedAt" FROM started
+      SELECT turn_id AS "turnId", state, requested_at AS "requestedAt",
+        NULL AS "blockedReason", NULL AS "deliveryUpdatedAt" FROM started
       UNION ALL
-      SELECT NULL, state, created_at FROM thread_work_obligations
+      SELECT NULL, state, created_at, blocked_reason, updated_at FROM thread_work_obligations
       WHERE thread_id = ${threadId} AND source_turn_id = ${activeTurnWorkSourceId(MessageId.make(messageId))}
         AND kind = 'active-turn-recovery' AND NOT EXISTS (SELECT 1 FROM started)
     `,
