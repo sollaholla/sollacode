@@ -496,6 +496,7 @@ vi.mock("./VibeReleaseDialog", () => ({
     ) : null,
 }));
 
+import { astraModel, expectedAstra } from "../../../test/vibeCodex";
 import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
 import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
@@ -948,6 +949,121 @@ describe("VibeBoardPage", () => {
       expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
     } finally {
       await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest("stages, reverts, applies and reopens the five Codex roles", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const previous = ["old-builder", "old-advisor", "old-reviewer", "old-release", "old-deploy"];
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        astraModel,
+        ...previous.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    const snapshot = makeSnapshot({});
+    const deployWorkspaceRoot = "/workspace/first";
+    fixture.boardResult = AsyncResult.success({
+      ...snapshot,
+      deployWorkspaceRoot,
+      board: {
+        ...snapshot.board,
+        modelSelection: { instanceId, model: "old-builder" },
+        advisorModelSelection: { instanceId, model: "old-advisor" },
+        reviewerModelSelection: { instanceId, model: "old-reviewer" },
+        releaseModelSelection: { instanceId, model: "old-release" },
+        deployModelSelection: { instanceId, model: "old-deploy" },
+      },
+    });
+    const medium = expectedAstra("medium");
+    const roles = {
+      modelSelection: medium,
+      advisorModelSelection: expectedAstra("high"),
+      reviewerModelSelection: medium,
+      releaseModelSelection: medium,
+      deployModelSelection: medium,
+    };
+    const saved = { ...snapshot, deployWorkspaceRoot, board: { ...snapshot.board, ...roles } };
+    fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: saved });
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    let view = renderBoard(container);
+    const open = async () => {
+      await view.render();
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+          .click(),
+      );
+    };
+    const button = (name: string) =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
+    const click = (name: string) => act(async () => button(name)!.click());
+    const expectPrevious = () => {
+      for (const model of previous) expect(container.textContent).toContain(model);
+    };
+    try {
+      await open();
+      expectPrevious();
+      if (inBrowser) {
+        const { userEvent } = await import("vite-plus/test/browser");
+        await act(async () => {
+          button("Codex")!.focus();
+          await userEvent.keyboard("{Enter}");
+        });
+      } else {
+        await click("Codex");
+      }
+      expect(container.textContent).toContain("5 roles modified");
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("true");
+      await click("Revert");
+      expectPrevious();
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("false");
+      await click("Codex");
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      await click("Apply all");
+      expect(fixture.updateBoard).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, ...roles, expectedWorkspaceRoot: deployWorkspaceRoot },
+      });
+      await view.unmount();
+      fixture.boardResult = AsyncResult.success(saved);
+      view = renderBoard(container);
+      await open();
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("true");
+      expect(button("Revert")).toBeUndefined();
+      for (const role of ["builder", "advisor", "reviewer", "release", "deploy"]) {
+        const card = container.querySelector(
+          `[data-slot="vibe-role-model-card"][data-role="${role}"]`,
+        );
+        expect(card?.textContent).toContain("GPT-6.3 Astra");
+        expect(card?.textContent).toContain(role === "advisor" ? "high" : "medium");
+        expect(card?.textContent).toContain("Standard");
+      }
+      const resetDeploy = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Deploy Agent to match Release model"]',
+      )!;
+      await act(async () => resetDeploy.click());
+      expect(button("Codex")?.getAttribute("aria-pressed")).toBe("false");
+      await click("Codex");
+      expect(button("Revert")).toBeUndefined();
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
       container.remove();
     }
   });

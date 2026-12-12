@@ -28,6 +28,7 @@ export interface VibeRolePreset {
   readonly advisor: ModelSelection;
   readonly reviewer: ModelSelection;
   readonly release: ModelSelection;
+  readonly deploy?: ModelSelection;
   readonly description: string;
 }
 
@@ -171,6 +172,17 @@ function pickCodexModels(entry: ProviderInstanceEntry): {
   readonly reviewer: ModelSelection;
 } | null {
   const models = entry.models;
+  const astra = findModelBySlug(models, "gpt-6.3-astra");
+  if (astra) {
+    const select = (effort: "medium" | "high") =>
+      createModelSelection(entry.instanceId, astra.slug, [
+        { id: "reasoningEffort", value: effort },
+        { id: "serviceTier", value: "default" },
+      ]);
+    const medium = select("medium");
+    return { builder: medium, advisor: select("high"), reviewer: medium };
+  }
+
   let flagship: ServerProviderModel | null = null;
   for (const preferred of PREFERRED_DEFAULT_CODEX_MODELS) {
     const match = findModelBySlug(models, preferred);
@@ -218,7 +230,7 @@ function formatRoleChoice(
 }
 
 /**
- * Derives one-click Builder / Advisor / Reviewer role presets for each enabled
+ * Derives one-click role presets for each enabled
  * provider instance in the environment. Clicking a preset fills the local draft
  * fields so the user still reviews and hits Apply before switching agents.
  */
@@ -257,6 +269,8 @@ export function buildVibeRolePresets(
 
     if (!picked) continue;
 
+    const codex = entry.driverKind === "codex";
+    const reviewRoles = codex ? "Reviewer, Release & Deploy" : "Reviewer & Release";
     presets.push({
       id: entry.instanceId,
       label: presetLabelForEntry(entry),
@@ -266,7 +280,8 @@ export function buildVibeRolePresets(
       advisor: picked.advisor,
       reviewer: picked.reviewer,
       release: picked.reviewer,
-      description: `Builder: ${formatRoleChoice(picked.builder, entry.models)} · Advisor: ${formatRoleChoice(picked.advisor, entry.models)} · Reviewer & Release: ${formatRoleChoice(picked.reviewer, entry.models)}`,
+      ...(codex ? { deploy: picked.reviewer } : {}),
+      description: `Builder: ${formatRoleChoice(picked.builder, entry.models)} · Advisor: ${formatRoleChoice(picked.advisor, entry.models)} · ${reviewRoles}: ${formatRoleChoice(picked.reviewer, entry.models)}`,
     });
   }
 
