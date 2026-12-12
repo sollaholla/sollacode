@@ -7,6 +7,7 @@ import {
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
+import { UsageLimitPauseInfo } from "../usageLimit.ts";
 import {
   VmAgentHandle,
   VmAgentId,
@@ -79,6 +80,10 @@ export const VmAgentCollaborationAgentSummary = Schema.Struct({
   model: Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   activeDelegations: NonNegativeInt,
   canReceiveDelegation: Schema.Boolean,
+  /** Present and true when this agent's chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when this agent's chat or configured provider/account is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
 });
 export type VmAgentCollaborationAgentSummary = typeof VmAgentCollaborationAgentSummary.Type;
 

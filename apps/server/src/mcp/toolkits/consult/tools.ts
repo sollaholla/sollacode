@@ -8,6 +8,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { WorkspaceConsultError, WorkspaceConsultInput, WorkspaceConsultResult } from "./types.ts";
 
 /**
@@ -38,6 +39,7 @@ export const WorkspaceConsultTool = Tool.make("workspace_consult", {
     ProjectionSnapshotQuery,
     OrchestrationEngineService,
     VmAgentStore,
+    ProviderRegistry,
     Crypto.Crypto,
     RelayedEnvironments,
     ServerEnvironment,

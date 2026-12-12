@@ -13,6 +13,8 @@ import {
   type VibeReleaseMergeStatus,
   type VibeReviewerEditDiff,
 } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { normalizeVibePathForCompare } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -205,6 +207,14 @@ const brief = (result: GitRunResult) => {
   return text.length > DETAIL_MAX_CHARS ? `${text.slice(0, DETAIL_MAX_CHARS - 1)}…` : text;
 };
 
+/** Normalized 8-char alphanumeric prefix used as the suffix of Vibe branch/worktree names. */
+export function vibeItemIdSuffix(itemId: string): string {
+  return itemId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/gu, "")
+    .slice(0, 8);
+}
+
 /**
  * Branch name for an item: `vibe/<title-slug>-<id prefix>`. Always a safe git
  * ref (lowercase letters, digits and single hyphens), whatever the title holds.
@@ -217,11 +227,26 @@ export function vibeBranchName(title: string, itemId: string): string {
     .replace(/^-+|-+$/gu, "")
     .slice(0, 40)
     .replace(/-+$/u, "");
-  const suffix = itemId
-    .toLowerCase()
-    .replace(/[^a-z0-9]/gu, "")
-    .slice(0, 8);
+  const suffix = vibeItemIdSuffix(itemId);
   return `vibe/${slug.length > 0 ? `${slug}-` : ""}${suffix || "item"}`;
+}
+
+/** Derives the managed worktree directory name for a Vibe branch (matches `GitVcsDriver.createWorktree`). */
+export function vibeWorktreeDirNameForBranch(branch: string): string {
+  return branch.replace(/[/\\]+/gu, "-").replace(/^\.+/u, "") || "worktree";
+}
+
+/** Derives the expected managed worktree path for a repository root and Vibe branch. */
+export function expectedVibeWorktreePath(input: {
+  readonly root: string;
+  readonly worktreesDir: string;
+  readonly branch: string;
+}): string {
+  return NodePath.resolve(
+    input.worktreesDir,
+    NodePath.basename(input.root),
+    vibeWorktreeDirNameForBranch(input.branch),
+  );
 }
 
 /** Decides whether a project folder can give each item its own worktree. */
@@ -262,19 +287,101 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
     return { kind: "worktree", baseBranch, repositoryRoot } satisfies VibeWorkspaceDetection;
   });
 
+/** Canonical path key for worktree equality across slashes, Windows drive casing, and case-insensitive OSes. */
+export function normalizeWorktreePathKey(rawPath: string, platform?: NodeJS.Platform): string {
+  const trimmed = rawPath.trim();
+  if (/^[a-zA-Z]:[\\/]/u.test(trimmed) || /^\\\\[^\\]/u.test(trimmed)) {
+    const compared = normalizeVibePathForCompare(trimmed) ?? trimmed;
+    return compared.toLowerCase();
+  }
+  const resolved = NodePath.resolve(trimmed);
+  const compared = normalizeVibePathForCompare(resolved) ?? resolved;
+  return platform === "win32" || platform === "darwin" ? compared.toLowerCase() : compared;
+}
+
+export interface WorktreePathMatcher {
+  readonly matches: (candidatePath: string) => Effect.Effect<boolean>;
+}
+
+/**
+ * Builds a symlink-, slash-, and platform-case-aware matcher for tracked worktree paths.
+ * When `matchDescendants` is true, a tracked path inside `candidatePath` (such as a thread
+ * rooted in a nested project subdirectory inside a monorepo worktree) also matches.
+ */
+export const buildWorktreePathMatcher = (
+  trackedPaths: ReadonlySet<string>,
+  options?: { readonly matchDescendants?: boolean },
+): Effect.Effect<WorktreePathMatcher> =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    const keys = new Set<string>();
+    for (const trackedPath of trackedPaths) {
+      if (trackedPath.trim().length === 0) continue;
+      keys.add(normalizeWorktreePathKey(trackedPath, platform));
+      const real = yield* Effect.tryPromise(() => NodeFSP.realpath(trackedPath)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (real !== null) keys.add(normalizeWorktreePathKey(real, platform));
+    }
+    const keyList = options?.matchDescendants === true ? [...keys] : null;
+    const matchesKey = (candidateKey: string): boolean => {
+      if (keys.has(candidateKey)) return true;
+      if (keyList !== null) {
+        const prefix = candidateKey.endsWith("/") ? candidateKey : `${candidateKey}/`;
+        for (const tracked of keyList) {
+          if (tracked.startsWith(prefix)) return true;
+        }
+      }
+      return false;
+    };
+    return {
+      matches: (candidatePath: string) =>
+        Effect.gen(function* () {
+          if (matchesKey(normalizeWorktreePathKey(candidatePath, platform))) return true;
+          const real = yield* Effect.tryPromise(() => NodeFSP.realpath(candidatePath)).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          return real !== null && matchesKey(normalizeWorktreePathKey(real, platform));
+        }),
+    };
+  });
+
 /** Verify the stored checkout and repository still share the same Git metadata. */
 export const isVibeWorktreeOfRepository = Effect.fn("isVibeWorktreeOfRepository")(function* (
   git: VibeGitRunner,
   root: string,
   worktree: string,
 ) {
+  const platform = yield* HostProcessPlatform;
   const args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
   const [repo, checkout] = yield* Effect.all([git.run(root, args), git.run(worktree, args)]);
+  const repoCommon = repo.stdout.trim();
+  const checkoutCommon = checkout.stdout.trim();
+  if (
+    repo.exitCode !== 0 ||
+    checkout.exitCode !== 0 ||
+    repoCommon.length === 0 ||
+    checkoutCommon.length === 0
+  ) {
+    return false;
+  }
+  if (
+    normalizeWorktreePathKey(repoCommon, platform) ===
+    normalizeWorktreePathKey(checkoutCommon, platform)
+  ) {
+    return true;
+  }
+  const [realRepo, realCheckout] = yield* Effect.all([
+    Effect.tryPromise(() => NodeFSP.realpath(repoCommon)).pipe(Effect.orElseSucceed(() => null)),
+    Effect.tryPromise(() => NodeFSP.realpath(checkoutCommon)).pipe(
+      Effect.orElseSucceed(() => null),
+    ),
+  ]);
   return (
-    repo.exitCode === 0 &&
-    checkout.exitCode === 0 &&
-    repo.stdout.length > 0 &&
-    repo.stdout === checkout.stdout
+    realRepo !== null &&
+    realCheckout !== null &&
+    normalizeWorktreePathKey(realRepo, platform) ===
+      normalizeWorktreePathKey(realCheckout, platform)
   );
 });
 
@@ -1692,6 +1799,7 @@ export interface VibeWorktreeCleanupInspection {
   readonly reason: VibeKeptWorktreeReason | null;
   readonly detail: string;
   readonly dirtyFiles: ReadonlyArray<string>;
+  readonly dirtyFileCount: number;
 }
 
 const MAX_DIRTY_FILES_SAMPLE = 8;
@@ -1718,6 +1826,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         reason: null,
         detail: "Worktree directory is already gone; safe to clear its record.",
         dirtyFiles: [],
+        dirtyFileCount: 0,
       };
     }
 
@@ -1730,6 +1839,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         reason: "unregistered",
         detail: "Directory is no longer registered as a Git worktree of this repository.",
         dirtyFiles: [],
+        dirtyFileCount: 0,
       };
     }
 
@@ -1745,6 +1855,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         reason: "remove-failed",
         detail: `Could not inspect Git status: ${brief(status)}`,
         dirtyFiles: [],
+        dirtyFileCount: 0,
       };
     }
     const dirtyLines = status.stdout
@@ -1761,6 +1872,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         reason: "uncommitted-changes",
         detail: `${dirtyLines.length} uncommitted or untracked ${dirtyLines.length === 1 ? "change" : "changes"} in worktree.`,
         dirtyFiles,
+        dirtyFileCount: dirtyLines.length,
       };
     }
 
@@ -1774,6 +1886,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
           reason: "remove-failed",
           detail: "Could not verify the worktree HEAD commit.",
           dirtyFiles: [],
+          dirtyFileCount: 0,
         };
       }
       const headCommit = headRes.stdout.trim();
@@ -1793,6 +1906,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
           reason: "unmerged-commits",
           detail: `Branch has commits not yet merged into ${targetBranch ?? "HEAD"}.`,
           dirtyFiles: [],
+          dirtyFileCount: 0,
         };
       }
     }
@@ -1802,13 +1916,177 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       reason: null,
       detail: "Clean and safe to remove.",
       dirtyFiles: [],
+      dirtyFileCount: 0,
     };
   },
 );
 
-const isInsideDirectory = (parent: string, child: string): boolean => {
-  const rel = NodePath.relative(parent, child);
-  return rel.length > 0 && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
+const isInsideDirectory = (parent: string, child: string, platform: NodeJS.Platform): boolean => {
+  const parentKey = normalizeWorktreePathKey(parent, platform);
+  const childKey = normalizeWorktreePathKey(child, platform);
+  const prefix = parentKey.endsWith("/") ? parentKey : `${parentKey}/`;
+  return childKey.length > prefix.length && childKey.startsWith(prefix);
+};
+
+const isInsideDirectoryCanonical = (parent: string, child: string): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    if (isInsideDirectory(parent, child, platform)) return true;
+    const [realParent, realChild] = yield* Effect.all([
+      Effect.tryPromise(() => NodeFSP.realpath(parent)).pipe(Effect.orElseSucceed(() => null)),
+      Effect.tryPromise(() => NodeFSP.realpath(child)).pipe(Effect.orElseSucceed(() => null)),
+    ]);
+    return (
+      realParent !== null &&
+      realChild !== null &&
+      isInsideDirectory(realParent, realChild, platform)
+    );
+  });
+
+const resolveGitCommonDirKeysOnDisk = (repoRoot: string): Effect.Effect<ReadonlySet<string>> =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    const keys = new Set<string>();
+    const addPath = (target: string) =>
+      Effect.gen(function* () {
+        keys.add(normalizeWorktreePathKey(target, platform));
+        const real = yield* Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (real !== null) keys.add(normalizeWorktreePathKey(real, platform));
+      });
+    const dotGit = NodePath.join(repoRoot, ".git");
+    const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(dotGit)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (stat === null) return keys;
+    if (stat.isDirectory()) {
+      yield* addPath(dotGit);
+      return keys;
+    }
+    if (stat.isFile()) {
+      const text = yield* Effect.tryPromise(() => NodeFSP.readFile(dotGit, "utf8")).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (text !== null && text.startsWith("gitdir:")) {
+        const rawDir = text.slice("gitdir:".length).trim().split(/\r?\n/u)[0]?.trim() ?? "";
+        if (rawDir.length > 0) {
+          const pointed = NodePath.isAbsolute(rawDir) ? rawDir : NodePath.resolve(repoRoot, rawDir);
+          const commonFile = yield* Effect.tryPromise(() =>
+            NodeFSP.readFile(NodePath.join(pointed, "commondir"), "utf8"),
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (commonFile !== null && commonFile.trim().length > 0) {
+            yield* addPath(NodePath.resolve(pointed, commonFile.trim()));
+          } else if (NodePath.basename(NodePath.dirname(pointed)) === "worktrees") {
+            yield* addPath(NodePath.dirname(NodePath.dirname(pointed)));
+          } else {
+            yield* addPath(pointed);
+          }
+        }
+      }
+    }
+    return keys;
+  });
+
+type CandidateRepoOwnership = "this-repo" | "this-repo-pruned" | "other-repo" | "unknown";
+
+/**
+ * Classifies whether a `<worktreesDir>/<repoName>/vibe-*` candidate belongs to
+ * `rootGitCommonDirKeys`, is a pruned leftover of this repo, or belongs to a
+ * different repository that shares the same directory basename.
+ */
+const classifyCandidateRepoOwnership = (
+  rootGitCommonDirKeys: ReadonlySet<string>,
+  candidate: string,
+): Effect.Effect<{
+  readonly ownership: CandidateRepoOwnership;
+  readonly pointedAdminDir: string | null;
+}> =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    const dotGit = NodePath.join(candidate, ".git");
+    const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(dotGit)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (stat === null) return { ownership: "unknown", pointedAdminDir: null };
+    if (stat.isDirectory()) return { ownership: "other-repo", pointedAdminDir: null };
+    if (!stat.isFile()) return { ownership: "unknown", pointedAdminDir: null };
+
+    const text = yield* Effect.tryPromise(() => NodeFSP.readFile(dotGit, "utf8")).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (text === null || !text.startsWith("gitdir:")) {
+      return { ownership: "unknown", pointedAdminDir: null };
+    }
+    const rawDir = text.slice("gitdir:".length).trim().split(/\r?\n/u)[0]?.trim() ?? "";
+    if (rawDir.length === 0) return { ownership: "unknown", pointedAdminDir: null };
+    const pointed = NodePath.isAbsolute(rawDir) ? rawDir : NodePath.resolve(candidate, rawDir);
+
+    let candidateCommonDir: string;
+    const commonFile = yield* Effect.tryPromise(() =>
+      NodeFSP.readFile(NodePath.join(pointed, "commondir"), "utf8"),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (commonFile !== null && commonFile.trim().length > 0) {
+      candidateCommonDir = NodePath.resolve(pointed, commonFile.trim());
+    } else if (NodePath.basename(NodePath.dirname(pointed)) === "worktrees") {
+      candidateCommonDir = NodePath.dirname(NodePath.dirname(pointed));
+    } else {
+      candidateCommonDir = pointed;
+    }
+
+    const matchesRoot = yield* Effect.gen(function* () {
+      if (rootGitCommonDirKeys.size === 0) return false;
+      if (rootGitCommonDirKeys.has(normalizeWorktreePathKey(candidateCommonDir, platform))) {
+        return true;
+      }
+      const realCommon = yield* Effect.tryPromise(() => NodeFSP.realpath(candidateCommonDir)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      return (
+        realCommon !== null &&
+        rootGitCommonDirKeys.has(normalizeWorktreePathKey(realCommon, platform))
+      );
+    });
+
+    const adminExists = yield* pathExistsOnDisk(pointed);
+    if (matchesRoot) {
+      return {
+        ownership: adminExists ? "this-repo" : "this-repo-pruned",
+        pointedAdminDir: pointed,
+      };
+    }
+    if (rootGitCommonDirKeys.size > 0) {
+      return { ownership: "other-repo", pointedAdminDir: pointed };
+    }
+    return { ownership: "unknown", pointedAdminDir: pointed };
+  });
+
+const buildProtectedDirNameMatchers = (input: {
+  readonly protectedBranches?: ReadonlySet<string> | undefined;
+  readonly protectedItemIdPrefixes?: ReadonlySet<string> | undefined;
+}) => {
+  const normalizedBranchDirNames = new Set<string>();
+  for (const branch of input.protectedBranches ?? []) {
+    if (branch.trim().length === 0) continue;
+    normalizedBranchDirNames.add(vibeWorktreeDirNameForBranch(branch).toLowerCase());
+  }
+  const normalizedPrefixes = new Set<string>();
+  for (const prefix of input.protectedItemIdPrefixes ?? []) {
+    const clean = prefix.toLowerCase().trim();
+    if (clean.length === 8) normalizedPrefixes.add(clean);
+  }
+  return {
+    matchesDirName: (dirName: string): boolean => {
+      const lower = dirName.toLowerCase();
+      if (normalizedBranchDirNames.has(lower)) return true;
+      for (const prefix of normalizedPrefixes) {
+        if (lower.endsWith(`-${prefix}`)) return true;
+      }
+      return false;
+    },
+    matchesBranch: (branch: string | null): boolean =>
+      branch !== null && (input.protectedBranches?.has(branch) ?? false),
+  };
 };
 
 /**
@@ -1878,19 +2156,27 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
         }
       } else if (
         input.worktreesDir &&
-        isInsideDirectory(NodePath.resolve(input.worktreesDir), resolvedWorktree) &&
+        (yield* isInsideDirectoryCanonical(input.worktreesDir, resolvedWorktree)) &&
         NodePath.basename(resolvedWorktree).startsWith("vibe-")
       ) {
-        const deleted = yield* Effect.tryPromise(() =>
-          NodeFSP.rm(resolvedWorktree, { recursive: true, force: true }),
-        ).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-        if (deleted) {
-          worktreeRemoved = true;
+        const rootCommonKeys = yield* resolveGitCommonDirKeysOnDisk(resolvedRoot);
+        const ownership = yield* classifyCandidateRepoOwnership(rootCommonKeys, resolvedWorktree);
+        if (ownership.ownership === "other-repo") {
+          notes.push(
+            `Refused to force-remove ${input.worktree}: directory belongs to a different Git repository.`,
+          );
         } else {
-          notes.push(`Could not remove unregistered worktree directory ${input.worktree}.`);
+          const deleted = yield* Effect.tryPromise(() =>
+            NodeFSP.rm(resolvedWorktree, { recursive: true, force: true }),
+          ).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (deleted) {
+            worktreeRemoved = true;
+          } else {
+            notes.push(`Could not remove unregistered worktree directory ${input.worktree}.`);
+          }
         }
       } else {
         notes.push(
@@ -1946,6 +2232,8 @@ export const countOrphanedVibeWorktreeDirs = Effect.fn("countOrphanedVibeWorktre
     readonly root: string;
     readonly worktreesDir: string;
     readonly trackedWorktreePaths: ReadonlySet<string>;
+    readonly protectedBranches?: ReadonlySet<string>;
+    readonly protectedItemIdPrefixes?: ReadonlySet<string>;
   }): Effect.fn.Return<number> {
     const repoName = NodePath.basename(input.root);
     const bucketDir = NodePath.resolve(input.worktreesDir, repoName);
@@ -1954,24 +2242,20 @@ export const countOrphanedVibeWorktreeDirs = Effect.fn("countOrphanedVibeWorktre
     ).pipe(Effect.orElseSucceed(() => []));
     if (entries.length === 0) return 0;
 
-    const normalizedTracked = new Set<string>();
-    for (const trackedPath of input.trackedWorktreePaths) {
-      normalizedTracked.add(NodePath.resolve(trackedPath));
-      const real = yield* Effect.tryPromise(() => NodeFSP.realpath(trackedPath)).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (real !== null) normalizedTracked.add(real);
-    }
+    const [pathMatcher, rootCommonKeys] = yield* Effect.all([
+      buildWorktreePathMatcher(input.trackedWorktreePaths, { matchDescendants: true }),
+      resolveGitCommonDirKeysOnDisk(input.root),
+    ]);
+    const nameMatcher = buildProtectedDirNameMatchers(input);
 
     let count = 0;
     for (const entry of entries) {
       if (!entry.isDirectory() || !entry.name.startsWith("vibe-")) continue;
+      if (nameMatcher.matchesDirName(entry.name)) continue;
       const candidate = NodePath.join(bucketDir, entry.name);
-      const resolved = NodePath.resolve(candidate);
-      const realCandidate = yield* Effect.tryPromise(() => NodeFSP.realpath(candidate)).pipe(
-        Effect.orElseSucceed(() => resolved),
-      );
-      if (normalizedTracked.has(resolved) || normalizedTracked.has(realCandidate)) continue;
+      if (yield* pathMatcher.matches(candidate)) continue;
+      const { ownership } = yield* classifyCandidateRepoOwnership(rootCommonKeys, candidate);
+      if (ownership === "other-repo") continue;
       count += 1;
     }
     return count;
@@ -1990,6 +2274,8 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
     readonly worktreesDir: string;
     readonly baseBranch?: string | null;
     readonly trackedWorktreePaths: ReadonlySet<string>;
+    readonly protectedBranches?: ReadonlySet<string>;
+    readonly protectedItemIdPrefixes?: ReadonlySet<string>;
   },
 ): Effect.fn.Return<ReadonlyArray<VibeKeptWorktreeDetail>, VibeGitError> {
   const repoName = NodePath.basename(input.root);
@@ -1999,24 +2285,22 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
   ).pipe(Effect.orElseSucceed(() => []));
   if (entries.length === 0) return [];
 
-  const normalizedTracked = new Set<string>();
-  for (const trackedPath of input.trackedWorktreePaths) {
-    normalizedTracked.add(NodePath.resolve(trackedPath));
-    const real = yield* Effect.tryPromise(() => NodeFSP.realpath(trackedPath)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (real !== null) normalizedTracked.add(real);
-  }
+  const [pathMatcher, rootCommonKeys] = yield* Effect.all([
+    buildWorktreePathMatcher(input.trackedWorktreePaths, { matchDescendants: true }),
+    resolveGitCommonDirKeysOnDisk(input.root),
+  ]);
+  const nameMatcher = buildProtectedDirNameMatchers(input);
 
   const details: Array<VibeKeptWorktreeDetail> = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith("vibe-")) continue;
+    if (nameMatcher.matchesDirName(entry.name)) continue;
     const candidate = NodePath.join(bucketDir, entry.name);
-    const resolved = NodePath.resolve(candidate);
-    const realCandidate = yield* Effect.tryPromise(() => NodeFSP.realpath(candidate)).pipe(
-      Effect.orElseSucceed(() => resolved),
-    );
-    if (normalizedTracked.has(resolved) || normalizedTracked.has(realCandidate)) {
+    if (yield* pathMatcher.matches(candidate)) {
+      continue;
+    }
+    const repoOwnership = yield* classifyCandidateRepoOwnership(rootCommonKeys, candidate);
+    if (repoOwnership.ownership === "other-repo") {
       continue;
     }
 
@@ -2031,6 +2315,7 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
         reason: "remove-failed" as const,
         detail: "Could not inspect orphaned worktree directory.",
         dirtyFiles: [] as ReadonlyArray<string>,
+        dirtyFileCount: 0,
       })),
     );
 
@@ -2038,29 +2323,17 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
     let removableCleanly = inspection.removableCleanly;
     let reason = inspection.reason;
     let detail = inspection.detail;
-    if (reason === "unregistered") {
-      const dotGitText = yield* Effect.tryPromise(() =>
-        NodeFSP.readFile(NodePath.join(candidate, ".git"), "utf8"),
-      ).pipe(Effect.orElseSucceed(() => null));
-      if (dotGitText !== null && dotGitText.startsWith("gitdir:")) {
-        const pointedDir = dotGitText.slice("gitdir:".length).trim();
-        const adminExists = yield* pathExistsOnDisk(
-          NodePath.isAbsolute(pointedDir) ? pointedDir : NodePath.resolve(candidate, pointedDir),
-        );
-        if (!adminExists) {
-          const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
-            Effect.orElseSucceed(() => []),
-          );
-          const onlyMetadata = innerEntries.every(
-            (name) =>
-              name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
-          );
-          if (onlyMetadata) {
-            removableCleanly = true;
-            reason = null;
-            detail = "Stale metadata-only worktree leftover; safe to remove.";
-          }
-        }
+    if (reason === "unregistered" && repoOwnership.ownership === "this-repo-pruned") {
+      const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      const onlyMetadata = innerEntries.every(
+        (name) => name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
+      );
+      if (onlyMetadata) {
+        removableCleanly = true;
+        reason = null;
+        detail = "Stale metadata-only worktree leftover; safe to remove.";
       }
     }
 
@@ -2073,6 +2346,9 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
         branch = branchRes.stdout.trim();
       }
     }
+    if (nameMatcher.matchesBranch(branch)) {
+      continue;
+    }
 
     details.push({
       itemId: null,
@@ -2084,6 +2360,9 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
       detail,
       removableCleanly,
       ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
+      ...(inspection.dirtyFileCount > 0
+        ? { dirtyFileCount: NonNegativeInt.make(inspection.dirtyFileCount) }
+        : {}),
     });
   }
 
@@ -2103,6 +2382,8 @@ export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees"
     readonly worktreesDir: string;
     readonly baseBranch?: string | null;
     readonly activeWorktreePaths: ReadonlySet<string>;
+    readonly protectedBranches?: ReadonlySet<string>;
+    readonly protectedItemIdPrefixes?: ReadonlySet<string>;
   },
 ): Effect.fn.Return<OrphanWorktreePruneResult, VibeGitError> {
   yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignore);
@@ -2113,14 +2394,11 @@ export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees"
     NodeFSP.readdir(bucketDir, { withFileTypes: true }),
   ).pipe(Effect.orElseSucceed(() => []));
 
-  const normalizedActive = new Set<string>();
-  for (const activePath of input.activeWorktreePaths) {
-    normalizedActive.add(NodePath.resolve(activePath));
-    const real = yield* Effect.tryPromise(() => NodeFSP.realpath(activePath)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (real !== null) normalizedActive.add(real);
-  }
+  const [pathMatcher, rootCommonKeys] = yield* Effect.all([
+    buildWorktreePathMatcher(input.activeWorktreePaths, { matchDescendants: true }),
+    resolveGitCommonDirKeysOnDisk(input.root),
+  ]);
+  const nameMatcher = buildProtectedDirNameMatchers(input);
 
   const targetRef =
     input.baseBranch && input.baseBranch.trim().length > 0
@@ -2134,12 +2412,13 @@ export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees"
 
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith("vibe-")) continue;
+    if (nameMatcher.matchesDirName(entry.name)) continue;
     const candidate = NodePath.join(bucketDir, entry.name);
-    const resolved = NodePath.resolve(candidate);
-    const realCandidate = yield* Effect.tryPromise(() => NodeFSP.realpath(candidate)).pipe(
-      Effect.orElseSucceed(() => resolved),
-    );
-    if (normalizedActive.has(resolved) || normalizedActive.has(realCandidate)) {
+    if (yield* pathMatcher.matches(candidate)) {
+      continue;
+    }
+    const repoOwnership = yield* classifyCandidateRepoOwnership(rootCommonKeys, candidate);
+    if (repoOwnership.ownership === "other-repo") {
       continue;
     }
 
@@ -2148,43 +2427,39 @@ export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees"
     );
     if (!belongs) {
       // Unregistered stale vibe-* folder (e.g., its `.git` file points to a pruned
-      // admin entry). Only auto-delete if `.git` is a file referencing this repo's
-      // worktrees dir and no files inside were modified — otherwise leave untouched.
-      const dotGitPath = NodePath.join(candidate, ".git");
-      const dotGitText = yield* Effect.tryPromise(() => NodeFSP.readFile(dotGitPath, "utf8")).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (dotGitText !== null && dotGitText.startsWith("gitdir:")) {
-        const pointedDir = dotGitText.slice("gitdir:".length).trim();
-        const adminExists = yield* pathExistsOnDisk(
-          NodePath.isAbsolute(pointedDir) ? pointedDir : NodePath.resolve(candidate, pointedDir),
+      // admin entry of this repo). Only auto-delete if `.git` references this repo's
+      // worktrees dir and no real source files exist — otherwise leave untouched.
+      if (repoOwnership.ownership === "this-repo-pruned") {
+        const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
+          Effect.orElseSucceed(() => []),
         );
-        if (!adminExists) {
-          // Git's own worktree admin directory is already gone; check if it's a tiny leftover
-          // (no real source checkout) vs a directory with user files.
-          const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
-            Effect.orElseSucceed(() => []),
+        const onlyMetadata = innerEntries.every(
+          (name) => name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
+        );
+        if (onlyMetadata) {
+          const deleted = yield* Effect.tryPromise(() =>
+            NodeFSP.rm(candidate, { recursive: true, force: true }),
+          ).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
           );
-          const onlyMetadata = innerEntries.every(
-            (name) =>
-              name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
-          );
-          if (onlyMetadata) {
-            const deleted = yield* Effect.tryPromise(() =>
-              NodeFSP.rm(candidate, { recursive: true, force: true }),
-            ).pipe(
-              Effect.as(true),
-              Effect.orElseSucceed(() => false),
-            );
-            if (deleted) {
-              removedWorktrees += 1;
-              continue;
-            }
+          if (deleted) {
+            removedWorktrees += 1;
+            continue;
           }
         }
       }
       keptWorktrees += 1;
       notes.push(`Kept unregistered worktree directory ${candidate}.`);
+      continue;
+    }
+
+    const branchRes = yield* git.run(candidate, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const branch =
+      branchRes.exitCode === 0 && branchRes.stdout.trim().startsWith("vibe/")
+        ? branchRes.stdout.trim()
+        : null;
+    if (nameMatcher.matchesBranch(branch)) {
       continue;
     }
 
@@ -2220,11 +2495,6 @@ export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees"
       continue;
     }
 
-    const branchRes = yield* git.run(candidate, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    const branch =
-      branchRes.exitCode === 0 && branchRes.stdout.trim().startsWith("vibe/")
-        ? branchRes.stdout.trim()
-        : null;
     const cleanup = yield* cleanUpVibeItemDetailed(git, {
       root: input.root,
       worktree: candidate,

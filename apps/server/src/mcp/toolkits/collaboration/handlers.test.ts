@@ -156,6 +156,8 @@ const makeHarness = (
     readonly delegatedThreadIds?: ReadonlySet<ThreadId>;
     readonly vmAgentThreadIds?: ReadonlySet<ThreadId>;
     readonly stoppedAgentThreadIds?: ReadonlySet<ThreadId>;
+    /** Custom provider snapshots for usage-limit tests. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** The person's "Start chats in Agent mode" switch; on unless a test turns it off. */
     readonly startChatsInAgentMode?: boolean;
   } = {},
@@ -268,7 +270,7 @@ const makeHarness = (
     latestSequence: Effect.sync(() => sequence),
   });
   const providerLayer = Layer.mock(ProviderRegistry)({
-    getProviders: Effect.succeed([provider, claudeProvider]),
+    getProviders: Effect.succeed(options.providers ?? [provider, claudeProvider]),
   });
   const historyLayer = Layer.succeed(ThreadHistoryQuery.ThreadHistoryQuery, {
     query: (request) =>
@@ -852,3 +854,85 @@ it.effect("caps how often a chat can message related chats, so two can't loop fo
     expect(harness.commands).toHaveLength(20);
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect(
+  "refuses message_related_chat on a usage-limit paused chat, refuses create_side_chat on an exhausted provider, and exposes status in list_related_chats",
+  () => {
+    const resetAt = "2099-08-20T12:00:00.000Z";
+    const exhaustedClaude: ServerProvider = {
+      ...claudeProvider,
+      displayName: "Claude",
+      auth: { status: "authenticated", label: "Work" },
+      accountUsageReportedAt: createdAt,
+      accountUsage: { rate_limits: { seven_day: { utilization: 100, resets_at: resetAt } } },
+    };
+    const pausedMain: OrchestrationThreadShell = {
+      ...makeThread(mainThreadId, "Main chat"),
+      modelSelection: { instanceId: claudeProvider.instanceId, model: "claude-fable-5" },
+      latestTurn: {
+        turnId: TurnId.make("turn-1"),
+        state: "error",
+        requestedAt: createdAt,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        assistantMessageId: null,
+      },
+      session: {
+        threadId: mainThreadId,
+        status: "error",
+        providerName: "Claude",
+        providerInstanceId: claudeProvider.instanceId,
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: "You've hit your usage limit",
+        updatedAt: createdAt,
+      },
+    };
+    const activeSide = makeThread(sideThreadId, "Side chat", {
+      isSideChat: true,
+      parentThreadId: mainThreadId,
+    });
+    const harness = makeHarness([pausedMain, activeSide], {
+      providers: [provider, exhaustedClaude],
+    });
+    return Effect.gen(function* () {
+      const listed = yield* callTool({ action: "list_related_chats" }, invocationFor(sideThreadId));
+      expect(listed.isError).toBe(false);
+      const related = (listed.structuredContent as { relatedChats: Array<Record<string, unknown>> })
+        .relatedChats;
+      const parentRow = related.find((entry) => entry.threadId === mainThreadId);
+      expect(parentRow).toMatchObject({
+        pausedOnUsageLimit: true,
+        usageLimit: {
+          reason: "usage-limit",
+          providerInstanceId: claudeProvider.instanceId,
+          resetsAt: resetAt,
+        },
+      });
+
+      const refusedMsg = yield* callTool(
+        { action: "message_related_chat", threadId: mainThreadId, message: "Any update?" },
+        invocationFor(sideThreadId),
+      );
+      expect(refusedMsg.isError).toBe(true);
+      const msgText = (refusedMsg.content[0] as { text: string }).text;
+      expect(msgText).toContain("paused on a usage limit");
+      expect(msgText).toContain("Do not keep retrying");
+      expect(msgText).toContain(resetAt);
+
+      const refusedSide = yield* callTool(
+        {
+          action: "create_side_chat",
+          task: "Audit tests",
+          modelSelection: { instanceId: claudeProvider.instanceId, model: "claude-fable-5" },
+        },
+        invocationFor(sideThreadId),
+      );
+      expect(refusedSide.isError).toBe(true);
+      const sideText = (refusedSide.content[0] as { text: string }).text;
+      expect(sideText).toContain("out of usage");
+      expect(sideText).toContain("Do not keep retrying");
+      expect(harness.commands).toEqual([]);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);

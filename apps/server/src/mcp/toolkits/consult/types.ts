@@ -6,6 +6,8 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -118,6 +120,10 @@ export const ConsultThreadSummary = Schema.Struct({
   isWorking: Schema.Boolean,
   /** True for a custom agent's own chat: ask it to reach that agent. */
   isAgent: Schema.Boolean,
+  /** Present and true when the chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   lastActivityAt: Schema.optional(IsoDateTime),
   ...ConsultRemoteLocation,
 });
@@ -174,6 +180,10 @@ export const WorkspaceConsultResult = Schema.Struct({
   answerTruncated: Schema.optional(Schema.Boolean),
   answerNextCharOffset: Schema.optional(Schema.Int),
   answered: Schema.optional(Schema.Boolean),
+  /** Present and true when the target chat is paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the target chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   /** Set when `threadId` is on a connected computer: pass it back to continue or poll. */
   environmentId: Schema.optional(EnvironmentId),
   computer: Schema.optional(Schema.String),
@@ -194,7 +204,11 @@ export class WorkspaceConsultUnavailableError extends Schema.TaggedErrorClass<Wo
 /** A guard declined the request; `reason` tells the calling chat what to do instead. */
 export class WorkspaceConsultRefusedError extends Schema.TaggedErrorClass<WorkspaceConsultRefusedError>()(
   "WorkspaceConsultRefusedError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
+  },
 ) {
   override get message(): string {
     return this.reason;

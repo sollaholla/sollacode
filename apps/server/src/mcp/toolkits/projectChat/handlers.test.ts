@@ -4,7 +4,9 @@ import {
   EnvironmentId,
   type OrchestrationCommand,
   type OrchestrationShellSnapshot,
+  ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import { Effect, Layer, Option, Stream } from "effect";
@@ -14,6 +16,7 @@ import { describe } from "vite-plus/test";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { SqlitePersistenceMemory } from "../../../persistence/Layers/Sqlite.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import {
   makeSpawnedChatIndex,
   recordSpawnedChat,
@@ -47,6 +50,7 @@ const thread = (id: string, overrides: Record<string, unknown> = {}) => ({
 
 interface World {
   threads: Array<ReturnType<typeof thread>>;
+  providers: ServerProvider[];
   delegated: boolean;
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>;
   readonly commands: OrchestrationCommand[];
@@ -58,6 +62,7 @@ const scenario = <A, E, R>(
 ) => {
   const world: World = {
     threads: [thread(CALLER)],
+    providers: [],
     delegated: false,
     capabilities: ["collaboration"],
     commands: [],
@@ -102,6 +107,9 @@ const scenario = <A, E, R>(
                 delegationId: world.delegated ? ("delegation-1" as never) : null,
               }),
             ),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.sync(() => world.providers),
         }),
         SqlitePersistenceMemory,
         NodeServices.layer,
@@ -319,6 +327,104 @@ describe("project_chat", () => {
             ["asking", "waiting", "waiting for an answer to its question"],
           ],
         );
+      }),
+    ),
+  );
+
+  it.effect("refuses starting a new chat when the project's provider/account is out of usage", () =>
+    scenario(
+      (world, index) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(start(index));
+          assert.strictEqual(error._tag, "ProjectChatRefusedError");
+          if (error._tag !== "ProjectChatRefusedError") return;
+          assert.strictEqual(error.code, "usage_limit");
+          assert.strictEqual(error.usageLimit?.providerInstanceId, "claudeAgent");
+          assert.strictEqual(error.usageLimit?.resetsAt, "2099-08-20T12:00:00.000Z");
+          assert.include(error.message, "Claude (claudeAgent)");
+          assert.include(error.message, "2099-08-20T12:00:00.000Z");
+          assert.include(error.message, "Do not keep retrying");
+          assert.include(error.message, "Codex (codex)");
+          assert.strictEqual(world.commands.length, 0);
+        }),
+      (world) => {
+        world.providers = [
+          {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "Claude",
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated", label: "Work" },
+            checkedAt: "2026-01-02T09:00:00.000Z",
+            availability: "available",
+            accountUsageReportedAt: "2026-01-02T09:00:00.000Z",
+            accountUsage: {
+              rate_limits: {
+                seven_day: { utilization: 100, resets_at: "2099-08-20T12:00:00.000Z" },
+              },
+            },
+            models: [],
+            slashCommands: [],
+            skills: [],
+          },
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "Codex",
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-01-02T09:00:00.000Z",
+            availability: "available",
+            models: [],
+            slashCommands: [],
+            skills: [],
+          },
+        ];
+      },
+    ),
+  );
+
+  it.effect("surfaces paused-on-usage-limit status when listing started chats", () =>
+    scenario((world, index) =>
+      Effect.gen(function* () {
+        world.threads = [
+          thread(CALLER),
+          thread("paused-child", {
+            latestTurn: {
+              turnId: "t1",
+              state: "error",
+              startedAt: "2026-01-02T09:10:00.000Z",
+              completedAt: "2026-01-02T09:12:00.000Z",
+            },
+            session: {
+              status: "error",
+              providerInstanceId: "claudeAgent",
+              activeTurnId: null,
+              lastError: "You've hit your usage limit",
+            },
+          }),
+        ];
+        yield* recordSpawnedChat(
+          {
+            childThreadId: "paused-child",
+            spawnerThreadId: CALLER,
+            createdAt: "2026-01-02T09:05:00.000Z",
+          },
+          index,
+        );
+        const result = yield* handleProjectChat({ action: "list" }, index);
+        assert.strictEqual(result.chats?.length, 1);
+        assert.strictEqual(result.chats?.[0]?.state, "blocked");
+        assert.strictEqual(result.chats?.[0]?.detail, "paused on a usage limit");
+        assert.strictEqual(result.chats?.[0]?.pausedOnUsageLimit, true);
+        assert.strictEqual(result.chats?.[0]?.usageLimit?.reason, "usage-limit");
+        assert.include(result.status, "paused on a usage limit");
       }),
     ),
   );

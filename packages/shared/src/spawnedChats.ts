@@ -10,6 +10,7 @@
  *
  * @module spawnedChats
  */
+import { classifyThreadPause, isPausedFailedSession, isUsageLockedError } from "./threadPause.ts";
 import { isThreadWorking, type ThreadWorkingInput } from "./threadWorking.ts";
 
 /** Message-id prefix of a notice about a chat started with `project_chat`. */
@@ -47,6 +48,16 @@ export function parseSpawnedChatNoticeMessageId(
 /** The parts of a thread's shell that decide its state. */
 export interface SpawnedChatThread extends ThreadWorkingInput {
   readonly interactionMode: string;
+  readonly modelSelection?: { readonly instanceId: string } | undefined;
+  readonly session?:
+    | {
+        readonly status: string;
+        readonly activeTurnId?: string | null | undefined;
+        readonly lastError?: string | null | undefined;
+        readonly providerInstanceId?: string | null | undefined;
+      }
+    | null
+    | undefined;
   readonly latestTurn?:
     | {
         readonly turnId: string;
@@ -73,7 +84,7 @@ export type SpawnedChatStatus =
     }
   | {
       readonly kind: "blocked";
-      readonly reason: "failed" | "not-started";
+      readonly reason: "failed" | "not-started" | "usage-limit" | "out-of-credits";
       readonly key: string;
     }
   | {
@@ -123,6 +134,19 @@ export function spawnedChatStatus(
     return { kind: "waiting", on: "question", key: `waiting:question:${turnKey}` };
   }
   if (isThreadWorking(thread, input.nowMs)) return { kind: "working" };
+  const switchedInstance =
+    thread.session?.providerInstanceId != null &&
+    thread.modelSelection?.instanceId != null &&
+    thread.session.providerInstanceId !== thread.modelSelection.instanceId;
+  if (
+    !switchedInstance &&
+    isPausedFailedSession(thread) &&
+    isUsageLockedError(thread.session?.lastError)
+  ) {
+    const pauseReason = classifyThreadPause(thread.session!.lastError!);
+    const reason = pauseReason === "out-of-credits" ? "out-of-credits" : "usage-limit";
+    return { kind: "blocked", reason, key: `blocked:${reason}:${turnKey}` };
+  }
   if (turn === null) return { kind: "blocked", reason: "not-started", key: "blocked:not-started" };
   if (input.replyStreaming) return { kind: "unsettled" };
   if (thread.hasActionableProposedPlan) {
@@ -188,6 +212,15 @@ const headingTitle = (title: string) =>
     NOTICE_TITLE_MAX_CHARS,
   );
 
+export interface SpawnedChatNoticeUsageLimitContext {
+  readonly providerInstanceId?: string | undefined;
+  readonly providerName?: string | undefined;
+  readonly accountLabel?: string | undefined;
+  readonly model?: string | undefined;
+  readonly resetsAt?: string | undefined;
+  readonly alternatives?: ReadonlyArray<string> | undefined;
+}
+
 /**
  * The message the starting chat receives. Its first line, `[Chat finished:
  * Title]`, is what clients show on the folded chip; the rest tells the model
@@ -202,6 +235,8 @@ export function spawnedChatNoticeText(input: {
   readonly lastReply?: string | undefined;
   /** Why the turn failed, when the provider said. */
   readonly errorMessage?: string | undefined;
+  /** Provider/account context when blocked on a usage limit or out of credits. */
+  readonly usageLimit?: SpawnedChatNoticeUsageLimitContext | undefined;
 }): string {
   const { status } = input;
   const heading = `[${NOTICE_HEADINGS[status.kind]}: ${headingTitle(input.title) || "Untitled chat"}]`;
@@ -234,6 +269,48 @@ export function spawnedChatNoticeText(input: {
           : "The chat you started with project_chat proposed a plan and is waiting for it to be approved in that chat before it builds anything.",
       "",
       `${reach} with action read_thread shows what it is waiting on. You may want to tell the person, or carry on with other work.`,
+    );
+  } else if (status.reason === "usage-limit" || status.reason === "out-of-credits") {
+    const error = input.errorMessage?.trim();
+    const providerParts: string[] = [];
+    if (input.usageLimit?.providerName) {
+      providerParts.push(
+        input.usageLimit.providerInstanceId &&
+          input.usageLimit.providerInstanceId !== input.usageLimit.providerName
+          ? `${input.usageLimit.providerName} (${input.usageLimit.providerInstanceId})`
+          : input.usageLimit.providerName,
+      );
+    } else if (input.usageLimit?.providerInstanceId) {
+      providerParts.push(input.usageLimit.providerInstanceId);
+    }
+    if (input.usageLimit?.accountLabel) {
+      providerParts.push(`account ${input.usageLimit.accountLabel}`);
+    }
+    if (input.usageLimit?.model) {
+      providerParts.push(`model ${input.usageLimit.model}`);
+    }
+    const providerSuffix = providerParts.length > 0 ? ` on ${providerParts.join(", ")}` : "";
+    const reasonPhrase =
+      status.reason === "out-of-credits"
+        ? "paused because its provider/account is out of credits"
+        : "paused on a usage limit";
+    const summaryParts = [
+      `The chat you started with project_chat ${reasonPhrase}${providerSuffix}.`,
+    ];
+    if (input.usageLimit?.resetsAt) {
+      summaryParts.push(`Usage resets at ${input.usageLimit.resetsAt}.`);
+    }
+    if (error) {
+      summaryParts.push(`Provider error: ${shortened(error, 400)}`);
+    }
+    lines.push(summaryParts.join(" "));
+    const alternatives =
+      input.usageLimit?.alternatives && input.usageLimit.alternatives.length > 0
+        ? ` Available alternative provider(s): ${input.usageLimit.alternatives.join(", ")}.`
+        : "";
+    lines.push(
+      "",
+      `Do not keep retrying this chat or provider while it is out of usage. Use an available alternative provider/model (check workspace_orchestration provider_usage) or report the usage limit to the user so they can switch accounts or wait for usage to reset.${alternatives} ${reach} with action read_thread shows how far it got.`,
     );
   } else {
     const error = input.errorMessage?.trim();

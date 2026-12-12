@@ -2089,6 +2089,49 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
         Effect.mapError(mapStoreError("VibeStore.listAllActiveWorktreePaths")),
       ),
+    listAllTrackedWorktreePaths: () =>
+      sql<{ readonly worktreePath: string }>`
+        SELECT worktree_path AS "worktreePath"
+        FROM vibe_items
+        WHERE worktree_path IS NOT NULL
+      `.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
+        Effect.mapError(mapStoreError("VibeStore.listAllTrackedWorktreePaths")),
+      ),
+    listAllProtectedItemWorktreeRefs: () =>
+      sql<{
+        readonly itemId: string;
+        readonly branch: string | null;
+        readonly worktreePath: string | null;
+      }>`
+        SELECT
+          item_id AS "itemId",
+          branch AS "branch",
+          worktree_path AS "worktreePath"
+        FROM vibe_items
+        WHERE status != 'done'
+           OR item_id IN (SELECT item_id FROM vibe_deploy_holds)
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            itemId: VibeItemId.make(row.itemId),
+            branch: row.branch,
+            worktreePath: row.worktreePath,
+          })),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.listAllProtectedItemWorktreeRefs")),
+      ),
+    listActiveThreadWorktreePaths: () =>
+      sql<{ readonly worktreePath: string }>`
+        SELECT DISTINCT worktree_path AS "worktreePath"
+        FROM projection_threads
+        WHERE deleted_at IS NULL
+          AND archived_at IS NULL
+          AND worktree_path IS NOT NULL
+      `.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
+        Effect.mapError(mapStoreError("VibeStore.listActiveThreadWorktreePaths")),
+      ),
     listDoneItemsForClear: (projectId, completedBeforeIso) =>
       (completedBeforeIso === undefined
         ? listDoneItemsForClearAllRows(projectId)

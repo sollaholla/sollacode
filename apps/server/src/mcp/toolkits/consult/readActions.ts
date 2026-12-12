@@ -6,6 +6,12 @@ import * as Option from "effect/Option";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  formatInspectUsageLimitWarning,
+  readProviderSnapshots,
+} from "../../../provider/usageLimitStatus.ts";
 import * as ThreadHistoryQuery from "../history/ThreadHistoryQuery.ts";
 import {
   addressableThreads,
@@ -74,12 +80,18 @@ export const handleListThreads = Effect.fn("WorkspaceConsult.listThreads")(funct
     ),
   );
   const projectsById = new Map(shell.projects.map((project) => [project.id, project] as const));
+  const providers = yield* readProviderSnapshots();
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  let pausedOnUsageLimitCount = 0;
   const threads = addressableThreads(actor, shell.threads, family)
     .filter((thread) =>
       input.projectId === undefined ? true : thread.projectId === input.projectId,
     )
     .map((thread) => {
       const project = projectsById.get(thread.projectId);
+      const usageLimit = detectThreadUsageLimit(thread, providers, nowMs);
+      const pausedOnUsageLimit = usageLimit?.source === "session-paused";
+      if (pausedOnUsageLimit) pausedOnUsageLimitCount += 1;
       return {
         threadId: thread.id,
         title: thread.title,
@@ -89,12 +101,17 @@ export const handleListThreads = Effect.fn("WorkspaceConsult.listThreads")(funct
         ...(thread.latestTurn ? { state: thread.latestTurn.state } : {}),
         isWorking: isWorkingThread(thread),
         isAgent: agentThreadIds.has(thread.id),
+        ...(pausedOnUsageLimit ? { pausedOnUsageLimit: true } : {}),
+        ...(usageLimit ? { usageLimit } : {}),
         ...(thread.latestUserMessageAt ? { lastActivityAt: thread.updatedAt } : {}),
       };
     });
   return consultResult({
     action: "list_threads",
-    status: `Found ${threads.length} conversation(s).`,
+    status:
+      pausedOnUsageLimitCount > 0
+        ? `Found ${threads.length} conversation(s) (${pausedOnUsageLimitCount} paused on a usage limit).`
+        : `Found ${threads.length} conversation(s).`,
     threads,
   });
 });
@@ -124,6 +141,25 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
   const target = yield* requireTarget(actor, shell.threads, requestedThreadId, family, {
     allowArchived: true,
   });
+  const providers = yield* readProviderSnapshots();
+  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+  const usageLimit = detectThreadUsageLimit(target, providers, nowMs);
+  const usageLimitFields = usageLimit
+    ? {
+        ...(usageLimit.source === "session-paused" ? { pausedOnUsageLimit: true } : {}),
+        usageLimit,
+      }
+    : {};
+  const usageLimitWarning = usageLimit
+    ? ` Warning: ${formatInspectUsageLimitWarning({
+        usageLimit,
+        alternatives: availableAlternativeProviders(
+          providers,
+          usageLimit.providerInstanceId,
+          nowMs,
+        ),
+      })}`
+    : "";
   if (input.messageId !== undefined) {
     const requestedMessageId = input.messageId;
     const found =
@@ -169,11 +205,14 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
     };
     return consultResult({
       action: "read_thread",
-      status: sliced.truncated
-        ? `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id}. Pass charOffset ${rangeEnd} to read the rest.`
-        : `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id} (end of message).`,
+      status: `${
+        sliced.truncated
+          ? `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id}. Pass charOffset ${rangeEnd} to read the rest.`
+          : `Read chars ${rangeStart}-${rangeEnd} of ${sliced.textChars} from message ${message.id} (end of message).`
+      }${usageLimitWarning}`,
       threadId: requestedThreadId,
       messages: [messageEntry],
+      ...usageLimitFields,
     });
   }
   if (input.paged === true || input.query !== undefined || input.cursor !== undefined) {
@@ -213,10 +252,11 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
     const { nextCursor } = page.pagination;
     return consultResult({
       action: "read_thread",
-      status: `Read ${messages.length} message(s), newest first.${nextCursor === null ? " That is the last page." : ""}`,
+      status: `Read ${messages.length} message(s), newest first.${nextCursor === null ? " That is the last page." : ""}${usageLimitWarning}`,
       threadId: requestedThreadId,
       messages,
       ...(nextCursor === null ? {} : { nextCursor }),
+      ...usageLimitFields,
     });
   }
   const detail = yield* projection
@@ -258,9 +298,10 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
   });
   return consultResult({
     action: "read_thread",
-    status: `Read the last ${messages.length} message(s).`,
+    status: `Read the last ${messages.length} message(s).${usageLimitWarning}`,
     threadId: requestedThreadId,
     messages,
+    ...usageLimitFields,
   });
 });
 

@@ -900,6 +900,8 @@ export const VibeKeptWorktreeDetail = Schema.Struct({
   removableCleanly: Schema.Boolean,
   /** Bounded sample of modified/untracked relative paths for quick inspection. */
   dirtyFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Total number of modified/untracked entries reported by Git status (may exceed `dirtyFiles.length`). */
+  dirtyFileCount: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeKeptWorktreeDetail = typeof VibeKeptWorktreeDetail.Type;
 

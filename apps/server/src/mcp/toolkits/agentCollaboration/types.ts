@@ -1,5 +1,7 @@
 import {
   ThreadId,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
   VmAgentCollaborationAgentSummary,
   VmAgentCollaborationError,
   VmAgentCollaborationReceipt,
@@ -55,6 +57,10 @@ export const AgentCollaborationResult = Schema.Struct({
   hasMoreWork: Schema.optional(Schema.Boolean),
   detail: Schema.optional(VmAgentDelegationDetail),
   receipt: Schema.optional(VmAgentCollaborationReceipt),
+  /** Present and true when the delegated worker/target chat is paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the delegated worker/target chat or its provider is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
 });
 export type AgentCollaborationResult = typeof AgentCollaborationResult.Type;
 
@@ -94,11 +100,25 @@ export class AgentCollaborationOperationFailedError extends Schema.TaggedErrorCl
   }
 }
 
+export class AgentCollaborationRefusedError extends Schema.TaggedErrorClass<AgentCollaborationRefusedError>()(
+  "AgentCollaborationRefusedError",
+  {
+    reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
+  },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export const AgentCollaborationError = Schema.Union([
   AgentCollaborationCapabilityUnavailableError,
   AgentCollaborationNoActorError,
   AgentCollaborationInvalidInputError,
   AgentCollaborationOperationFailedError,
+  AgentCollaborationRefusedError,
   VmAgentCollaborationError,
 ]);
 export type AgentCollaborationError = typeof AgentCollaborationError.Type;

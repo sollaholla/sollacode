@@ -157,6 +157,7 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
+  buildWorktreePathMatcher,
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
@@ -173,6 +174,8 @@ import {
   stashCheckedOutTargetChanges,
   sweepVibeCrashTempDirs,
   resetVibeWorktreeToCommit,
+  vibeItemIdSuffix,
+  vibeWorktreeDirNameForBranch,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
@@ -380,6 +383,15 @@ export interface VibeBoardsShape {
     input: ProjectId | VibeCleanupStorageInput,
   ) => Effect.Effect<VibeStorageCleanupResult, VibeError>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
+  /**
+   * Registers a worktree path/branch as actively being created so concurrent
+   * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
+   * checkout as orphaned before `worktreePath` is persisted on the item.
+   */
+  readonly withInFlightWorktree: <A, E, R>(
+    input: { readonly worktreePath?: string | null; readonly branch?: string | null },
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
@@ -774,6 +786,64 @@ export const make = Effect.gen(function* () {
     string,
     { readonly threadId: ThreadId; readonly startedAtMs: number }
   >();
+  /** Ref-counted paths and branches currently undergoing `git worktree add` before DB persistence. */
+  const inFlightWorktreePathCounts = new Map<string, number>();
+  const inFlightWorktreeBranchCounts = new Map<string, number>();
+  const incrementRefCount = (map: Map<string, number>, key: string | null | undefined) => {
+    if (!key || key.trim().length === 0) return;
+    map.set(key, (map.get(key) ?? 0) + 1);
+  };
+  const decrementRefCount = (map: Map<string, number>, key: string | null | undefined) => {
+    if (!key || key.trim().length === 0) return;
+    const next = (map.get(key) ?? 0) - 1;
+    if (next <= 0) map.delete(key);
+    else map.set(key, next);
+  };
+  const withInFlightWorktree: VibeBoardsShape["withInFlightWorktree"] = (input, effect) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        incrementRefCount(inFlightWorktreePathCounts, input.worktreePath);
+        incrementRefCount(inFlightWorktreeBranchCounts, input.branch);
+      }),
+      () => effect,
+      () =>
+        Effect.sync(() => {
+          decrementRefCount(inFlightWorktreePathCounts, input.worktreePath);
+          decrementRefCount(inFlightWorktreeBranchCounts, input.branch);
+        }),
+    );
+  const loadWorktreeOwnershipState = Effect.gen(function* () {
+    const [protectedRefs, allTrackedItemPaths, activeThreadPaths] = yield* Effect.all([
+      store.listAllProtectedItemWorktreeRefs(),
+      store.listAllTrackedWorktreePaths(),
+      store.listActiveThreadWorktreePaths(),
+    ]);
+    const activeItemPaths = new Set<string>(inFlightWorktreePathCounts.keys());
+    const protectedBranches = new Set<string>(inFlightWorktreeBranchCounts.keys());
+    const protectedItemIdPrefixes = new Set<string>();
+    for (const ref of protectedRefs) {
+      if (ref.worktreePath !== null) {
+        activeItemPaths.add(ref.worktreePath);
+      } else {
+        const prefix = vibeItemIdSuffix(ref.itemId);
+        if (prefix.length === 8) protectedItemIdPrefixes.add(prefix);
+      }
+      if (ref.branch !== null && ref.branch.trim().length > 0) {
+        protectedBranches.add(ref.branch.trim());
+      }
+    }
+    const orphanExcludedPaths = new Set<string>([
+      ...activeItemPaths,
+      ...allTrackedItemPaths,
+      ...activeThreadPaths,
+    ]);
+    return {
+      activeItemPaths,
+      orphanExcludedPaths,
+      protectedBranches,
+      protectedItemIdPrefixes,
+    };
+  });
   const recordIntakeAttachments = (attachments: ReadonlyArray<ChatImageAttachment>) => {
     for (const attachment of attachments) {
       intakeAttachmentsById.set(attachment.id, attachment);
@@ -1509,10 +1579,8 @@ export const make = Effect.gen(function* () {
       const orphanedWorktreeCount =
         usesWorktrees && Option.isSome(context) && Option.isSome(serverConfig)
           ? yield* Effect.gen(function* () {
-              const allActivePaths = yield* store
-                .listAllActiveWorktreePaths()
-                .pipe(Effect.orElseSucceed(() => new Set<string>()));
-              const trackedPaths = new Set<string>(allActivePaths);
+              const ownership = yield* loadWorktreeOwnershipState;
+              const trackedPaths = new Set<string>(ownership.orphanExcludedPaths);
               for (const entry of items) {
                 if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
               }
@@ -1520,6 +1588,8 @@ export const make = Effect.gen(function* () {
                 root: context.value.workspaceRoot,
                 worktreesDir: serverConfig.value.worktreesDir,
                 trackedWorktreePaths: trackedPaths,
+                protectedBranches: ownership.protectedBranches,
+                protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
               });
             }).pipe(Effect.orElseSucceed(() => 0))
           : 0;
@@ -4186,39 +4256,27 @@ export const make = Effect.gen(function* () {
         gitRepoPath: storedBoard.gitRepoPath ?? null,
         deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
       });
-      const [doneWithWorktrees, activePaths, deployHolds] = yield* Effect.all([
+      const [doneWithWorktrees, ownership, deployHolds] = yield* Effect.all([
         store
           .listDoneItemsWithWorktrees(projectId)
           .pipe(Effect.mapError(storeFailure("listing done items with worktrees"))),
-        store.listAllActiveWorktreePaths().pipe(Effect.orElseSucceed(() => new Set<string>())),
+        loadWorktreeOwnershipState.pipe(
+          Effect.mapError(storeFailure("listing active worktree ownership")),
+        ),
         store
           .listDeployHolds(projectId)
-          .pipe(Effect.orElseSucceed((): ReadonlyArray<{ readonly itemId: VibeItemId }> => [])),
+          .pipe(Effect.mapError(storeFailure("listing active deploy holds"))),
       ]);
       const deployHoldItemIds = new Set(deployHolds.map((hold) => hold.itemId));
-      const protectedRawPaths = new Set<string>(activePaths);
+      const protectedRawPaths = new Set<string>(ownership.activeItemPaths);
       for (const item of doneWithWorktrees) {
         if (deployHoldItemIds.has(item.itemId) && item.worktreePath !== null) {
           protectedRawPaths.add(item.worktreePath);
         }
       }
-      const normalizedProtectedPaths = new Set<string>();
-      for (const protectedPath of protectedRawPaths) {
-        normalizedProtectedPaths.add(NodePath.resolve(protectedPath));
-        const real = yield* Effect.tryPromise(() => NodeFSP.realpath(protectedPath)).pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (real !== null) normalizedProtectedPaths.add(real);
-      }
+      const protectedItemPathMatcher = yield* buildWorktreePathMatcher(protectedRawPaths);
       const isProtectedWorktreePath = (targetPath: string) =>
-        Effect.gen(function* () {
-          const resolved = NodePath.resolve(targetPath);
-          if (normalizedProtectedPaths.has(resolved)) return true;
-          const real = yield* Effect.tryPromise(() => NodeFSP.realpath(targetPath)).pipe(
-            Effect.orElseSucceed(() => null),
-          );
-          return real !== null && normalizedProtectedPaths.has(real);
-        });
+        protectedItemPathMatcher.matches(targetPath);
 
       const inspectSingleDoneItem = (item: VibeItemRecord) =>
         Effect.gen(function* () {
@@ -4251,6 +4309,7 @@ export const make = Effect.gen(function* () {
               reason: "remove-failed" as const,
               detail: "Could not inspect Git worktree status.",
               dirtyFiles: [] as ReadonlyArray<string>,
+              dirtyFileCount: 0,
             })),
           );
           return {
@@ -4263,6 +4322,9 @@ export const make = Effect.gen(function* () {
             detail: inspection.detail,
             removableCleanly: inspection.removableCleanly,
             ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
+            ...(inspection.dirtyFileCount > 0
+              ? { dirtyFileCount: NonNegativeInt.make(inspection.dirtyFileCount) }
+              : {}),
           } satisfies VibeKeptWorktreeDetail;
         });
 
@@ -4278,7 +4340,13 @@ export const make = Effect.gen(function* () {
             contextOpt.value.detection.kind === "worktree" &&
             Option.isSome(serverConfig)
           ) {
-            const trackedPaths = new Set<string>(protectedRawPaths);
+            const latestOwnership = yield* loadWorktreeOwnershipState.pipe(
+              Effect.mapError(storeFailure("refreshing worktree ownership")),
+            );
+            const trackedPaths = new Set<string>([
+              ...protectedRawPaths,
+              ...latestOwnership.orphanExcludedPaths,
+            ]);
             for (const item of items) {
               if (item.worktreePath !== null) trackedPaths.add(item.worktreePath);
             }
@@ -4287,6 +4355,8 @@ export const make = Effect.gen(function* () {
               worktreesDir: serverConfig.value.worktreesDir,
               baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
               trackedWorktreePaths: trackedPaths,
+              protectedBranches: latestOwnership.protectedBranches,
+              protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
             }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
             details.push(...orphanDetails);
           }
@@ -4380,27 +4450,80 @@ export const make = Effect.gen(function* () {
         ) {
           const repoRoot = contextOpt.value.workspaceRoot;
           const bucketDir = NodePath.resolve(worktreesDir, NodePath.basename(repoRoot));
+          const canonicalBucketDir = yield* Effect.tryPromise(() =>
+            NodeFSP.realpath(bucketDir),
+          ).pipe(Effect.orElseSucceed(() => bucketDir));
+          const latestOwnership = yield* loadWorktreeOwnershipState.pipe(
+            Effect.mapError(storeFailure("verifying worktree ownership before discard")),
+          );
+          const orphanGuardPaths = new Set<string>([
+            ...protectedRawPaths,
+            ...latestOwnership.orphanExcludedPaths,
+          ]);
+          const orphanGuardMatcher = yield* buildWorktreePathMatcher(orphanGuardPaths, {
+            matchDescendants: true,
+          });
+          const protectedBranchDirNames = new Set<string>(
+            [...latestOwnership.protectedBranches].map((b) =>
+              vibeWorktreeDirNameForBranch(b).toLowerCase(),
+            ),
+          );
           for (const candidatePath of forceRemovePaths) {
-            if (yield* isProtectedWorktreePath(candidatePath)) {
-              notes.push(`Kept worktree at ${candidatePath}: worktree is in active use or held.`);
+            const candidateBase = NodePath.basename(candidatePath);
+            const candidateBaseLower = candidateBase.toLowerCase();
+            const matchesProtectedName =
+              protectedBranchDirNames.has(candidateBaseLower) ||
+              [...latestOwnership.protectedItemIdPrefixes].some((prefix) =>
+                candidateBaseLower.endsWith(`-${prefix}`),
+              );
+            if (matchesProtectedName || (yield* orphanGuardMatcher.matches(candidatePath))) {
+              notes.push(
+                `Kept worktree at ${candidatePath}: worktree is still referenced by a Vibe item or open chat thread.`,
+              );
               continue;
             }
-            const relToBucket = NodePath.relative(bucketDir, candidatePath);
+            const canonicalCandidate = yield* Effect.tryPromise(() =>
+              NodeFSP.realpath(candidatePath),
+            ).pipe(
+              Effect.catch(() =>
+                Effect.tryPromise(() => NodeFSP.realpath(NodePath.dirname(candidatePath))).pipe(
+                  Effect.map((realParent) =>
+                    NodePath.join(realParent, NodePath.basename(candidatePath)),
+                  ),
+                ),
+              ),
+              Effect.orElseSucceed(() => candidatePath),
+            );
+            const relToBucket = NodePath.relative(canonicalBucketDir, canonicalCandidate);
             if (
               relToBucket.length === 0 ||
               relToBucket.startsWith("..") ||
               NodePath.isAbsolute(relToBucket) ||
               relToBucket.includes(NodePath.sep) ||
-              !NodePath.basename(candidatePath).startsWith("vibe-")
+              !NodePath.basename(canonicalCandidate).startsWith("vibe-")
             ) {
               notes.push(
                 `Refused to discard ${candidatePath}: path is outside this repository's managed Vibe worktrees directory.`,
               );
               continue;
             }
+            const checkedOutBranchRes = yield* git
+              .run(canonicalCandidate, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+              .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+            const checkedOutBranch =
+              checkedOutBranchRes.exitCode === 0 ? checkedOutBranchRes.stdout.trim() : null;
+            if (
+              checkedOutBranch !== null &&
+              latestOwnership.protectedBranches.has(checkedOutBranch)
+            ) {
+              notes.push(
+                `Kept worktree at ${candidatePath}: branch ${checkedOutBranch} is still referenced by an active Vibe item.`,
+              );
+              continue;
+            }
             const result = yield* forceRemoveVibeWorktreeDetailed(git, {
               root: repoRoot,
-              worktree: candidatePath,
+              worktree: canonicalCandidate,
               branch: null,
               worktreesDir,
             }).pipe(
@@ -4423,7 +4546,7 @@ export const make = Effect.gen(function* () {
         }
         const remainingDone = yield* store
           .listDoneItemsWithWorktrees(projectId)
-          .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+          .pipe(Effect.mapError(storeFailure("listing remaining done items with worktrees")));
         const inspected = yield* inspectAllKeptWorktrees(remainingDone);
         return {
           removedWorktrees: NonNegativeInt.make(removedWorktrees),
@@ -4459,15 +4582,22 @@ export const make = Effect.gen(function* () {
 
       const remainingDone = yield* store
         .listDoneItemsWithWorktrees(projectId)
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+        .pipe(Effect.mapError(storeFailure("listing remaining done items with worktrees")));
 
       if (
         Option.isSome(contextOpt) &&
         contextOpt.value.detection.kind === "worktree" &&
         Option.isSome(serverConfig)
       ) {
-        // Also avoid treating still-kept done item worktrees (including deploy-held ones) as orphans.
-        const protectedPaths = new Set<string>(protectedRawPaths);
+        // Also avoid treating still-kept done item worktrees (including deploy-held,
+        // cross-project, or open-thread worktrees) as orphans.
+        const latestOwnership = yield* loadWorktreeOwnershipState.pipe(
+          Effect.mapError(storeFailure("refreshing worktree ownership before pruning")),
+        );
+        const protectedPaths = new Set<string>([
+          ...protectedRawPaths,
+          ...latestOwnership.orphanExcludedPaths,
+        ]);
         for (const item of remainingDone) {
           if (item.worktreePath !== null) protectedPaths.add(item.worktreePath);
         }
@@ -4476,6 +4606,8 @@ export const make = Effect.gen(function* () {
           worktreesDir: serverConfig.value.worktreesDir,
           baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
           activeWorktreePaths: protectedPaths,
+          protectedBranches: latestOwnership.protectedBranches,
+          protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
         }).pipe(
           Effect.orElseSucceed(() => ({
             removedWorktrees: 0,
@@ -6420,6 +6552,7 @@ export const make = Effect.gen(function* () {
     clearDone,
     cleanupStorage,
     clearThreadWorktreePath,
+    withInFlightWorktree,
     autoIntake,
     autoTag,
     renameTag,
