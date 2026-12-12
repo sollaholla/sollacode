@@ -791,12 +791,12 @@ describe("VibeOverviewPage", () => {
   );
 
   defineTest.runIf(inBrowser).each([
-    { platform: "web", caption: 0, dark: false },
-    { platform: "win32", caption: 40, dark: true },
-    { platform: "darwin", caption: 32, dark: false },
+    { platform: "web", dark: false },
+    { platform: "win32", dark: true },
+    { platform: "darwin", dark: false },
   ])(
     "keeps Vibe, counts and live host controls separate after resizing on $platform",
-    async ({ platform, caption, dark }) => {
+    async ({ platform, dark }) => {
       await import("../../index.css");
       const { page } = await import("vite-plus/test/browser");
       fixture.isElectron = platform !== "web";
@@ -840,12 +840,11 @@ describe("VibeOverviewPage", () => {
         ]) {
           const open = width >= 768 && width !== 1280;
           const sidebar = open ? Math.min(288, Math.max(208, width - 640)) : 0;
-          // Exercise the caption on restore after fullscreen, and a narrower client at high DPI.
-          const scale = caption ? (zoomByWidth.get(width) ?? 1) : 1;
-          const top = width === 1920 ? 0 : caption * scale;
+          // The viewport is the client area. Native chrome lives outside it.
+          const scale = fixture.isElectron ? (zoomByWidth.get(width) ?? 1) : 1;
           await act(async () => {
             await page.viewport(width, 800);
-            container.style.cssText = `position:fixed;inset:${top}px 0 0 ${sidebar}px`;
+            container.style.cssText = `position:fixed;inset:0 0 0 ${sidebar}px`;
             root.render(
               <TooltipProvider>
                 <SidebarProvider open={open} className="h-full min-h-0!">
@@ -878,7 +877,7 @@ describe("VibeOverviewPage", () => {
             2,
           );
           const parked = !open && width >= 768 ? 100 : sidebar;
-          const reserved = [new DOMRect(0, 0, width, top), new DOMRect(0, top, parked, 52)];
+          const reserved = [new DOMRect(0, 0, parked, 52)];
           expectSeparateTargets(
             [
               ...header.querySelectorAll(
@@ -909,7 +908,7 @@ describe("VibeOverviewPage", () => {
             expect(getComputedStyle(header).paddingRight).toBe("150px");
             expectSeparateTargets(
               [...header.querySelectorAll("h1,div[aria-hidden=true],button"), ...summary.children],
-              [...reserved, new DOMRect(width - 138, top, 138, 40)],
+              [...reserved, new DOMRect(width - 138, 0, 138, 40)],
             );
             expect(secondary.getBoundingClientRect().width).toBeGreaterThan(0);
             container.classList.remove("wco");
