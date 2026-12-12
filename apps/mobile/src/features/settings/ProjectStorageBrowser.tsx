@@ -82,8 +82,22 @@ export function ProjectStorageBrowser({
   const top = useRef(0);
   useEffect(() => {
     if (visible) scroll.current?.scrollTo({ y: Math.max(0, top.current - 72), animated: false });
-  }, [visible, scroll, review, receipt, file, notice, folder, offset, cleanup]);
-  const { candidates, valid } = storageOptions(state, Date.now());
+  }, [
+    visible,
+    scroll,
+    review,
+    receipt,
+    file,
+    notice,
+    folder,
+    offset,
+    listing?.candidateOffset,
+    cleanup,
+  ]);
+  const { candidates, valid, emptyMessage, reviewLabel, range, previous, next } = storageOptions(
+    state,
+    Date.now(),
+  );
   const open = () =>
     Alert.alert("Show project files?", storageWarning, [
       { text: "Cancel", style: "cancel" },
@@ -146,7 +160,7 @@ export function ProjectStorageBrowser({
                 />
                 {listing?.done && !file && (
                   <Action
-                    label={cleanup ? "Show files" : "Review cache (" + candidates.length + ")"}
+                    label={cleanup ? "Show files" : reviewLabel}
                     disabled={!!busy}
                     run={() => {
                       browser.dismiss();
@@ -218,9 +232,7 @@ export function ProjectStorageBrowser({
                     </View>
                   </>
                 ) : !candidates.length ? (
-                  <Text className="text-sm text-foreground-secondary">
-                    No eligible cache files found. Unknown files and deliverables are protected.
-                  </Text>
+                  <Text className="text-sm text-foreground-secondary">{emptyMessage}</Text>
                 ) : (
                   <>
                     <Text className="text-xs text-foreground-secondary">
@@ -247,6 +259,35 @@ export function ProjectStorageBrowser({
                         </View>
                       );
                     })}
+                    {range && (
+                      <View className="flex-row flex-wrap items-center gap-2">
+                        {previous !== null && (
+                          <Action
+                            label="Previous caches"
+                            disabled={!!busy}
+                            run={() => void browser.candidatePage(previous)}
+                          />
+                        )}
+                        <Text
+                          accessibilityLiveRegion="polite"
+                          className="text-xs text-foreground-secondary"
+                        >
+                          {range}
+                        </Text>
+                        {next !== null && (
+                          <Action
+                            label="Next caches"
+                            disabled={!!busy}
+                            run={() => void browser.candidatePage(next)}
+                          />
+                        )}
+                      </View>
+                    )}
+                    <Action
+                      label={"Dry run (" + selected.length + ")"}
+                      disabled={!valid || !selected.length || !!busy}
+                      run={() => void browser.review()}
+                    />
                     {candidates.map(({ entry, label, protectedBy }) => {
                       const checked = selected.includes(entry.path);
                       const disabled =
@@ -268,11 +309,6 @@ export function ProjectStorageBrowser({
                         </Pressable>
                       );
                     })}
-                    <Action
-                      label={"Dry run (" + selected.length + ")"}
-                      disabled={!valid || !selected.length || !!busy}
-                      run={() => void browser.review()}
-                    />
                   </>
                 )
               ) : (

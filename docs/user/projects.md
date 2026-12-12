@@ -81,18 +81,23 @@ files have no preview. Previews can still contain sensitive information.
 
 **Cancel scan** stops further requests. **Refresh** starts a new scan. Partial totals may
 omit links, unreadable folders, other volumes and paths beyond scan limits. Open smaller
-folders if the scan reaches 250,000 entries, 10,000 direct children or 100 candidates.
+folders if the scan reaches 250,000 entries, 10,000 direct children or 10,000 cache
+candidates. The cache limit disables cleanup while file browsing and size accounting continue.
 Use **Previous** and **Next** to page through long listings. Idle scans expire in five minutes.
 
 1. Choose **Review cache** to see possible savings, age and why each file can be regenerated.
    This initial list is provisional. Only recognized TypeScript incremental state and ESLint
    caches in supported project locations can pass the dry run. The server checks file contents,
    ownership, Git ignore rules, tracking, locks, open handles and active project work.
+   Nested Git repositories and worktrees are protected. Unsupported formats, unexpected
+   fields and lint results with diagnostics stay on disk.
 2. Set the minimum age in days and how many newest candidates to keep in this scan. Enter
    part of a relative path to exclude matches, ignoring case. Changing a filter clears
-   selections. These controls apply to this visit and never schedule automatic deletion.
+   selections. **Previous caches** and **Next caches** preserve selections. Retention
+   applies across all pages, newest first. These controls apply to this visit and never schedule automatic deletion.
 3. Select up to 20 files and choose **Dry run**. Check the exact paths and estimated space.
-   Cancel or confirm permanent deletion within one minute. The server checks again and skips
+   A blocked dry run lists the paths and reasons and deselects only those files. Run it
+   again to review the remaining selection. Cancel or confirm permanent deletion within one minute. The server checks again and skips
    files it can no longer verify. Refresh after cleanup to see the new totals.
 4. Check the failure list and measured gain in free space. Other disk activity, snapshots
    and delayed block release can change this number, even when removal succeeds.

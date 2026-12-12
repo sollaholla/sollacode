@@ -22,6 +22,9 @@ const listing = {
   done: true,
   limited: false,
   folders: 2,
+  candidateCount: 2,
+  candidateOffset: 0,
+  candidatesLimited: false,
   count: 2,
   skipped: 0,
   total: 60,
@@ -93,4 +96,51 @@ it("shows retention and exclusion reasons and invalidates confirmation when filt
   });
   expect(storageReceipt(browser.snapshot().receipt!)).toContain(old.path);
   expect(browser.snapshot().listing).toBeUndefined();
+});
+
+it("retains globally, preserves selections across pages and deselects only blocked files", async () => {
+  const browser = createStorageBrowser(async (request) => {
+    if (request.action === "review")
+      return {
+        kind: "blocked",
+        failures: [{ path: "tracked.tsbuildinfo", reason: "File is tracked by Git." }],
+      };
+    const candidateOffset = request.action === "page" ? (request.candidateOffset ?? 0) : 0;
+    return {
+      ...listing,
+      candidateOffset,
+      candidateCount: 41,
+      candidates: candidateOffset ? [old] : listing.candidates,
+    };
+  });
+  await browser.browse("");
+  browser.limits({ keep: "2" });
+  browser.toggle("tracked.tsbuildinfo");
+  const options = () => storageOptions(browser.snapshot(), now);
+  expect(options().next).toBe(40);
+  await browser.candidatePage(40);
+  expect(options()).toMatchObject({
+    previous: 0,
+    next: null,
+    range: "41–41 of 41",
+    candidates: [{ protectedBy: "" }],
+  });
+  browser.toggle(old.path);
+  expect(browser.snapshot().selected).toHaveLength(2);
+  await browser.review();
+  expect(browser.snapshot().notice).toContain("tracked.tsbuildinfo · File is tracked by Git.");
+  expect(browser.snapshot().selected).toEqual([old.path]);
+  expect(browser.confirm()).toBeUndefined();
+});
+it("distinguishes incomplete scans from empty cleanup lists", async () => {
+  for (const flags of [{ limited: true }, { candidatesLimited: true }]) {
+    const browser = createStorageBrowser(async () => ({
+      ...listing,
+      ...flags,
+      candidates: [],
+      candidateCount: 0,
+    }));
+    await browser.browse("");
+    expect(storageOptions(browser.snapshot(), now).emptyMessage).toContain("Incomplete scan");
+  }
 });

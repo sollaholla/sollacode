@@ -45,9 +45,12 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
   useEffect(() => {
     if (!visible) return;
     panel.current?.focus({ preventScroll: true });
-    panel.current?.scrollIntoView({ block: "nearest" });
-  }, [visible, folder, file, review, receipt, offset, cleanup, notice]);
-  const { candidates, valid } = storageOptions(state, Date.now());
+    panel.current?.scrollIntoView({ block: "start" });
+  }, [visible, folder, file, review, receipt, offset, listing?.candidateOffset, cleanup, notice]);
+  const { candidates, valid, emptyMessage, reviewLabel, range, previous, next } = storageOptions(
+    state,
+    Date.now(),
+  );
   const open = async () => {
     if (!(await confirmInApp(storageWarning, { confirmLabel: "Show files" }))) return;
     setVisible(true);
@@ -132,7 +135,7 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
                   setCleanup(!cleanup);
                 }}
               >
-                {cleanup ? "Show files" : "Review cache (" + candidates.length + ")"}
+                {cleanup ? "Show files" : reviewLabel}
               </Button>
             )}
           </div>
@@ -147,7 +150,7 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
               </p>
             )}
             {listing && <p>{storageSummary(listing)}</p>}
-            {notice && <p className="text-destructive">{notice}</p>}
+            {notice && <p className="whitespace-pre-wrap text-destructive">{notice}</p>}
             {receipt && (
               <p className="whitespace-pre-wrap text-foreground">{storageReceipt(receipt)}</p>
             )}
@@ -190,7 +193,7 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
                 </div>
               </div>
             ) : candidates.length === 0 ? (
-              <p>No eligible cache files found. Unknown files and deliverables are protected.</p>
+              <p>{emptyMessage}</p>
             ) : (
               <div className="space-y-3">
                 <p className="text-xs text-muted-foreground">
@@ -213,6 +216,38 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
                     </label>
                   ))}
                 </div>
+                {range && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {previous !== null && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!busy}
+                        onClick={() => void browser.candidatePage(previous)}
+                      >
+                        Previous caches
+                      </Button>
+                    )}
+                    <span role="status">{range}</span>
+                    {next !== null && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!busy}
+                        onClick={() => void browser.candidatePage(next)}
+                      >
+                        Next caches
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <Button
+                  size="sm"
+                  disabled={!valid || !selected.length || !!busy}
+                  onClick={() => void browser.review()}
+                >
+                  Dry run ({selected.length})
+                </Button>
                 {candidates.map(({ entry, label, protectedBy }) => (
                   <label key={entry.path} className="flex items-start gap-2">
                     <input
@@ -232,13 +267,6 @@ export function ProjectStorageBrowser({ project }: { project: ProjectOverview["p
                     </span>
                   </label>
                 ))}
-                <Button
-                  size="sm"
-                  disabled={!valid || !selected.length || !!busy}
-                  onClick={() => void browser.review()}
-                >
-                  Dry run ({selected.length})
-                </Button>
               </div>
             )
           ) : (
