@@ -10,6 +10,7 @@ import {
   type RuntimeMode,
   ThreadId,
   type TurnId,
+  type UsageLimitPauseInfo,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -30,7 +31,22 @@ import {
 } from "../../runtimeModeCeiling.ts";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { beginAskWait, endAskWait, noteAskAnswered } from "../../../spawnedChats/askWaits.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  findProviderUsageLimit,
+  formatMessageUsageLimitRefusal,
+  formatMidWaitUsageLimitStatus,
+  formatStartUsageLimitRefusal,
+  usageLimitErrorCode,
+} from "../../../provider/usageLimitStatus.ts";
+import {
+  beginAskWait,
+  endAskWait,
+  noteAskAnswered,
+  noteAskReported,
+} from "../../../spawnedChats/askWaits.ts";
 import {
   ASK_WINDOW_MS,
   type ConsultActor,
@@ -84,7 +100,9 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   }
   const projection = yield* ProjectionSnapshotQuery;
   const engine = yield* OrchestrationEngineService;
+  const providerRegistry = yield* ProviderRegistry;
   const crypto = yield* Crypto.Crypto;
+  const readProviders = () => providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []));
 
   const randomId = crypto.randomUUIDv4.pipe(
     Effect.mapError(() =>
@@ -261,6 +279,45 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
 
   const now = yield* DateTime.now;
   const nowMs = DateTime.toEpochMillis(now);
+  const providers = yield* readProviders();
+  if (destination.kind === "thread") {
+    const usageLimit = detectThreadUsageLimit(destination.thread, providers, nowMs);
+    if (usageLimit !== null) {
+      const alternatives = availableAlternativeProviders(
+        providers,
+        usageLimit.providerInstanceId,
+        nowMs,
+      );
+      return yield* new WorkspaceConsultRefusedError({
+        reason: formatMessageUsageLimitRefusal({
+          targetLabel: `"${destination.thread.title}"`,
+          usageLimit,
+          alternatives,
+        }),
+        code: usageLimitErrorCode(usageLimit),
+        usageLimit,
+      });
+    }
+  } else {
+    const usageLimit = findProviderUsageLimit(destination.modelSelection, providers, nowMs);
+    if (usageLimit !== null) {
+      const alternatives = availableAlternativeProviders(
+        providers,
+        usageLimit.providerInstanceId,
+        nowMs,
+      );
+      return yield* new WorkspaceConsultRefusedError({
+        reason: formatStartUsageLimitRefusal({
+          actionLabel: `start a new conversation in "${destination.project.title}"`,
+          usageLimit,
+          alternatives,
+        }),
+        code: usageLimitErrorCode(usageLimit),
+        usageLimit,
+      });
+    }
+  }
+
   const recentAsks = (askLog.get(actor.threadId) ?? []).filter((at) => nowMs - at < ASK_WINDOW_MS);
   if (recentAsks.length >= MAX_ASKS_PER_WINDOW) {
     return yield* new WorkspaceConsultRefusedError({
@@ -295,6 +352,7 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
   type AskReplyOutcome =
     | { readonly kind: "message"; readonly id: MessageId; readonly text: string }
     | { readonly kind: "direct"; readonly text: string }
+    | { readonly kind: "usage-limit"; readonly usageLimit: UsageLimitPauseInfo }
     | null;
   const askAndAwaitReply = Effect.gen(function* () {
     const askedAt = DateTime.formatIso(now);
@@ -434,6 +492,28 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
             .getThreadShellById(targetId)
             .pipe(Effect.mapError(failed("waiting for the reply")));
           if (Option.isNone(current)) return Option.some(null);
+          // Wake immediately if the target chat hits a usage limit or runs out
+          // of credits mid-wait, even before a new turn finishes projecting.
+          const currentProviders = yield* readProviders();
+          const checkNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const pausedUsageLimit = detectThreadUsageLimit(
+            current.value,
+            currentProviders,
+            checkNowMs,
+            { checkProviderHeadroom: false },
+          );
+          if (pausedUsageLimit !== null) {
+            const turnKey = current.value.latestTurn?.turnId ?? "none";
+            noteAskReported(
+              targetId,
+              actor.threadId,
+              `blocked:${pausedUsageLimit.reason}:${turnKey}`,
+            );
+            return Option.some({
+              kind: "usage-limit" as const,
+              usageLimit: pausedUsageLimit,
+            });
+          }
           const latest = current.value.latestTurn;
           if (latest === null || latest.state === "running") return Option.none();
           // The prior turn carries the answer only when it was running when we
@@ -547,6 +627,30 @@ export const handleAsk = Effect.fn("WorkspaceConsult.ask")(function* (
               : {}),
           }
         : {}),
+    });
+  }
+
+  if (resolvedAnswer?.kind === "usage-limit") {
+    const latestProviders = yield* readProviders();
+    const latestNowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const alternatives = availableAlternativeProviders(
+      latestProviders,
+      resolvedAnswer.usageLimit.providerInstanceId,
+      latestNowMs,
+    );
+    const targetLabel =
+      destination.kind === "thread" ? `"${destination.thread.title}"` : "The new conversation";
+    return consultResult({
+      action: "ask",
+      status: formatMidWaitUsageLimitStatus({
+        targetLabel,
+        usageLimit: resolvedAnswer.usageLimit,
+        alternatives,
+      }),
+      threadId: targetId,
+      answered: false,
+      pausedOnUsageLimit: true,
+      usageLimit: resolvedAnswer.usageLimit,
     });
   }
 

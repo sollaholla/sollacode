@@ -1,4 +1,10 @@
-import { IsoDateTime, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  IsoDateTime,
+  ProjectId,
+  ThreadId,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -36,6 +42,10 @@ const StartedChat = Schema.Struct({
   state: Schema.String,
   /** What it is waiting on, why it is blocked, or how it ended. */
   detail: Schema.optional(Schema.String),
+  /** Present and true when the chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when the chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   mode: Schema.String,
   startedAt: IsoDateTime,
 });
@@ -64,7 +74,11 @@ export class ProjectChatUnavailableError extends Schema.TaggedErrorClass<Project
 
 export class ProjectChatRefusedError extends Schema.TaggedErrorClass<ProjectChatRefusedError>()(
   "ProjectChatRefusedError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
+  },
 ) {
   override get message(): string {
     return this.reason;

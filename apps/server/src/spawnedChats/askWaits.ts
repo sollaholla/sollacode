@@ -17,9 +17,30 @@ export interface AskWaits {
   readonly live: Map<string, Map<string, number>>;
   /** The turn whose reply an ask last carried back: target → asker and turn. */
   readonly answered: Map<string, { readonly askerThreadId: string; readonly turnId: string }>;
+  /** The blocked notice key an ask already reported directly: target → asker and key. */
+  readonly reported?: Map<string, { readonly askerThreadId: string; readonly key: string }>;
 }
 
-export const processAskWaits: AskWaits = { live: new Map(), answered: new Map() };
+const fallbackReported = new WeakMap<
+  AskWaits,
+  Map<string, { readonly askerThreadId: string; readonly key: string }>
+>();
+
+const reportedMapOf = (waits: AskWaits) => {
+  if (waits.reported !== undefined) return waits.reported;
+  let map = fallbackReported.get(waits);
+  if (map === undefined) {
+    map = new Map();
+    fallbackReported.set(waits, map);
+  }
+  return map;
+};
+
+export const processAskWaits: AskWaits = {
+  live: new Map(),
+  answered: new Map(),
+  reported: new Map(),
+};
 
 const watchedBy = (index: SpawnedChatIndex, target: string, asker: string) =>
   index.byChild.get(target)?.spawnerThreadId === asker;
@@ -66,4 +87,26 @@ export const wasAnsweredByAsk = (
 ) => {
   const answer = waits.answered.get(target);
   return answer?.askerThreadId === asker && answer.turnId === turnId;
+};
+
+export function noteAskReported(
+  target: string,
+  asker: string,
+  key: string,
+  waits: AskWaits = processAskWaits,
+  index: SpawnedChatIndex = processSpawnedChats,
+): void {
+  if (watchedBy(index, target, asker)) {
+    reportedMapOf(waits).set(target, { askerThreadId: asker, key });
+  }
+}
+
+export const wasReportedByAsk = (
+  target: string,
+  asker: string,
+  key: string,
+  waits: AskWaits = processAskWaits,
+) => {
+  const report = reportedMapOf(waits).get(target);
+  return report?.askerThreadId === asker && report.key === key;
 };

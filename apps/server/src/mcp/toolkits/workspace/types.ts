@@ -7,6 +7,8 @@ import {
   TerminalSessionStatus,
   ThreadId,
   TrimmedNonEmptyString,
+  UsageLimitErrorCode,
+  UsageLimitPauseInfo,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -163,6 +165,10 @@ export const WorkspaceThreadSummary = Schema.Struct({
       effort: Schema.optional(Schema.String),
     }),
   ),
+  /** Present and true when this chat is currently paused on a usage limit. */
+  pausedOnUsageLimit: Schema.optional(Schema.Boolean),
+  /** Present when this chat is paused on a usage limit or its provider/model is out of usage. */
+  usageLimit: Schema.optional(UsageLimitPauseInfo),
   terminals: Schema.Array(WorkspaceTerminalSummary),
 });
 export type WorkspaceThreadSummary = typeof WorkspaceThreadSummary.Type;
@@ -351,6 +357,8 @@ export class WorkspaceOrchestrationRefusedError extends Schema.TaggedErrorClass<
   "WorkspaceOrchestrationRefusedError",
   {
     reason: Schema.String,
+    code: Schema.optional(UsageLimitErrorCode),
+    usageLimit: Schema.optional(UsageLimitPauseInfo),
   },
 ) {
   override get message(): string {

@@ -58,9 +58,20 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ThreadPendingWorkSignal } from "../persistence/Services/ThreadPendingWorkSignal.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+} from "../provider/usageLimitStatus.ts";
 import { resolveOwningVmAgent } from "../vm/owningAgent.ts";
-import { isAskWaiting, processAskWaits, wasAnsweredByAsk, type AskWaits } from "./askWaits.ts";
+import {
+  isAskWaiting,
+  processAskWaits,
+  wasAnsweredByAsk,
+  wasReportedByAsk,
+  type AskWaits,
+} from "./askWaits.ts";
 import {
   forgetSpawnedChat,
   loadSpawnedChatWatches,
@@ -115,6 +126,7 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
   const engine = yield* OrchestrationEngineService;
   const projections = yield* ProjectionSnapshotQuery;
   const providers = yield* ProviderService;
+  const providerRegistry = yield* ProviderRegistry;
   const agents = yield* VmAgentStore;
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
 
@@ -249,6 +261,20 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
           return false;
         }
       }
+      const isUsageLimitBlocked =
+        status.kind === "blocked" &&
+        (status.reason === "usage-limit" || status.reason === "out-of-credits");
+      if (isUsageLimitBlocked) {
+        if (isAskWaiting(childThreadId, watch.spawnerThreadId, askWaits)) {
+          held.set(childThreadId, { schedulerSettled });
+          return false;
+        }
+        if (wasReportedByAsk(childThreadId, watch.spawnerThreadId, key, askWaits)) {
+          held.delete(childThreadId);
+          yield* told;
+          return false;
+        }
+      }
       // Only a turn in flight can be cut off. Between an Agent-mode chat's
       // turns the notice simply becomes its next one.
       if (isThreadSessionWorking(spawner.value) && (yield* cannotJoinRunningTurn(spawner.value))) {
@@ -258,6 +284,38 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
       if (yield* isStoppedAgentChat(spawner.value)) {
         held.set(childThreadId, { schedulerSettled });
         return false;
+      }
+      let usageLimitNoticeContext:
+        | {
+            readonly providerInstanceId?: string;
+            readonly providerName?: string;
+            readonly accountLabel?: string;
+            readonly model?: string;
+            readonly resetsAt?: string;
+            readonly alternatives?: ReadonlyArray<string>;
+          }
+        | undefined;
+      if (isUsageLimitBlocked) {
+        const providerSnapshots = yield* providerRegistry.getProviders.pipe(
+          Effect.orElseSucceed(() => []),
+        );
+        const detected = detectThreadUsageLimit(child.value, providerSnapshots, nowMs, {
+          checkProviderHeadroom: false,
+        });
+        if (detected !== null) {
+          usageLimitNoticeContext = {
+            providerInstanceId: detected.providerInstanceId,
+            providerName: detected.providerName,
+            ...(detected.accountLabel ? { accountLabel: detected.accountLabel } : {}),
+            ...(detected.model ? { model: detected.model } : {}),
+            ...(detected.resetsAt ? { resetsAt: detected.resetsAt } : {}),
+            alternatives: availableAlternativeProviders(
+              providerSnapshots,
+              detected.providerInstanceId,
+              nowMs,
+            ),
+          };
+        }
       }
       held.delete(childThreadId);
       yield* engine.dispatch({
@@ -277,6 +335,7 @@ export const makeSpawnedChatNotices = Effect.fn("SpawnedChatNotices.make")(funct
             lastReply: status.kind === "ended" ? lastReply?.text : undefined,
             errorMessage:
               status.kind === "blocked" ? (child.value.session?.lastError ?? undefined) : undefined,
+            ...(usageLimitNoticeContext ? { usageLimit: usageLimitNoticeContext } : {}),
           }),
           attachments: [],
         },

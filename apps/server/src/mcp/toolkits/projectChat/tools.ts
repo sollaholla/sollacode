@@ -4,6 +4,7 @@ import { SqlClient } from "effect/unstable/sql";
 
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectChatError, ProjectChatInput, ProjectChatResult } from "./types.ts";
 
@@ -31,6 +32,7 @@ export const ProjectChatTool = Tool.make("project_chat", {
     McpInvocationContext.McpInvocationContext,
     ProjectionSnapshotQuery,
     OrchestrationEngineService,
+    ProviderRegistry,
     SqlClient.SqlClient,
     Crypto.Crypto,
   ],

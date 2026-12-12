@@ -14,6 +14,7 @@ import { ThreadHistoryQuery } from "../mcp/toolkits/history/ThreadHistoryQuery.t
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentStore } from "../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { RelayedEnvironments } from "../relay/RelayedEnvironments.ts";
 import {
   consultInputFor,
@@ -164,6 +165,7 @@ describe("quickAnswer", () => {
             get: () => Effect.succeed(Option.map(key, (value) => new TextEncoder().encode(value))),
           }),
           Layer.mock(VmAgentStore)({}),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
           Layer.mock(ProjectionSnapshotQuery)({}),
           Layer.mock(OrchestrationEngineService)({}),
           Layer.mock(RelayedEnvironments)({}),

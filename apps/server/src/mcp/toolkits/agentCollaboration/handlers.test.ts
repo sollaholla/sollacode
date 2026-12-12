@@ -1,6 +1,8 @@
 import {
   EnvironmentId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   ThreadId,
   VmAgentDelegationId,
   VmAgentId,
@@ -16,6 +18,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import {
   type DelegateVmAgentWorkInput,
   VmAgentCollaboration,
@@ -71,32 +74,48 @@ const sideChatParents = new Map<ThreadId, ThreadId>([
   [agentSideChatThreadId, sourceThreadId],
 ]);
 
-const makeHarness = () => {
+const makeHarness = (
+  options: {
+    readonly providers?: ReadonlyArray<ServerProvider>;
+    readonly extraAgents?: ReadonlyArray<VmAgent>;
+    readonly extraThreads?: ReadonlyMap<ThreadId, OrchestrationThreadShell>;
+  } = {},
+) => {
   const delegated: Array<{ readonly source: VmAgentId; readonly input: DelegateVmAgentWorkInput }> =
     [];
   let wakeCount = 0;
+  const allAgents = [sourceAgent, ...(options.extraAgents ?? [])];
   const agentStore = Layer.mock(VmAgentStore)({
+    list: () => Effect.succeed(allAgents),
+    getById: (id) =>
+      Effect.succeed(Option.fromNullishOr(allAgents.find((entry) => entry.vmAgentId === id))),
     getByThreadId: (threadId) =>
-      Effect.succeed(threadId === sourceThreadId ? Option.some(sourceAgent) : Option.none()),
+      Effect.succeed(Option.fromNullishOr(allAgents.find((entry) => entry.threadId === threadId))),
   });
   const collaborationStore = Layer.mock(VmAgentCollaborationStore)({
+    getById: (id) => Effect.succeed(id === delegationId ? Option.some(delegation) : Option.none()),
     getByWorkerThreadId: (threadId) =>
       Effect.succeed(threadId === workerThreadId ? Option.some(delegation) : Option.none()),
   });
   const projection = Layer.mock(ProjectionSnapshotQuery)({
     getThreadShellById: (threadId) =>
       Effect.succeed(
-        Option.fromNullishOr(sideChatParents.get(threadId)).pipe(
-          Option.map(
-            (parent) =>
-              ({
-                id: threadId,
-                isSideChat: true,
-                sideChatParentThreadId: parent,
-              }) as OrchestrationThreadShell,
-          ),
-        ),
+        options.extraThreads?.has(threadId)
+          ? Option.some(options.extraThreads.get(threadId)!)
+          : Option.fromNullishOr(sideChatParents.get(threadId)).pipe(
+              Option.map(
+                (parent) =>
+                  ({
+                    id: threadId,
+                    isSideChat: true,
+                    sideChatParentThreadId: parent,
+                  }) as OrchestrationThreadShell,
+              ),
+            ),
       ),
+  });
+  const providerRegistry = Layer.mock(ProviderRegistry)({
+    getProviders: Effect.succeed(options.providers ?? []),
   });
   const collaboration = Layer.mock(VmAgentCollaboration)({
     delegate: (source, input) =>
@@ -138,7 +157,14 @@ const makeHarness = () => {
   return {
     delegated,
     wakeCount: () => wakeCount,
-    layer: Layer.mergeAll(agentStore, collaborationStore, projection, collaboration, scheduler),
+    layer: Layer.mergeAll(
+      agentStore,
+      collaborationStore,
+      projection,
+      providerRegistry,
+      collaboration,
+      scheduler,
+    ),
   };
 };
 
@@ -146,6 +172,7 @@ type Services =
   | VmAgentStore
   | VmAgentCollaborationStore
   | ProjectionSnapshotQuery
+  | ProviderRegistry
   | VmAgentCollaboration
   | VmAgentTaskScheduler;
 
@@ -316,4 +343,264 @@ it.effect("shows any chat the agent roster and points it at workspace_consult", 
     }
     assert.strictEqual(harness.delegated.length, 0);
   }),
+);
+
+it.effect(
+  "refuses delegating to a target agent paused on a usage limit and exposes paused status in list_agents",
+  () =>
+    Effect.gen(function* () {
+      const targetThreadId = ThreadId.make("thread-collaboration-target");
+      const targetAgent = {
+        vmAgentId: targetAgentId,
+        name: "Ops Agent",
+        threadId: targetThreadId,
+        controlMode: "agent",
+        icon: null,
+      } as VmAgent;
+      const pausedTargetThread = {
+        id: targetThreadId,
+        title: "Ops Agent",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        latestTurn: {
+          turnId: "turn-1",
+          state: "error",
+          requestedAt: iso,
+          startedAt: iso,
+          completedAt: iso,
+          assistantMessageId: null,
+        },
+        pendingWork: null,
+        session: {
+          threadId: targetThreadId,
+          status: "error",
+          providerName: "Claude",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "auto",
+          activeTurnId: null,
+          lastError: "You've hit your usage limit",
+          updatedAt: iso,
+        },
+      } as unknown as OrchestrationThreadShell;
+      const harness = makeHarness({
+        extraAgents: [targetAgent],
+        extraThreads: new Map([[targetThreadId, pausedTargetThread]]),
+        providers: [
+          {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+            displayName: "Claude",
+            enabled: true,
+            installed: true,
+            version: "1.0.0",
+            status: "ready",
+            auth: { status: "authenticated", label: "Work" },
+            checkedAt: iso,
+            availability: "available",
+            accountUsageReportedAt: iso,
+            accountUsage: {
+              rate_limits: {
+                seven_day: { utilization: 100, resets_at: "2099-08-20T12:00:00.000Z" },
+              },
+            },
+            models: [],
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+      });
+
+      const listed = yield* run(
+        handleAgentCollaboration({ action: "list_agents" }),
+        harness.layer,
+        plainThreadId,
+      );
+      const targetRow = listed.agents?.find((entry) => entry.vmAgentId === targetAgentId);
+      assert.strictEqual(targetRow?.pausedOnUsageLimit, true);
+      assert.strictEqual(targetRow?.usageLimit?.resetsAt, "2099-08-20T12:00:00.000Z");
+      assert.include(listed.status, "1 paused on a usage limit");
+
+      const refused = yield* Effect.flip(
+        run(
+          handleAgentCollaboration({
+            action: "delegate",
+            targetKind: "agent",
+            targetVmAgentId: targetAgentId,
+            title: "Check logs",
+            task: "Inspect errors",
+            idempotencyKey: "paused-target-1",
+          }),
+          harness.layer,
+          sourceThreadId,
+        ),
+      );
+      assert.strictEqual(refused._tag, "AgentCollaborationRefusedError");
+      if (refused._tag !== "AgentCollaborationRefusedError") return;
+      assert.strictEqual(refused.code, "usage_limit");
+      assert.strictEqual(refused.usageLimit?.providerInstanceId, "claudeAgent");
+      assert.include(refused.message, "Do not keep retrying");
+      assert.strictEqual(harness.delegated.length, 0);
+    }),
+);
+
+it.effect(
+  "refuses ephemeral delegation on an exhausted provider and follow-up send_message on a paused worker, and exposes pause info in read_work",
+  () =>
+    Effect.gen(function* () {
+      const resetAt = "2099-08-20T12:00:00.000Z";
+      const sourceThread = {
+        id: sourceThreadId,
+        title: "Source Agent",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        latestTurn: null,
+        pendingWork: null,
+        session: null,
+      } as unknown as OrchestrationThreadShell;
+      const pausedWorker = {
+        id: workerThreadId,
+        title: "Worker: Check logs",
+        isSideChat: true,
+        sideChatParentThreadId: sourceThreadId,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        latestTurn: {
+          turnId: "turn-w1",
+          state: "error",
+          requestedAt: iso,
+          startedAt: iso,
+          completedAt: iso,
+          assistantMessageId: null,
+        },
+        pendingWork: null,
+        session: {
+          threadId: workerThreadId,
+          status: "error",
+          providerName: "Claude",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          runtimeMode: "auto",
+          activeTurnId: null,
+          lastError: "You've hit your usage limit",
+          updatedAt: iso,
+        },
+      } as unknown as OrchestrationThreadShell;
+      const workerDelegation = {
+        delegationId,
+        rootVmAgentId: sourceAgentId,
+        sourceVmAgentId: sourceAgentId,
+        targetVmAgentId: null,
+        workerThreadId,
+        title: "Check logs",
+        status: "running",
+      } as never;
+      const providers: ReadonlyArray<ServerProvider> = [
+        {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "Work" },
+          checkedAt: iso,
+          availability: "available",
+          accountUsageReportedAt: iso,
+          accountUsage: {
+            rate_limits: { seven_day: { utilization: 100, resets_at: resetAt } },
+          },
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const layer = Layer.mergeAll(
+        Layer.mock(VmAgentStore)({
+          list: () => Effect.succeed([sourceAgent]),
+          getById: (id) =>
+            Effect.succeed(id === sourceAgentId ? Option.some(sourceAgent) : Option.none()),
+          getByThreadId: (threadId) =>
+            Effect.succeed(threadId === sourceThreadId ? Option.some(sourceAgent) : Option.none()),
+        }),
+        Layer.mock(VmAgentCollaborationStore)({
+          getById: (id) =>
+            Effect.succeed(id === delegationId ? Option.some(workerDelegation) : Option.none()),
+          getByWorkerThreadId: () => Effect.succeed(Option.none()),
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: (threadId) =>
+            Effect.succeed(
+              threadId === sourceThreadId
+                ? Option.some(sourceThread)
+                : threadId === workerThreadId
+                  ? Option.some(pausedWorker)
+                  : Option.none(),
+            ),
+        }),
+        Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+        Layer.mock(VmAgentCollaboration)({
+          getDetail: () =>
+            Effect.succeed({
+              delegation: workerDelegation,
+              rootAgent: null,
+              sourceAgent: null,
+              targetAgent: null,
+              messages: [],
+              hasEarlierMessages: false,
+            } as never),
+        }),
+        Layer.mock(VmAgentTaskScheduler)({ wake: () => Effect.void }),
+      );
+
+      const refusedEphemeral = yield* Effect.flip(
+        run(
+          handleAgentCollaboration({
+            action: "delegate",
+            targetKind: "ephemeral",
+            title: "Run check",
+            task: "Check status",
+            idempotencyKey: "ephemeral-exhausted-1",
+          }),
+          layer,
+          sourceThreadId,
+        ),
+      );
+      assert.strictEqual(refusedEphemeral._tag, "AgentCollaborationRefusedError");
+      if (refusedEphemeral._tag !== "AgentCollaborationRefusedError") return;
+      assert.strictEqual(refusedEphemeral.code, "usage_limit");
+      assert.include(refusedEphemeral.message, "Do not keep retrying");
+
+      const refusedFollowup = yield* Effect.flip(
+        run(
+          handleAgentCollaboration({
+            action: "send_message",
+            delegationId,
+            message: "Please retry",
+          }),
+          layer,
+          sourceThreadId,
+        ),
+      );
+      assert.strictEqual(refusedFollowup._tag, "AgentCollaborationRefusedError");
+      if (refusedFollowup._tag !== "AgentCollaborationRefusedError") return;
+      assert.strictEqual(refusedFollowup.code, "usage_limit");
+      assert.include(refusedFollowup.message, "Do not keep retrying");
+
+      const detail = yield* run(
+        handleAgentCollaboration({ action: "read_work", delegationId }),
+        layer,
+        sourceThreadId,
+      );
+      if (detail.action !== "read_work") return assert.fail("expected read_work");
+      assert.strictEqual(detail.pausedOnUsageLimit, true);
+      assert.strictEqual(detail.usageLimit?.resetsAt, resetAt);
+      assert.include(detail.status, "paused on a usage limit");
+      assert.include(detail.status, "Do not keep retrying");
+    }),
 );

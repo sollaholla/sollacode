@@ -284,7 +284,13 @@ export const consultAs = Effect.fn("WorkspaceConsult.as")(function* (
     const reachedSummary = answers.flatMap(({ source, result }) => {
       if (result === null) return [];
       const count = result.threads?.length ?? result.projects?.length ?? 0;
-      return [`${count} on ${source.label}`];
+      const pausedCount =
+        result.threads?.filter((thread) => thread.pausedOnUsageLimit === true).length ?? 0;
+      return [
+        pausedCount > 0
+          ? `${count} on ${source.label} (${pausedCount} paused on a usage limit)`
+          : `${count} on ${source.label}`,
+      ];
     });
     const unreachable = answers.flatMap(({ source, error }) =>
       error === null ? [] : [source.label],

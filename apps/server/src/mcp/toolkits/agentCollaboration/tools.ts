@@ -4,6 +4,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VmAgentCollaboration } from "../../../vm/VmAgentCollaboration.ts";
 import { VmAgentTaskScheduler } from "../../../vm/VmAgentTaskScheduler.ts";
 import {
@@ -23,6 +24,7 @@ export const AgentCollaborationTool = Tool.make("agent_collaboration", {
     VmAgentStore,
     VmAgentCollaborationStore,
     ProjectionSnapshotQuery,
+    ProviderRegistry,
     VmAgentCollaboration,
     VmAgentTaskScheduler,
   ],

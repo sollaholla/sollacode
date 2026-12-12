@@ -1,4 +1,10 @@
-import { VmAgentDelegationId, VmAgentId } from "@t3tools/contracts";
+import {
+  type ServerProvider,
+  type VmAgentCollaborationAgentSummary,
+  VmAgentDelegationId,
+  VmAgentId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -6,6 +12,16 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  findProviderUsageLimit,
+  formatInspectUsageLimitWarning,
+  formatMessageUsageLimitRefusal,
+  formatStartUsageLimitRefusal,
+  readProviderSnapshots,
+  usageLimitErrorCode,
+} from "../../../provider/usageLimitStatus.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { type CollaborationActor, VmAgentCollaboration } from "../../../vm/VmAgentCollaboration.ts";
 import { VmAgentTaskScheduler } from "../../../vm/VmAgentTaskScheduler.ts";
@@ -15,6 +31,7 @@ import {
   AgentCollaborationInvalidInputError,
   AgentCollaborationNoActorError,
   AgentCollaborationOperationFailedError,
+  AgentCollaborationRefusedError,
   type AgentCollaborationInput,
 } from "./types.ts";
 
@@ -91,16 +108,64 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
       actor: { kind: "agent", vmAgentId: owningAgent.value.vmAgentId },
     } satisfies ResolvedActor;
   });
+  const enrichAgentsWithUsageLimit = Effect.fn("AgentCollaboration.enrichAgentsWithUsageLimit")(
+    function* (
+      summaries: ReadonlyArray<VmAgentCollaborationAgentSummary>,
+      providers: ReadonlyArray<ServerProvider>,
+      nowMs: number,
+    ) {
+      const agentRows = yield* agents.list().pipe(Effect.orElseSucceed(() => []));
+      const threadIdByAgent = new Map(
+        agentRows.map((agent) => [agent.vmAgentId, agent.threadId] as const),
+      );
+      return yield* Effect.forEach(
+        summaries,
+        (summary) =>
+          Effect.gen(function* () {
+            const threadId = threadIdByAgent.get(summary.vmAgentId) ?? null;
+            const thread =
+              threadId === null
+                ? Option.none()
+                : yield* projection
+                    .getThreadShellById(threadId)
+                    .pipe(Effect.orElseSucceed(() => Option.none()));
+            const usageLimit = Option.isSome(thread)
+              ? detectThreadUsageLimit(thread.value, providers, nowMs)
+              : summary.providerInstanceId !== null
+                ? findProviderUsageLimit(
+                    { instanceId: summary.providerInstanceId, model: summary.model },
+                    providers,
+                    nowMs,
+                  )
+                : null;
+            if (usageLimit === null) return summary;
+            return {
+              ...summary,
+              ...(usageLimit.source === "session-paused" ? { pausedOnUsageLimit: true } : {}),
+              usageLimit,
+            };
+          }),
+        { concurrency: 8 },
+      );
+    },
+  );
+
   const resolved: ResolvedActor | null = yield* resolveActor();
   if (resolved === null) {
     if (input.action !== "list_agents") {
       return yield* new AgentCollaborationNoActorError({ threadId: invocation.threadId });
     }
     const roster = yield* collaboration.snapshot();
+    const providers = yield* readProviderSnapshots();
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const enrichedAgents = yield* enrichAgentsWithUsageLimit(roster.agents, providers, nowMs);
+    const pausedCount = enrichedAgents.filter((agent) => agent.pausedOnUsageLimit === true).length;
     return {
       action: input.action,
-      status: `${roster.agents.length} agent${roster.agents.length === 1 ? "" : "s"} in this environment. To reach one, find its chat with workspace_consult list_threads (isAgent) and message it with ask.`,
-      agents: roster.agents,
+      status: `${enrichedAgents.length} agent${enrichedAgents.length === 1 ? "" : "s"} in this environment${
+        pausedCount > 0 ? ` (${pausedCount} paused on a usage limit)` : ""
+      }. To reach one, find its chat with workspace_consult list_threads (isAgent) and message it with ask.`,
+      agents: enrichedAgents,
       hasMoreAgents: roster.hasMoreAgents === true,
     };
   }
@@ -132,10 +197,18 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
   switch (input.action) {
     case "list_agents": {
       const snapshot = yield* actorSnapshot();
+      const providers = yield* readProviderSnapshots();
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const enrichedAgents = yield* enrichAgentsWithUsageLimit(snapshot.agents, providers, nowMs);
+      const pausedCount = enrichedAgents.filter(
+        (agent) => agent.pausedOnUsageLimit === true,
+      ).length;
       return {
         action: input.action,
-        status: `${snapshot.agents.length} collaborator${snapshot.agents.length === 1 ? "" : "s"} available in this scope.`,
-        agents: snapshot.agents,
+        status: `${enrichedAgents.length} collaborator${enrichedAgents.length === 1 ? "" : "s"} available in this scope${
+          pausedCount > 0 ? ` (${pausedCount} paused on a usage limit)` : ""
+        }.`,
+        agents: enrichedAgents,
         hasMoreAgents: snapshot.hasMoreAgents === true,
       };
     }
@@ -169,6 +242,76 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
               kind: "ephemeral" as const,
               ...(input.workerLabel?.trim() ? { label: input.workerLabel.trim() } : {}),
             };
+      const providers = yield* readProviderSnapshots();
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      if (target.kind === "agent") {
+        const targetAgent = yield* agents
+          .getById(target.vmAgentId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(targetAgent) && targetAgent.value.threadId !== null) {
+          const targetThread = yield* projection
+            .getThreadShellById(targetAgent.value.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(targetThread)) {
+            const usageLimit = detectThreadUsageLimit(targetThread.value, providers, nowMs);
+            if (usageLimit !== null) {
+              const alternatives = availableAlternativeProviders(
+                providers,
+                usageLimit.providerInstanceId,
+                nowMs,
+              );
+              return yield* new AgentCollaborationRefusedError({
+                reason:
+                  usageLimit.source === "session-paused"
+                    ? formatMessageUsageLimitRefusal({
+                        targetLabel: `agent "${targetAgent.value.name}"`,
+                        usageLimit,
+                        alternatives,
+                      })
+                    : formatStartUsageLimitRefusal({
+                        actionLabel: `delegate work to agent "${targetAgent.value.name}"`,
+                        usageLimit,
+                        alternatives,
+                      }),
+                code: usageLimitErrorCode(usageLimit),
+                usageLimit,
+              });
+            }
+          }
+        }
+      } else {
+        const sourceAgent = yield* agents
+          .getById(resolved.actor.vmAgentId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(sourceAgent) && sourceAgent.value.threadId !== null) {
+          const sourceThread = yield* projection
+            .getThreadShellById(sourceAgent.value.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(sourceThread)) {
+            const usageLimit = findProviderUsageLimit(
+              sourceThread.value.modelSelection,
+              providers,
+              nowMs,
+            );
+            if (usageLimit !== null) {
+              const alternatives = availableAlternativeProviders(
+                providers,
+                usageLimit.providerInstanceId,
+                nowMs,
+              );
+              return yield* new AgentCollaborationRefusedError({
+                reason: formatStartUsageLimitRefusal({
+                  actionLabel: "delegate work to an ephemeral worker",
+                  usageLimit,
+                  alternatives,
+                }),
+                code: usageLimitErrorCode(usageLimit),
+                usageLimit,
+              });
+            }
+          }
+        }
+      }
       const created = yield* collaboration.delegate(resolved.actor.vmAgentId, {
         target,
         title: title.trim(),
@@ -187,11 +330,93 @@ export const handleAgentCollaboration = Effect.fn("AgentCollaboration.handle")(f
     case "read_work": {
       const delegationId = VmAgentDelegationId.make(yield* requireField(input, "delegationId"));
       const detail = yield* collaboration.getDetail(resolved.actor, delegationId);
-      return { action: input.action, status: "Delegated work loaded.", detail };
+      const providers = yield* readProviderSnapshots();
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const targetThreadId =
+        detail.delegation.workerThreadId ??
+        (detail.delegation.targetVmAgentId !== null
+          ? (Option.getOrNull(
+              yield* agents
+                .getById(detail.delegation.targetVmAgentId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )?.threadId ?? null)
+          : null);
+      const targetThread =
+        targetThreadId === null
+          ? Option.none()
+          : yield* projection
+              .getThreadShellById(targetThreadId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+      const usageLimit = Option.isSome(targetThread)
+        ? detectThreadUsageLimit(targetThread.value, providers, nowMs)
+        : null;
+      const warning = usageLimit
+        ? ` Warning: ${formatInspectUsageLimitWarning({
+            usageLimit,
+            alternatives: availableAlternativeProviders(
+              providers,
+              usageLimit.providerInstanceId,
+              nowMs,
+            ),
+          })}`
+        : "";
+      return {
+        action: input.action,
+        status: `Delegated work loaded.${warning}`,
+        detail,
+        ...(usageLimit?.source === "session-paused" ? { pausedOnUsageLimit: true } : {}),
+        ...(usageLimit ? { usageLimit } : {}),
+      };
     }
     case "send_message": {
       const delegationId = VmAgentDelegationId.make(yield* requireField(input, "delegationId"));
       const message = yield* requireField(input, "message");
+      if (resolved.kind === "agent") {
+        const delegation = yield* store
+          .getById(delegationId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const isSourceSide =
+          Option.isSome(delegation) &&
+          (resolved.actor.vmAgentId === delegation.value.rootVmAgentId ||
+            resolved.actor.vmAgentId === delegation.value.sourceVmAgentId);
+        if (Option.isSome(delegation) && isSourceSide) {
+          const targetThreadId =
+            delegation.value.workerThreadId ??
+            (delegation.value.targetVmAgentId !== null
+              ? (Option.getOrNull(
+                  yield* agents
+                    .getById(delegation.value.targetVmAgentId)
+                    .pipe(Effect.orElseSucceed(() => Option.none())),
+                )?.threadId ?? null)
+              : null);
+          if (targetThreadId !== null) {
+            const targetThread = yield* projection
+              .getThreadShellById(targetThreadId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(targetThread)) {
+              const providers = yield* readProviderSnapshots();
+              const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+              const usageLimit = detectThreadUsageLimit(targetThread.value, providers, nowMs);
+              if (usageLimit !== null) {
+                const alternatives = availableAlternativeProviders(
+                  providers,
+                  usageLimit.providerInstanceId,
+                  nowMs,
+                );
+                return yield* new AgentCollaborationRefusedError({
+                  reason: formatMessageUsageLimitRefusal({
+                    targetLabel: `delegated work "${delegation.value.title}"`,
+                    usageLimit,
+                    alternatives,
+                  }),
+                  code: usageLimitErrorCode(usageLimit),
+                  usageLimit,
+                });
+              }
+            }
+          }
+        }
+      }
       const receipt = yield* collaboration.sendMessage(resolved.actor, {
         delegationId,
         message: message.trim(),
