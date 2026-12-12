@@ -5846,15 +5846,50 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
-    "browser geometry keeps the board header storage chip compact and non-overflowing across mobile and desktop viewports",
+    "browser geometry keeps the board header storage chip compact, aligned on Row 1 on sidebar-open desktop (<= 2 rows, popover inside pane), and mount-stable across mobile/desktop resizes",
     async () => {
       const { page } = await import("vite-plus/test/browser");
       await import("../../index.css");
 
-      fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running" }));
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers.toSorted((a, b) => a - b);
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          status: "running",
+          usesWorktrees: true,
+          releaseApproval: "auto",
+        }),
+      );
+      fixture.defaultVcsStatus = {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 0,
+        behindCount: 0,
+        hasWorkingTreeChanges: false,
+        workingTree: {
+          files: [],
+          insertions: 0,
+          deletions: 0,
+        },
+        pr: null,
+      };
       fixture.hostVitalsByEnv.set(ENV_ID, {
         readAt: DateTime.makeUnsafe(0),
-        battery: null,
+        battery: { percent: 100, pluggedIn: true },
         storage: { freeBytes: 48_000_000_000, totalBytes: 500_000_000_000 },
       });
 
@@ -5863,10 +5898,11 @@ describe("VibeBoardPage", () => {
       document.body.append(container);
       const { render, unmount } = renderBoard(container);
       try {
-        // 1. Mobile (375px and 430px): single mounted chip, compact height (<= 30px), no overflow.
+        // 1. Mobile (375px and 430px) + tablet sm:max-md (680px): single mounted chip, compact height (<= 30px), font-size parity with battery, no overflow.
         for (const [width, height] of [
           [375, 812],
           [430, 932],
+          [680, 800],
         ] as const) {
           await page.viewport(width, height);
           await render();
@@ -5874,6 +5910,7 @@ describe("VibeBoardPage", () => {
           const chips = header.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
           expect(chips, `chip count at ${width}px`).toHaveLength(1);
           const btn = chips[0]!.querySelector<HTMLButtonElement>("button")!;
+          const batterySpan = chips[0]!.querySelector<HTMLSpanElement>("span")!;
           const btnRect = btn.getBoundingClientRect();
           const headerRect = header.getBoundingClientRect();
           expect(header.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(
@@ -5885,32 +5922,90 @@ describe("VibeBoardPage", () => {
             headerRect.right + 0.5,
           );
           expect(headerRect.height, `header height at ${width}px`).toBeLessThanOrEqual(92);
+          // Battery and storage pills stay typographically matched (11px below md, including 640-767px).
+          expect(getComputedStyle(btn).fontSize, `font size parity at ${width}px`).toBe(
+            getComputedStyle(batterySpan).fontSize,
+          );
         }
 
-        // 2. Desktop (1280px): single-row header with storage chip aligned beside New item.
-        await page.viewport(1280, 800);
+        // Open the cleanup popover on mobile and verify resizing across 768px preserves the mounted popover (no remount reset).
+        await page.viewport(680, 800);
         await render();
+        const storageBtnBeforeResize = container.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => storageBtnBeforeResize.click());
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        // 2. Sidebar-open desktop (1280x800 viewport with 288px sidebar -> 992px main pane offset by 288px):
+        //    HostVitalsChip stays on Row 1 beside status, total header stays <= 2 rows (<= 96px),
+        //    and the cleanup popover stays strictly inside the board pane (never crosses the left sidebar divider).
+        await page.viewport(1280, 800);
+        container.style.marginLeft = "288px";
+        container.style.width = "992px";
+        await render();
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        const popoverEl = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+        const paneRect = container.getBoundingClientRect();
+        const popoverRect = popoverEl.getBoundingClientRect();
+        expect(popoverRect.left).toBeGreaterThanOrEqual(paneRect.left - 1);
+        expect(popoverRect.right).toBeLessThanOrEqual(paneRect.right + 1);
+
+        // Close popover before measuring header layout.
+        const desktopStorageBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => desktopStorageBtn.click());
+
         const desktopHeader = container.querySelector<HTMLElement>("header")!;
         const desktopChips = desktopHeader.querySelectorAll<HTMLElement>(
           '[data-slot="host-vitals-chip"]',
         );
         expect(desktopChips).toHaveLength(1);
-        const desktopStorageBtn = desktopChips[0]!.querySelector<HTMLButtonElement>("button")!;
+        const desktopHeading = desktopHeader.querySelector<HTMLElement>("h1")!;
+        const desktopStatus = desktopHeader.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
         const desktopNewBtn = [...desktopHeader.querySelectorAll<HTMLButtonElement>("button")].find(
           (b) => b.textContent?.trim() === "New item",
         )!;
+        const desktopAgentsSelect = desktopHeader.querySelector<HTMLElement>(
+          '[aria-label="Concurrent agents"]',
+        )!;
+        const desktopHeaderRect = desktopHeader.getBoundingClientRect();
         const desktopBtnRect = desktopStorageBtn.getBoundingClientRect();
-        const desktopNewRect = desktopNewBtn.getBoundingClientRect();
         expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
         expect(desktopBtnRect.height).toBeGreaterThanOrEqual(24);
         expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+        // Storage chip stays on Row 1 aligned with heading & status, never orphaned onto a 3rd row.
+        expect(distinctRowCenters([desktopHeading, desktopStatus, desktopStorageBtn])).toHaveLength(
+          1,
+        );
         expect(
-          Math.abs(
-            desktopBtnRect.top +
-              desktopBtnRect.height / 2 -
-              (desktopNewRect.top + desktopNewRect.height / 2),
-          ),
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopAgentsSelect,
+            desktopNewBtn,
+          ]).length,
         ).toBeLessThanOrEqual(2);
+        expect(desktopHeaderRect.height).toBeLessThanOrEqual(96);
+
+        // 3. Wide desktop (1520px viewport with 288px sidebar -> 1232px main pane): single-row header.
+        await page.viewport(1520, 900);
+        container.style.width = "1232px";
+        await render();
+        expect(
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopAgentsSelect,
+            desktopNewBtn,
+          ]),
+        ).toHaveLength(1);
       } finally {
         await unmount();
         container.remove();

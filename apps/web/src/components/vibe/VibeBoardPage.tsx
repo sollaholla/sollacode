@@ -3932,7 +3932,7 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
               >
-                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1">
+                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1 md:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -3942,9 +3942,7 @@ export function VibeBoardPage({
                     }
                     className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
                   />
-                  {mobileLayout ? (
-                    <HostVitalsChip environmentId={environmentId} compact className="md:hidden" />
-                  ) : null}
+                  <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
                 </div>
 
                 <div className="contents md:hidden">
@@ -4263,14 +4261,6 @@ export function VibeBoardPage({
                     <PlusIcon className="size-3.5" />
                     New item
                   </Button>
-
-                  {!mobileLayout ? (
-                    <HostVitalsChip
-                      environmentId={environmentId}
-                      compact
-                      className="max-md:hidden"
-                    />
-                  ) : null}
                 </div>
               </div>
             ) : null}

@@ -264,6 +264,11 @@ it("retries opening the acknowledged thread without starting another cleanup", a
 });
 
 it("supports compact trigger sizing and redacted host labels for multi-environment headers", async () => {
+  mocks.environment.mockReturnValue({
+    label: "Build Box 192.168.1.10",
+    connection: { phase: "connected" },
+    serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+  });
   await act(async () =>
     root.render(
       <StorageCleanupPopover
@@ -277,10 +282,14 @@ it("supports compact trigger sizing and redacted host labels for multi-environme
   const trigger = button("42 GB");
   expect(trigger.className).not.toContain("max-sm:h-11");
   expect(trigger.className).toContain("max-md:h-6.5");
+  expect(trigger.className).toContain("sm:max-md:text-[11px]");
   expect(trigger.textContent).toContain("Build Box");
   expect(trigger.textContent).not.toContain("192.168.1.10");
   expect(trigger.getAttribute("aria-label")).toContain("Build Box");
   expect(trigger.getAttribute("aria-label")).not.toContain("192.168.1.10");
   await click(trigger);
   expect(document.body.textContent).toContain("Free up storage space");
+  expect(document.body.textContent).toContain("Dedicated workspace on Build Box");
+  expect(document.body.textContent).toContain("Asks active project chats on Build Box");
+  expect(document.body.textContent).not.toContain("192.168.1.10");
 });

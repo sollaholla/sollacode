@@ -1399,6 +1399,50 @@ describe("VibeOverviewPage", () => {
         expect(
           wcoHeaderRect.right - wcoRefresh.getBoundingClientRect().right,
         ).toBeGreaterThanOrEqual(139);
+
+        // Multi-environment narrow phone (375px) with remote battery keeps header single-row without overflow.
+        container.classList.remove("wco");
+        container.style.removeProperty("--workspace-controls-left");
+        container.style.removeProperty("--workspace-native-controls-inset");
+        fixture.primaryEnvironmentId = "env-local" as EnvironmentId;
+        fixture.activeEnvironmentId = "env-remote" as EnvironmentId;
+        fixture.configs = new Map([
+          ["env-local", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+          ["env-remote", { vibeBoards: true, environment: { label: "Remote Build Machine" } }],
+        ]);
+        fixture.hostVitalsByEnv = new Map([
+          [
+            "env-local",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: null,
+              storage: { freeBytes: 120_000_000_000, totalBytes: 1_000_000_000_000 },
+            },
+          ],
+          [
+            "env-remote",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: { percent: 87, pluggedIn: false },
+              storage: { freeBytes: 14_000_000_000, totalBytes: 500_000_000_000 },
+            },
+          ],
+        ]);
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <SidebarProvider key="multi-mobile" className="h-full">
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        const multiHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        expect(multiHeader.getBoundingClientRect().height).toBeCloseTo(48, 0);
+        expect(multiHeader.scrollWidth).toBeLessThanOrEqual(multiHeader.clientWidth + 1);
       } finally {
         await act(async () => root.unmount());
         container.remove();

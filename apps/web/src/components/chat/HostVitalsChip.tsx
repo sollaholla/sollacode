@@ -48,8 +48,10 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
   readonly compact?: boolean | undefined;
   /** Optional host label prefix when multiple environments are shown together. */
   readonly hostLabel?: string | undefined;
+  /** Horizontal alignment of the storage cleanup popover relative to its trigger. */
+  readonly popoverAlign?: "start" | "center" | "end" | undefined;
 }) {
-  const { environmentId, className, compact = false, hostLabel } = props;
+  const { environmentId, className, compact = false, hostLabel, popoverAlign } = props;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const showBattery = isRemoteDeviceEnvironment({
     activeEnvironmentId: environmentId,
@@ -113,6 +115,7 @@ export const HostVitalsChip = memo(function HostVitalsChip(props: {
           storage={storage}
           compact={compact}
           hostLabel={safeHostLabel}
+          popoverAlign={popoverAlign}
           className={SEVERITY_CLASS[storageSeverity(storage)]}
         />
       ) : null}

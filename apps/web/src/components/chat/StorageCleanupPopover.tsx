@@ -55,12 +55,14 @@ export function StorageCleanupPopover({
   className,
   compact = false,
   hostLabel: triggerHostLabel,
+  popoverAlign = "end",
 }: {
   readonly environmentId: EnvironmentId;
   readonly storage: NonNullable<HostVitals["storage"]>;
   readonly className?: string;
   readonly compact?: boolean | undefined;
   readonly hostLabel?: string | undefined;
+  readonly popoverAlign?: "start" | "center" | "end" | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const request = useRef<CleanupRequest | null>(null);
@@ -94,7 +96,9 @@ export function StorageCleanupPopover({
   const [chatReceipt, setChatReceipt] = useState<StorageCleanupAskChatsResult | null>(null);
   const [chatError, setChatError] = useState(false);
   const canAskChats = connected && environment?.serverConfig?.storageCleanupAskChats === true;
-  const hostLabel = environment?.label ?? "this machine";
+  const hostLabel = environment?.label
+    ? redactSensitiveTextInline(environment.label)
+    : "this machine";
   const bulkStatus = askingChats
     ? "Asking chats…"
     : chatError || chatReceipt?.failed
@@ -217,7 +221,7 @@ export function StorageCleanupPopover({
       )}
       {safeTriggerHostLabel ? (
         <>
-          <span className="max-w-16 truncate text-muted-foreground sm:max-w-24">
+          <span className="max-w-14 truncate text-muted-foreground sm:max-w-24">
             {safeTriggerHostLabel}
           </span>
           <span aria-hidden="true" className="text-muted-foreground/50">
@@ -245,7 +249,7 @@ export function StorageCleanupPopover({
           <ToolbarControl
             className={cn(
               compact
-                ? "group/storage-trigger border-[var(--line)] hover:border-foreground/40 max-md:h-6.5 max-md:min-h-6.5 max-md:min-w-0 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] max-sm:h-6.5 max-sm:min-h-6.5 max-sm:min-w-0 max-sm:px-1.5 sm:max-md:h-6.5 sm:max-md:min-h-6.5 sm:max-md:min-w-0 sm:max-md:px-1.5 pointer-coarse:max-md:min-h-6.5 pointer-coarse:max-md:min-w-0"
+                ? "group/storage-trigger border-[var(--line)] hover:border-foreground/40 max-md:h-6.5 max-md:min-h-6.5 max-md:min-w-0 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] max-sm:h-6.5 max-sm:min-h-6.5 max-sm:min-w-0 max-sm:px-1.5 sm:max-md:h-6.5 sm:max-md:min-h-6.5 sm:max-md:min-w-0 sm:max-md:px-1.5 sm:max-md:text-[11px] pointer-coarse:max-md:min-h-6.5 pointer-coarse:max-md:min-w-0"
                 : "group/storage-trigger border-[var(--line)] max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
               className,
             )}
@@ -260,7 +264,7 @@ export function StorageCleanupPopover({
           </span>
         )}
       </PopoverTrigger>
-      <PopoverPopup side="bottom" align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+      <PopoverPopup side="bottom" align={popoverAlign} className="w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="text-sm">Free up storage space</PopoverTitle>
         <p className="mt-1 text-xs tabular-nums text-muted-foreground">
           {describeStorage(storage)}
