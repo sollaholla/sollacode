@@ -20,6 +20,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX } from "@t3tools/shared/actionApproval";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { ProjectionCheckpointRepositoryLive } from "../../persistence/Layers/ProjectionCheckpoints.ts";
+import { ProjectionCheckpointRepository } from "../../persistence/Services/ProjectionCheckpoints.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON } from "../../persistence/Services/ThreadWorkObligations.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
@@ -4651,6 +4653,90 @@ it.effect(
     }).pipe(
       Effect.provide(
         OrchestrationProjectionSnapshotQueryLive.pipe(
+          Layer.provideMerge(RepositoryIdentityResolver.layer),
+          Layer.provideMerge(SqlitePersistenceMemory),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "decodes checkpoint rows whose completed_at is null by falling back to started_at or requested_at",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const checkpointRepo = yield* ProjectionCheckpointRepository;
+      const threadId = ThreadId.make("thread-null-completed-checkpoint");
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json, scripts_json,
+          created_at, updated_at, deleted_at
+        ) VALUES (
+          'project-null-cp', 'Null Checkpoint Project', '/tmp/null-cp-root',
+          '{"provider":"codex","model":"gpt-5-codex"}', '[]',
+          '2026-04-04T00:00:00.000Z', '2026-04-04T00:00:00.000Z', NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          branch, worktree_path, latest_turn_id, created_at, updated_at, archived_at, deleted_at
+        ) VALUES (
+          ${threadId}, 'project-null-cp', 'Reopened checkpointed turn',
+          '{"provider":"codex","model":"gpt-5-codex"}', 'full-access', 'default',
+          'main', '/tmp/null-cp-root', 'turn-null-cp-1',
+          '2026-04-04T00:00:00.000Z', '2026-04-04T00:00:00.000Z', NULL, NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_turns (
+          thread_id, turn_id, pending_message_id, assistant_message_id, state,
+          requested_at, started_at, completed_at,
+          checkpoint_turn_count, checkpoint_ref, checkpoint_status, checkpoint_files_json
+        ) VALUES (
+          ${threadId}, 'turn-null-cp-1', NULL, NULL, 'running',
+          '2026-04-04T00:00:01.000Z', '2026-04-04T00:00:02.000Z', NULL,
+          1, 'refs/t3/checkpoints/test/turn/1', 'ready', '[]'
+        )
+      `;
+
+      const detail = Option.getOrThrow(yield* snapshotQuery.getThreadDetailById(threadId));
+      assert.equal(detail.checkpoints.length, 1);
+      assert.equal(detail.checkpoints[0]?.completedAt, "2026-04-04T00:00:02.000Z");
+
+      const detailSnapshot = Option.getOrThrow(
+        yield* snapshotQuery.getThreadDetailSnapshot(threadId),
+      );
+      assert.equal(detailSnapshot.thread.checkpoints[0]?.completedAt, "2026-04-04T00:00:02.000Z");
+
+      const fullSnapshot = yield* snapshotQuery.getSnapshot();
+      const snapshotThread = fullSnapshot.threads.find((thread) => thread.id === threadId);
+      assert.equal(snapshotThread?.checkpoints[0]?.completedAt, "2026-04-04T00:00:02.000Z");
+
+      const checkpointContext = Option.getOrThrow(
+        yield* snapshotQuery.getThreadCheckpointContext(threadId),
+      );
+      assert.equal(checkpointContext.checkpoints[0]?.completedAt, "2026-04-04T00:00:02.000Z");
+
+      const repoCheckpoints = yield* checkpointRepo.listByThreadId({ threadId });
+      assert.equal(repoCheckpoints[0]?.completedAt, "2026-04-04T00:00:02.000Z");
+
+      const singleCheckpoint = Option.getOrThrow(
+        yield* checkpointRepo.getByThreadAndTurnCount({
+          threadId,
+          checkpointTurnCount: 1,
+        }),
+      );
+      assert.equal(singleCheckpoint.completedAt, "2026-04-04T00:00:02.000Z");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          OrchestrationProjectionSnapshotQueryLive,
+          ProjectionCheckpointRepositoryLive,
+        ).pipe(
           Layer.provideMerge(RepositoryIdentityResolver.layer),
           Layer.provideMerge(SqlitePersistenceMemory),
           Layer.provideMerge(NodeServices.layer),

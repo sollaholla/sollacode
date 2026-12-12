@@ -31,6 +31,9 @@ import {
   ChatHistoryCleanupPreview,
   ChatHistoryCleanupPreviewInput,
   ChatHistoryCleanupResult,
+  ProjectStorageError,
+  ProjectStorageInput,
+  ProjectStorageResult,
   DatabaseStorageError,
   DatabaseStorageStatus,
   HostRepairStartError,
@@ -327,6 +330,12 @@ export const WsServerAskChatsToCleanStorageRpc = Rpc.make(WS_METHODS.serverAskCh
   payload: StorageCleanupAskChatsInput,
   success: StorageCleanupAskChatsResult,
   error: Schema.Union([StorageCleanupStartError, EnvironmentAuthorizationError]),
+});
+
+export const WsServerProjectStorageRpc = Rpc.make(WS_METHODS.serverProjectStorage, {
+  payload: ProjectStorageInput,
+  success: ProjectStorageResult,
+  error: Schema.Union([ProjectStorageError, EnvironmentAuthorizationError]),
 });
 
 export const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {

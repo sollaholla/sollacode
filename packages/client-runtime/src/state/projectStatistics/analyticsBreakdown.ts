@@ -167,7 +167,7 @@ export function adeInjectionSummary(
       shareOfAde: totalTokensCount > 0 ? tokens / totalTokensCount : 0,
       shareOfInput: totalInputTokens > 0 ? Math.min(1, tokens / totalInputTokens) : 0,
     };
-  }).toSorted((left, right) => right.tokens - left.tokens);
+  }).sort((left, right) => right.tokens - left.tokens);
 
   return {
     totalTokens: totalTokensCount,
@@ -204,7 +204,7 @@ export function providerUsageBarSegments(
       };
     })
     .filter((entry) => entry.tokens > 0)
-    .toSorted((left, right) => right.tokens - left.tokens || left.label.localeCompare(right.label));
+    .sort((left, right) => right.tokens - left.tokens || left.label.localeCompare(right.label));
 
   const whole = computed.reduce((sum, entry) => sum + entry.tokens, 0);
   return computed.map((entry, index) => ({
@@ -334,7 +334,7 @@ export function projectUsageBarSegments(
     });
   }
 
-  const sorted = slices.toSorted(
+  const sorted = [...slices].sort(
     (left, right) =>
       right.reportedTokens + right.estimatedTokens - (left.reportedTokens + left.estimatedTokens) ||
       left.label.localeCompare(right.label),
@@ -461,7 +461,7 @@ export function agentUsageBarSegments(
     }
   }
 
-  const sorted = slices.toSorted(
+  const sorted = [...slices].sort(
     (left, right) =>
       right.reportedTokens + right.estimatedTokens - (left.reportedTokens + left.estimatedTokens) ||
       left.label.localeCompare(right.label),

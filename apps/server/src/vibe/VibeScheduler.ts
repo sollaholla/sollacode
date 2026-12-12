@@ -53,8 +53,7 @@ import * as Stream from "effect/Stream";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../config.ts";
-import { makeWorktreeBudget, withWorktreeDisk } from "./vibeStorage.ts";
-import * as NodePath from "node:path";
+import { makeWorktreeBudget, withWorktreeDisk, worktreeDiskDirectory } from "./vibeStorage.ts";
 import type {
   VibeItemRecord,
   VibeReleaseRecord,
@@ -274,7 +273,7 @@ export const make = Effect.gen(function* () {
       branch,
       reserve: minWorktreeFreeDiskBytes(),
       directory: Option.isSome(serverConfig)
-        ? NodePath.join(serverConfig.value.worktreesDir, NodePath.basename(root))
+        ? worktreeDiskDirectory(serverConfig.value.worktreesDir, root)
         : root,
     });
   const maxReleaseThreadTurns = () =>

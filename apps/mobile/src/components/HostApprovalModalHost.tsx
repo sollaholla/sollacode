@@ -102,7 +102,7 @@ export function HostApprovalModalHost() {
     () =>
       Object.values(promptsByEnv)
         .flat()
-        .toSorted((left, right) => left.prompt.createdAt.localeCompare(right.prompt.createdAt)),
+        .sort((left, right) => left.prompt.createdAt.localeCompare(right.prompt.createdAt)),
     [promptsByEnv],
   );
   const deferred = useMemo(() => all.filter((item) => item.deferred), [all]);

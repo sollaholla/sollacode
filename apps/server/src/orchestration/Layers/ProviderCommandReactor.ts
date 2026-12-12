@@ -807,6 +807,26 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         ]).pipe(Effect.asVoid),
       );
 
+      const resolveThreadForStreamEvent = (
+        threadId: ThreadId,
+        eventType: OrchestrationEvent["type"],
+      ) =>
+        resolveThread(threadId).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.failCause(cause);
+            }
+            return Effect.logWarning(
+              "provider command reactor failed to read thread for stream event",
+              {
+                eventType,
+                threadId,
+                cause: Cause.pretty(cause),
+              },
+            ).pipe(Effect.as(undefined));
+          }),
+        );
+
       const processEvent = Effect.fn("processEvent")(function* (event: OrchestrationEvent) {
         yield* TxRef.update(domainEventsSeen, (count) => count + 1).pipe(Effect.tx);
         if (event.type === "thread.forked" && !pendingForks.has(String(event.payload.threadId))) {
@@ -855,7 +875,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             activity.turnId !== burst.interruptedTurnId
           ) {
             burst.acceptedTurnId = activity.turnId;
-            const thread = yield* resolveThread(threadId);
+            const thread = yield* resolveThreadForStreamEvent(threadId, event.type);
             // Running and delivery can arrive in either order. Whichever
             // arrives second releases the explicitly selected messages.
             if (thread?.session?.activeTurnId === activity.turnId) {
@@ -876,7 +896,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
             event.payload.session.status === "running" &&
             event.payload.session.activeTurnId !== null)
         ) {
-          const thread = yield* resolveThread(event.payload.threadId);
+          const thread = yield* resolveThreadForStreamEvent(event.payload.threadId, event.type);
           if (thread) {
             // Let the normal delivery path check whether the current turn can
             // accept the message and whether an interruption would affect live tasks.
@@ -913,7 +933,20 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           }
           return;
         }
-        if (event.type === "thread.turn-start-requested" && (yield* isLiveUserSteer(event))) {
+        if (
+          event.type === "thread.turn-start-requested" &&
+          (yield* isLiveUserSteer(event).pipe(
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) {
+                return Effect.failCause(cause);
+              }
+              return Effect.logWarning("provider command reactor live-steer check failed", {
+                threadId: event.payload.threadId,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as(false));
+            }),
+          ))
+        ) {
           return yield* steerDispatcher.enqueue(event);
         }
         if (
@@ -931,10 +964,24 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
         }
       });
 
+      const processEventSafely = (event: OrchestrationEvent) =>
+        processEvent(event).pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.failCause(cause);
+            }
+            return Effect.logError("provider command reactor failed to route domain event", {
+              eventType: event.type,
+              ...("threadId" in event.payload ? { threadId: event.payload.threadId } : {}),
+              cause: Cause.pretty(cause),
+            });
+          }),
+        );
+
       // Subscribe to the hot stream before start returns. An immediate user
       // message can otherwise publish before this consumer exists.
       yield* Effect.forkScoped(
-        Stream.runForEach(orchestrationEngine.streamDomainEvents, processEvent),
+        Stream.runForEach(orchestrationEngine.streamDomainEvents, processEventSafely),
         { startImmediately: true },
       );
       const providerChanges = yield* providerRegistry.subscribeChanges;

@@ -13,6 +13,9 @@ import type { VibeGitRunner } from "./vibeGit.ts";
 const disk = Semaphore.makeUnsafe(1);
 export const withWorktreeDisk = Semaphore.withPermits(disk, 1);
 
+export const worktreeDiskDirectory = (worktreesDir: string, root: string) =>
+  NodePath.join(worktreesDir, NodePath.basename(root));
+
 const GiB = 1024 ** 3;
 const formatGiB = (bytes: number) => `${(bytes / GiB).toFixed(2)} GiB`;
 

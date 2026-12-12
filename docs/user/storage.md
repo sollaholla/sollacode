@@ -3,6 +3,8 @@
 Solla Code keeps active conversation history, tool activity, browser state, artifacts, and chat
 attachments in the environment that owns the thread.
 
+For individual folders and cache files, use [Settings → Projects](projects.md#browse-files-and-review-cache-cleanup).
+
 ## Start a storage cleanup thread
 
 Tap the free-space number beside the disk icon in the thread header, the Vibe overview or project

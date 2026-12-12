@@ -464,7 +464,9 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 vi.mock("../ProjectFavicon", () => ({
-  ProjectFavicon: () => null,
+  ProjectFavicon: ({ className }: { className: string }) => (
+    <span className={className} aria-hidden />
+  ),
 }));
 
 vi.mock("./VibeItemDetailPanel", () => ({
@@ -4717,9 +4719,9 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  defineTest.runIf(inBrowser)(
-    "renders a compact two-row mobile header across 375px-430px widths without inflated controls or overflow, while preserving desktop layout",
-    async () => {
+  defineTest.runIf(inBrowser).each([false, true])(
+    "keeps mobile board controls grouped with long titles and active badges (host vitals and terminal: %s)",
+    async (withVitals) => {
       const { page } = await import("vite-plus/test/browser");
       await import("../../index.css");
 
@@ -4776,6 +4778,25 @@ describe("VibeBoardPage", () => {
         recentReleases: [failedRelease],
       });
 
+      if (withVitals) {
+        // With both vitals present, wrap the actions as a unit even with every badge active.
+        fixture.primaryEnvironmentId = ENV_ID;
+        fixture.hostVitalsByEnv.set(ENV_ID, {
+          readAt: DateTime.makeUnsafe(0),
+          battery: { percent: 100, pluggedIn: true },
+          storage: { freeBytes: 8_800_000_000, totalBytes: 500_000_000_000 },
+        });
+        fixture.boardTerminals = [
+          {
+            target: {
+              environmentId: ENV_ID,
+              threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+              terminalId: "term-1",
+            },
+            state: { hasRunningSubprocess: true },
+          },
+        ];
+      }
       const container = document.createElement("div");
       container.style.height = "100dvh";
       document.body.append(container);
@@ -4848,6 +4869,82 @@ describe("VibeBoardPage", () => {
         expect(releaseBtn.textContent?.trim()).toBe("ReleaseDeploy failed");
         expect(modelsBtn.textContent?.trim()).toBe("2× · A-");
 
+        if (withVitals) {
+          fixture.boardResult = AsyncResult.success({
+            ...snapshotWithAMinus,
+            repositoryRoot: "/Users/me/acme",
+            board: {
+              ...snapshotWithAMinus.board,
+              status: "paused",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test-model" },
+            },
+            items: [{ ...workingItem, status: "queued" }, untaggedItem],
+            recentReleases: [failedRelease],
+          });
+          await render();
+          const resumeBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Resume Vibe board"]',
+          )!;
+          await act(async () => modelsBtn.click());
+          expect(modelsBtn.getAttribute("aria-expanded")).toBe("true");
+          await act(async () =>
+            container
+              .querySelector<HTMLButtonElement>(
+                '[aria-label="Reset Builder to project default model"]',
+              )!
+              .click(),
+          );
+          await act(async () => modelsBtn.click());
+          expect(modelsBtn.getAttribute("aria-expanded")).toBe("false");
+          expect(modelsBtn.getAttribute("aria-controls")).toBe("vibe-board-model-settings");
+          expect(modelsBtn.lastElementChild?.textContent).toBe("1");
+          for (const width of [320, 360, 375, 390]) {
+            await page.viewport(width, 812);
+            await render();
+            expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+            expect(heading.offsetWidth).toBeGreaterThan(24);
+            expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+            expect(header.innerText).toContain("100%");
+            expect(header.innerText).toContain("8.8 GB");
+            expect(header.offsetHeight).toBeLessThanOrEqual(112);
+            expect(heading.title).toBe("Acme Monorepo Workspace With Long Name");
+            const terminal = header.querySelector('button[aria-label="Show project terminal"]')!;
+            const projectActions = header.querySelector('button[aria-label="Actions"]')!;
+            const git = header.querySelector('button[aria-label="Git actions"]')!;
+            expect(
+              distinctRowCenters([heading, projectActions, terminal, git, resumeBtn, newBtn]),
+            ).toHaveLength(1);
+            expect(distinctRowCenters([releaseBtn, filterBtn, modelsBtn, autoTagBtn])).toHaveLength(
+              1,
+            );
+            for (const button of visibleButtons(header)) {
+              const rect = button.getBoundingClientRect();
+              expect(rect.right).toBeLessThanOrEqual(width);
+              expect(
+                document
+                  .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+                  ?.closest("button"),
+              ).toBe(button);
+            }
+          }
+          await act(async () => resumeBtn.click());
+          expect(fixture.updateBoard).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: { projectId: PROJECT_ID, status: "running" },
+          });
+          await act(async () => autoTagBtn.click());
+          expect(fixture.autoTag).toHaveBeenCalledTimes(1);
+
+          // While the board reloads, vitals must leave room for navigation and project actions.
+          fixture.boardResult = AsyncResult.initial();
+          await page.viewport(320, 812);
+          await render();
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(header.querySelectorAll('[data-slot="host-vitals-chip"]')).toHaveLength(1);
+          expect(heading.offsetWidth).toBeGreaterThan(24);
+          return;
+        }
+
         // Every mobile header control stays compact (<= 30px tall, never bloated to 44px) and inside header bounds.
         for (const el of [pauseBtn, newBtn, releaseBtn, filterBtn, modelsBtn, autoTagBtn, status]) {
           const rect = el.getBoundingClientRect();
@@ -4862,7 +4959,7 @@ describe("VibeBoardPage", () => {
         expect(row1Rows).toHaveLength(1);
         expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
 
-        // Row 2 aligns status badge on the left and right-aligns action controls across the header width.
+        // Status and actions share a consistent gap across the row.
         const row2Controls = [status, releaseBtn, filterBtn, modelsBtn, autoTagBtn];
         const row2Rows = distinctRowCenters(row2Controls);
         expect(row2Rows).toHaveLength(1);
@@ -4871,15 +4968,18 @@ describe("VibeBoardPage", () => {
             Math.abs(el.getBoundingClientRect().height - status.getBoundingClientRect().height),
           ).toBeLessThanOrEqual(1);
         }
-        expect(
-          Math.abs(autoTagBtn.getBoundingClientRect().right - newBtn.getBoundingClientRect().right),
-        ).toBeLessThanOrEqual(1.5);
+        for (const [index, control] of row2Controls.slice(1).entries()) {
+          expect(
+            control.getBoundingClientRect().left -
+              row2Controls[index]!.getBoundingClientRect().right,
+          ).toBeCloseTo(4);
+        }
 
         // Total header stays strictly 2 rows and compact vertically (<= 92px).
         expect(distinctRowCenters([heading, pauseBtn, newBtn, ...row2Controls])).toHaveLength(2);
         expect(headerRect.height).toBeLessThanOrEqual(92);
 
-        // 2. Narrow phone (375px) in active Deploying state: single "Deploying" pill on left, balanced right-aligned actions with visible "Release" label.
+        // 2. Narrow phone (375px) in active Deploying state: single "Deploying" pill on left, compact actions with visible "Release" label.
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
           activeDeployCount: 1,
@@ -4890,7 +4990,6 @@ describe("VibeBoardPage", () => {
         expect(header375Deploy.scrollWidth).toBeLessThanOrEqual(header375Deploy.clientWidth);
         expect(header375Deploy.textContent?.match(/Deploying/g)).toHaveLength(1);
         const buttons375Deploy = visibleButtons(header375Deploy);
-        const newBtn375Deploy = buttons375Deploy.find((b) => b.textContent?.trim() === "New")!;
         const status375Deploy = header375Deploy.querySelector<HTMLButtonElement>(
           'button[data-testid="vibe-board-status-badge"]',
         )!;
@@ -4919,16 +5018,10 @@ describe("VibeBoardPage", () => {
           expect(rect.height).toBeLessThanOrEqual(30);
           expect(rect.height).toBeGreaterThanOrEqual(24);
         }
-        // Status stays flush-left while right action group aligns with Row 1's right edge (+ New).
-        expect(release375Deploy.getBoundingClientRect().left).toBeGreaterThan(
-          status375Deploy.getBoundingClientRect().right + 8,
-        );
         expect(
-          Math.abs(
-            autoTag375Deploy.getBoundingClientRect().right -
-              newBtn375Deploy.getBoundingClientRect().right,
-          ),
-        ).toBeLessThanOrEqual(1.5);
+          release375Deploy.getBoundingClientRect().left -
+            status375Deploy.getBoundingClientRect().right,
+        ).toBeCloseTo(4);
         // Clicking the Deploying status pill opens Release & Deploy on the Deploy tab.
         await act(async () => status375Deploy.click());
         expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
@@ -4985,7 +5078,6 @@ describe("VibeBoardPage", () => {
         expect(header430.scrollWidth).toBeLessThanOrEqual(header430.clientWidth);
         expect(header430.textContent?.match(/Deploying/g)).toHaveLength(1);
         const buttons430 = visibleButtons(header430);
-        const newBtn430 = buttons430.find((b) => b.textContent?.trim() === "New")!;
         const release430 = buttons430.find((b) => b.textContent?.trim() === "Release")!;
         const releaseLabel430 = release430.querySelector("span")!;
         expect(releaseLabel430.getBoundingClientRect().width).toBeGreaterThan(20);
@@ -5003,14 +5095,9 @@ describe("VibeBoardPage", () => {
         expect(
           distinctRowCenters([status430, release430, activeFilter, models430, autoTagBtn430]),
         ).toHaveLength(1);
-        expect(release430.getBoundingClientRect().left).toBeGreaterThan(
-          status430.getBoundingClientRect().right + 20,
-        );
         expect(
-          Math.abs(
-            autoTagBtn430.getBoundingClientRect().right - newBtn430.getBoundingClientRect().right,
-          ),
-        ).toBeLessThanOrEqual(1.5);
+          release430.getBoundingClientRect().left - status430.getBoundingClientRect().right,
+        ).toBeCloseTo(4);
         expect(header430.getBoundingClientRect().height).toBeLessThanOrEqual(92);
 
         // 5. Very narrow phone (320px) wraps gracefully without horizontal overflow or oversized controls.
@@ -6100,9 +6187,9 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
-    "keeps project actions and Git info/actions chips proportional and overflow-free across mobile (375px) and desktop (1280px) viewports",
+    "keeps project actions, host vitals and board settings aligned on phones and preserves desktop Git controls",
     async () => {
-      const { page } = await import("vite-plus/test/browser");
+      const { page, userEvent } = await import("vite-plus/test/browser");
       await import("../../index.css");
 
       const devScript: ProjectScript = {
@@ -6139,9 +6226,27 @@ describe("VibeBoardPage", () => {
         },
         pr: null,
       });
-      const baseSnapshot = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+      const baseSnapshot = makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        items: [
+          {
+            ...makeItem("active", "working"),
+            itemType: "feature",
+            priority: "medium",
+            tags: ["ui" as VibeTag],
+          },
+        ],
+      });
+      fixture.primaryEnvironmentId = ENV_ID;
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: { percent: 100, pluggedIn: true },
+        storage: { freeBytes: 8_800_000_000, totalBytes: 500_000_000_000 },
+      });
       fixture.boardResult = AsyncResult.success({
         ...baseSnapshot,
+        board: { ...baseSnapshot.board, targetGrade: "A+" },
         repositoryRoot: "/Users/me/acme",
       });
 
@@ -6163,31 +6268,93 @@ describe("VibeBoardPage", () => {
       };
 
       try {
-        // 1. Mobile (375px): compact 28px controls in Row 1, zero horizontal overflow, <= 92px total header
-        await page.viewport(375, 812);
-        await render();
-        const mobileHeader = container.querySelector<HTMLElement>("header")!;
-        expect(mobileHeader.scrollWidth).toBeLessThanOrEqual(mobileHeader.clientWidth);
-        expect(mobileHeader.getBoundingClientRect().height).toBeLessThanOrEqual(92);
+        for (const width of [402, 430, 680]) {
+          await page.viewport(width, 812);
+          await render();
+          const header = container.querySelector<HTMLElement>("header")!;
+          const heading = header.querySelector("h1")!;
+          const vitals = header.querySelector<HTMLElement>('[data-slot="host-vitals-chip"]')!;
+          const status = header.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-badge"]',
+          )!;
+          const buttons = [...header.querySelectorAll("button")].filter(
+            (button) => button.offsetWidth,
+          );
+          const byLabel = (label: string) =>
+            buttons.find((button) => button.getAttribute("aria-label") === label)!;
+          const byText = (label: string) =>
+            buttons.find((button) => button.innerText.trim() === label)!;
+          const primary = [
+            byLabel("Actions"),
+            byLabel("Git actions"),
+            byLabel("Pause Vibe board"),
+            byText("New"),
+          ];
+          const secondary = [
+            status,
+            vitals.querySelector("span")!,
+            vitals.querySelector("button")!,
+            byText("Release"),
+            byText("Filter"),
+            byLabel("Models and board settings"),
+          ];
 
-        const mobileActionsBtn = mobileHeader.querySelector<HTMLButtonElement>(
-          'button[aria-label="Actions"]',
-        )!;
-        const mobileGitBtn = mobileHeader.querySelector<HTMLButtonElement>(
-          'button[aria-label="Git actions"]',
-        )!;
-        const mobileHeading = mobileHeader.querySelector<HTMLElement>("h1")!;
-        expect(mobileActionsBtn).not.toBeNull();
-        expect(mobileGitBtn).not.toBeNull();
-        for (const control of [mobileActionsBtn, mobileGitBtn]) {
-          const rect = control.getBoundingClientRect();
-          expect(rect.height).toBeGreaterThanOrEqual(24);
-          expect(rect.height).toBeLessThanOrEqual(30);
-          expect(rect.width).toBeLessThanOrEqual(30);
+          expect(heading.previousElementSibling!.getBoundingClientRect().width).toBe(16);
+          expect(
+            secondary.map(
+              (el) => el.querySelector("span[aria-hidden]")?.textContent ?? el.innerText.trim(),
+            ),
+          ).toEqual(["Running", "100%", "8.8 GB", "Release", "Filter", "2× · A+"]);
+          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+          expect(header.offsetHeight).toBeLessThanOrEqual(92);
+          expect(distinctRowCenters([heading, ...primary, ...secondary])).toHaveLength(2);
+          for (const icon of primary.slice(0, 2)) expect(icon.offsetWidth).toBe(28);
+          for (const row of [primary, secondary]) {
+            expect(distinctRowCenters(row)).toHaveLength(1);
+            for (const [index, el] of row.entries()) {
+              const rect = el.getBoundingClientRect();
+              expect(rect.height).toBe(row === primary ? 28 : 26);
+              expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+              if (index)
+                expect(rect.left - row[index - 1]!.getBoundingClientRect().right).toBeCloseTo(4);
+              if (el instanceof HTMLButtonElement) {
+                for (const x of [rect.left + 1, rect.right - 1]) {
+                  expect(
+                    document.elementFromPoint(x, rect.top + rect.height / 2)?.closest("button"),
+                  ).toBe(el);
+                }
+              }
+            }
+          }
+          if (width === 402) {
+            for (const label of ["Actions", "Git actions"]) {
+              const trigger = byLabel(label);
+              await act(async () => userEvent.click(trigger));
+              await vi.waitFor(() =>
+                expect(document.querySelector('[role="menu"]'), label).not.toBeNull(),
+              );
+              await act(async () => userEvent.keyboard("{Escape}"));
+              await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+            }
+            await act(async () => byText("Release").click());
+            const close = container.querySelector<HTMLButtonElement>(
+              '[aria-label="Release & Deploy"] button',
+            )!;
+            await act(async () => close.click());
+            expect(container.querySelector('[aria-label="Release & Deploy"]')).toBeNull();
+            await act(async () => byText("New").click());
+            expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull();
+            await act(async () => userEvent.keyboard("{Escape}"));
+            await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).toBeNull());
+            await act(async () => byLabel("Pause Vibe board").click());
+            expect(fixture.updateBoard).toHaveBeenCalledWith({
+              environmentId: ENV_ID,
+              input: { projectId: PROJECT_ID, status: "paused" },
+            });
+          }
         }
-        expect(distinctRowCenters([mobileHeading, mobileActionsBtn, mobileGitBtn])).toHaveLength(1);
 
-        // 2. Desktop (1280px): single-row header with project actions, Git info chip, and Git actions
+        // Desktop (1280px): single-row header with project actions, Git info chip, and Git actions
         await page.viewport(1280, 800);
         await render();
         const desktopHeader = container.querySelector<HTMLElement>("header")!;
@@ -6342,6 +6509,7 @@ describe("VibeBoardPage", () => {
         },
         pr: null,
       };
+      fixture.primaryEnvironmentId = ENV_ID;
       fixture.hostVitalsByEnv.set(ENV_ID, {
         readAt: DateTime.makeUnsafe(0),
         battery: { percent: 100, pluggedIn: true },
@@ -6392,6 +6560,15 @@ describe("VibeBoardPage", () => {
         await act(async () => storageBtnBeforeResize.click());
         expect(document.body.textContent).toContain("Free up storage space");
 
+        for (const width of [767, 768]) {
+          await page.viewport(width, 800);
+          await render();
+          expect(container.querySelector('[data-slot="host-vitals-chip"] button')).toBe(
+            storageBtnBeforeResize,
+          );
+          expect(document.body.textContent).toContain("Free up storage space");
+        }
+
         // 2. Sidebar-open desktop (1280x800 viewport with 288px sidebar -> 992px main pane offset by 288px):
         //    HostVitalsChip stays on Row 1 beside status, total header stays <= 2 rows (<= 96px),
         //    and the cleanup popover stays strictly inside the board pane (never crosses the left sidebar divider).
@@ -6422,6 +6599,7 @@ describe("VibeBoardPage", () => {
         const desktopStatus = desktopHeader.querySelector<HTMLElement>(
           '[data-testid="vibe-board-status-badge"]',
         )!;
+
         const desktopNewBtn = [...desktopHeader.querySelectorAll<HTMLButtonElement>("button")].find(
           (b) => b.textContent?.trim() === "New item",
         )!;

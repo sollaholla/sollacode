@@ -1,3 +1,4 @@
+import { ProjectStorageBrowser } from "./ProjectStorageBrowser";
 import {
   dailyTokenSeries,
   folderUsageNotes,
@@ -19,7 +20,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { OrchestrationProjectStatistics, ProjectFolderRemovalCheck } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef, type RefObject } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -84,6 +85,7 @@ function failureMessage(cause: unknown, fallback: string): string {
 }
 
 export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetailRouteProps) {
+  const scroll = useRef<ScrollView>(null);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { overviews, environments, isLoading, tokenTrackingSince, refresh } = useProjectOverviews();
@@ -109,6 +111,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
         <NativeStackScreenOptions options={{ title }} />
       )}
       <ScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -136,6 +139,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
           </View>
         ) : (
           <ProjectDetail
+            scroll={scroll}
             entry={entry}
             generatedAt={generatedAt}
             isLoading={isLoading}
@@ -149,6 +153,7 @@ export function SettingsProjectDetailRouteScreen({ route }: SettingsProjectDetai
 }
 
 function ProjectDetail(props: {
+  readonly scroll: RefObject<ScrollView | null>;
   readonly entry: ProjectOverview;
   readonly generatedAt: string | null;
   readonly isLoading: boolean;
@@ -208,6 +213,13 @@ function ProjectDetail(props: {
         />
       </View>
 
+      {!builtIn && (
+        <ProjectStorageBrowser
+          scroll={props.scroll}
+          key={JSON.stringify([project.environmentId, project.id])}
+          project={project}
+        />
+      )}
       {statistics ? (
         <>
           <TokenUsage

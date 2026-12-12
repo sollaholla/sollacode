@@ -375,6 +375,10 @@
       "types": "./src/state/threadArtifactPresets.ts",
       "default": "./src/state/threadArtifactPresets.ts"
     },
+    "./state/project-storage": {
+      "types": "./src/state/projectStorage.ts",
+      "default": "./src/state/projectStorage.ts"
+    },
     "./state/project-statistics": {
       "types": "./src/state/projectStatistics.ts",
       "default": "./src/state/projectStatistics.ts"

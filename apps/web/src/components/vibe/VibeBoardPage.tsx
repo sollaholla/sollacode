@@ -267,6 +267,10 @@ const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
+const MOBILE_SECONDARY_ACTION =
+  "h-6.5 shrink-0 gap-1 px-1 text-[11px] sm:h-6.5 md:hidden @min-[440px]/header-actions:px-2";
+const MOBILE_PRIMARY_ACTION =
+  "h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2 @max-[350px]/header-actions:w-7 @max-[350px]/header-actions:px-0";
 const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
 const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   VIBE_TOPBAR_ACTION_BASE_CLASS,
@@ -3905,7 +3909,7 @@ export function VibeBoardPage({
             tabIndex={-1}
             className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
           >
-            <div className="flex min-w-0 items-center justify-between gap-1.5 md:justify-start md:gap-1.5">
+            <div className="flex min-w-0 items-center justify-between gap-1 md:justify-start md:gap-1.5">
               <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
                 <SidebarTrigger
                   className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
@@ -3956,11 +3960,8 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {board || showProjectControls || mobileLayout ? (
+              {board || showProjectControls ? (
                 <div className="flex shrink-0 items-center gap-1 md:hidden">
-                  {mobileLayout && !board ? (
-                    <HostVitalsChip environmentId={environmentId} compact />
-                  ) : null}
                   {mobileLayout ? projectControls : null}
                   {board ? (
                     <>
@@ -3970,7 +3971,7 @@ export function VibeBoardPage({
                         variant={isSchedulerEnabled ? "outline" : "default"}
                         aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                         className={cn(
-                          "h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2",
+                          MOBILE_PRIMARY_ACTION,
                           isSchedulerEnabled && TOOLBAR_CONTROL_OUTLINE_SURFACE,
                         )}
                         onClick={() =>
@@ -3988,16 +3989,18 @@ export function VibeBoardPage({
                         ) : (
                           <PlayIcon className="size-3" aria-hidden="true" />
                         )}
-                        {isSchedulerEnabled ? "Pause" : "Resume"}
+                        <span className="@max-[350px]/header-actions:sr-only">
+                          {isSchedulerEnabled ? "Pause" : "Resume"}
+                        </span>
                       </Button>
                       <Button
                         type="button"
                         size="xs"
-                        className="h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2"
+                        className={MOBILE_PRIMARY_ACTION}
                         onClick={() => setCreateOpen(true)}
                       >
                         <PlusIcon className="size-3" aria-hidden="true" />
-                        New
+                        <span className="@max-[350px]/header-actions:sr-only">New</span>
                       </Button>
                     </>
                   ) : null}
@@ -4005,9 +4008,9 @@ export function VibeBoardPage({
               ) : null}
             </div>
 
-            {!board && !mobileLayout ? (
-              <div className="ml-auto hidden items-center gap-1.5 md:flex">
-                {projectControls}
+            {!board ? (
+              <div className="contents md:ml-auto md:flex md:items-center md:gap-1.5">
+                {!mobileLayout ? projectControls : null}
                 <HostVitalsChip environmentId={environmentId} compact />
               </div>
             ) : null}
@@ -4015,9 +4018,9 @@ export function VibeBoardPage({
             {board ? (
               <div
                 data-slot="vibe-board-toolbar-row"
-                className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
+                className="flex min-w-0 flex-wrap items-center gap-1 md:contents"
               >
-                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1 md:gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1 md:mr-auto md:shrink-0 md:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -4030,7 +4033,8 @@ export function VibeBoardPage({
                   <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
                 </div>
 
-                <div className="contents md:hidden">
+                {/* Wrap the actions together, including the shared Auto-tag trigger. */}
+                <div className="flex min-w-0 flex-wrap items-center gap-1 md:gap-1.5">
                   <Button
                     type="button"
                     size="xs"
@@ -4042,8 +4046,7 @@ export function VibeBoardPage({
                         : "outline"
                     }
                     className={cn(
-                      "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                      failedDeployCount > 0 && "max-[420px]:gap-1.5",
+                      MOBILE_SECONDARY_ACTION,
                       (failedDeployCount > 0 || readyToReleaseItems.length > 0) && "pr-1 sm:pr-1.5",
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
@@ -4055,7 +4058,10 @@ export function VibeBoardPage({
                     )}
                     onClick={() => openReleaseDialog()}
                   >
-                    <RocketIcon className="size-3" aria-hidden="true" />
+                    <RocketIcon
+                      className="hidden size-3 @min-[440px]/header-actions:block"
+                      aria-hidden="true"
+                    />
                     <span className={cn(failedDeployCount > 0 && "max-[420px]:sr-only")}>
                       Release
                     </span>
@@ -4076,14 +4082,17 @@ export function VibeBoardPage({
                       size="xs"
                       variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                       className={cn(
-                        "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                        MOBILE_SECONDARY_ACTION,
                         activeTagFilterCount > 0
                           ? "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5"
                           : TOOLBAR_CONTROL_OUTLINE_SURFACE,
                       )}
                       onClick={() => setMobileTagFilterOpen(true)}
                     >
-                      <TagIcon className="size-3" aria-hidden="true" />
+                      <TagIcon
+                        className="hidden size-3 @min-[440px]/header-actions:block"
+                        aria-hidden="true"
+                      />
                       Filter
                       {activeTagFilterCount > 0 ? (
                         <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
@@ -4098,7 +4107,7 @@ export function VibeBoardPage({
                     size="xs"
                     variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
                     className={cn(
-                      "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                      MOBILE_SECONDARY_ACTION,
                       dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
                       modelsSettingsOpen || dirtyRoleCount > 0
                         ? "border-primary/40 bg-primary/12 text-foreground"
@@ -4119,9 +4128,7 @@ export function VibeBoardPage({
                       </span>
                     ) : null}
                   </Button>
-                </div>
 
-                <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-1.5">
                   {/* Desktop inline concurrency & target grade selectors */}
                   <div className="hidden items-center gap-1 md:flex">
                     <Select

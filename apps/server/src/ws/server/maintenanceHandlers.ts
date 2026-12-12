@@ -4,8 +4,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
+  ProjectStorageError,
+  type ProjectStorageInput,
   HostRepairStartError,
   MessageId,
   type OrchestrationCommand,
@@ -40,9 +43,12 @@ import {
   STORAGE_CLEANUP_PROMPT,
   STORAGE_CLEANUP_THREAD_TITLE,
 } from "../../storageCleanup.ts";
+import { createProjectStorage } from "../../project/ProjectStorage.ts";
 import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import { nowIso } from "../helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "../shared.ts";
+
+const isStorageError = Schema.is(ProjectStorageError);
 
 type MaintenanceServerHandlers = Pick<
   ServerWsHandlers,
@@ -53,6 +59,7 @@ type MaintenanceServerHandlers = Pick<
   | typeof WS_METHODS.serverRetryResourceTelemetry
   | typeof WS_METHODS.serverStartStorageCleanup
   | typeof WS_METHODS.serverAskChatsToCleanStorage
+  | typeof WS_METHODS.serverProjectStorage
   | typeof WS_METHODS.serverGetDatabaseStorage
   | typeof WS_METHODS.serverPreviewChatHistoryCleanup
   | typeof WS_METHODS.serverDeleteChatHistory
@@ -90,6 +97,77 @@ export const makeMaintenanceServerHandlers = (
     const appUpdate = yield* AppUpdateService.AppUpdateService;
     const databaseStorage = yield* DatabaseCompaction.DatabaseStorage;
     const chatHistoryCleanup = yield* makeChatHistoryCleanup(orchestrationEngine.dispatch);
+
+    const storage = createProjectStorage();
+    const runStorageCheck = Effect.runPromiseWith(yield* Effect.context<never>());
+    const projectStorage = Effect.fn("Ws.projectStorage")(
+      function* (input: ProjectStorageInput) {
+        const project = yield* projectionSnapshotQuery.getProjectShellById(input.projectId);
+        if (Option.isNone(project))
+          return yield* new ProjectStorageError({ detail: "Project unavailable." });
+        const root = project.value.workspaceRoot;
+        const overlaps = (a: string, b: string) => {
+          const relative = path.relative(a, b);
+          return (
+            !relative ||
+            (relative !== ".." &&
+              !relative.startsWith(".." + path.sep) &&
+              !path.isAbsolute(relative))
+          );
+        };
+        if (
+          overlaps(config.stateDir, root) ||
+          (input.request.action === "inspect" &&
+            overlaps(config.stateDir, path.resolve(root, input.request.path)))
+        ) {
+          return yield* new ProjectStorageError({
+            detail: "The environment’s live data is protected.",
+          });
+        }
+        const idle = projectionSnapshotQuery
+          .getShellSnapshot()
+          .pipe(
+            Effect.map(
+              (snapshot) =>
+                snapshot.projects.some(
+                  (other) => other.id === input.projectId && other.workspaceRoot === root,
+                ) &&
+                !overlaps(root, NodeOS.homedir()) &&
+                !overlaps(root, config.baseDir) &&
+                !snapshot.threads.some(
+                  (thread) =>
+                    thread.projectId === input.projectId &&
+                    (thread.session?.status === "running" ||
+                      thread.session?.activeTurnId ||
+                      thread.latestTurn?.state === "running"),
+                ) &&
+                !snapshot.projects.some(
+                  (other) =>
+                    other.id !== input.projectId &&
+                    (overlaps(root, other.workspaceRoot) || overlaps(other.workspaceRoot, root)),
+                ),
+            ),
+          );
+        if (
+          (input.request.action === "review" || input.request.action === "delete") &&
+          !(yield* idle)
+        ) {
+          return yield* new ProjectStorageError({
+            detail: "This workspace is protected, shared or busy. Cleanup is paused.",
+          });
+        }
+        return yield* Effect.tryPromise({
+          try: (signal) => storage(root, input, () => runStorageCheck(idle, { signal })),
+          catch: (cause) =>
+            isStorageError(cause)
+              ? cause
+              : new ProjectStorageError({
+                  detail: "Path unavailable or changed. Refresh the folder.",
+                }),
+        });
+      },
+      Effect.mapError((error) => new ProjectStorageError({ detail: error.message })),
+    );
 
     const startStorageCleanup = Effect.fn("Ws.startStorageCleanup")(
       function* (input: StorageCleanupStartInput) {
@@ -338,6 +416,10 @@ export const makeMaintenanceServerHandlers = (
         }),
       [WS_METHODS.serverAskChatsToCleanStorage]: (input) =>
         observeRpcEffect(WS_METHODS.serverAskChatsToCleanStorage, askChatsToCleanStorage(input), {
+          "rpc.aggregate": "server",
+        }),
+      [WS_METHODS.serverProjectStorage]: (input) =>
+        observeRpcEffect(WS_METHODS.serverProjectStorage, projectStorage(input), {
           "rpc.aggregate": "server",
         }),
       [WS_METHODS.serverGetDatabaseStorage]: (_input) =>
