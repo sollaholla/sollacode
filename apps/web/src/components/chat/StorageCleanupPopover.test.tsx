@@ -262,3 +262,25 @@ it("retries opening the acknowledged thread without starting another cleanup", a
   expect(mocks.start).toHaveBeenCalledOnce();
   expect(mocks.navigate).toHaveBeenCalledTimes(2);
 });
+
+it("supports compact trigger sizing and redacted host labels for multi-environment headers", async () => {
+  await act(async () =>
+    root.render(
+      <StorageCleanupPopover
+        environmentId={environmentId}
+        storage={{ freeBytes: 42e9, totalBytes: 500e9 }}
+        compact
+        hostLabel="Build Box 192.168.1.10"
+      />,
+    ),
+  );
+  const trigger = button("42 GB");
+  expect(trigger.className).not.toContain("max-sm:h-11");
+  expect(trigger.className).toContain("max-md:h-6.5");
+  expect(trigger.textContent).toContain("Build Box");
+  expect(trigger.textContent).not.toContain("192.168.1.10");
+  expect(trigger.getAttribute("aria-label")).toContain("Build Box");
+  expect(trigger.getAttribute("aria-label")).not.toContain("192.168.1.10");
+  await click(trigger);
+  expect(document.body.textContent).toContain("Free up storage space");
+});

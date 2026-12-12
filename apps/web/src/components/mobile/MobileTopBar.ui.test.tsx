@@ -103,6 +103,16 @@ describe("MobileTopBar", () => {
     expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
   });
 
+  it("omits the chip on Vibe routes so Vibe headers never duplicate it", () => {
+    pathname = "/vibe/remote-1/proj-1";
+    routeParams = { environmentId: "remote-1", projectId: "proj-1" };
+    expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
+
+    pathname = "/vibe";
+    routeParams = {};
+    expect(renderToStaticMarkup(<MobileTopBar />)).not.toContain("data-host-vitals-chip");
+  });
+
   it("offers the way into navigation everywhere else", () => {
     const markup = renderToStaticMarkup(<MobileTopBar />);
     expect(markup).toContain('aria-label="Open navigation"');

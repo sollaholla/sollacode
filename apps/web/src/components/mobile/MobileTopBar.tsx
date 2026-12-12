@@ -50,6 +50,7 @@ export const MobileTopBar = memo(function MobileTopBar({
   const closeSettings = useCloseSettings();
   const onSettings =
     location.pathname === "/settings" || location.pathname.startsWith("/settings/");
+  const onVibe = location.pathname === "/vibe" || location.pathname.startsWith("/vibe/");
   const usesSettingsHome = useSettingsMobileTabs() && onSettings;
   const onSettingsHome = location.pathname === "/settings" || location.pathname === "/settings/";
   const showCloseSettings = onSettings && !onSettingsHome;
@@ -76,7 +77,8 @@ export const MobileTopBar = memo(function MobileTopBar({
   const backTarget = resolveMobileSettingsBackTarget(location.pathname);
   const setTrailingSlot = useMobileTopBarTrailingSlot((state) => state.setElement);
   const environmentId = useTopBarEnvironmentId();
-  const showHostVitals = Boolean(environmentId) && !onSettings;
+  // Vibe routes own their own responsive header and render HostVitalsChip there.
+  const showHostVitals = Boolean(environmentId) && !onSettings && !onVibe;
 
   return (
     <div

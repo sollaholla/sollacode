@@ -174,6 +174,7 @@ import {
 } from "../ChatView.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
+import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import {
   providerNeedsAccountRepair,
@@ -3873,8 +3874,11 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {board || showProjectControls ? (
+              {board || showProjectControls || mobileLayout ? (
                 <div className="flex shrink-0 items-center gap-1 md:hidden">
+                  {mobileLayout && !board ? (
+                    <HostVitalsChip environmentId={environmentId} compact />
+                  ) : null}
                   {mobileLayout ? projectControls : null}
                   {board ? (
                     <>
@@ -3916,8 +3920,11 @@ export function VibeBoardPage({
               ) : null}
             </div>
 
-            {!board && !mobileLayout && projectControls ? (
-              <div className="ml-auto flex items-center">{projectControls}</div>
+            {!board && !mobileLayout ? (
+              <div className="ml-auto hidden items-center gap-1.5 md:flex">
+                {projectControls}
+                <HostVitalsChip environmentId={environmentId} compact />
+              </div>
             ) : null}
 
             {board ? (
@@ -3925,7 +3932,7 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
               >
-                <div className="mr-auto flex shrink-0 items-center">
+                <div className="mr-auto flex min-w-0 shrink-0 items-center gap-1">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -3935,6 +3942,9 @@ export function VibeBoardPage({
                     }
                     className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
                   />
+                  {mobileLayout ? (
+                    <HostVitalsChip environmentId={environmentId} compact className="md:hidden" />
+                  ) : null}
                 </div>
 
                 <div className="contents md:hidden">
@@ -4253,6 +4263,14 @@ export function VibeBoardPage({
                     <PlusIcon className="size-3.5" />
                     New item
                   </Button>
+
+                  {!mobileLayout ? (
+                    <HostVitalsChip
+                      environmentId={environmentId}
+                      compact
+                      className="max-md:hidden"
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : null}

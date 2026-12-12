@@ -44,6 +44,7 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 
 ## Storage, worktrees & cleanup
 
+- **Host storage indicator**: Both the Vibe overview header and each Vibe project board header display the connected host's free disk space (scoped to that board's or environment's machine) and open the interactive **Free up storage space** popover to start a cleanup thread or ask active project chats to clean up. When multiple Vibe-capable environments are connected on the Vibe overview, each host's indicator is labeled by machine so you can check and clean storage on the right computer.
 - **Attachments**: Images attached to Vibe items or Auto intake stay protected for the lifetime of the item (they are never purged by the 48-hour transient attachment sweep) and are deleted automatically when you remove them or delete/clear the item, unless still referenced by another item.
 - **Worktrees & submodules**: When an item finishes, is deleted, or is superseded by a successful deploy retry, Vibe safely removes clean worktrees (including clean repositories with initialized submodules), prunes stale Git worktree entries, and removes merged `vibe/*` branches. Dirty or unmerged worktrees are never force-deleted automatically.
 - **Low-disk protection**: Before creating a new git worktree, Vibe checks available disk space (5 GiB headroom by default). If disk space is too low, the item pauses in **Needs you** (`Low disk`) after attempting safe cleanup of kept worktrees, and automatically re-queues once space returns.
