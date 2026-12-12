@@ -7928,7 +7928,12 @@ describe("VibeBoards", () => {
         assert.strictEqual(pausedLowDisk.worktreePath, null);
 
         // Restore disk headroom -> auto-requeues and starts worktree cleanly.
-        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "0";
+        assert.include(pausedLowDisk.attention!.message, "retry automatically");
+        yield* boards.updateBoard({ projectId, status: "paused" });
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "needs-you");
+        yield* boards.updateBoard({ projectId, status: "running" });
         yield* scheduler.drain;
         const resumedDisk = yield* getItem(diskItem.itemId);
         assert.strictEqual(resumedDisk.status, "working");
@@ -8631,6 +8636,45 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const store = yield* VibeStore;
         const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
         NodeFS.mkdirSync(bucketDir, { recursive: true });
+
+        // A nested chat protects even a clean merged checkout. After archival,
+        // only the recorded checkout is eligible, never a lookalike orphan.
+        const sql = yield* SqlClient.SqlClient;
+        const scheduler = yield* VibeScheduler;
+        const tracked = yield* boards.createItem({
+          projectId,
+          title: "Released",
+          description: "Finished",
+        });
+        const path = NodePath.join(bucketDir, "vibe-recorded");
+        const orphan = NodePath.join(bucketDir, "vibe-personal");
+        git(repo, "worktree", "add", "-b", "vibe/recorded", path, "main");
+        git(repo, "worktree", "add", "-b", "vibe/personal", orphan, "main");
+        const finished = {
+          ...Option.getOrThrow(yield* store.getItem(tracked.itemId)),
+          status: "done" as const,
+          workspaceKind: "worktree" as const,
+          repositoryRoot: repo,
+          branch: "vibe/recorded",
+          baseBranch: "main",
+          worktreePath: path,
+          mergedCommit: null,
+          completedAt: "2026-12-10T11:00:00.000Z",
+        };
+        yield* store.saveItem(finished);
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(path));
+        yield* store.saveItem({ ...finished, mergedCommit: git(repo, "rev-parse", "main") });
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
+           VALUES ('nested',${projectId},'Open chat',${NodePath.join(path, "subdir")},${finished.completedAt},${finished.completedAt})`;
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(path));
+        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id='nested'`;
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(path));
+        assert.isTrue(NodeFS.existsSync(orphan));
+        yield* boards.deleteItem(tracked.itemId);
+        git(repo, "worktree", "remove", orphan);
 
         // 1. Deploy-held Done item with a clean worktree must be excluded from dryRun, snapshot count, auto-clean, and forceRemove.
         const heldItem = yield* boards.createItem({

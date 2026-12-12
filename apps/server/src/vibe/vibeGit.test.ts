@@ -1076,7 +1076,7 @@ describe("cleanUpVibeItem", () => {
           worktree: missingWt,
           baseBranch: "main",
         });
-        expect(missingStatus.removableCleanly).toBe(true);
+        expect(missingStatus.removableCleanly).toBe(false);
 
         // Force-removal refuses to touch the main repository checkout.
         const refusedRoot = yield* forceRemoveVibeWorktreeDetailed(runner, {

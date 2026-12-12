@@ -1686,6 +1686,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     readonly worktree: string;
     readonly branch: string | null;
     readonly baseBranch?: string | null;
+    readonly stillInactive?: Effect.Effect<boolean>;
   },
 ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
   const keep = (reason: string) => ({
@@ -1694,14 +1695,13 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     notes: [`Kept the worktree at ${input.worktree}: ${reason}`],
   });
   if (!input.branch?.startsWith("vibe/")) return keep("Unknown branch ownership.");
-  if (!(yield* pathExistsOnDisk(input.worktree))) {
-    return { worktreeRemoved: true, branchDeleted: false, notes: [] };
-  }
   const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
     ...input,
     requireMergedAncestor: true,
   });
   if (!inspection.removableCleanly) return keep(inspection.detail);
+  if (input.stillInactive && !(yield* input.stillInactive))
+    return keep("Could not verify inactivity.");
   const remove = yield* git.run(input.root, ["worktree", "remove", "--", input.worktree]);
   if (remove.exitCode !== 0) return keep(brief(remove));
   const deleted = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
@@ -1751,9 +1751,9 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
     const exists = yield* pathExistsOnDisk(input.worktree);
     if (!exists) {
       return {
-        removableCleanly: true,
-        reason: null,
-        detail: "Worktree directory is already gone; safe to clear its record.",
+        removableCleanly: false,
+        reason: "unregistered",
+        detail: "Missing checkout. Preserved its recovery record.",
         dirtyFiles: [],
         dirtyFileCount: 0,
       };

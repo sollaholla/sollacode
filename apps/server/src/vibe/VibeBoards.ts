@@ -954,6 +954,23 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const managedCheckout = (item: VibeItemRecord) =>
+    item.workspaceKind === "worktree" &&
+    !!item.repositoryRoot &&
+    !!item.worktreePath &&
+    !!item.baseBranch &&
+    item.branch?.startsWith("vibe/") &&
+    (item.status !== "done" || !!item.mergedCommit) &&
+    (Option.isNone(serverConfig) ||
+      sameVibeWorkspacePath(
+        item.worktreePath,
+        expectedVibeWorktreePath({
+          root: item.repositoryRoot,
+          worktreesDir: serverConfig.value.worktreesDir,
+          branch: item.branch,
+        }),
+      ));
+
   const cleanUpItemWorktreeBestEffort = (
     item: VibeItemRecord,
     options?: { readonly clearItemRecord?: boolean },
@@ -971,48 +988,37 @@ export const make = Effect.gen(function* () {
         branchDeleted: false,
         notes: ["Kept the worktree because ownership or inactivity could not be verified."],
       };
-      if (
-        !item.branch?.startsWith("vibe/") ||
-        !item.baseBranch ||
-        item.workspaceKind !== "worktree"
-      )
-        return kept;
-      if (
-        Option.isSome(serverConfig) &&
-        !sameVibeWorkspacePath(
-          item.worktreePath,
-          expectedVibeWorktreePath({
-            root: repoRoot,
-            worktreesDir: serverConfig.value.worktreesDir,
-            branch: item.branch,
-          }),
-        )
-      )
-        return kept;
-      const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
-      if (!ownership || ownership.protectedBranches.has(item.branch)) return kept;
-      const matcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
-        matchDescendants: true,
+      if (!managedCheckout(item) || !item.branch) return kept;
+      const { worktreePath: worktree, branch } = item;
+      // A chat can open or an item can be revived during a long Git inspection.
+      const stillInactive = Effect.gen(function* () {
+        const ownership = yield* loadWorktreeOwnershipState.pipe(Effect.orElseSucceed(() => null));
+        if (!ownership || ownership.protectedBranches.has(branch)) return false;
+        const matcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
+          matchDescendants: true,
+        });
+        if (yield* matcher.matches(worktree)) return false;
+        if (options?.clearItemRecord) {
+          const latest = yield* store
+            .getItem(item.itemId)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
+          if (
+            Option.isNone(latest) ||
+            latest.value.status !== "done" ||
+            latest.value.worktreePath !== item.worktreePath ||
+            latest.value.branch !== item.branch ||
+            latest.value.updatedAt !== item.updatedAt
+          )
+            return false;
+        }
+        return true;
       });
-      if (yield* matcher.matches(item.worktreePath)) return kept;
-      if (options?.clearItemRecord) {
-        const latest = yield* store
-          .getItem(item.itemId)
-          .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
-        if (
-          Option.isNone(latest) ||
-          latest.value.status !== "done" ||
-          latest.value.worktreePath !== item.worktreePath ||
-          latest.value.branch !== item.branch ||
-          latest.value.updatedAt !== item.updatedAt
-        )
-          return kept;
-      }
       const result = yield* cleanUpVibeItemDetailed(git, {
         root: repoRoot,
         worktree: item.worktreePath,
         branch: item.branch,
         baseBranch: item.baseBranch,
+        stillInactive,
       }).pipe(
         Effect.orElseSucceed(() => ({
           worktreeRemoved: false,
@@ -4359,15 +4365,21 @@ export const make = Effect.gen(function* () {
               dirtyFileCount: 0,
             })),
           );
+          const unverified =
+            inspection.removableCleanly &&
+            (!managedCheckout(item) ||
+              (item.branch !== null && ownership.protectedBranches.has(item.branch)));
           return {
             itemId: item.itemId,
             title: item.title,
             worktreePath: item.worktreePath,
             branch: item.branch,
             mergedCommit: item.mergedCommit,
-            reason: inspection.reason,
-            detail: inspection.detail,
-            removableCleanly: inspection.removableCleanly,
+            reason: unverified ? ("remove-failed" as const) : inspection.reason,
+            detail: unverified
+              ? "Could not verify worktree ownership and release."
+              : inspection.detail,
+            removableCleanly: !unverified && inspection.removableCleanly,
             ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
             ...(inspection.dirtyFileCount > 0
               ? { dirtyFileCount: NonNegativeInt.make(inspection.dirtyFileCount) }
