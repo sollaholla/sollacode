@@ -456,7 +456,15 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
               (Option.isSome(pendingTurnStart)
                 ? pendingTurnStart.value.requestedAt
                 : event.occurredAt),
-            completedAt: null,
+            // A checkpoint row on this turn requires a non-null completedAt
+            // when decoded by ProjectionCheckpoint queries (e.g. if an
+            // out-of-order running session-set arrives after CheckpointReactor
+            // already recorded turn-diff-completed). Keep the checkpoint's
+            // placeholder timestamp until session settle writes the final one.
+            completedAt:
+              existingTurn.value.checkpointTurnCount !== null
+                ? existingTurn.value.completedAt
+                : null,
           });
         } else {
           yield* projectionTurnRepository.upsertByTurnId({
