@@ -23,9 +23,22 @@ import {
 } from "@t3tools/contracts";
 
 export function hasUnacknowledgedDeployFailure(
-  entry: Pick<VibeReleaseHistoryEntry, "deployStatus" | "deployFailureAcknowledgedAt">,
+  entry: Pick<
+    VibeReleaseHistoryEntry,
+    | "deployStatus"
+    | "deployFailureAcknowledgedAt"
+    | "deployFailureSuperseded"
+    | "blockedByNewerDeploy"
+    | "supersededByDeploy"
+  >,
 ): boolean {
-  return entry.deployStatus === "failed" && entry.deployFailureAcknowledgedAt == null;
+  return (
+    entry.deployStatus === "failed" &&
+    entry.deployFailureAcknowledgedAt == null &&
+    !entry.deployFailureSuperseded &&
+    !entry.blockedByNewerDeploy &&
+    !entry.supersededByDeploy
+  );
 }
 
 export type VibeReleaseDeployOrderEntry = Pick<

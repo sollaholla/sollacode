@@ -94,6 +94,7 @@ import {
 import {
   buildLatestActiveDeployByScope,
   buildLatestDeployedByScope,
+  compareVibeReleaseOrder,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
   getVibeItemAcceptIneligibilityReason,
@@ -146,6 +147,7 @@ import {
   VibeStore,
   VIBE_PAUSE_COMMAND_PREFIX,
   type VibeActiveDeploySummary,
+  type VibeDeployAlertCandidate,
   type VibeItemRecord,
   type VibeCheckoutSnapshot,
   type VibeLatestDeployedRelease,
@@ -591,11 +593,18 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
 export function toVibeReleaseHistoryEntry(
   record: VibeReleaseRecord,
   options?: {
+    readonly failureIds?: ReadonlySet<VibeReleaseId> | undefined;
     readonly supersededByDeploy?: boolean | undefined;
     readonly blockedByNewerDeploy?: boolean | undefined;
   },
 ): VibeReleaseHistoryEntry {
   return {
+    ...(record.deployStatus === "failed" &&
+    !record.deployFailureAcknowledgedAt &&
+    options?.failureIds &&
+    !options.failureIds.has(record.releaseId)
+      ? { deployFailureSuperseded: true }
+      : {}),
     pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
     releaseId: record.releaseId,
     projectId: record.projectId,
@@ -1331,6 +1340,98 @@ export const make = Effect.gen(function* () {
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
+  const resolveLegacyDeployScope = Effect.fn("VibeBoards.resolveLegacyDeployScope")(function* (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    releases: ReadonlyArray<Pick<VibeReleaseRecord, "workspaceRoot" | "baseBranch">>,
+  ) {
+    const needsLegacyWorkspace = releases.some((release) => !release.workspaceRoot);
+    let original: VibeProjectContext | null = null;
+    if (needsLegacyWorkspace) {
+      original =
+        context.gitRepoPath !== null || context.deployWorkspacePath !== null
+          ? yield* requireProject(board.projectId, {
+              gitRepoPath: null,
+              deployWorkspacePath: null,
+            })
+          : context;
+    }
+    const hasLegacyNullBranch =
+      original !== null &&
+      original.detection.kind === "worktree" &&
+      sameVibeWorkspacePath(original.workspaceRoot, original.deployWorkspaceRoot) &&
+      releases.some((r) => !r.workspaceRoot && !r.baseBranch?.trim());
+    let checkedOriginalSettings: {
+      readonly root: string;
+      readonly row: VibeWorkspaceSettings | null;
+    } | null = null;
+    let originalTargetBranch: string | null = null;
+    if (hasLegacyNullBranch && original !== null) {
+      const row = Option.getOrNull(
+        yield* getStoredWorkspaceSettings(board.projectId, original.workspaceRoot),
+      );
+      checkedOriginalSettings = { root: original.workspaceRoot, row };
+      originalTargetBranch =
+        row !== null
+          ? row.targetBranch
+          : legacyWorkspaceSettings(board, context, original.workspaceRoot).targetBranch;
+    }
+    const scope =
+      original !== null
+        ? resolveVibeReleaseLegacyFallbackScope({
+            usesWorktrees: original.detection.kind === "worktree",
+            deployWorkspaceRoot: original.deployWorkspaceRoot,
+            repositoryRoot: original.workspaceRoot,
+            targetBranch:
+              hasLegacyNullBranch && original.detection.kind === "worktree"
+                ? (originalTargetBranch ?? original.detection.baseBranch)
+                : null,
+          })
+        : {
+            fallbackWorkspaceRoot: null,
+            fallbackBranch: null,
+          };
+    return { original, checkedOriginalSettings, scope };
+  });
+
+  // SQLite selects the latest deployment per stored path. Merge equivalent Windows
+  // paths and legacy targets before deciding which failures still need attention.
+  const currentDeployFailures = Effect.fn("VibeBoards.currentDeployFailures")(function* (
+    board: VibeStoredBoard,
+    candidates: ReadonlyArray<VibeDeployAlertCandidate>,
+  ) {
+    if (!candidates.some((row) => row.unacknowledged)) return [];
+    let scope: VibeReleaseDeployScopeOptions | undefined;
+    if (candidates.some((row) => !row.workspaceRoot)) {
+      const context = yield* projectContext(board.projectId, {
+        gitRepoPath: board.gitRepoPath ?? null,
+        deployWorkspacePath: board.deployWorkspacePath ?? null,
+      });
+      if (Option.isSome(context)) {
+        scope = (yield* resolveLegacyDeployScope(board, context.value, candidates)).scope;
+      }
+    }
+    const latest = new Map<string, VibeDeployAlertCandidate>();
+    for (const row of candidates) {
+      const key = vibeReleaseDeployScopeKey(row, scope);
+      const prior = latest.get(key);
+      if (!prior || compareVibeReleaseOrder(row, prior) > 0) latest.set(key, row);
+    }
+    return candidates.filter(
+      (row) => row.unacknowledged && latest.get(vibeReleaseDeployScopeKey(row, scope)) === row,
+    );
+  });
+
+  const currentFailureIds = Effect.fn("VibeBoards.currentFailureIds")(function* (
+    board: VibeStoredBoard,
+  ) {
+    const rows = yield* store
+      .deployAlertCandidates(board.projectId)
+      .pipe(Effect.mapError(storeFailure("reading deploy alerts")));
+    const failures = yield* currentDeployFailures(board, rows);
+    return new Set(failures.map((row) => row.releaseId));
+  });
+
   const loadDeployScopeState = (
     board: VibeStoredBoard,
     context: VibeProjectContext,
@@ -1355,57 +1456,11 @@ export const make = Effect.gen(function* () {
               .listProjectActiveDeploys(board.projectId)
               .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
       ]);
-      const needsLegacyWorkspace =
-        releases.some((release) => !release.workspaceRoot) ||
-        latestDeployed.some((release) => !release.workspaceRoot) ||
-        activeDeploys.some((release) => !release.workspaceRoot);
-      let original: VibeProjectContext | null = null;
-      if (needsLegacyWorkspace) {
-        original =
-          context.gitRepoPath !== null || context.deployWorkspacePath !== null
-            ? yield* requireProject(board.projectId, {
-                gitRepoPath: null,
-                deployWorkspacePath: null,
-              })
-            : context;
-      }
-      const hasLegacyNullBranch =
-        original !== null &&
-        original.detection.kind === "worktree" &&
-        sameVibeWorkspacePath(original.workspaceRoot, original.deployWorkspaceRoot) &&
-        (releases.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
-          latestDeployed.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
-          activeDeploys.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()));
-      let checkedOriginalSettings: {
-        readonly root: string;
-        readonly row: VibeWorkspaceSettings | null;
-      } | null = null;
-      let originalTargetBranch: string | null = null;
-      if (hasLegacyNullBranch && original !== null) {
-        const row = Option.getOrNull(
-          yield* getStoredWorkspaceSettings(board.projectId, original.workspaceRoot),
-        );
-        checkedOriginalSettings = { root: original.workspaceRoot, row };
-        originalTargetBranch =
-          row !== null
-            ? row.targetBranch
-            : legacyWorkspaceSettings(board, context, original.workspaceRoot).targetBranch;
-      }
-      const scope =
-        original !== null
-          ? resolveVibeReleaseLegacyFallbackScope({
-              usesWorktrees: original.detection.kind === "worktree",
-              deployWorkspaceRoot: original.deployWorkspaceRoot,
-              repositoryRoot: original.workspaceRoot,
-              targetBranch:
-                hasLegacyNullBranch && original.detection.kind === "worktree"
-                  ? (originalTargetBranch ?? original.detection.baseBranch)
-                  : null,
-            })
-          : {
-              fallbackWorkspaceRoot: null,
-              fallbackBranch: null,
-            };
+      const { original, checkedOriginalSettings, scope } = yield* resolveLegacyDeployScope(
+        board,
+        context,
+        [...releases, ...latestDeployed, ...activeDeploys],
+      );
       const latestDeployedByScope = buildLatestDeployedByScope(latestDeployed, scope);
       const latestActiveByScope = buildLatestActiveDeployByScope(activeDeploys, scope);
       const resolveWorkspaceRoot = (release: VibeReleaseRecord) =>
@@ -1429,12 +1484,18 @@ export const make = Effect.gen(function* () {
     board: VibeStoredBoard,
     context: VibeProjectContext,
     preloaded?: {
+      readonly failureIds?: ReadonlySet<VibeReleaseId>;
       readonly latestDeployed?: ReadonlyArray<VibeLatestDeployedRelease>;
       readonly activeDeploys?: ReadonlyArray<VibeActiveDeploySummary>;
     },
   ) =>
     Effect.gen(function* () {
       if (releases.length === 0) return [];
+      const failureIds =
+        preloaded?.failureIds ??
+        (releases.some((r) => r.deployStatus === "failed" && !r.deployFailureAcknowledgedAt)
+          ? yield* currentFailureIds(board)
+          : undefined);
       const deployState = yield* loadDeployScopeState(
         board,
         context,
@@ -1481,6 +1542,7 @@ export const make = Effect.gen(function* () {
         const isShipped = release.status === "shipped";
         return {
           ...toVibeReleaseHistoryEntry(release, {
+            failureIds,
             supersededByDeploy: isShipped && deployState.findSuperseding(release) !== null,
             blockedByNewerDeploy: isShipped && deployState.findNewerActive(release) !== null,
           }),
@@ -1522,7 +1584,7 @@ export const make = Effect.gen(function* () {
         unconfirmedInterruptThreadIds,
         deployHolds,
         heldReleases,
-        failedDeployCount,
+        failureIds,
       ] = yield* Effect.all([
         store.listItems(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store
@@ -1548,9 +1610,7 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listDeployHolds(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listHeldReleases(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
-        store
-          .countUnacknowledgedDeployFailures(projectId)
-          .pipe(Effect.mapError(storeFailure("reading the board"))),
+        currentFailureIds(storedBoard),
       ]);
       const activeDeployCount = NonNegativeInt.make(activeDeploys.length);
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
@@ -1568,8 +1628,11 @@ export const make = Effect.gen(function* () {
       const enrichedReleases = Option.isSome(context)
         ? yield* enrichReleaseHistory([...releases, ...overflowHeld], storedBoard, context.value, {
             activeDeploys,
+            failureIds,
           })
-        : [...releases, ...overflowHeld].map((release) => toVibeReleaseHistoryEntry(release));
+        : [...releases, ...overflowHeld].map((release) =>
+            toVibeReleaseHistoryEntry(release, { failureIds }),
+          );
       const doneItemIds = new Set(
         items.filter((entry) => entry.status === "done").map((entry) => entry.itemId),
       );
@@ -1630,7 +1693,7 @@ export const make = Effect.gen(function* () {
             deployError: null,
           })),
         ],
-        failedDeployCount,
+        failedDeployCount: NonNegativeInt.make(failureIds.size),
         activeDeployCount,
         usesWorktrees,
         baseBranch,
@@ -1646,7 +1709,7 @@ export const make = Effect.gen(function* () {
       reviewCounts,
       activeTitles,
       attentionItems,
-      failedDeploys,
+      candidates,
       activeDeploys,
     ] = yield* Effect.all([
       store.listBoards(),
@@ -1654,9 +1717,15 @@ export const make = Effect.gen(function* () {
       store.reviewCounts(),
       store.activeTitles(),
       store.attentionItems(),
-      store.failedDeploys(),
+      store.deployAlertCandidates(),
       store.activeDeployCounts(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
+    const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
+    for (const board of boards) {
+      const rows = candidatesByProject.get(board.projectId);
+      if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
+    }
     const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
     const summaries = boards.map((board): VibeBoardSummary => {
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
@@ -1674,14 +1743,12 @@ export const make = Effect.gen(function* () {
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
           .reduce((total, row) => total + row.count, 0);
-      const boardDeployFailures = failedDeploys
-        .filter((row) => row.projectId === board.projectId)
-        .map((row) => ({
-          releaseId: row.releaseId,
-          releaseVersion: row.releaseVersion,
-          error: row.error,
-          at: row.at,
-        }));
+      const boardDeployFailures = (failuresByProject.get(board.projectId) ?? []).map((row) => ({
+        releaseId: row.releaseId,
+        releaseVersion: row.releaseVersion,
+        error: row.error,
+        at: row.at,
+      }));
       return {
         projectId: board.projectId,
         status: board.status,
@@ -1764,13 +1831,15 @@ export const make = Effect.gen(function* () {
   const readReleaseHistory = Effect.fn("VibeBoards.readReleaseHistory")(function* (
     input: VibeReleaseHistoryInput,
   ) {
+    const storedBoard = yield* ensureBoard(input.projectId);
+    const failureIds = yield* currentFailureIds(storedBoard);
+    if (input.failuresOnly && !failureIds.size) return { releases: [], next: null };
     const rows = yield* store
-      .listReleaseHistory(input, historyFetchLimit)
+      .listReleaseHistory(input, input.failuresOnly ? [...failureIds] : [], historyFetchLimit)
       .pipe(Effect.mapError(storeFailure("reading release history")));
     if (rows.length === 0) {
       return { releases: [], next: null } satisfies VibeReleaseHistoryPage;
     }
-    const storedBoard = yield* ensureBoard(input.projectId);
     const context = yield* projectContext(input.projectId, {
       gitRepoPath: storedBoard.gitRepoPath ?? null,
       deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
@@ -1779,8 +1848,8 @@ export const make = Effect.gen(function* () {
     const last = rows.length > historyPageSize ? page.at(-1) : undefined;
     return {
       releases: Option.isSome(context)
-        ? yield* enrichReleaseHistory(page, storedBoard, context.value)
-        : page.map((release) => toVibeReleaseHistoryEntry(release)),
+        ? yield* enrichReleaseHistory(page, storedBoard, context.value, { failureIds })
+        : page.map((release) => toVibeReleaseHistoryEntry(release, { failureIds })),
       next: last ? { createdAt: last.createdAt, releaseId: last.releaseId } : null,
     } satisfies VibeReleaseHistoryPage;
   });

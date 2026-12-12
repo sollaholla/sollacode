@@ -94,11 +94,18 @@ function deployStatusBadge(
         icon: "check",
       };
     case "failed":
-      if (!hasUnacknowledgedDeployFailure(entry)) {
+      if (entry.deployFailureAcknowledgedAt) {
         return {
           label: "Failure acknowledged",
           className: "bg-muted text-muted-foreground",
           icon: "check",
+        };
+      }
+      if (entry.deployFailureSuperseded || supersededByDeploy || blockedByNewerDeploy) {
+        return {
+          label: "Deploy failed (superseded)",
+          className: "bg-muted text-muted-foreground",
+          icon: "clock",
         };
       }
       return {
@@ -205,7 +212,8 @@ export function ReleaseHistoryRow({
     entry.releaseVersion === null &&
     entry.itemIds.length === 0 &&
     entry.itemTitles.length === 0;
-  const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
+  const unacknowledgedFailure =
+    !supersededByDeploy && !blockedByNewerDeploy && hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
   const deployBadge = deployStatusBadge(
     entry,
@@ -640,7 +648,10 @@ export function VibeReleaseHistoryPages({
   const result = useAtomValue(atom);
   const refresh = useAtomRefresh(atom);
   const page = Option.getOrNull(AsyncResult.value(result));
-  const releases = page?.releases ?? (before ? [] : initialReleases);
+  const releases = useMemo(() => {
+    const entries = page?.releases ?? (before ? [] : initialReleases);
+    return failuresOnly ? entries.filter(hasUnacknowledgedDeployFailure) : entries;
+  }, [before, failuresOnly, initialReleases, page]);
   const next = page?.next;
   const pageFallback = useMemo(() => {
     const needsSuperseded = releases.some((entry) => entry.supersededByDeploy === undefined);

@@ -6754,6 +6754,166 @@ describe("VibeBoards", () => {
     },
   );
 
+  it.effect("replaces deploy alerts across pending, queued, running and completed states", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const store = yield* VibeStore;
+      yield* boards.updateBoard({ projectId, deployMode: "manual" });
+      const old = {
+        ...makeInitialReleaseRecord({
+          projectId,
+          releaseId: VibeReleaseId.make("old"),
+          workspaceRoot: "/repo",
+          status: "shipped",
+          baseBranch: "main",
+          releaseVersion: null,
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: "2026-12-01T10:00:00Z",
+          shippedAt: "2026-12-01T11:00:00Z",
+        }),
+        deployStatus: "failed" as const,
+        deployError: "Original error",
+        deploySummary: "Original log",
+      };
+      const replacement = {
+        ...old,
+        releaseId: VibeReleaseId.make("replacement"),
+        createdAt: "2026-12-01T12:00:00Z",
+        shippedAt: null,
+        status: "shipping" as const,
+        deployStatus: null,
+        deployError: null,
+        deploySummary: null,
+      };
+      const check = Effect.fn("checkAlerts")(function* (ids: string[]) {
+        const snapshot = yield* boards.snapshot(projectId);
+        assert.strictEqual(snapshot.failedDeployCount, ids.length);
+        const overview = yield* boards.overview;
+        assert.deepStrictEqual(
+          overview.boards
+            .find((b) => b.projectId === projectId)
+            ?.deployFailures?.map((f) => f.releaseId) ?? [],
+          ids,
+        );
+        const page = yield* boards.releaseHistory({ projectId, failuresOnly: true });
+        assert.deepStrictEqual(
+          page.releases.map((r) => r.releaseId),
+          ids,
+        );
+      });
+      yield* check([]);
+      yield* store.insertRelease(old);
+      yield* store.insertRelease(replacement);
+      yield* check(["old"]);
+      yield* store.saveRelease({
+        ...replacement,
+        deployExecution: {
+          identity: "test",
+          modelSelection: model,
+          workflowFiles: [],
+          customPrompt: "Deploy",
+        },
+      });
+      yield* check([]);
+      // Disarming before ship leaves no replacement.
+      yield* store.saveRelease(replacement);
+      yield* check(["old"]);
+      const shipped = {
+        ...replacement,
+        status: "shipped" as const,
+        shippedAt: replacement.createdAt,
+      };
+      for (const deployStatus of ["queued", "running"] as const) {
+        yield* store.saveRelease({ ...shipped, deployStatus });
+        yield* check([]);
+      }
+      yield* store.saveRelease({ ...shipped, deployStatus: "failed", deployError: "New failure" });
+      yield* check(["replacement"]);
+      const history = yield* boards.releaseHistory({ projectId });
+      assert.strictEqual(history.releases[0]?.deployError, "New failure");
+      assert.strictEqual(history.releases[1]?.deployFailureSuperseded, true);
+      assert.strictEqual(history.releases[1]?.deployError, old.deployError);
+      assert.strictEqual(history.releases[1]?.deploySummary, old.deploySummary);
+      assert.isNull(history.releases[1]?.deployFailureAcknowledgedAt);
+      yield* store.saveRelease({
+        ...shipped,
+        deployStatus: "failed",
+        deployFailureAcknowledgedAt: shipped.createdAt,
+      });
+      yield* check([]);
+      yield* store.insertRelease({
+        ...shipped,
+        releaseId: VibeReleaseId.make("undeployed"),
+        createdAt: "2026-12-02T12:00:00Z",
+        shippedAt: "2026-12-02T12:00:00Z",
+      });
+      yield* store.pruneOldReleases(projectId, 1);
+      yield* check([]);
+      yield* store.saveRelease({ ...shipped, deployStatus: "succeeded" });
+      yield* check([]);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "isolates deploy alerts by project, workspace and branch and respects release order",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, deployMode: "manual" });
+        const failed = {
+          ...makeInitialReleaseRecord({
+            projectId,
+            releaseId: VibeReleaseId.make("failed"),
+            workspaceRoot: "D:/repo",
+            status: "shipped",
+            baseBranch: "main",
+            releaseVersion: null,
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            createdAt: "2026-12-01T10:00:00Z",
+            shippedAt: "2026-12-01T11:00:00Z",
+          }),
+          deployStatus: "failed" as const,
+        };
+        yield* store.insertRelease(failed);
+        const newer = {
+          ...failed,
+          shippedAt: "2026-12-01T12:00:00Z",
+          deployStatus: "succeeded" as const,
+        };
+        for (const [index, changes] of [
+          { workspaceRoot: "D:/other" },
+          { baseBranch: "staging" },
+          { baseBranch: null },
+          { projectId: ProjectId.make("different") },
+          { deployStatus: null },
+          { shippedAt: "2026-12-01T10:30:00Z" },
+        ].entries()) {
+          yield* store.insertRelease({
+            ...newer,
+            ...changes,
+            releaseId: VibeReleaseId.make("other-" + index),
+          });
+        }
+        assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 1);
+        yield* store.insertRelease({
+          ...newer,
+          workspaceRoot: "d:\\repo",
+          releaseId: VibeReleaseId.make("same"),
+        });
+        assert.strictEqual((yield* boards.snapshot(projectId)).failedDeployCount, 0);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect(
     "rejects deploying releases older than the latest deployed release on the same branch while allowing redeploy, newer releases, and other branches",
     () => {
@@ -6922,13 +7082,12 @@ describe("VibeBoards", () => {
           const ts = `2026-12-10T17:${String(i).padStart(2, "0")}:00.000Z`;
           yield* store.insertRelease(makeRelease(`rel-extra-${i}`, `v2.0.${i}`, ts));
         }
-        // Paginated failuresOnly history & focusedRelease preview still report supersededByDeploy: true!
+        // Superseded failures leave the alert list even outside the recent window.
         const failuresPage = yield* boards.releaseHistory({ projectId, failuresOnly: true });
-        assert.strictEqual(
-          failuresPage.releases.find((r) => r.releaseId === olderFailed.releaseId)
-            ?.supersededByDeploy,
-          true,
-        );
+        assert.deepStrictEqual(failuresPage.releases, []);
+        const olderPreview = yield* boards.releasePreview(projectId, olderFailed.releaseId);
+        assert.strictEqual(olderPreview.focusedRelease?.supersededByDeploy, true);
+        assert.strictEqual(olderPreview.focusedRelease?.deployFailureSuperseded, true);
         const focusedPreview = yield* boards.releasePreview(projectId, olderAwaiting.releaseId);
         assert.strictEqual(focusedPreview.focusedRelease?.supersededByDeploy, true);
 

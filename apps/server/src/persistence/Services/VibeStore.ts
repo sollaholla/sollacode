@@ -177,7 +177,12 @@ export interface VibeAttentionItemRow {
   readonly attention: VibeAttention;
 }
 
-export interface VibeFailedDeployRow {
+export interface VibeDeployAlertCandidate {
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly createdAt: IsoDateTime;
+  readonly shippedAt: IsoDateTime | null;
+  readonly unacknowledged: boolean;
   readonly projectId: ProjectId;
   readonly releaseId: VibeReleaseId;
   readonly releaseVersion: string | null;
@@ -541,10 +546,9 @@ export interface VibeStoreShape {
     ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
     ProjectionRepositoryError
   >;
-  readonly failedDeploys: () => Effect.Effect<
-    ReadonlyArray<VibeFailedDeployRow>,
-    ProjectionRepositoryError
-  >;
+  readonly deployAlertCandidates: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeDeployAlertCandidate>, ProjectionRepositoryError>;
 
   /** Reports whether a thread ID is absent, active, archived, or deleted. */
   readonly getThreadState: (
@@ -634,11 +638,9 @@ export interface VibeStoreShape {
   readonly listReleaseVersions: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseVersionRow>, ProjectionRepositoryError>;
-  readonly countUnacknowledgedDeployFailures: (
-    projectId: ProjectId,
-  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
   readonly listReleaseHistory: (
     input: VibeReleaseHistoryInput,
+    failureIds: ReadonlyArray<VibeReleaseId>,
     limit: typeof NonNegativeInt.Type,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   readonly listDeployAttempts: (

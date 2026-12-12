@@ -1753,7 +1753,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     );
     const failuresAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
       AsyncResult.success({
-        releases: [page2SupersededFailed],
+        releases: [
+          page2SupersededFailed,
+          {
+            ...FAILED_RELEASE,
+            releaseId: "staging-failure" as VibeReleaseId,
+            releaseVersion: "v1.5.0",
+            baseBranch: "staging",
+          },
+        ],
         next: null,
       }),
     );
@@ -1810,11 +1818,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(buttonLabels(awaitingRow)).not.toContain("Deploy");
 
       const failedRow = rowFor("v1.1.0");
-      expect(failedRow.textContent).toContain("Deploy failed");
+      expect(failedRow.textContent).toContain("Deploy failed (superseded)");
+      expect(failedRow.textContent).toContain("Older failure");
       expect(buttonLabels(failedRow)).not.toContain("Retry Deploy");
-      expect(buttonLabels(failedRow)).toContain("Clear deploy alert");
+      expect(buttonLabels(failedRow)).not.toContain("Clear deploy alert");
 
-      // 2. Deploy tab -> failuresOnly paginated list also hides Retry Deploy for superseded failed releases.
+      // A stale page must not put the superseded alert back alongside a current failure.
       const deployTab = document.body.querySelector<HTMLButtonElement>(
         "[role='tab']:nth-of-type(2)",
       );
@@ -1826,13 +1835,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         "section[aria-label='Deploy failures']",
       );
       expect(failuresSection).not.toBeNull();
-      expect(failuresSection!.textContent).toContain("v1.1.0");
+      expect(failuresSection!.textContent).not.toContain("v1.1.0");
+      expect(failuresSection!.textContent).toContain("v1.5.0");
       expect(failuresSection!.textContent).toContain("Deploy failed");
       expect(
         Array.from(failuresSection!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",
         ),
-      ).not.toContain("Retry Deploy");
+      ).toContain("Clear deploy alert");
 
       // 3. blockedByNewerDeploy hides Deploy button when a newer release is queued/running (no guaranteed error toast).
       const blockedOlder: VibeReleaseHistoryEntry = {

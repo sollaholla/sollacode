@@ -472,6 +472,8 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   hasPreviousDeployAttempts: Schema.optionalKey(Schema.Boolean),
   /** Latest archived attempt, used to refresh open deploy history. */
   latestArchivedDeployAttemptId: Schema.optionalKey(NonNegativeInt),
+  /** A newer deployment has replaced this failure alert without acknowledging it. */
+  deployFailureSuperseded: Schema.optionalKey(Schema.Boolean),
   /** When the current failed deploy was acknowledged, if it has been. */
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),

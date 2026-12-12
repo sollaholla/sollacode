@@ -3003,9 +3003,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
   );
 
   it.effect(
-    "streams acknowledgment and retry of an older deploy failure to two WebSocket clients",
+    "streams acknowledgment, retry and replacement of an older deploy failure to two WebSocket clients",
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const workspaceRoot = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "release-history-" }),
+        );
         const projectId = ProjectId.make("project-release-history");
         const releaseId = VibeReleaseId.make("legacy-failed-release");
         const createdAt = "2026-01-01T00:00:00.000Z";
@@ -3020,8 +3024,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                       ? Option.some({
                           id: projectId,
                           title: "Release test",
-                          workspaceRoot: "/Users/me/release-test",
-                          defaultModelSelection: null,
+                          workspaceRoot,
+                          defaultModelSelection,
                           scripts: [],
                           createdAt,
                           updatedAt: createdAt,
@@ -3174,6 +3178,32 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 archived.attempts[0]?.deployFailureAcknowledgedAt,
                 result.deployFailureAcknowledgedAt,
               );
+
+              // The retry fails off page one. Queueing another release should update both
+              // subscribers and a fresh history read without acknowledging the retry.
+              const observed = Option.getOrThrow(yield* boards.store.getRelease(releaseId));
+              yield* boards.failDeploy(observed, "Retry failed");
+              for (const updates of boardUpdates) {
+                assert.equal((yield* Queue.take(updates)).failedDeployCount, 1);
+              }
+              assert.equal((yield* Queue.take(failures)).releases[0]?.releaseId, releaseId);
+              assert.equal(
+                (yield* Queue.take(olderHistory)).releases[0]?.deployError,
+                "Retry failed",
+              );
+              yield* second[WS_METHODS.vibeReleaseDeploy]({
+                releaseId: VibeReleaseId.make("newer-1"),
+              });
+              for (const updates of boardUpdates) {
+                assert.equal((yield* Queue.take(updates)).failedDeployCount, 0);
+              }
+              assert.deepEqual((yield* Queue.take(failures)).releases, []);
+              assert.deepEqual((yield* history({ projectId, failuresOnly: true })).releases, []);
+              const refreshed = (yield* history({ projectId, before: initialHistory.next }))
+                .releases[0];
+              assert.isTrue(refreshed?.deployFailureSuperseded);
+              assert.isNull(refreshed?.deployFailureAcknowledgedAt);
+              assert.equal(refreshed?.deployError, "Retry failed");
             }),
           ),
         );

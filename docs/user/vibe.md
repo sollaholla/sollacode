@@ -41,6 +41,8 @@ A release containing only recovery work escalates to **Needs you** after a faile
 
 ## Clear a failed deploy alert
 
+When a newer deploy for the same project, workspace, and branch is pending, queued, running, or complete, Vibe removes the older alert from the board and its failure count. If the replacement fails, only its alert appears for that target. **History** keeps the original outcome and logs. Clearing an alert leaves recovery items and holds unchanged.
+
 Open **Release → Deploy** to find failures that still need attention, including older releases. Select **Clear deploy alert** to clear the alert for everyone on the board. The release keeps its error, summary, timestamps, and deploy chat.
 
 Open **History** and use **Older releases** to browse past releases. **Retry Deploy** starts a new attempt for the latest deployed release or newer releases in the same repository/workspace and branch; releases older than a deployed release in that same workspace and branch are superseded and cannot be deployed or retried, though their historical status stays visible. Select **Previous deploy attempts** on that release to see the earlier result. If the new attempt fails, Vibe raises a fresh alert.

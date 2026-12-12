@@ -72,6 +72,21 @@ const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
 
 const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
 
+// Keep release ordering identical for deployment eligibility and current alerts.
+const DEPLOY_SCOPE_RANK = `ROW_NUMBER() OVER (
+  PARTITION BY project_id,
+    NULLIF(TRIM(COALESCE(workspace_root, '')), ''),
+    NULLIF(TRIM(COALESCE(base_branch, '')), '')
+  ORDER BY
+    julianday(COALESCE(shipped_at, created_at)) DESC,
+    CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
+      THEN COALESCE(shipped_at, created_at)
+    END DESC,
+    julianday(created_at) DESC,
+    CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
+    release_id DESC
+)`;
+
 const NullableString = Schema.NullOr(Schema.String);
 
 const DeployWorkflowFilesJson = Schema.fromJsonString(Schema.Array(VibeDeployWorkflowFile));
@@ -887,19 +902,7 @@ const makeVibeStore = Effect.gen(function* () {
           created_at,
           shipped_at,
           deploy_status,
-          ROW_NUMBER() OVER (
-            PARTITION BY
-              NULLIF(TRIM(COALESCE(workspace_root, '')), ''),
-              NULLIF(TRIM(COALESCE(base_branch, '')), '')
-            ORDER BY
-              julianday(COALESCE(shipped_at, created_at)) DESC,
-              CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
-                THEN COALESCE(shipped_at, created_at)
-              END DESC,
-              julianday(created_at) DESC,
-              CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
-              release_id DESC
-          ) AS branch_rank
+          ${sql.literal(DEPLOY_SCOPE_RANK)} AS branch_rank
         FROM vibe_releases
         WHERE project_id = ${projectId}
           AND status = 'shipped'
@@ -1012,24 +1015,19 @@ const makeVibeStore = Effect.gen(function* () {
   });
 
   const listReleaseHistoryRows = SqlSchema.findAll({
-    Request: Schema.Struct({ ...VibeReleaseHistoryInput.fields, limit: NonNegativeInt }),
+    Request: Schema.Struct({
+      ...VibeReleaseHistoryInput.fields,
+      failureIds: Schema.Array(VibeReleaseId),
+      limit: NonNegativeInt,
+    }),
     Result: ReleaseDbRow,
-    execute: ({ projectId, before, failuresOnly, limit }) => sql`
+    execute: ({ projectId, before, failuresOnly, failureIds, limit }) => sql`
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
       WHERE project_id = ${projectId}
-      ${failuresOnly ? sql`AND ${sql.literal(UNACKNOWLEDGED_DEPLOY)}` : sql``}
+      ${failuresOnly ? sql`AND ${sql.literal(UNACKNOWLEDGED_DEPLOY)} AND ${sql.in("release_id", failureIds)}` : sql``}
       ${before ? sql`AND (created_at, release_id) < (${before.createdAt}, ${before.releaseId})` : sql``}
       ORDER BY created_at DESC, release_id DESC
       LIMIT ${limit}
-    `,
-  });
-
-  const countUnacknowledgedDeployRows = SqlSchema.findOne({
-    Request: ProjectId,
-    Result: Schema.Struct({ count: NonNegativeInt }),
-    execute: (projectId) => sql`
-      SELECT COUNT(*) AS count FROM vibe_releases
-      WHERE project_id = ${projectId} AND ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
     `,
   });
 
@@ -1531,28 +1529,54 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
-  const failedDeployRows = SqlSchema.findAll({
-    Request: Schema.Void,
+  const deployAlertRows = SqlSchema.findAll({
+    Request: Schema.UndefinedOr(ProjectId),
     Result: Schema.Struct({
       projectId: ProjectId,
       releaseId: VibeReleaseId,
+      workspaceRoot: NullableString,
+      baseBranch: NullableString,
+      shippedAt: Schema.NullOr(IsoDateTime),
+      unacknowledged: Schema.Number,
       releaseVersion: NullableString,
       deployError: NullableString,
       deploySummary: NullableString,
       deployCompletedAt: Schema.NullOr(IsoDateTime),
       createdAt: IsoDateTime,
     }),
-    execute: () => sql`
+    execute: (projectId) => sql`
+      WITH ranked AS (
+        SELECT release_id, ${sql.literal(DEPLOY_SCOPE_RANK)} AS scope_rank
+        FROM vibe_releases
+        WHERE project_id IN (
+          SELECT project_id FROM vibe_releases
+          WHERE ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
+          ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+        )
+        AND status != 'cancelled'
+        AND (
+          deploy_status IN ('queued', 'running', 'succeeded', 'failed')
+          OR ever_deployed = 1
+          OR (status = 'shipping' AND deploy_execution_json IS NOT NULL)
+        )
+      )
       SELECT
+        workspace_root AS "workspaceRoot",
+        base_branch AS "baseBranch",
+        shipped_at AS "shippedAt",
+        CASE WHEN ${sql.literal(UNACKNOWLEDGED_DEPLOY)} THEN 1 ELSE 0 END AS unacknowledged,
         project_id AS "projectId",
         release_id AS "releaseId",
         release_version AS "releaseVersion",
-        deploy_error AS "deployError",
-        deploy_summary AS "deploySummary",
+        ${
+          projectId === undefined
+            ? sql`deploy_error AS "deployError", deploy_summary AS "deploySummary"`
+            : sql`NULL AS "deployError", NULL AS "deploySummary"`
+        },
         deploy_completed_at AS "deployCompletedAt",
         created_at AS "createdAt"
       FROM vibe_releases
-      WHERE ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
+      WHERE release_id IN (SELECT release_id FROM ranked WHERE scope_rank = 1)
       ORDER BY COALESCE(deploy_completed_at, created_at) DESC
     `,
   });
@@ -2397,10 +2421,15 @@ const makeVibeStore = Effect.gen(function* () {
       activeDeployCountRows(projectId).pipe(
         Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
       ),
-    failedDeploys: () =>
-      failedDeployRows(undefined).pipe(
+    deployAlertCandidates: (projectId) =>
+      deployAlertRows(projectId).pipe(
         Effect.map((rows) =>
           rows.map((row) => ({
+            workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
+            baseBranch: nonEmptyOrNull(row.baseBranch),
+            createdAt: row.createdAt,
+            shippedAt: row.shippedAt,
+            unacknowledged: row.unacknowledged === 1,
             projectId: row.projectId,
             releaseId: row.releaseId,
             releaseVersion: nonEmptyOrNull(row.releaseVersion),
@@ -2411,7 +2440,7 @@ const makeVibeStore = Effect.gen(function* () {
             at: row.deployCompletedAt ?? row.createdAt,
           })),
         ),
-        Effect.mapError(mapStoreError("VibeStore.failedDeploys")),
+        Effect.mapError(mapStoreError("VibeStore.deployAlertCandidates")),
       ),
     getThreadState,
     getPromptTurn: (input) =>
@@ -2587,13 +2616,8 @@ const makeVibeStore = Effect.gen(function* () {
         ),
         Effect.mapError(mapStoreError("VibeStore.listReleaseVersions")),
       ),
-    countUnacknowledgedDeployFailures: (projectId) =>
-      countUnacknowledgedDeployRows(projectId).pipe(
-        Effect.map((row) => row.count),
-        Effect.mapError(mapStoreError("VibeStore.countUnacknowledgedDeployFailures")),
-      ),
-    listReleaseHistory: (input, limit) =>
-      listReleaseHistoryRows({ ...input, limit }).pipe(
+    listReleaseHistory: (input, failureIds, limit) =>
+      listReleaseHistoryRows({ ...input, failureIds, limit }).pipe(
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReleaseHistory")),
       ),
@@ -2685,6 +2709,9 @@ const makeVibeStore = Effect.gen(function* () {
         if (keepCount <= 0) return 0;
         const latestDeployed = yield* listLatestDeployedReleaseRows(projectId);
         const protectedIds = new Set<string>(latestDeployed.map((row) => row.releaseId));
+        // Pruning an acknowledged replacement could expose an older, unacknowledged
+        // failure again. Keep the latest attempt per target on boards with failures.
+        for (const row of yield* deployAlertRows(projectId)) protectedIds.add(row.releaseId);
         const rows = yield* sql<{ readonly releaseId: VibeReleaseId }>`
           SELECT release_id AS "releaseId"
           FROM vibe_releases
