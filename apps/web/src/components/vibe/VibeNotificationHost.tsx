@@ -4,7 +4,7 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { useProjects } from "../../state/entities";
@@ -50,6 +50,15 @@ function EnvironmentVibeNotificationWatcher({
     return map;
   }, [environmentId, projects]);
 
+  const [displayed] = useState(() => new Map<string, () => void>());
+  useEffect(
+    () => () => {
+      for (const close of new Set(displayed.values())) close();
+      displayed.clear();
+    },
+    [displayed],
+  );
+
   const seededRef = useRef(false);
   const seenKeysRef = useRef<Set<string>>(new Set());
 
@@ -84,6 +93,20 @@ function EnvironmentVibeNotificationWatcher({
         });
       }
     }
+
+    // Reconcile before deduplication. A reconnect snapshot may only remove
+    // attention, with no new notice to trigger another toast.
+    const activeKeys = new Set(allNotices.map((notice) => notice.key));
+    for (const [key, close] of displayed) {
+      if (!activeKeys.has(key)) close();
+    }
+    const track = (notices: VibeAttentionNotice[], dismiss: () => void) => {
+      const close = () => {
+        for (const notice of notices) displayed.delete(notice.key);
+        dismiss();
+      };
+      for (const notice of notices) displayed.set(notice.key, close);
+    };
 
     if (!seededRef.current) {
       for (const notice of allNotices) {
@@ -149,6 +172,7 @@ function EnvironmentVibeNotificationWatcher({
           },
         },
       });
+      track(awayNotices, () => toastManager.close(toastId));
       return;
     }
 
@@ -178,12 +202,13 @@ function EnvironmentVibeNotificationWatcher({
       body,
       tag: `vibe-attention:${environmentId}:${lead.projectId}`,
     });
+    track(fresh, () => notification.close());
     notification.addEventListener("click", () => {
       window.focus();
       openBoard(lead);
       notification.close();
     });
-  }, [environmentId, navigate, overview, pathname, projectTitles]);
+  }, [displayed, environmentId, navigate, overview, pathname, projectTitles]);
 
   return null;
 }
