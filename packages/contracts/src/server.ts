@@ -1015,3 +1015,80 @@ export class ServerSelfUpdateError extends Schema.TaggedErrorClass<ServerSelfUpd
     return `Server update failed: ${this.reason}`;
   }
 }
+
+const ProjectStoragePath = Schema.String.check(Schema.isMaxLength(1024));
+const storageSession = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export const ProjectStorageInput = Schema.Struct({
+  projectId: ProjectId,
+  request: Schema.Union([
+    Schema.Struct({ action: Schema.Literal("scan"), path: ProjectStoragePath }),
+    Schema.Struct({
+      action: Schema.Literal("page"),
+      session: storageSession,
+      offset: NonNegativeInt,
+    }),
+    Schema.Struct({ action: Schema.Literal("cancel"), session: storageSession }),
+    Schema.Struct({ action: Schema.Literal("inspect"), path: ProjectStoragePath }),
+    Schema.Struct({
+      action: Schema.Literal("review"),
+      session: storageSession,
+      days: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
+      keep: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+      paths: Schema.Array(ProjectStoragePath).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+    }),
+    Schema.Struct({ action: Schema.Literal("delete"), confirmation: storageSession }),
+  ]),
+});
+export type ProjectStorageInput = typeof ProjectStorageInput.Type;
+
+const ProjectStorageEntry = Schema.Struct({
+  path: ProjectStoragePath,
+  kind: Schema.Literals(["folder", "file", "skipped"]),
+  bytes: Schema.Number,
+  cache: Schema.Number,
+  modified: Schema.Number,
+  reason: Schema.optionalKey(Schema.String),
+});
+export type ProjectStorageEntry = typeof ProjectStorageEntry.Type;
+export const ProjectStorageResult = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("listing"),
+    session: storageSession,
+    done: Schema.Boolean,
+    count: NonNegativeInt,
+    skipped: NonNegativeInt,
+    limited: Schema.Boolean,
+    total: Schema.Number,
+    cache: Schema.Number,
+    entries: Schema.Array(ProjectStorageEntry),
+    candidates: Schema.Array(ProjectStorageEntry),
+    folders: NonNegativeInt,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("file"),
+    entry: ProjectStorageEntry,
+    preview: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    confirmation: storageSession,
+    targets: Schema.Array(ProjectStorageEntry),
+    estimated: Schema.Number,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("receipt"),
+    removed: NonNegativeInt,
+    failures: Schema.Array(ProjectStoragePath),
+    reclaimed: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({ kind: Schema.Literal("cancelled") }),
+]);
+export type ProjectStorageResult = typeof ProjectStorageResult.Type;
+export class ProjectStorageError extends Schema.TaggedErrorClass<ProjectStorageError>()(
+  "ProjectStorageError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}

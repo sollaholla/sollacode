@@ -69,6 +69,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverRetryResourceTelemetry]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverStartStorageCleanup]: AuthTerminalOperateScope,
   [WS_METHODS.serverAskChatsToCleanStorage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverProjectStorage]: AuthTerminalOperateScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.serverPreviewChatHistoryCleanup]: AuthOrchestrationReadScope,
   [WS_METHODS.serverDeleteChatHistory]: AuthOrchestrationOperateScope,

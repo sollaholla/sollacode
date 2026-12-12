@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema";
+import { createProjectStorage } from "../../project/ProjectStorage.ts";
 import * as NodeOS from "node:os";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -6,6 +8,8 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import {
+  ProjectStorageError,
+  type ProjectStorageInput,
   HostRepairStartError,
   MessageId,
   type OrchestrationCommand,
@@ -53,6 +57,7 @@ type MaintenanceServerHandlers = Pick<
   | typeof WS_METHODS.serverRetryResourceTelemetry
   | typeof WS_METHODS.serverStartStorageCleanup
   | typeof WS_METHODS.serverAskChatsToCleanStorage
+  | typeof WS_METHODS.serverProjectStorage
   | typeof WS_METHODS.serverGetDatabaseStorage
   | typeof WS_METHODS.serverPreviewChatHistoryCleanup
   | typeof WS_METHODS.serverDeleteChatHistory
@@ -90,6 +95,43 @@ export const makeMaintenanceServerHandlers = (
     const appUpdate = yield* AppUpdateService.AppUpdateService;
     const databaseStorage = yield* DatabaseCompaction.DatabaseStorage;
     const chatHistoryCleanup = yield* makeChatHistoryCleanup(orchestrationEngine.dispatch);
+
+    const storage = createProjectStorage();
+    const projectStorage = Effect.fn("Ws.projectStorage")(
+      function* (input: ProjectStorageInput) {
+        const project = yield* projectionSnapshotQuery.getProjectShellById(input.projectId);
+        if (Option.isNone(project))
+          return yield* new ProjectStorageError({ detail: "Project unavailable." });
+        const root = project.value.workspaceRoot;
+        if (input.request.action === "review" || input.request.action === "delete") {
+          const snapshot = yield* projectionSnapshotQuery.getShellSnapshot();
+          if (
+            snapshot.threads.some(
+              (thread) =>
+                thread.projectId === input.projectId &&
+                (thread.session?.activeTurnId || thread.latestTurn?.state === "running"),
+            ) ||
+            snapshot.projects.some(
+              (other) => other.id !== input.projectId && other.workspaceRoot === root,
+            )
+          ) {
+            return yield* new ProjectStorageError({
+              detail: "This workspace is shared or busy. Cleanup is paused.",
+            });
+          }
+        }
+        return yield* Effect.tryPromise({
+          try: () => storage(root, input),
+          catch: (cause) =>
+            Schema.is(ProjectStorageError)(cause)
+              ? cause
+              : new ProjectStorageError({
+                  detail: "Path unavailable or changed. Refresh the folder.",
+                }),
+        });
+      },
+      Effect.mapError((error) => new ProjectStorageError({ detail: error.message })),
+    );
 
     const startStorageCleanup = Effect.fn("Ws.startStorageCleanup")(
       function* (input: StorageCleanupStartInput) {
@@ -338,6 +380,10 @@ export const makeMaintenanceServerHandlers = (
         }),
       [WS_METHODS.serverAskChatsToCleanStorage]: (input) =>
         observeRpcEffect(WS_METHODS.serverAskChatsToCleanStorage, askChatsToCleanStorage(input), {
+          "rpc.aggregate": "server",
+        }),
+      [WS_METHODS.serverProjectStorage]: (input) =>
+        observeRpcEffect(WS_METHODS.serverProjectStorage, projectStorage(input), {
           "rpc.aggregate": "server",
         }),
       [WS_METHODS.serverGetDatabaseStorage]: (_input) =>

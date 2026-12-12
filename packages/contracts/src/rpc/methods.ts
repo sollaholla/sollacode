@@ -218,6 +218,7 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverStartStorageCleanup: "server.startStorageCleanup",
   serverAskChatsToCleanStorage: "server.askChatsToCleanStorage",
+  serverProjectStorage: "server.projectStorage",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverPreviewChatHistoryCleanup: "server.previewChatHistoryCleanup",
   serverDeleteChatHistory: "server.deleteChatHistory",
