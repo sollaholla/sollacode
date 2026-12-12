@@ -142,7 +142,7 @@ const makeRepository = (root: string) => {
 };
 
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
-const gitLayer = (real: boolean) =>
+const gitLayer = (real: boolean, worktreesDir?: string) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
       Effect.sync(() =>
@@ -153,8 +153,10 @@ const gitLayer = (real: boolean) =>
     createWorktree: (input) =>
       Effect.sync(() => {
         const path = NodePath.join(
-          NodePath.dirname(input.cwd),
-          `wt-${String(input.newRefName).replace(/\//gu, "-")}`,
+          worktreesDir
+            ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
+            : NodePath.dirname(input.cwd),
+          `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
         );
         const result = runGit(input.cwd, [
           "worktree",
@@ -170,7 +172,10 @@ const gitLayer = (real: boolean) =>
       }),
   });
 
-const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) => {
+const makeLayer = (
+  world: World,
+  options: { readonly worktreesDir?: string; readonly realGit?: boolean } = {},
+) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
       Effect.succeed(
@@ -272,6 +277,11 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
                   WHERE thread_id = ${command.threadId}
                 `.pipe(Effect.ignoreCause({ log: false }));
               }
+            } else if (command.type === "thread.settle") {
+              const now = DateTime.formatIso(yield* DateTime.now);
+              yield* sql`UPDATE projection_threads SET settled_override='settled', settled_at=${now} WHERE thread_id=${command.threadId}`.pipe(
+                Effect.orDie,
+              );
             } else if (command.type === "thread.archive") {
               const now = DateTime.formatIso(yield* DateTime.now);
               const existing = world.shells.get(command.threadId);
@@ -315,9 +325,11 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
     }),
   );
   const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
-  const hostLayer = Layer.mergeAll(projections, engine, gitLayer(options.realGit ?? false)).pipe(
-    Layer.provideMerge(storeLayer),
-  );
+  const hostLayer = Layer.mergeAll(
+    projections,
+    engine,
+    gitLayer(options.realGit ?? false, options.worktreesDir),
+  ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };
 
@@ -8079,7 +8091,9 @@ describe("VibeBoards", () => {
           }),
         ),
         Effect.provide(
-          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
         ),
       );
     },

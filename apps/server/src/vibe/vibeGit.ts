@@ -15,7 +15,6 @@ import {
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizeVibePathForCompare } from "@t3tools/shared/vibe";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -399,7 +398,7 @@ const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 async function copyGitIndexPreservingTimestamps(source: string, destination: string) {
   const stat = await NodeFSP.stat(source);
-  await NodeFSP.copyFile(source, destination);
+  await NodeFSP.copyFile(source, destination, NodeFSP.constants.COPYFILE_FICLONE);
   // Floor to whole seconds (>= 1) so destination mtime is never newer than the source
   // index (avoiding sub-ms rounding defeating Git's `istate->timestamp <= ce_mtime`
   // racy-git check, and never writing epoch 0 which disables the check).
@@ -1673,115 +1672,44 @@ const pathExistsOnDisk = (target: string) =>
     ),
   );
 
-/**
- * Verifies a worktree has zero modified, staged, or untracked files — including
- * inside initialized submodules — so `--force` removal can safely clean up
- * clean submodule-bearing worktrees that Git otherwise refuses to remove.
- */
-const isStrictlyCleanWorktree = Effect.fn("isStrictlyCleanWorktree")(function* (
-  git: VibeGitRunner,
-  worktree: string,
-) {
-  const status = yield* git.run(worktree, [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=normal",
-    "--ignore-submodules=none",
-  ]);
-  return status.exitCode === 0 && status.stdout.trim().length === 0;
-});
-
 export interface VibeItemCleanupResult {
   readonly worktreeRemoved: boolean;
   readonly branchDeleted: boolean;
   readonly notes: ReadonlyArray<string>;
 }
 
-/**
- * Removes a Vibe item's worktree and branch with structured status.
- *
- * Never destroys uncommitted work: if `git worktree remove` refuses (e.g., on
- * a repository with initialized submodules), `--force` is only attempted after
- * `git status --porcelain=v1 --untracked-files=normal --ignore-submodules=none`
- * confirms the checkout and every submodule are completely clean.
- */
+/** Revalidate at removal time. Git's normal remove alone silently deletes ignored files. */
 export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(function* (
   git: VibeGitRunner,
   input: {
     readonly root: string;
     readonly worktree: string;
     readonly branch: string | null;
-    readonly deleteUnmergedBranch?: boolean;
+    readonly baseBranch?: string | null;
   },
 ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
-  const notes: Array<string> = [];
-  let worktreeRemoved = false;
-
-  const exists = yield* pathExistsOnDisk(input.worktree);
-  if (!exists) {
-    worktreeRemoved = true;
-  } else {
-    const remove = yield* git.run(input.root, ["worktree", "remove", "--", input.worktree]);
-    if (remove.exitCode === 0) {
-      worktreeRemoved = true;
-    } else {
-      const clean = yield* isStrictlyCleanWorktree(git, input.worktree).pipe(
-        Effect.orElseSucceed(() => false),
-      );
-      if (clean) {
-        const forced = yield* git.run(input.root, [
-          "worktree",
-          "remove",
-          "--force",
-          "--",
-          input.worktree,
-        ]);
-        if (forced.exitCode === 0) {
-          worktreeRemoved = true;
-        } else {
-          notes.push(`Kept the worktree at ${input.worktree}: ${brief(forced)}`);
-        }
-      } else {
-        notes.push(`Kept the worktree at ${input.worktree}: ${brief(remove)}`);
-      }
-    }
+  const keep = (reason: string) => ({
+    worktreeRemoved: false,
+    branchDeleted: false,
+    notes: [`Kept the worktree at ${input.worktree}: ${reason}`],
+  });
+  if (!input.branch?.startsWith("vibe/")) return keep("Unknown branch ownership.");
+  if (!(yield* pathExistsOnDisk(input.worktree))) {
+    return { worktreeRemoved: true, branchDeleted: false, notes: [] };
   }
-
-  if (!worktreeRemoved) {
-    return { worktreeRemoved: false, branchDeleted: false, notes };
-  }
-
-  // Prune any stale `.git/worktrees/*` admin entries after worktree removal.
-  yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignore);
-
-  let branchDeleted = input.branch === null;
-  if (input.branch !== null) {
-    const refExists = yield* git.run(input.root, [
-      "show-ref",
-      "--verify",
-      "--quiet",
-      `refs/heads/${input.branch}`,
-    ]);
-    if (refExists.exitCode !== 0) {
-      branchDeleted = true;
-    } else {
-      const allowForceDelete =
-        input.deleteUnmergedBranch === true && input.branch.startsWith("vibe/");
-      const deleteBranch = yield* git.run(input.root, [
-        "branch",
-        allowForceDelete ? "-D" : "--delete",
-        "--",
-        input.branch,
-      ]);
-      if (deleteBranch.exitCode === 0) {
-        branchDeleted = true;
-      } else {
-        notes.push(`Kept the branch ${input.branch}: ${brief(deleteBranch)}`);
-      }
-    }
-  }
-
-  return { worktreeRemoved, branchDeleted, notes };
+  const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
+    ...input,
+    requireMergedAncestor: true,
+  });
+  if (!inspection.removableCleanly) return keep(inspection.detail);
+  const remove = yield* git.run(input.root, ["worktree", "remove", "--", input.worktree]);
+  if (remove.exitCode !== 0) return keep(brief(remove));
+  const deleted = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
+  return {
+    worktreeRemoved: true,
+    branchDeleted: deleted.exitCode === 0,
+    notes: deleted.exitCode === 0 ? [] : [`Kept the branch ${input.branch}: ${brief(deleted)}`],
+  };
 });
 
 /**
@@ -1817,6 +1745,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       readonly worktree: string;
       readonly baseBranch?: string | null;
       readonly requireMergedAncestor?: boolean;
+      readonly branch?: string | null;
     },
   ): Effect.fn.Return<VibeWorktreeCleanupInspection, VibeGitError> {
     const exists = yield* pathExistsOnDisk(input.worktree);
@@ -1843,13 +1772,39 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       };
     }
 
-    const status = yield* git.run(input.worktree, [
-      "status",
-      "--porcelain=v1",
-      "--untracked-files=normal",
-      "--ignore-submodules=none",
-    ]);
-    if (status.exitCode !== 0) {
+    const uncertain = (detail: string): VibeWorktreeCleanupInspection => ({
+      removableCleanly: false,
+      reason: "remove-failed",
+      detail,
+      dirtyFiles: [],
+      dirtyFileCount: 0,
+    });
+    if (input.branch !== undefined) {
+      const directory = yield* Effect.tryPromise(() => NodeFSP.lstat(input.worktree)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const ref = yield* git.run(input.worktree, ["symbolic-ref", "--quiet", "HEAD"]);
+      if (
+        !directory?.isDirectory() ||
+        !input.branch?.startsWith("vibe/") ||
+        ref.exitCode !== 0 ||
+        ref.stdout.trim() !== `refs/heads/${input.branch}`
+      ) {
+        return uncertain("Checkout no longer matches the recorded Vibe branch.");
+      }
+    }
+    const status = yield* git.run(
+      input.worktree,
+      [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+      ],
+      { env: { GIT_OPTIONAL_LOCKS: "0" } },
+    );
+    if (status.exitCode !== 0 || status.stdoutTruncated || status.stderr.trim()) {
       return {
         removableCleanly: false,
         reason: "remove-failed",
@@ -1870,7 +1825,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       return {
         removableCleanly: false,
         reason: "uncommitted-changes",
-        detail: `${dirtyLines.length} uncommitted or untracked ${dirtyLines.length === 1 ? "change" : "changes"} in worktree.`,
+        detail: `${dirtyLines.length} uncommitted, ignored or untracked ${dirtyLines.length === 1 ? "change" : "changes"} in worktree.`,
         dirtyFiles,
         dirtyFileCount: dirtyLines.length,
       };
@@ -1896,11 +1851,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         headCommit,
         targetRef,
       ]);
-      const mergedIntoHead =
-        mergedIntoTarget.exitCode === 0
-          ? mergedIntoTarget
-          : yield* git.run(input.root, ["merge-base", "--is-ancestor", headCommit, "HEAD"]);
-      if (mergedIntoTarget.exitCode !== 0 && mergedIntoHead.exitCode !== 0) {
+      if (mergedIntoTarget.exitCode !== 0) {
         return {
           removableCleanly: false,
           reason: "unmerged-commits",
@@ -1911,6 +1862,46 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       }
     }
 
+    if (input.branch !== undefined) {
+      // Status hides assume-unchanged and skip-worktree entries. A clean
+      // parent can also conceal an initialized submodule's private Git data.
+      const files = yield* git.run(input.worktree, ["ls-files", "-v"]);
+      if (
+        files.exitCode !== 0 ||
+        files.stdoutTruncated ||
+        files.stderr.trim() ||
+        /^(?:[a-z]|S) /mu.test(files.stdout)
+      ) {
+        return uncertain("Git index flags or an incomplete listing prevent verification.");
+      }
+      const admin = yield* git.run(input.worktree, ["rev-parse", "--absolute-git-dir"]);
+      const path = admin.stdout.trimEnd();
+      if (admin.exitCode !== 0 || !NodePath.isAbsolute(path))
+        return uncertain("Could not verify worktree metadata.");
+      const entries = yield* Effect.tryPromise(() => NodeFSP.readdir(path)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (
+        !entries ||
+        entries.some(
+          (name) =>
+            name.endsWith(".lock") ||
+            [
+              "locked",
+              "modules",
+              "MERGE_HEAD",
+              "REVERT_HEAD",
+              "CHERRY_PICK_HEAD",
+              "BISECT_START",
+              "rebase-apply",
+              "rebase-merge",
+              "sequencer",
+            ].includes(name),
+        )
+      ) {
+        return uncertain("Worktree metadata contains a lock, submodule or unfinished operation.");
+      }
+    }
     return {
       removableCleanly: true,
       reason: null,
@@ -2189,8 +2180,6 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
       return { worktreeRemoved: false, branchDeleted: false, notes };
     }
 
-    yield* git.run(resolvedRoot, ["worktree", "prune"]).pipe(Effect.ignore);
-
     let branchDeleted = resolvedBranch === null;
     if (resolvedBranch !== null) {
       const refExists = yield* git.run(resolvedRoot, [
@@ -2214,13 +2203,6 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
     return { worktreeRemoved, branchDeleted, notes };
   },
 );
-
-export interface OrphanWorktreePruneResult {
-  readonly removedWorktrees: number;
-  readonly removedBranches: number;
-  readonly keptWorktrees: number;
-  readonly notes: ReadonlyArray<string>;
-}
 
 /**
  * Counts untracked `<worktreesDir>/<repoName>/vibe-*` directories without
@@ -2262,11 +2244,7 @@ export const countOrphanedVibeWorktreeDirs = Effect.fn("countOrphanedVibeWorktre
   },
 );
 
-/**
- * Read-only inspection of orphaned `<worktreesDir>/<repoName>/vibe-*` directories
- * matching `pruneOrphanedVibeWorktrees` predicates so `dryRun` and cleanup
- * agree on clean removable vs dirty/unmerged orphaned worktrees.
- */
+/** Orphans are visible for explicit review but lack a durable item ownership record. */
 export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktrees")(function* (
   git: VibeGitRunner,
   input: {
@@ -2319,23 +2297,11 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
       })),
     );
 
-    // Match pruneOrphanedVibeWorktrees: an unregistered metadata-only leftover with a pruned admin entry is auto-removable.
-    let removableCleanly = inspection.removableCleanly;
-    let reason = inspection.reason;
-    let detail = inspection.detail;
-    if (reason === "unregistered" && repoOwnership.ownership === "this-repo-pruned") {
-      const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
-        Effect.orElseSucceed(() => []),
-      );
-      const onlyMetadata = innerEntries.every(
-        (name) => name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
-      );
-      if (onlyMetadata) {
-        removableCleanly = true;
-        reason = null;
-        detail = "Stale metadata-only worktree leftover; safe to remove.";
-      }
-    }
+    const reason = inspection.reason ?? "remove-failed";
+    const detail = inspection.removableCleanly
+      ? "No item record verifies ownership. Inspect before explicitly discarding."
+      : inspection.detail;
+    const removableCleanly = false;
 
     let branch: string | null = null;
     if (reason !== "unregistered") {
@@ -2367,217 +2333,6 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
   }
 
   return details;
-});
-
-/**
- * Scans `<worktreesDir>/<repoName>/vibe-*` for orphaned Vibe worktree folders
- * not owned by any active item. Only removes directories verified to belong to
- * `root`, be strictly clean (including submodules), and whose checked-out
- * commit is already an ancestor of `baseBranch` or `HEAD`.
- */
-export const pruneOrphanedVibeWorktrees = Effect.fn("pruneOrphanedVibeWorktrees")(function* (
-  git: VibeGitRunner,
-  input: {
-    readonly root: string;
-    readonly worktreesDir: string;
-    readonly baseBranch?: string | null;
-    readonly activeWorktreePaths: ReadonlySet<string>;
-    readonly protectedBranches?: ReadonlySet<string>;
-    readonly protectedItemIdPrefixes?: ReadonlySet<string>;
-  },
-): Effect.fn.Return<OrphanWorktreePruneResult, VibeGitError> {
-  yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignore);
-
-  const repoName = NodePath.basename(input.root);
-  const bucketDir = NodePath.resolve(input.worktreesDir, repoName);
-  const entries = yield* Effect.tryPromise(() =>
-    NodeFSP.readdir(bucketDir, { withFileTypes: true }),
-  ).pipe(Effect.orElseSucceed(() => []));
-
-  const [pathMatcher, rootCommonKeys] = yield* Effect.all([
-    buildWorktreePathMatcher(input.activeWorktreePaths, { matchDescendants: true }),
-    resolveGitCommonDirKeysOnDisk(input.root),
-  ]);
-  const nameMatcher = buildProtectedDirNameMatchers(input);
-
-  const targetRef =
-    input.baseBranch && input.baseBranch.trim().length > 0
-      ? `refs/heads/${input.baseBranch.trim()}`
-      : "HEAD";
-
-  let removedWorktrees = 0;
-  let removedBranches = 0;
-  let keptWorktrees = 0;
-  const notes: Array<string> = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith("vibe-")) continue;
-    if (nameMatcher.matchesDirName(entry.name)) continue;
-    const candidate = NodePath.join(bucketDir, entry.name);
-    if (yield* pathMatcher.matches(candidate)) {
-      continue;
-    }
-    const repoOwnership = yield* classifyCandidateRepoOwnership(rootCommonKeys, candidate);
-    if (repoOwnership.ownership === "other-repo") {
-      continue;
-    }
-
-    const belongs = yield* isVibeWorktreeOfRepository(git, input.root, candidate).pipe(
-      Effect.orElseSucceed(() => false),
-    );
-    if (!belongs) {
-      // Unregistered stale vibe-* folder (e.g., its `.git` file points to a pruned
-      // admin entry of this repo). Only auto-delete if `.git` references this repo's
-      // worktrees dir and no real source files exist — otherwise leave untouched.
-      if (repoOwnership.ownership === "this-repo-pruned") {
-        const innerEntries = yield* Effect.tryPromise(() => NodeFSP.readdir(candidate)).pipe(
-          Effect.orElseSucceed(() => []),
-        );
-        const onlyMetadata = innerEntries.every(
-          (name) => name === ".git" || name === ".env" || name === ".t3" || name === "node_modules",
-        );
-        if (onlyMetadata) {
-          const deleted = yield* Effect.tryPromise(() =>
-            NodeFSP.rm(candidate, { recursive: true, force: true }),
-          ).pipe(
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          );
-          if (deleted) {
-            removedWorktrees += 1;
-            continue;
-          }
-        }
-      }
-      keptWorktrees += 1;
-      notes.push(`Kept unregistered worktree directory ${candidate}.`);
-      continue;
-    }
-
-    const branchRes = yield* git.run(candidate, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    const branch =
-      branchRes.exitCode === 0 && branchRes.stdout.trim().startsWith("vibe/")
-        ? branchRes.stdout.trim()
-        : null;
-    if (nameMatcher.matchesBranch(branch)) {
-      continue;
-    }
-
-    const clean = yield* isStrictlyCleanWorktree(git, candidate).pipe(
-      Effect.orElseSucceed(() => false),
-    );
-    if (!clean) {
-      keptWorktrees += 1;
-      notes.push(`Kept dirty orphaned worktree at ${candidate}.`);
-      continue;
-    }
-
-    const headRes = yield* git.run(candidate, ["rev-parse", "--verify", "HEAD"]);
-    if (headRes.exitCode !== 0) {
-      keptWorktrees += 1;
-      notes.push(`Kept orphaned worktree at ${candidate}: could not verify HEAD.`);
-      continue;
-    }
-    const headCommit = headRes.stdout.trim();
-    const mergedIntoTarget = yield* git.run(input.root, [
-      "merge-base",
-      "--is-ancestor",
-      headCommit,
-      targetRef,
-    ]);
-    const mergedIntoHead =
-      mergedIntoTarget.exitCode === 0
-        ? mergedIntoTarget
-        : yield* git.run(input.root, ["merge-base", "--is-ancestor", headCommit, "HEAD"]);
-    if (mergedIntoTarget.exitCode !== 0 && mergedIntoHead.exitCode !== 0) {
-      keptWorktrees += 1;
-      notes.push(`Kept unmerged orphaned worktree at ${candidate}.`);
-      continue;
-    }
-
-    const cleanup = yield* cleanUpVibeItemDetailed(git, {
-      root: input.root,
-      worktree: candidate,
-      branch,
-    });
-    if (cleanup.worktreeRemoved) {
-      removedWorktrees += 1;
-      if (branch !== null && cleanup.branchDeleted) removedBranches += 1;
-    } else {
-      keptWorktrees += 1;
-    }
-    notes.push(...cleanup.notes);
-  }
-
-  return { removedWorktrees, removedBranches, keptWorktrees, notes };
-});
-
-const DEFAULT_CRASH_TEMP_MAX_AGE_MS = 2 * 60 * 60 * 1_000;
-
-/**
- * Sweeps stale crash-leftover Vibe and checkpoint temporary directories older
- * than `maxAgeMs` (default 2 hours): `vibe-index-*` in `tmpDir`, plus
- * `vibe-stage-*`, `vibe-land-*`, and `t3-checkpoint-index-*` inside each
- * repository's git common directory.
- */
-export const sweepVibeCrashTempDirs = Effect.fn("sweepVibeCrashTempDirs")(function* (input: {
-  readonly git?: VibeGitRunner;
-  readonly repoRoots?: ReadonlyArray<string>;
-  readonly tmpDir?: string;
-  readonly nowMs?: number;
-  readonly maxAgeMs?: number;
-}): Effect.fn.Return<number> {
-  const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
-  const maxAgeMs = input.maxAgeMs ?? DEFAULT_CRASH_TEMP_MAX_AGE_MS;
-  const cutoffMs = nowMs - maxAgeMs;
-  let removed = 0;
-
-  const sweepDir = (dir: string, prefixes: ReadonlyArray<string>) =>
-    Effect.tryPromise(async () => {
-      let count = 0;
-      let entries;
-      try {
-        entries = await NodeFSP.readdir(dir, { withFileTypes: true });
-      } catch {
-        return 0;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        if (!prefixes.some((prefix) => entry.name.startsWith(prefix))) continue;
-        const fullPath = NodePath.join(dir, entry.name);
-        try {
-          const info = await NodeFSP.lstat(fullPath);
-          if (info.mtimeMs <= cutoffMs) {
-            await NodeFSP.rm(fullPath, { recursive: true, force: true });
-            count += 1;
-          }
-        } catch {
-          // Best effort: skip vanished or locked directories.
-        }
-      }
-      return count;
-    }).pipe(Effect.orElseSucceed(() => 0));
-
-  removed += yield* sweepDir(input.tmpDir ?? NodeOS.tmpdir(), ["vibe-index-"]);
-
-  const seenGitDirs = new Set<string>();
-  for (const root of input.repoRoots ?? []) {
-    let gitCommonDir: string | null = null;
-    if (input.git) {
-      const res = yield* input.git
-        .run(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .pipe(Effect.orElseSucceed(() => null));
-      if (res && res.exitCode === 0 && res.stdout.trim().length > 0) {
-        gitCommonDir = res.stdout.trim();
-      }
-    }
-    gitCommonDir ??= NodePath.join(root, ".git");
-    if (seenGitDirs.has(gitCommonDir)) continue;
-    seenGitDirs.add(gitCommonDir);
-    removed += yield* sweepDir(gitCommonDir, ["vibe-stage-", "vibe-land-", "t3-checkpoint-index-"]);
-  }
-
-  return removed;
 });
 
 /** Where an item's chat works: inside its worktree, at the project's place in the repository. */

@@ -425,7 +425,7 @@ export interface VibeStoreShape {
     }>,
     ProjectionRepositoryError
   >;
-  /** All worktree paths currently referenced by non-deleted, non-archived threads. */
+  /** Paths held by live sessions or open threads, excluding idle finished Vibe helpers. */
   readonly listActiveThreadWorktreePaths: () => Effect.Effect<
     ReadonlySet<string>,
     ProjectionRepositoryError

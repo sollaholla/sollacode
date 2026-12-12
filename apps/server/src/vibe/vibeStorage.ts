@@ -1,0 +1,102 @@
+// @effect-diagnostics nodeBuiltinImport:off - Probe the actual Git checkout destination.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
+
+import type { VibeGitRunner } from "./vibeGit.ts";
+
+// All boards in the server share a managed worktrees root. Keep admission,
+// checkout and retirement in one lane even for aliases and nested mounts.
+// Never wait for this permit while holding the board mutation lock.
+const disk = Semaphore.makeUnsafe(1);
+export const withWorktreeDisk = Semaphore.withPermits(disk, 1);
+
+const GiB = 1024 ** 3;
+const formatGiB = (bytes: number) => `${(bytes / GiB).toFixed(2)} GiB`;
+
+// A missing repo bucket inherits its parent's volume. An unreadable mount or
+// dangling symlink is different: never substitute the source repository.
+export const destinationFreeBytes = (directory: string) =>
+  Effect.tryPromise(async () => {
+    let path = NodePath.resolve(directory);
+    for (;;) {
+      try {
+        await NodeFSP.lstat(path);
+        break;
+      } catch (error) {
+        const parent = NodePath.dirname(path);
+        if (
+          parent === path ||
+          !(error instanceof Error && "code" in error && error.code === "ENOENT")
+        )
+          throw error;
+        path = parent;
+      }
+    }
+    const stats = await NodeFSP.statfs(path);
+    const free = stats.bavail * stats.bsize;
+    return Number.isFinite(free) && free >= 0 && stats.bsize > 0 ? free : null;
+  }).pipe(Effect.orElseSucceed(() => null));
+
+export function makeWorktreeBudget(
+  git: Pick<VibeGitRunner, "run">,
+  readFree = destinationFreeBytes,
+) {
+  // Cache immutable trees only. No walks of existing checkouts or dependencies.
+  const sizes = new Map<string, number>();
+  const estimate = Effect.fn("Vibe.estimateCheckout")(function* (root: string, branch: string) {
+    const rev = yield* git.run(root, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${branch}^{tree}`,
+    ]);
+    const tree = rev.stdout.trim();
+    if (rev.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree)) return null;
+    const cached = sizes.get(tree);
+    if (cached !== undefined) return cached;
+    const listing = yield* git.run(root, ["ls-tree", "-r", "--format=%(objectsize)", tree], {
+      maxOutputBytes: 8 * 1024 ** 2,
+    });
+    if (listing.exitCode !== 0 || listing.stdoutTruncated) return null;
+    let bytes = 0;
+    for (const size of listing.stdout.trimEnd().split("\n")) {
+      if (size === "") continue;
+      if (size === "-") {
+        bytes += GiB;
+        continue;
+      }
+      const length = Number(size);
+      if (!Number.isSafeInteger(length) || length < 0) return null;
+      bytes += Math.max(1, Math.ceil(length / 4096)) * 4096;
+    }
+    if (sizes.size >= 64) sizes.clear();
+    sizes.set(tree, bytes);
+    return bytes;
+  });
+
+  return Effect.fn("Vibe.checkWorktreeBudget")(function* (input: {
+    root: string;
+    directory: string;
+    branch: string;
+    reserve: number;
+  }) {
+    if (input.reserve === 0) return null;
+    const resume = "Vibe will retry automatically when space is available.";
+    const free = yield* readFree(input.directory);
+    if (free === null)
+      return `Paused because Vibe cannot measure free space on the worktree volume. Check its mount and permissions. ${resume}`;
+    const buffer = GiB / 4;
+    if (free < input.reserve + buffer) {
+      return `Paused with ${formatGiB(free)} free. Vibe needs ${formatGiB(input.reserve)} in reserve plus checkout space and a 256 MiB working buffer. ${resume}`;
+    }
+    const bytes = yield* estimate(input.root, input.branch).pipe(Effect.orElseSucceed(() => null));
+    // Older Git versions and oversized listings get a conservative allowance.
+    const required = input.reserve + buffer + (bytes ?? GiB);
+    const latest = yield* readFree(input.directory);
+    if (latest !== null && latest >= required) return null;
+    return `Paused because ${latest === null ? "free space is unknown" : `only ${formatGiB(latest)} is free`} on the worktree volume. Free up space for ${formatGiB(required)} including the checkout, working buffer and reserve. ${resume}`;
+  });
+}
