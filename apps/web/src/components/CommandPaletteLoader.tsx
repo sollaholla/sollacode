@@ -1,15 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useReducer,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useReducer, useRef, type ReactNode, type RefObject } from "react";
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
@@ -26,11 +16,8 @@ import {
   handleChatLocalSearchKeyDown,
 } from "./chat/search/chatLocalSearchRegistry";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
-import { useModalEscapeDismiss, useModalFocusTrap, useModalInertBackground } from "./ui/modalInert";
-
-const LazyCommandPaletteOverlay = lazy(() =>
-  import("./CommandPalette").then((module) => ({ default: module.CommandPaletteOverlay })),
-);
+import { useModalInertBackground } from "./ui/modalInert";
+import { CommandPaletteOverlay } from "./CommandPalette";
 
 const OVERLAY_MODE_BY_COMMAND = {
   "commandPalette.toggle": "command",
@@ -50,37 +37,6 @@ function CommandPaletteInertBridge() {
   return null;
 }
 
-function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () => void }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useModalInertBackground();
-  useModalFocusTrap(dialogRef);
-  useModalEscapeDismiss(dialogRef, onDismiss, true);
-
-  const content = (
-    <div
-      ref={dialogRef}
-      aria-label="Command palette"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[max(--spacing(4),10vh)] outline-none"
-      data-command-palette="true"
-      role="dialog"
-      tabIndex={-1}
-    >
-      <button
-        aria-label="Close command palette"
-        className="absolute inset-0 bg-black/20 backdrop-blur-[2px]"
-        onClick={onDismiss}
-        type="button"
-      />
-      <div className="relative w-full max-w-xl rounded-2xl border border-border bg-popover px-4 py-3 text-sm text-muted-foreground shadow-2xl">
-        Loading commands…
-      </div>
-    </div>
-  );
-
-  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
-}
-
 function captureActiveFocusOutsidePalette(ref: RefObject<HTMLElement | null>) {
   const target = document.activeElement;
   if (
@@ -93,10 +49,9 @@ function captureActiveFocusOutsidePalette(ref: RefObject<HTMLElement | null>) {
   }
 }
 
-/**
- * Keeps shortcut and event handling in the startup bundle while deferring the
- * large palette implementation until the user first opens it.
- */
+// New Thread uses the palette to pick a project. Load its code with the shell
+// so an open tab survives an upgrade that retires the previous build's chunks.
+// Defer mounting its subscriptions until the first open.
 export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reduceCommandPaletteUiState, {
     open: false,
@@ -223,21 +178,15 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
       {children}
       {state.open ? <CommandPaletteInertBridge /> : null}
       {hasLoadedPalette ? (
-        <Suspense
-          fallback={
-            state.open ? <CommandPaletteLoadingFallback onDismiss={() => setOpen(false)} /> : null
-          }
-        >
-          <LazyCommandPaletteOverlay
-            clearOpenIntent={clearOpenIntent}
-            mode={state.mode}
-            open={state.open}
-            openIntent={state.openIntent}
-            restoreFocusRef={lastFocusedBeforeOpenRef}
-            setOpen={setOpen}
-            toggleMode={toggleMode}
-          />
-        </Suspense>
+        <CommandPaletteOverlay
+          clearOpenIntent={clearOpenIntent}
+          mode={state.mode}
+          open={state.open}
+          openIntent={state.openIntent}
+          restoreFocusRef={lastFocusedBeforeOpenRef}
+          setOpen={setOpen}
+          toggleMode={toggleMode}
+        />
       ) : null}
     </ComposerHandleContext>
   );
