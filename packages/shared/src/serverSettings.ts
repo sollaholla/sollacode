@@ -147,6 +147,7 @@ export function applyServerSettingsPatch(
     orchestrator,
     providerApiKeyAccountAction: _writeOnlyProviderApiKeyAction,
     providerInstanceChanges,
+    initializeAskFewerQuestions,
     ...patchForMerge
   } = patch;
   // Orchestrator API keys are write-only: they are carried by the patch so the
@@ -201,6 +202,9 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(initializeAskFewerQuestions && next.askFewerQuestionsEnabled === undefined
+      ? { askFewerQuestionsEnabled: true }
+      : {}),
     ...(patch.threadModelPolicies !== undefined
       ? { threadModelPolicies: { ...current.threadModelPolicies, ...patch.threadModelPolicies } }
       : {}),

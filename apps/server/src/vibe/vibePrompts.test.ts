@@ -8,7 +8,9 @@ import {
   vibeReleaseAgentPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerPrompt,
+  vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
+  withVibeWorkerQuestionGuidance,
   vibeWorkerStartPrompt,
   type VibeItemBrief,
 } from "./vibePrompts.ts";
@@ -25,6 +27,41 @@ const sampleItem: VibeItemBrief = {
     folderReason: null,
   },
 };
+
+describe("withVibeWorkerQuestionGuidance", () => {
+  const worker = { id: "vibe-item:sample:builder", worktreePath: sampleItem.workspace.directory };
+  it.each([
+    vibeWorkerStartPrompt(sampleItem),
+    vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
+    vibeWorkerRevisionPrompt({ item: sampleItem, grades: [], summary: null }),
+    "Resume after authentication.",
+  ])("uses the current preference for a stored Builder turn (%#)", (prompt) => {
+    const input = withVibeWorkerQuestionGuidance(prompt, worker, true);
+    expect(input.startsWith(prompt)).toBe(true);
+    expect(input).not.toContain("or touch other worktrees");
+    expect(input).toContain("Choose sensible defaults");
+    expect(input).toContain("same project's main checkout read-only");
+    expect(input).toContain("This preference grants no access");
+    expect(withVibeWorkerQuestionGuidance(prompt, worker, false)).toBe(prompt);
+    expect(withVibeWorkerQuestionGuidance(prompt, worker, undefined)).toBe(prompt);
+  });
+
+  it("keeps folder workers and unrelated chats inside their own scope", () => {
+    for (const worktreePath of [null, "", " "]) {
+      const input = withVibeWorkerQuestionGuidance("Verify", { ...worker, worktreePath }, true);
+      expect(input).toContain("Choose sensible defaults");
+      expect(input).not.toContain("main checkout");
+    }
+    for (const id of [
+      "ordinary",
+      "vibe-review:sample",
+      "vibe-release:sample",
+      "vibe-deploy:sample",
+    ]) {
+      expect(withVibeWorkerQuestionGuidance("Verify", { ...worker, id }, true)).toBe("Verify");
+    }
+  });
+});
 
 describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
   it("includes a pre-submit self-audit checklist and base-branch diff inspection", () => {

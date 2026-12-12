@@ -191,6 +191,7 @@ export function useChatViewTimelineState(
     onPreviousActivePendingUserInputQuestion,
   } = useChatPendingRequests({
     environmentId,
+    worktreePath: activeThread?.worktreePath ?? null,
     activeThreadId,
     activeLatestTurnId: activeLatestTurn?.turnId ?? null,
     threadActivities,

@@ -9,6 +9,7 @@ import {
   __resetClientSettingsPersistenceForTests,
   applyClientSettingsPatch,
   getClientSettings,
+  useMigrateAskFewerQuestions,
   useUpdatePrimarySettings,
 } from "./useSettings";
 
@@ -18,9 +19,39 @@ const fixture = vi.hoisted(() => ({
   toast: vi.fn(),
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironment: () => fixture.environment }));
-vi.mock("../state/server", () => ({ serverEnvironment: { updateSettings: "update" } }));
+vi.mock("../state/server", async () => {
+  const { Atom } = await import("effect/unstable/reactivity");
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const settings = Atom.make(DEFAULT_SERVER_SETTINGS);
+  return { serverEnvironment: { updateSettings: "update", settingsValueAtom: () => settings } };
+});
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => fixture.save }));
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: fixture.toast } }));
+
+it("migrates a saved opt-in to the active host without sending defaults or repeating on rerender", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.save.mockReset().mockResolvedValue({ _tag: "Success" });
+  const environmentId = EnvironmentId.make("studio");
+  const root = createRoot(document.createElement("div"));
+  function Harness() {
+    useMigrateAskFewerQuestions(environmentId);
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Harness />));
+    expect(fixture.save).not.toHaveBeenCalled();
+    await act(async () => applyClientSettingsPatch({ askFewerQuestions: true }));
+    await act(async () => root.render(<Harness />));
+    expect(fixture.save).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      input: { patch: { initializeAskFewerQuestions: true } },
+    });
+  } finally {
+    await act(async () => root.unmount());
+    __resetClientSettingsPersistenceForTests();
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each(["rejected", "disconnected", "accepted"] as const)(
   "applies local provider preference cleanup only after a host receipt (%s)",

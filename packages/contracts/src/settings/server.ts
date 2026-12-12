@@ -155,6 +155,8 @@ export const PROVIDER_SETUP_VERSION = 1;
 export const WELCOME_TOUR_VERSION = 1;
 
 export const ServerSettings = Schema.Struct({
+  /** Unset until an explicit choice or migration from the original client preference. */
+  askFewerQuestionsEnabled: Schema.optionalKey(Schema.Boolean),
   /** First-run provider setup this environment finished or skipped. */
   providerSetupVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
@@ -363,6 +365,9 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  askFewerQuestionsEnabled: Schema.optionalKey(Schema.Boolean),
+  /** A late client migration must never overwrite a choice made on another device. */
+  initializeAskFewerQuestions: Schema.optionalKey(Schema.Literal(true)),
   providerSetupVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   welcomeTourVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   // Merge individual thread entries, replacing each entire policy atomically.

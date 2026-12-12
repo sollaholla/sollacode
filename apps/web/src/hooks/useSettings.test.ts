@@ -13,6 +13,7 @@ import {
   getClientSettings,
   mergeEnvironmentSettings,
   resolveEnvironmentIdentificationMode,
+  selectAskFewerQuestions,
   splitEnvironmentSettingsPatch,
 } from "./useSettings";
 
@@ -33,6 +34,20 @@ describe("resolveEnvironmentIdentificationMode", () => {
 });
 
 describe("mergeEnvironmentSettings", () => {
+  it("routes the question switch to the host and prefers its explicit choice over legacy local state", () => {
+    const legacy = { ...DEFAULT_CLIENT_SETTINGS, askFewerQuestions: true };
+    expect(selectAskFewerQuestions(mergeEnvironmentSettings(DEFAULT_SERVER_SETTINGS, legacy))).toBe(
+      true,
+    );
+    const patch = { askFewerQuestionsEnabled: false };
+    expect(splitEnvironmentSettingsPatch(patch)).toEqual({ serverPatch: patch, clientPatch: {} });
+    expect(
+      selectAskFewerQuestions(
+        mergeEnvironmentSettings({ ...DEFAULT_SERVER_SETTINGS, ...patch }, legacy),
+      ),
+    ).toBe(false);
+  });
+
   it("combines the selected environment's server settings with client preferences", () => {
     const serverSettings = {
       ...DEFAULT_SERVER_SETTINGS,

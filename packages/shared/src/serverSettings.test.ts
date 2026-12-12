@@ -20,6 +20,17 @@ import {
 } from "./serverSettings.ts";
 
 describe("serverSettings helpers", () => {
+  it("migrates a legacy question opt-in once and preserves later explicit choices", () => {
+    const migration = { initializeAskFewerQuestions: true } as const;
+    expect(DEFAULT_SERVER_SETTINGS.askFewerQuestionsEnabled).toBeUndefined();
+    const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, migration);
+    expect(enabled.askFewerQuestionsEnabled).toBe(true);
+    expect(enabled).not.toHaveProperty("initializeAskFewerQuestions");
+    const disabled = applyServerSettingsPatch(enabled, { askFewerQuestionsEnabled: false });
+    expect(applyServerSettingsPatch(disabled, migration).askFewerQuestionsEnabled).toBe(false);
+    expect(disabled.agentModeAnswers).toBe(DEFAULT_SERVER_SETTINGS.agentModeAnswers);
+  });
+
   it("resolves app-owned AI work from the configured utility model", () => {
     const configured = createModelSelection(
       ProviderInstanceId.make("claudeAgent"),

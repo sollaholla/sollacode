@@ -6,6 +6,14 @@ Select a project to open its board. The board keeps its project name above statu
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+## Ask fewer questions
+
+Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. Existing opt-ins carry over when the web or desktop app connects, unless someone has already chosen a setting there. Turn it off on the same kind of card to stop adding the guidance to future turns.
+
+The switch adds a note to your answer. Solla also sends the current preference to Vibe Builders across providers when they start or resume work. If generated exports are missing from a worktree, Builders are asked to check compatible files in the same project's primary checkout read-only before asking you to stage anything. All writes stay in the assigned worktree.
+
+This guides the agent’s decisions. It grants no access and leaves approval prompts, sandbox rules and Agent mode answers unchanged. If permitted alternatives fail, the Builder should ask once and name the access or decision it still needs.
+
 ## Quick Start, Stop & Reordering
 
 - **Start / Swap any queued item**: Every queued card (and its detail panel) offers a compact **Start** button even when **Auto** dequeue is enabled. When an agent slot is open, **Start** launches the item immediately; when all concurrency slots are busy, **Start** (or dragging a queued card onto **In progress**) lets you atomically swap with an active **In progress** or **In review** item, pausing and returning it to the front of the queue without having to drag items to the top first.

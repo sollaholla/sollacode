@@ -1,5 +1,8 @@
-import { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentation";
-import type { UserInputQuestion } from "@t3tools/contracts";
+import {
+  ASK_FEWER_QUESTIONS_NOTE,
+  VIBE_WORKTREE_QUESTION_NOTE,
+} from "@t3tools/shared/userMessagePresentation";
+import { isVibeWorkerThreadId, type UserInputQuestion } from "@t3tools/contracts";
 
 export interface PendingUserInputDraftAnswer {
   selectedOptionLabels?: string[];
@@ -129,16 +132,19 @@ export { ASK_FEWER_QUESTIONS_NOTE } from "@t3tools/shared/userMessagePresentatio
 export function withAskFewerQuestionsNote(
   questions: ReadonlyArray<UserInputQuestion>,
   answers: Record<string, string | string[]>,
+  thread?: { readonly id: string; readonly worktreePath: string | null },
 ): Record<string, string | string[]> {
   const last = questions.at(-1);
   if (!last) return answers;
   const answer = answers[last.id];
   if (answer === undefined) return answers;
+  const note =
+    thread?.worktreePath?.trim() && isVibeWorkerThreadId(thread.id)
+      ? VIBE_WORKTREE_QUESTION_NOTE
+      : ASK_FEWER_QUESTIONS_NOTE;
   return {
     ...answers,
-    [last.id]: Array.isArray(answer)
-      ? [...answer, ASK_FEWER_QUESTIONS_NOTE]
-      : `${answer}\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
+    [last.id]: Array.isArray(answer) ? [...answer, note] : `${answer}\n\n${note}`,
   };
 }
 

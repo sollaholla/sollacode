@@ -6,6 +6,10 @@ export const IMAGE_ONLY_BOOTSTRAP_PROMPT =
 export const ASK_FEWER_QUESTIONS_NOTE =
   "(Please ask me fewer questions from here on. For minor choices, go with a sensible default and mention what you picked; only ask when you're truly blocked on something only I can decide.)";
 
+// A native answer can resume a running Builder without another provider turn.
+export const VIBE_WORKTREE_QUESTION_NOTE =
+  "(Ask fewer questions. Choose sensible defaults and mention them. If generated exports are missing, check already permitted inputs in the same project's main checkout read-only before asking me to stage or authorize them. Keep all writes in your worktree and leave peer worktrees alone. Respect restrictions and mandatory approvals. If safe alternatives fail, ask once for the specific access or decision you need.)";
+
 export const USER_INPUT_RESPONSE_PREFIX = "Answering the question you asked:\n\n";
 export const USER_INPUT_RESPONSE_ID_PREFIX = "user-input-response:";
 const USER_INPUT_QUESTION_PREFIX = "> Question:\n";
@@ -33,7 +37,9 @@ export function parseUserInputResponseMessage(messageId: string, text: string) {
     return null;
   }
   const body = text.slice(USER_INPUT_RESPONSE_PREFIX.length).trim();
-  const preferenceFooter = `\n\n${ASK_FEWER_QUESTIONS_NOTE}`;
+  const preferenceFooter = body.endsWith(`\n\n${VIBE_WORKTREE_QUESTION_NOTE}`)
+    ? `\n\n${VIBE_WORKTREE_QUESTION_NOTE}`
+    : `\n\n${ASK_FEWER_QUESTIONS_NOTE}`;
   const preferFewerQuestions = body.endsWith(preferenceFooter);
   const content = preferFewerQuestions ? body.slice(0, -preferenceFooter.length) : body;
   const sections: { offset: number; question: string | null; answer: string }[] = [];

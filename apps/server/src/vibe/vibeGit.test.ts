@@ -35,6 +35,7 @@ import {
   workspaceFingerprint,
   type VibeGitRunner,
 } from "./vibeGit.ts";
+import { withVibeWorkerQuestionGuidance } from "./vibePrompts.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 
 // Real git against a throwaway repository: these paths only ever touch the
@@ -112,6 +113,52 @@ beforeEach(() => {
 
 afterEach(() => {
   NodeFS.rmSync(scratch, { recursive: true, force: true });
+});
+
+describe("Vibe worker verification inputs", () => {
+  it("locates missing exports using the suggested Git lookup and respects a denied read", () => {
+    initRepo();
+    const worktree = makeItemWorktree();
+    const asset = "Generated/character.glb";
+    NodeFS.mkdirSync(NodePath.join(repo, "Generated"));
+    write(repo, asset, "glTF");
+    expect(NodeFS.existsSync(NodePath.join(worktree, asset))).toBe(false);
+    const before = git(repo, "status", "--porcelain");
+    const guidance = withVibeWorkerQuestionGuidance(
+      "Verify exports",
+      { id: "vibe-item:test:builder", worktreePath: worktree },
+      true,
+    );
+    const lookup = ["worktree", "list", "--porcelain", "-z"];
+    expect(guidance).toContain(`git ${lookup.join(" ")}`);
+    expect(guidance).toContain("same project's main checkout read-only");
+    expect(guidance).toContain("Never access peer worktrees");
+    const first = git(worktree, ...lookup).split("\0")[0]!;
+    expect(first).toBe(`worktree ${NodeFS.realpathSync(repo)}`);
+    const main = first.slice("worktree ".length);
+    // Exercise the documented read with an enforced filesystem policy, even under root.
+    const verify = (allowed: string) =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--permission",
+          `--allow-fs-read=${allowed}`,
+          "-e",
+          'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))',
+          NodePath.join(main, asset),
+        ],
+        { cwd: worktree, encoding: "utf8" },
+      );
+    expect(verify(NodePath.join(main, asset))).toMatchObject({ status: 0, stdout: "glTF" });
+    const denied = verify(NodeFS.realpathSync(worktree));
+    expect(denied.status).toBe(1);
+    expect(denied.stderr).toContain("ERR_ACCESS_DENIED");
+    expect(guidance).toContain("sandbox denials and mandatory approvals");
+    expect(guidance).toContain("ask once for the specific missing access or decision");
+    expect(read(repo, asset)).toBe("glTF");
+    expect(git(repo, "status", "--porcelain")).toBe(before);
+    expect(NodeFS.existsSync(NodePath.join(worktree, asset))).toBe(false);
+  });
 });
 
 describe("detectVibeWorkspace", () => {

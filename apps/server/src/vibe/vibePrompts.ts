@@ -1,4 +1,4 @@
-import type { VibeDisciplineGrade, VibeGrade } from "@t3tools/contracts";
+import { isVibeWorkerThreadId, type VibeDisciplineGrade, type VibeGrade } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
@@ -38,11 +38,32 @@ const TOOLS_FOR_WORKER = [
   "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
 ];
 
+/** Applied at dispatch so stored retries and provider handoffs get the current preference. */
+export function withVibeWorkerQuestionGuidance(
+  text: string,
+  thread: { readonly id: string; readonly worktreePath: string | null },
+  enabled: boolean | undefined,
+): string {
+  if (!enabled || !isVibeWorkerThreadId(thread.id)) return text;
+  return [
+    text,
+    "",
+    "Ask fewer questions. Choose sensible defaults for routine decisions and mention them. Proceed with already permitted checks without asking for authorization or staging.",
+    ...(thread.worktreePath?.trim()
+      ? [
+          "Keep edits, commands and outputs in your assigned worktree. The only exception to Vibe’s worktree boundary is the permitted read below. Never access peer worktrees.",
+          "If required generated assets or exports are missing here, first check the same project's main checkout read-only for those inputs. Identify the primary checkout from the first record of `git worktree list --porcelain -z` and verify the corresponding project directory. Skip ambiguous or bare roots, secrets and links escaping the project. Use only relevant, compatible data files as read-only verification inputs. Never execute files there, write there or link outputs back there. Run verification from your worktree using read-only input paths.",
+        ]
+      : []),
+    "Respect explicit restrictions, sandbox denials and mandatory approvals. This preference grants no access. Try safe alternatives within scope. If still blocked, explain what failed and ask once for the specific missing access or decision. Use the required approval flow for gated actions.",
+  ].join("\n");
+}
+
 const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
         `You work in your own git worktree at ${workspace.directory}, on branch \`${workspace.branch}\`, made from \`${workspace.baseBranch}\`.`,
-        "Other agents work on other items in their own worktrees at the same time. Stay inside your worktree, commit your work on your branch as you go, and never switch branches, rebase, merge into the base/target branch, push, or touch other worktrees. Solla's Release workflow handles merging after review.",
+        "Other agents work on other items in their own worktrees at the same time. Keep all edits, generated output and commits in your assigned worktree on your branch. Never switch branches, rebase, merge into the base/target branch, push, modify the main checkout or access peer worktrees. Solla's Release workflow handles merging after review.",
       ]
     : [
         `You work directly in the project folder at ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,

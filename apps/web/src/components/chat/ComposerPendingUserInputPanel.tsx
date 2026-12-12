@@ -13,7 +13,11 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
 import { CheckIcon, TriangleAlertIcon } from "lucide-react";
-import { useClientSettings, useUpdateClientSettings } from "../../hooks/useSettings";
+import {
+  selectAskFewerQuestions,
+  useEnvironmentSettings,
+  useUpdateEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { Switch } from "../ui/switch";
 import { NotificationPreview } from "../NotificationPreview";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
@@ -117,8 +121,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     if (typedAnswer.length > 0) markAutoAnswerActive();
   }, [typedAnswer, markAutoAnswerActive]);
   const activeQuestion = progress.activeQuestion;
-  const askFewerQuestions = useClientSettings(selectAskFewerQuestions);
-  const updateClientSettings = useUpdateClientSettings();
+  const askFewerQuestions = useEnvironmentSettings(environmentId, selectAskFewerQuestions);
+  const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const onAdvanceRef = useRef(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -426,14 +430,15 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             checked={askFewerQuestions}
             disabled={isResponding}
             onCheckedChange={(checked) =>
-              updateClientSettings({ askFewerQuestions: Boolean(checked) })
+              void updateSettings({ askFewerQuestionsEnabled: Boolean(checked) })
             }
             aria-label="Ask fewer questions"
             aria-describedby={ASK_FEWER_HINT_ID}
           />
           <span>Ask fewer questions</span>
           <span id={ASK_FEWER_HINT_ID} className="sr-only">
-            Your answer asks the agent to decide minor things itself and only ask when it needs you.
+            Applies to this environment, including new and resumed Vibe work. Required approvals
+            still apply.
           </span>
         </label>
       )}
@@ -442,5 +447,3 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 });
 
 const ASK_FEWER_HINT_ID = "pending-user-input-ask-fewer-hint";
-const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
-  settings.askFewerQuestions;

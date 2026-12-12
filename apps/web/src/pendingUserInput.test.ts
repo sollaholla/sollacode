@@ -1,3 +1,8 @@
+import {
+  parseUserInputResponseMessage,
+  USER_INPUT_RESPONSE_PREFIX,
+  VIBE_WORKTREE_QUESTION_NOTE,
+} from "@t3tools/shared/userMessagePresentation";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -256,6 +261,30 @@ describe("withAskFewerQuestionsNote", () => {
     { id: "first", header: "A", question: "A?", options: [], multiSelect: false },
     { id: "last", header: "B", question: "B?", options: [], multiSelect: true },
   ] as never;
+
+  it("guides native worktree answers and keeps fallback transcript answers clean", () => {
+    const worker = { id: "vibe-item:sample:builder", worktreePath: "/work/sample" };
+    const answers = { last: "Proceed" };
+    const reply = withAskFewerQuestionsNote(questions, answers, worker);
+    expect(reply.last).toBe(`Proceed\n\n${VIBE_WORKTREE_QUESTION_NOTE}`);
+    expect(
+      parseUserInputResponseMessage(
+        "user-input-response:sample",
+        `${USER_INPUT_RESPONSE_PREFIX}Continue?\n${reply.last}`,
+      ),
+    ).toEqual({
+      sections: [{ offset: 0, question: "Continue?", answer: "Proceed" }],
+      preferFewerQuestions: true,
+    });
+    for (const thread of [
+      { ...worker, worktreePath: null },
+      { ...worker, id: "ordinary" },
+    ]) {
+      expect(withAskFewerQuestionsNote(questions, answers, thread).last).toBe(
+        `Proceed\n\n${ASK_FEWER_QUESTIONS_NOTE}`,
+      );
+    }
+  });
 
   it("adds the note once, to the last answer", () => {
     expect(withAskFewerQuestionsNote(questions, { first: "Yes", last: ["Red", "Blue"] })).toEqual({

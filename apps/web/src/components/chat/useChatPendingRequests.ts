@@ -19,7 +19,7 @@ import { isResponseApprovalQuestion } from "@t3tools/shared/responseApprovalProm
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { buildAgentAnswers, isAgentMode } from "../../agentMode";
-import { useClientSettings } from "../../hooks/useSettings";
+import { selectAskFewerQuestions, useEnvironmentSettings } from "../../hooks/useSettings";
 import {
   buildPendingUserInputAnswers,
   derivePendingUserInputProgress,
@@ -41,11 +41,10 @@ import {
 } from "./pendingAnswerDrafts";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
-const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
-  settings.askFewerQuestions;
 
 export interface UseChatPendingRequestsInput {
   readonly environmentId: EnvironmentId;
+  readonly worktreePath: string | null;
   readonly activeThreadId: ThreadId | null;
   readonly activeLatestTurnId: TurnId | null;
   readonly threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
@@ -65,6 +64,7 @@ export interface UseChatPendingRequestsInput {
 export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
   const {
     environmentId,
+    worktreePath,
     activeThreadId,
     activeLatestTurnId,
     threadActivities,
@@ -83,7 +83,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
   const respondToThreadUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
-  const askFewerQuestions = useClientSettings(selectAskFewerQuestions);
+  const askFewerQuestions = useEnvironmentSettings(environmentId, selectAskFewerQuestions);
 
   const [respondingRequestIds, setRespondingRequestIds] = useState<ApprovalRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
@@ -374,6 +374,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
             ? withAskFewerQuestionsNote(
                 activePendingUserInput.questions,
                 activePendingResolvedAnswers,
+                activeThreadId ? { id: activeThreadId, worktreePath } : undefined,
               )
             : activePendingResolvedAnswers,
         );
@@ -385,6 +386,8 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
     activePendingProgress,
     activePendingResolvedAnswers,
     activePendingUserInput,
+    activeThreadId,
+    worktreePath,
     askFewerQuestions,
     askFewerQuestionsAvailable,
     onRespondToUserInput,

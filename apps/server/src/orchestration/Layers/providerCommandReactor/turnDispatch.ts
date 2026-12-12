@@ -12,6 +12,7 @@ import {
   type ProviderPendingContextRecovery,
   type ProviderLiveSteerTarget,
 } from "@t3tools/contracts";
+import { withVibeWorkerQuestionGuidance } from "../../../vibe/vibePrompts.ts";
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import { providerDisplayLabel } from "@t3tools/shared/model";
 import { providerDriverHasSollaMcpTools } from "@t3tools/shared/providerDrivers";
@@ -516,10 +517,19 @@ export function makeTurnDispatch(
     if (modelSelection !== undefined) {
       threadModelSelections.set(input.threadId, modelSelection);
     }
+    const {
+      askFewerQuestionsEnabled,
+      autoCompactionThresholdPercentage,
+      claudeTokenOptimizerEnabled,
+      claudeIdleCompaction,
+      claudeIdleCompactionKeptThreadIds,
+    } = yield* serverSettingsService.getSettings;
     const normalizedInput = yield* boundProviderInputForTransport({
       threadId: input.threadId,
       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
-      text: toNonEmptyProviderInput(providerInput),
+      text: toNonEmptyProviderInput(
+        withVibeWorkerQuestionGuidance(providerInput, thread, askFewerQuestionsEnabled),
+      ),
     });
     const normalizedAttachments = input.attachments ?? [];
     const activeSession = input.liveSteerTarget
@@ -553,12 +563,6 @@ export function makeTurnDispatch(
             }
           : requestedModelSelection
         : modelSelection;
-    const {
-      autoCompactionThresholdPercentage,
-      claudeTokenOptimizerEnabled,
-      claudeIdleCompaction,
-      claudeIdleCompactionKeptThreadIds,
-    } = yield* serverSettingsService.getSettings;
     // A large Claude history whose prompt cache has lapsed is compacted
     // before this message goes in, whoever sent it: a person coming back,
     // another chat, or a scheduled task. Never for a steer, and never when

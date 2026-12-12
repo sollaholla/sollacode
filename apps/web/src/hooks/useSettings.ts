@@ -9,7 +9,7 @@
  * access is intentionally named as such so environment-sensitive consumers
  * cannot silently read the wrong server's settings.
  */
-import { useCallback, useContext, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { Atom } from "effect/unstable/reactivity";
 import {
@@ -418,6 +418,21 @@ export function useSidebarV2Enabled(): boolean {
       }),
     [enabled, configuredByUser, settingsHydrated],
   );
+}
+
+export const selectAskFewerQuestions = (settings: UnifiedSettings) =>
+  settings.askFewerQuestionsEnabled ?? settings.askFewerQuestions;
+
+/** Only migrate an existing opt-in. An untouched device has no choice to send. */
+export function useMigrateAskFewerQuestions(environmentId: EnvironmentId) {
+  const optedIn = useClientSettings((settings) => settings.askFewerQuestions);
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const update = useUpdateEnvironmentSettings(environmentId);
+  const needsMigration =
+    optedIn && settings !== null && settings.askFewerQuestionsEnabled === undefined;
+  useEffect(() => {
+    if (needsMigration) void update({ initializeAskFewerQuestions: true });
+  }, [needsMigration, update]);
 }
 
 /** Read current settings for one environment, merged with client-local preferences. */
