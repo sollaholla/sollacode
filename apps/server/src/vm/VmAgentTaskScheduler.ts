@@ -15,7 +15,11 @@ import {
   VmAgentTaskRunId,
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
-import { classifyThreadPause, isUsageLockedError } from "@t3tools/shared/threadPause";
+import {
+  classifyThreadPause,
+  isPausedFailedSession,
+  isUsageLockedError,
+} from "@t3tools/shared/threadPause";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -260,6 +264,50 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ignoreCause({ log: true }));
   });
 
+  const readUsageLimitPauseDetail = Effect.fn("VmAgentTaskScheduler.readUsageLimitPauseDetail")(
+    function* (
+      run: VmAgentTaskRun,
+      delegation: Option.Option<VmAgentDelegation>,
+      options: { readonly requirePausedSinceStart?: boolean } = {},
+    ) {
+      const runThreadId =
+        Option.isSome(delegation) && delegation.value.workerThreadId !== null
+          ? delegation.value.workerThreadId
+          : (Option.getOrNull(
+              yield* agents
+                .getById(run.vmAgentId)
+                .pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
+            )?.threadId ?? null);
+      if (runThreadId === null) return null;
+      const runThread = yield* projections
+        .getThreadShellById(runThreadId)
+        .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
+      if (Option.isNone(runThread)) return null;
+      const session = runThread.value.session;
+      const switchedInstance =
+        session?.providerInstanceId != null &&
+        session.providerInstanceId !== runThread.value.modelSelection.instanceId;
+      if (switchedInstance || !isUsageLockedError(session?.lastError)) return null;
+      if (options.requirePausedSinceStart === true) {
+        if (!isPausedFailedSession(runThread.value)) return null;
+        if (
+          run.startedAt !== null &&
+          session?.updatedAt != null &&
+          session.updatedAt < run.startedAt
+        ) {
+          return null;
+        }
+      }
+      const lastError = session!.lastError!.trim();
+      const reason =
+        classifyThreadPause(lastError) === "out-of-credits"
+          ? "its provider/account is out of credits"
+          : "a provider usage limit";
+      const providerId = session?.providerInstanceId ?? runThread.value.modelSelection.instanceId;
+      return `Paused on ${reason} (${providerId}): ${lastError}. Do not keep retrying this agent or provider while it is out of usage; use an available alternative provider/model or report the usage limit to the user.`;
+    },
+  );
+
   const finishObservation = Effect.fn("VmAgentTaskScheduler.finishObservation")(function* (
     observation: VmAgentTaskRunObservation,
   ) {
@@ -297,33 +345,8 @@ export const make = Effect.gen(function* () {
       ? stripAgentStopToken(observation.assistantText).slice(0, 4_000)
       : "";
     const summary = rawSummary.length > 0 ? rawSummary : null;
-    let usageLimitFailureDetail: string | null = null;
-    if (status === "failed") {
-      const runThreadId =
-        Option.isSome(delegation) && delegation.value.workerThreadId !== null
-          ? delegation.value.workerThreadId
-          : (Option.getOrNull(
-              yield* agents
-                .getById(observation.run.vmAgentId)
-                .pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
-            )?.threadId ?? null);
-      if (runThreadId !== null) {
-        const runThread = yield* projections
-          .getThreadShellById(runThreadId)
-          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
-        if (Option.isSome(runThread) && isUsageLockedError(runThread.value.session?.lastError)) {
-          const lastError = runThread.value.session!.lastError!.trim();
-          const reason =
-            classifyThreadPause(lastError) === "out-of-credits"
-              ? "its provider/account is out of credits"
-              : "a provider usage limit";
-          const providerId =
-            runThread.value.session?.providerInstanceId ??
-            runThread.value.modelSelection.instanceId;
-          usageLimitFailureDetail = `Paused on ${reason} (${providerId}): ${lastError}. Do not keep retrying this agent or provider while it is out of usage; use an available alternative provider/model or report the usage limit to the user.`;
-        }
-      }
-    }
+    const usageLimitFailureDetail =
+      status === "failed" ? yield* readUsageLimitPauseDetail(observation.run, delegation) : null;
     const failureDetail =
       status === "completed"
         ? null
@@ -731,6 +754,19 @@ export const make = Effect.gen(function* () {
       // against an idle `ready` session whose previous turn had completed 20
       // minutes earlier, so this is not only the already-running race below.
       if (observation.run.status === "running" && observation.projectionTurnId === null) {
+        const delegation = yield* collaboration
+          .getByRunId(observation.run.runId)
+          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
+        const usageLimitDetail = yield* readUsageLimitPauseDetail(observation.run, delegation, {
+          requirePausedSinceStart: true,
+        });
+        if (usageLimitDetail !== null) {
+          const task = yield* getTask(observation.run);
+          yield* failRun(task, observation.run, new Error(usageLimitDetail)).pipe(
+            Effect.ignoreCause({ log: true }),
+          );
+          continue;
+        }
         const stalledForMs = elapsedMs(observation.run.startedAt, yield* nowIso);
         if (stalledForMs !== null && stalledForMs >= RUN_START_STALL_MS) {
           const attempt = (runStartAttempts.get(observation.run.runId) ?? 0) + 1;

@@ -18,12 +18,7 @@ import {
   type UsageLimitErrorCode,
   type UsageLimitPauseInfo,
 } from "@t3tools/contracts";
-import {
-  accountUsageWindowsForDriver,
-  isRetiredCodexFiveHourWindow,
-  percentLeftForModel,
-  type ProviderUsageWindow,
-} from "@t3tools/shared/providerUsageWindows";
+import { windowCoversModel, type ProviderUsageWindow } from "@t3tools/shared/providerUsageWindows";
 import {
   classifyThreadPause,
   isPausedFailedSession,
@@ -34,17 +29,17 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
-  claudeExtraUsageEnabled,
-  hasFallbackBalance,
+  assessProviderUsage,
+  isBlockingWindowForModel,
   isProviderUsable,
   isWindowExhausted,
-  summarizeProviderUsage,
-} from "../mcp/toolkits/workspace/providerUsage.ts";
+} from "./providerUsagePolicy.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
 
 const MAX_DETAIL_CHARS = 300;
 const MAX_ALTERNATIVE_PROVIDERS = 4;
-const SESSION_SCOPED_DRIVERS: ReadonlySet<string> = new Set(["muse", "opencode"]);
+/** Threshold for matching a cached window's reset time to a newly paused session. */
+const PAUSED_SESSION_RESET_FALLBACK_PERCENT = 95;
 
 const shortened = (text: string, max: number): string =>
   text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -52,12 +47,6 @@ const shortened = (text: string, max: number): string =>
 const toIsoDateTime = (ms: number | null | undefined): IsoDateTime | undefined => {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return undefined;
   return IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
-};
-
-const parseIsoOrUndefined = (value: string | null | undefined): IsoDateTime | undefined => {
-  if (!value) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? toIsoDateTime(parsed) : undefined;
 };
 
 /**
@@ -86,22 +75,6 @@ function providerDisplayName(
   );
 }
 
-function liveWindowsForProvider(
-  provider: ServerProvider,
-  nowMs: number,
-): ReadonlyArray<ProviderUsageWindow> {
-  const driver = String(provider.driver);
-  if (SESSION_SCOPED_DRIVERS.has(driver)) return [];
-  const reportedAt =
-    provider.accountUsage !== undefined && provider.accountUsageReportedAt !== undefined
-      ? provider.accountUsageReportedAt
-      : null;
-  if (reportedAt === null) return [];
-  return accountUsageWindowsForDriver(driver, provider.accountUsage, reportedAt)
-    .filter((window) => driver !== "codex" || !isRetiredCodexFiveHourWindow(window))
-    .filter((window) => window.resetAt === null || window.resetAt > nowMs);
-}
-
 function latestFutureReset(
   windows: ReadonlyArray<ProviderUsageWindow>,
   nowMs: number,
@@ -110,6 +83,19 @@ function latestFutureReset(
     .map((window) => window.resetAt)
     .filter((resetAt): resetAt is number => resetAt !== null && resetAt > nowMs);
   return future.length > 0 ? toIsoDateTime(Math.max(...future)) : undefined;
+}
+
+function formatExhaustedWindowLabels(
+  windows: ReadonlyArray<ProviderUsageWindow>,
+): string | undefined {
+  if (windows.length === 0) return undefined;
+  return windows
+    .map((window) =>
+      window.usedPercent !== null
+        ? `${window.label} at ${Math.round(window.usedPercent)}%`
+        : `${window.label} exhausted`,
+    )
+    .join(", ");
 }
 
 /**
@@ -127,43 +113,31 @@ export function findProviderUsageLimit(
   const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
   if (!provider) return null;
 
-  const driver = String(provider.driver);
-  const summary = summarizeProviderUsage(provider, { nowMs, listAllModels: false });
-  const extraUsageOn = driver === "claudeAgent" && claudeExtraUsageEnabled(provider.accountUsage);
+  const assessment = assessProviderUsage(provider, nowMs);
+  if (assessment.sessionScoped) return null;
+
   const accountLabel = safeAccountLabel(provider);
   const providerName = providerDisplayName(provider, provider.instanceId);
   const model = selection.model?.trim() || undefined;
 
-  if (summary.status === "exhausted" && !extraUsageOn) {
-    const outOfCredits =
-      driver === "deepcode" &&
-      summary.windows.some((window) => window.detail === "Insufficient credit");
-    const exhaustedLabels = summary.windows
-      .filter((window) => window.exhausted === true)
-      .map((window) =>
-        window.usedPercent !== null
-          ? `${window.label} at ${window.usedPercent}%`
-          : `${window.label} exhausted`,
-      );
-    const fallbackResetMs = summary.windows
-      .filter(
-        (window) =>
-          window.resetsAt !== null &&
-          (window.exhausted === true || (window.usedPercent !== null && window.usedPercent >= 95)),
-      )
-      .map((window) => Date.parse(window.resetsAt!))
-      .filter((ms) => Number.isFinite(ms) && ms > nowMs);
+  if (assessment.exhausted && !assessment.claudeExtraUsage) {
+    const blockingWindows = assessment.everyScopeExhausted
+      ? assessment.scoped.map(({ window }) => window)
+      : assessment.exhaustedAccountWindows;
+    const nearLimitAccountWindows = assessment.accountWindows.filter(
+      (window) =>
+        window.usedPercent !== null && window.usedPercent >= PAUSED_SESSION_RESET_FALLBACK_PERCENT,
+    );
     const resetsAt =
-      parseIsoOrUndefined(summary.usableAgainAt) ??
-      (fallbackResetMs.length > 0 ? toIsoDateTime(Math.max(...fallbackResetMs)) : undefined);
+      latestFutureReset(blockingWindows, nowMs) ??
+      latestFutureReset(nearLimitAccountWindows, nowMs);
     const detail =
-      exhaustedLabels.length > 0
-        ? exhaustedLabels.join(", ")
-        : summary.message
-          ? shortened(summary.message, MAX_DETAIL_CHARS)
-          : undefined;
+      formatExhaustedWindowLabels(blockingWindows) ??
+      (provider.accountUsageStatus?.message
+        ? shortened(provider.accountUsageStatus.message, MAX_DETAIL_CHARS)
+        : undefined);
     return {
-      reason: outOfCredits ? "out-of-credits" : "usage-limit",
+      reason: assessment.deepCodeOutOfCredit ? "out-of-credits" : "usage-limit",
       providerInstanceId: provider.instanceId,
       providerName,
       ...(accountLabel ? { accountLabel } : {}),
@@ -174,39 +148,31 @@ export function findProviderUsageLimit(
     };
   }
 
-  // Per-model pool exhaustion (e.g., Antigravity model families or Claude Opus/Fable pools)
-  // while the rest of the account still has headroom.
-  if (model && summary.status !== "session_scoped" && !extraUsageOn) {
-    const live = liveWindowsForProvider(provider, nowMs);
-    if (live.length > 0 && !hasFallbackBalance(live, nowMs)) {
-      const percentLeft = percentLeftForModel(live, model, nowMs);
-      if (percentLeft === 0) {
-        const exhaustedForModel = live.filter(
-          (window) =>
-            isWindowExhausted(window, nowMs) && percentLeftForModel([window], model, nowMs) === 0,
-        );
-        const resetsAt = latestFutureReset(exhaustedForModel, nowMs);
-        const detail =
-          exhaustedForModel.length > 0
-            ? exhaustedForModel
-                .map((window) =>
-                  window.usedPercent !== null
-                    ? `${window.label} at ${Math.round(window.usedPercent)}%`
-                    : `${window.label} exhausted`,
-                )
-                .join(", ")
-            : undefined;
-        return {
-          reason: "usage-limit",
-          providerInstanceId: provider.instanceId,
-          providerName,
-          ...(accountLabel ? { accountLabel } : {}),
-          model,
-          ...(resetsAt ? { resetsAt } : {}),
-          ...(detail ? { detail } : {}),
-          source: "provider-exhausted",
-        };
-      }
+  // Per-model pool exhaustion (e.g., Antigravity model families or Claude Fable/Opus/Sonnet
+  // pools) while the rest of the account still has headroom. Account-wide windows are already
+  // handled above, so only explicitly model-scoped windows are checked here (preventing
+  // non-blocking Claude windows such as `overage` or `seven_day_oauth_apps` from blocking turns),
+  // and exhaustion requires `isWindowExhausted` (`usedPercent >= 100`) rather than rounded `0%`.
+  if (model && !assessment.fallbackBalance && !assessment.claudeExtraUsage) {
+    const exhaustedForModel = assessment.scoped
+      .filter(
+        ({ scope, window }) =>
+          scope !== null && isWindowExhausted(window, nowMs) && windowCoversModel(window, model),
+      )
+      .map(({ window }) => window);
+    if (exhaustedForModel.length > 0) {
+      const resetsAt = latestFutureReset(exhaustedForModel, nowMs);
+      const detail = formatExhaustedWindowLabels(exhaustedForModel);
+      return {
+        reason: "usage-limit",
+        providerInstanceId: provider.instanceId,
+        providerName,
+        ...(accountLabel ? { accountLabel } : {}),
+        model,
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(detail ? { detail } : {}),
+        source: "provider-exhausted",
+      };
     }
   }
 
@@ -245,23 +211,36 @@ export function detectThreadUsageLimit(
     const reason = pauseReason === "out-of-credits" ? "out-of-credits" : "usage-limit";
     const instanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
     const provider = providers.find((entry) => entry.instanceId === instanceId);
-    const providerLimit = findProviderUsageLimit(
-      { instanceId, model: thread.modelSelection.model },
-      providers,
-      nowMs,
-    );
-    const fallbackReset =
-      providerLimit?.resetsAt ??
-      (provider ? latestFutureReset(liveWindowsForProvider(provider, nowMs), nowMs) : undefined);
-    const accountLabel = safeAccountLabel(provider);
     const model = thread.modelSelection.model?.trim() || undefined;
+    const providerLimit = findProviderUsageLimit({ instanceId, model }, providers, nowMs);
+
+    // Only fall back to reset timestamps from blocking-eligible windows covering this
+    // thread's model that are already exhausted or near-exhausted (>= 95%), so a healthy
+    // weekly window never fabricates a multi-day reset time for a 5-hour session pause.
+    let resetsAt = providerLimit?.resetsAt;
+    if (resetsAt === undefined && provider !== undefined) {
+      const assessment = assessProviderUsage(provider, nowMs);
+      const blockingLive = assessment.live.filter((window) =>
+        isBlockingWindowForModel(assessment.driver, window, model),
+      );
+      const exhaustedBlocking = blockingLive.filter((window) => isWindowExhausted(window, nowMs));
+      const nearLimitBlocking = blockingLive.filter(
+        (window) =>
+          window.usedPercent !== null &&
+          window.usedPercent >= PAUSED_SESSION_RESET_FALLBACK_PERCENT,
+      );
+      resetsAt =
+        latestFutureReset(exhaustedBlocking, nowMs) ?? latestFutureReset(nearLimitBlocking, nowMs);
+    }
+
+    const accountLabel = safeAccountLabel(provider);
     return {
       reason,
       providerInstanceId: instanceId,
       providerName: providerDisplayName(provider, instanceId, thread.session?.providerName),
       ...(accountLabel ? { accountLabel } : {}),
       ...(model ? { model } : {}),
-      ...(fallbackReset ? { resetsAt: fallbackReset } : {}),
+      ...(resetsAt ? { resetsAt } : {}),
       detail: shortened(lastError, MAX_DETAIL_CHARS),
       source: "session-paused",
     };

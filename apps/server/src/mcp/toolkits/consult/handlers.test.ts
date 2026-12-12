@@ -2356,6 +2356,10 @@ it.effect(
       assert.strictEqual(listed.threads?.[0]?.usageLimit?.resetsAt, resetAt);
       assert.strictEqual(listed.threads?.[0]?.environmentId, windowsEnvironmentId);
 
+      // Multi-computer list_threads (without environmentId) also includes remote paused counts in status.
+      const listedAll = yield* consult({ action: "list_threads" }, harness.layer);
+      assert.include(listedAll.status, "1 on Windows PC (1 paused on a usage limit)");
+
       const refused = yield* Effect.flip(
         consult(
           {

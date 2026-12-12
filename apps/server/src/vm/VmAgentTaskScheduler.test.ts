@@ -1499,3 +1499,76 @@ it("injects open blockers into the scheduled prompt so every run starts knowing 
   // A clean slate stays clean — no empty section teaching the model noise.
   assert.notInclude(taskPrompt(task, null), "Open blockers");
 });
+
+it.effect(
+  "fails a running run immediately without stall retries when its thread pauses on a usage limit before a turn projects",
+  () =>
+    Effect.gen(function* () {
+      const completed = yield* Deferred.make<{
+        readonly status: string;
+        readonly error: string | null;
+      }>();
+      const runningRun: VmAgentTaskRun = {
+        ...run,
+        status: "running",
+        messageId: MessageId.make(`vm-task:${run.runId}`),
+        startedAt: iso,
+      };
+      const storeLayer = Layer.mock(VmAgentWorkspaceStore)({
+        listRunObservations: () =>
+          Effect.succeed([
+            {
+              run: runningRun,
+              projectionState: null,
+              projectionTurnId: null,
+              assistantText: null,
+            },
+          ]),
+        getTask: () => Effect.succeed(Option.some(task)),
+        claimNextDue: () => Effect.succeed(Option.none()),
+        completeRun: (input) =>
+          Deferred.succeed(completed, { status: input.status, error: input.error }).pipe(
+            Effect.asVoid,
+          ),
+      });
+      const dependencies = Layer.mergeAll(
+        storeLayer,
+        Layer.mock(VmAgentStore)({ getById: () => Effect.succeed(Option.some(agent)) }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () =>
+            Effect.succeed(
+              Option.some({
+                id: agent.threadId,
+                modelSelection: { instanceId: "claudeAgent", model: "claude-opus" },
+                pendingWork: null,
+                session: {
+                  status: "error",
+                  providerInstanceId: "claudeAgent",
+                  activeTurnId: null,
+                  lastError: "You've hit your usage limit",
+                  updatedAt: "2026-08-21T20:00:05.000Z",
+                },
+              } as never),
+            ),
+        }),
+        Layer.mock(VmAgentWorkspace)({
+          refresh: () => Effect.void,
+          snapshot: () => Effect.succeed({ notificationPreferences: { enabled: false } } as never),
+        }),
+        Layer.mock(OrchestrationEngineService)({
+          dispatch: () => Effect.succeed({ sequence: 1 } as never),
+        }),
+        collaborationLayer,
+      );
+      const schedulerLayer = VmAgentTaskSchedulerLive.pipe(Layer.provide(dependencies));
+
+      yield* Effect.gen(function* () {
+        const scheduler = yield* VmAgentTaskScheduler;
+        yield* scheduler.start();
+        const outcome = yield* Deferred.await(completed);
+        assert.strictEqual(outcome.status, "failed");
+        assert.include(outcome.error ?? "", "Paused on a provider usage limit (claudeAgent)");
+        assert.include(outcome.error ?? "", "Do not keep retrying");
+      }).pipe(Effect.provide(schedulerLayer), Effect.scoped);
+    }),
+);

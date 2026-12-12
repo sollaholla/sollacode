@@ -212,6 +212,80 @@ describe("findProviderUsageLimit", () => {
     });
     expect(findProviderUsageLimit({ instanceId: "claudeAgent" }, [claude], NOW_MS)).toBeNull();
   });
+
+  it("does not block Claude models when only non-blocking windows like overage or seven_day_oauth_apps are at 100%", () => {
+    const claude = makeProvider({
+      driver: "claudeAgent",
+      instanceId: "claudeAgent",
+      accountUsage: {
+        rate_limits: {
+          five_hour: { utilization: 74, resets_at: FUTURE_ISO },
+          seven_day: { utilization: 81, resets_at: FUTURE_ISO },
+          overage: { utilization: 100, resets_at: FUTURE_ISO },
+          seven_day_oauth_apps: { utilization: 100, resets_at: FUTURE_ISO },
+          extra_usage: {
+            is_enabled: false,
+            utilization: 100,
+            spend_limit_reached: true,
+            resets_at: FUTURE_ISO,
+          },
+        },
+      },
+    });
+    expect(
+      findProviderUsageLimit(
+        { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+        [claude],
+        NOW_MS,
+      ),
+    ).toBeNull();
+  });
+
+  it("does not falsely treat a window at 99.6% (rounding to 0% left) as exhausted", () => {
+    const claude = makeProvider({
+      driver: "claudeAgent",
+      instanceId: "claudeAgent",
+      accountUsage: {
+        rate_limits: {
+          seven_day: { utilization: 99.6, resets_at: FUTURE_ISO },
+          seven_day_fable: { utilization: 99.6, resets_at: FUTURE_ISO },
+        },
+      },
+    });
+    expect(
+      findProviderUsageLimit(
+        { instanceId: "claudeAgent", model: "claude-fable-5" },
+        [claude],
+        NOW_MS,
+      ),
+    ).toBeNull();
+  });
+
+  it("blocks an exhausted Antigravity model family while allowing other families on the same account", () => {
+    const agy = makeProvider({
+      driver: "antigravity",
+      instanceId: "antigravity",
+      displayName: "Antigravity",
+      accountUsage: {
+        windows: [
+          { key: "gemini", label: "Gemini", usedPercent: 100, resetsAt: FUTURE_ISO },
+          { key: "claude", label: "Claude", usedPercent: 50, resetsAt: FUTURE_ISO },
+        ],
+      },
+    });
+    expect(
+      findProviderUsageLimit({ instanceId: "antigravity", model: "gemini-3-pro" }, [agy], NOW_MS),
+    ).toMatchObject({
+      reason: "usage-limit",
+      providerInstanceId: "antigravity",
+      model: "gemini-3-pro",
+      resetsAt: FUTURE_ISO,
+      source: "provider-exhausted",
+    });
+    expect(
+      findProviderUsageLimit({ instanceId: "antigravity", model: "claude-sonnet" }, [agy], NOW_MS),
+    ).toBeNull();
+  });
 });
 
 describe("detectThreadUsageLimit", () => {
@@ -287,6 +361,41 @@ describe("detectThreadUsageLimit", () => {
       },
     });
     expect(detectThreadUsageLimit(workingThread, [claude], NOW_MS)).toBeNull();
+  });
+
+  it("does not fabricate a healthy weekly reset timestamp for a session-paused 5-hour limit", () => {
+    const sessionResetIso = "2026-08-16T15:00:00.000Z";
+    const weeklyResetIso = "2026-08-22T12:00:00.000Z";
+
+    // Cached snapshot has a near-limit 5-hour window (96%) and a healthy 7-day window (30%):
+    // should use the 5-hour reset, NOT the 7-day reset days later.
+    const claudeNearSession = makeProvider({
+      accountUsage: {
+        rate_limits: {
+          five_hour: { utilization: 96, resets_at: sessionResetIso },
+          seven_day: { utilization: 30, resets_at: weeklyResetIso },
+        },
+      },
+    });
+    expect(detectThreadUsageLimit(makeThread(), [claudeNearSession], NOW_MS)).toMatchObject({
+      source: "session-paused",
+      resetsAt: sessionResetIso,
+    });
+
+    // Cached snapshot is still stale (both session and weekly below 95%, plus non-blocking overage at 100%):
+    // should omit resetsAt rather than fabricating a weekly or overage reset timestamp.
+    const claudeStale = makeProvider({
+      accountUsage: {
+        rate_limits: {
+          five_hour: { utilization: 40, resets_at: sessionResetIso },
+          seven_day: { utilization: 30, resets_at: weeklyResetIso },
+          overage: { utilization: 100, resets_at: FUTURE_ISO },
+        },
+      },
+    });
+    const staleResult = detectThreadUsageLimit(makeThread(), [claudeStale], NOW_MS);
+    expect(staleResult).toMatchObject({ source: "session-paused", reason: "usage-limit" });
+    expect(staleResult?.resetsAt).toBeUndefined();
   });
 });
 
