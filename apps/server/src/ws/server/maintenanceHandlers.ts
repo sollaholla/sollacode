@@ -1,11 +1,10 @@
-import * as Schema from "effect/Schema";
-import { createProjectStorage } from "../../project/ProjectStorage.ts";
 import * as NodeOS from "node:os";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
   ProjectStorageError,
@@ -44,6 +43,7 @@ import {
   STORAGE_CLEANUP_PROMPT,
   STORAGE_CLEANUP_THREAD_TITLE,
 } from "../../storageCleanup.ts";
+import { createProjectStorage } from "../../project/ProjectStorage.ts";
 import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import { nowIso } from "../helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "../shared.ts";
@@ -115,6 +115,15 @@ export const makeMaintenanceServerHandlers = (
               !path.isAbsolute(relative))
           );
         };
+        if (
+          overlaps(config.stateDir, root) ||
+          (input.request.action === "inspect" &&
+            overlaps(config.stateDir, path.resolve(root, input.request.path)))
+        ) {
+          return yield* new ProjectStorageError({
+            detail: "The environment’s live data is protected.",
+          });
+        }
         const idle = projectionSnapshotQuery
           .getShellSnapshot()
           .pipe(

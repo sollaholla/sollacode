@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { ProjectId, type ProjectStorageInput } from "@t3tools/contracts";
+import { cacheReason } from "./ProjectCache.ts";
 import { createProjectStorage } from "./ProjectStorage.ts";
 
 const hasCleanupTools =
@@ -76,6 +77,34 @@ describe("project storage", () => {
     if (result.kind !== "listing") throw new Error();
     return { action: "review" as const, session: result.session, days: 7, keep: 0, paths: [path] };
   }
+  it("limits cleanup to tool caches and excludes private or delivery paths", () => {
+    for (const file of [
+      "final.tsbuildinfo",
+      "secret.tsbuildinfo",
+      "build/output.zip",
+      "Library/data",
+      "dist/app.tsbuildinfo",
+      "saved/.eslintcache",
+      "credentials.json",
+    ]) {
+      expect(cacheReason(file)).toBeNull();
+    }
+    expect(cacheReason(".solla-cache/task/cache/app.tsbuildinfo")).toContain("TypeScript");
+    expect(cacheReason("apps/web/.eslintcache")).toContain("ESLint");
+  });
+  it.runIf(hasCleanupTools)(
+    "invalidates approval on cancel or when a new review replaces it",
+    async () => {
+      const request = await prepare();
+      const first = await run(request);
+      const next = await run(request);
+      if (first.kind !== "review" || next.kind !== "review") throw new Error();
+      await expect(run({ action: "delete", confirmation: first.confirmation })).rejects.toThrow();
+      await run({ action: "cancel", session: request.session });
+      await expect(run({ action: "delete", confirmation: next.confirmation })).rejects.toThrow();
+      expect(await NodeFSP.readFile(NodePath.join(root, path), "utf8")).toBe(data);
+    },
+  );
   it("pages by size and refuses a cursor from a different project", async () => {
     for (let index = 0; index < 42; index++) {
       await NodeFSP.writeFile(NodePath.join(root, String(index)), "x".repeat(index));

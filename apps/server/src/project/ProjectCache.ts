@@ -9,6 +9,8 @@ export interface Candidate {
 }
 
 export function cacheReason(relative: string) {
+  if (/(?:credential|secret|password|private|token|deliverable|release|final)/i.test(relative))
+    return null;
   if (
     !/^(?:(?:packages|apps)\/[\w-]+\/)?(?:\.solla-cache\/[\w-]+\/cache\/|\.cache\/|node_modules\/\.cache\/)?(?:[\w.-]+\.tsbuildinfo|\.eslintcache)$/.test(
       relative,
@@ -23,7 +25,7 @@ export function cacheReason(relative: string) {
 // Node has no unlinkat. Pin every ancestor with openat and use the same directory
 // descriptor for the final identity check and unlink. Fail closed on other hosts.
 const verifyAndRemove = String.raw`
-import os, sys, stat, json, subprocess
+import os, sys, stat, json, subprocess, re
 root, name, expected, action = sys.argv[1:]
 def require(ok):
     if not ok:
@@ -36,7 +38,8 @@ def check_git():
     require(not git('ls-files','--cached','--',name))
     require(not git('ls-tree','HEAD','--',name))
     git('check-ignore','--',name)
-    require(not os.path.lexists(os.path.join(root, '.git', 'index.lock')))
+    index_lock = os.fsdecode(git('rev-parse','--git-path','index.lock').rstrip(b'\n'))
+    require(not os.path.lexists(os.path.join(root,index_lock)))
 check_git()
 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 parent = os.open('/',flags)
@@ -44,8 +47,11 @@ for component in root.strip('/').split('/'):
     parent = os.open(component,flags,dir_fd=parent)
 device = os.fstat(parent).st_dev
 parts = name.split('/')
+parents = []
 for component in ['.'] + parts[:-1]:
     parent = os.open(component,flags,dir_fd=parent)
+    parents.append(parent)
+def check_parent(parent):
     info = os.fstat(parent)
     require(info.st_dev == device and info.st_uid == os.getuid() and not info.st_mode & 0o022)
     for marker in ['.lock','LOCK','lock',parts[-1]+'.lock']:
@@ -54,6 +60,8 @@ for component in ['.'] + parts[:-1]:
         except FileNotFoundError:
             continue
         sys.exit(1)
+for directory in parents:
+    check_parent(directory)
 leaf = parts[-1]
 def fingerprint(s):
     return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
@@ -67,13 +75,17 @@ require(abs(s.st_mtime_ns/1e6-float(mtime))<.001 and abs(s.st_ctime_ns/1e6-float
 fd = os.open(leaf,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,dir_fd=parent)
 require(fingerprint(os.fstat(fd)) == fingerprint(s))
 with os.fdopen(fd,'rb') as f:
-    data = json.loads(f.read(16777217))
+    raw = f.read(16777217)
+    require(len(raw)==s.st_size and len(raw)<=16777216)
+    require(not re.search(rb'"(?:access[_-]?token|token|api[_-]?key|password|secret|credentials|private[_-]?key)"\s*:',raw,re.I))
+    data = json.loads(raw)
 if leaf.endswith('.tsbuildinfo'):
     require(type(data) is dict and type(data.get('version')) is str)
     body = data.get('program',data)
     require(type(body.get('fileNames')) is list and type(body.get('fileInfos')) is list)
     require(len(body['fileNames']) > 0 and all(type(k) is str for k in body['fileNames']))
-    require(not set(data).intersection({'token','password','secret','credentials','privateKey'}))
+    require(len(body['fileNames'])==len(body['fileInfos']))
+    require(re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][\w.-]+)?',data['version']))
 else:
     require(type(data) is list and len(data)>1 and type(data[0]) is dict and len(data[0])>0)
     require(all(k.startswith(root+'/') and type(v) is str and v.isdigit() for k,v in data[0].items()))
@@ -83,6 +95,8 @@ probe = subprocess.run([lsof,'-nP','-Fp','--',os.path.join(root,name)],capture_o
 require(probe.returncode==1 and not probe.stdout and not probe.stderr)
 if action=='delete':
     check_git()
+    for directory in parents:
+        check_parent(directory)
 require(fingerprint(current()) == fingerprint(s) == fingerprint(os.lstat(os.path.join(root,name))))
 if action=='delete':
     os.unlink(leaf,dir_fd=parent)
