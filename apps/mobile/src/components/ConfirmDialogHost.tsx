@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { Modal, Pressable, ScrollView, View } from "react-native";
 
 import { useThemeColor } from "../lib/useThemeColor";
 import { cn } from "../lib/cn";
@@ -53,7 +53,10 @@ export function ConfirmDialogHost() {
           accessibilityViewIsModal
           className="flex-1 items-center justify-center bg-backdrop px-8"
         >
-          <View className="w-full rounded-[24px] bg-card px-6 pb-4 pt-5">
+          <ScrollView
+            className="max-h-[85%] w-full grow-0 rounded-[24px] bg-card"
+            contentContainerClassName="px-6 pb-4 pt-5"
+          >
             <AppText accessibilityRole="header" className="text-lg font-t3-medium">
               {request.title}
             </AppText>
@@ -62,8 +65,8 @@ export function ConfirmDialogHost() {
                 {request.message}
               </AppText>
             )}
-            <View className="mt-5 flex-row justify-end gap-1">
-              <View className="overflow-hidden rounded-full">
+            <View className="mt-5 flex-row flex-wrap justify-end gap-1">
+              <View className="max-w-full overflow-hidden rounded-full">
                 <Pressable
                   accessibilityRole="button"
                   className="min-h-12 min-w-12 items-center justify-center px-4"
@@ -75,7 +78,7 @@ export function ConfirmDialogHost() {
                   </AppText>
                 </Pressable>
               </View>
-              <View className="overflow-hidden rounded-full">
+              <View className="max-w-full overflow-hidden rounded-full">
                 <Pressable
                   accessibilityRole="button"
                   className="min-h-12 min-w-12 items-center justify-center px-4"
@@ -93,7 +96,7 @@ export function ConfirmDialogHost() {
                 </Pressable>
               </View>
             </View>
-          </View>
+          </ScrollView>
         </View>
       )}
     </Modal>
