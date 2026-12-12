@@ -8,7 +8,7 @@ Tap a column tab to see its items, or tap a card to open the full item. Long bra
 
 ## Ask fewer questions
 
-Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. Existing opt-ins carry over when the web or desktop app connects, unless someone has already chosen a setting there. Turn it off on the same kind of card to stop adding the guidance to future turns.
+Turn on **Ask fewer questions** on a regular Codex or Claude question card. The choice applies to the connected environment. The web and desktop apps carry an existing opt-in over to each connected environment that has no saved choice. An explicit opt-out on another computer stays off. Turn it off on the same kind of card to stop adding the guidance to future turns.
 
 The switch adds a note to your answer. Solla also sends the current preference to Vibe Builders across providers when they start or resume work. If generated exports are missing from a worktree, Builders are asked to check compatible files in the same project's primary checkout read-only before asking you to stage anything. All writes stay in the assigned worktree.
 

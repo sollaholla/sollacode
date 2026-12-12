@@ -9,6 +9,12 @@ import {
   RESPONSE_APPROVAL_DISMISS_CHOICE,
   RESPONSE_APPROVAL_QUESTION_ID,
 } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  ASK_FEWER_QUESTIONS_NOTE,
+  VIBE_WORKTREE_QUESTION_NOTE,
+  USER_INPUT_RESPONSE_ID_PREFIX,
+  parseUserInputResponseMessage,
+} from "@t3tools/shared/userMessagePresentation";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -17,7 +23,35 @@ import {
   findOpenResponseApprovalRequestIds,
   responseApprovalAnswerFromUnknown,
   responseApprovalContinuationMessage,
+  unroutableUserInputMessage,
 } from "./ProviderCommandReactor.logic.ts";
+
+describe("unroutableUserInputMessage", () => {
+  it.each([VIBE_WORKTREE_QUESTION_NOTE, ASK_FEWER_QUESTIONS_NOTE])(
+    "separates multi-select instructions from fallback selections (%#)",
+    (note) => {
+      const choices = ["Red", "Blue", note];
+      const text = unroutableUserInputMessage({
+        answers: { "Which colors?": choices, "Other?": "No" },
+      });
+      const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
+      expect(parsed?.preferFewerQuestions).toBe(true);
+      expect(parsed?.sections.map(({ question, answer }) => [question, answer])).toEqual([
+        ["Which colors?", '["Red","Blue"]'],
+        ["Other?", "No"],
+      ]);
+      expect(choices).toEqual(["Red", "Blue", note]);
+      expect(text.endsWith(`\n\n${note}`)).toBe(true);
+    },
+  );
+
+  it("leaves ordinary selections intact", () => {
+    const text = unroutableUserInputMessage({ answers: { "Which colors?": ["Red", "Blue"] } });
+    const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
+    expect(parsed?.preferFewerQuestions).toBe(false);
+    expect(parsed?.sections[0]?.answer).toBe('["Red","Blue"]');
+  });
+});
 
 const usernameRequest = {
   kind: "user-input.requested",

@@ -5,6 +5,8 @@
  * layer so they can be unit tested without building the Effect runtime.
  */
 import {
+  ASK_FEWER_QUESTIONS_NOTE,
+  VIBE_WORKTREE_QUESTION_NOTE,
   formatUserInputResponseQuestion,
   USER_INPUT_RESPONSE_PREFIX,
 } from "@t3tools/shared/userMessagePresentation";
@@ -746,14 +748,31 @@ export { responseApprovalAnswerFromUnknown };
 export function unroutableUserInputMessage(input: {
   readonly answers: Readonly<Record<string, unknown>>;
 }): string {
+  let footer = "";
   const rendered = Object.entries(input.answers)
     .map(([question, answer]) => {
+      // A provider receives a multi-select note as the final array element.
+      // The transcript instead needs a standalone footer after all questions.
+      let selection = answer;
+      for (const note of [ASK_FEWER_QUESTIONS_NOTE, VIBE_WORKTREE_QUESTION_NOTE]) {
+        const suffix = `\n\n${note}`;
+        if (Array.isArray(answer) && answer.length > 1 && answer.at(-1) === note) {
+          selection = answer.slice(0, -1);
+          footer = suffix;
+          break;
+        }
+        if (typeof answer === "string" && answer.endsWith(suffix)) {
+          selection = answer.slice(0, -suffix.length);
+          footer = suffix;
+          break;
+        }
+      }
       const value =
-        typeof answer === "string"
-          ? answer
-          : answer === null || answer === undefined
+        typeof selection === "string"
+          ? selection
+          : selection === null || selection === undefined
             ? ""
-            : JSON.stringify(answer);
+            : JSON.stringify(selection);
       const trimmedQuestion = question.trim();
       const trimmedValue = value.trim();
       if (trimmedQuestion.length === 0) return trimmedValue;
@@ -764,7 +783,7 @@ export function unroutableUserInputMessage(input: {
     })
     .filter((entry) => entry.length > 0);
   const body = rendered.length > 0 ? rendered.join("\n\n") : "(no answer was recorded)";
-  return USER_INPUT_RESPONSE_PREFIX + body;
+  return USER_INPUT_RESPONSE_PREFIX + body + footer;
 }
 
 export function buildGeneratedWorktreeBranchName(raw: string): string {

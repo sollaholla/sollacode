@@ -19,7 +19,7 @@ import { isResponseApprovalQuestion } from "@t3tools/shared/responseApprovalProm
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { buildAgentAnswers, isAgentMode } from "../../agentMode";
-import { selectAskFewerQuestions, useEnvironmentSettings } from "../../hooks/useSettings";
+import { useReadAskFewerQuestions } from "../../hooks/useSettings";
 import {
   buildPendingUserInputAnswers,
   derivePendingUserInputProgress,
@@ -83,7 +83,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
   const respondToThreadUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
-  const askFewerQuestions = useEnvironmentSettings(environmentId, selectAskFewerQuestions);
+  const readAskFewerQuestions = useReadAskFewerQuestions(environmentId);
 
   const [respondingRequestIds, setRespondingRequestIds] = useState<ApprovalRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
@@ -360,7 +360,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
     if (activePendingProgress.isLastQuestion) {
       if (activePendingResolvedAnswers) {
         const nudge =
-          askFewerQuestions &&
+          readAskFewerQuestions() &&
           askFewerQuestionsAvailable &&
           !activePendingUserInput.credentialRequest &&
           !activePendingUserInput.responseApproval &&
@@ -388,7 +388,7 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
     activePendingUserInput,
     activeThreadId,
     worktreePath,
-    askFewerQuestions,
+    readAskFewerQuestions,
     askFewerQuestionsAvailable,
     onRespondToUserInput,
     setActivePendingUserInputQuestionIndex,

@@ -13,11 +13,7 @@ import {
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
 import { CheckIcon, TriangleAlertIcon } from "lucide-react";
-import {
-  selectAskFewerQuestions,
-  useEnvironmentSettings,
-  useUpdateEnvironmentSettings,
-} from "../../hooks/useSettings";
+import { useAskFewerQuestions } from "../../hooks/useSettings";
 import { Switch } from "../ui/switch";
 import { NotificationPreview } from "../NotificationPreview";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
@@ -121,8 +117,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     if (typedAnswer.length > 0) markAutoAnswerActive();
   }, [typedAnswer, markAutoAnswerActive]);
   const activeQuestion = progress.activeQuestion;
-  const askFewerQuestions = useEnvironmentSettings(environmentId, selectAskFewerQuestions);
-  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const askFewerQuestions = useAskFewerQuestions(environmentId);
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const onAdvanceRef = useRef(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
@@ -427,11 +422,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       credentialRequest ? null : (
         <label className="mt-3 flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none hover:text-foreground/80">
           <Switch
-            checked={askFewerQuestions}
+            checked={askFewerQuestions.enabled}
             disabled={isResponding}
-            onCheckedChange={(checked) =>
-              void updateSettings({ askFewerQuestionsEnabled: Boolean(checked) })
-            }
+            onCheckedChange={(checked) => void askFewerQuestions.change(Boolean(checked))}
             aria-label="Ask fewer questions"
             aria-describedby={ASK_FEWER_HINT_ID}
           />

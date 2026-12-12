@@ -1,4 +1,4 @@
-import { type EnvironmentId, type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
+import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -37,7 +37,8 @@ import {
   toastManager,
 } from "../components/ui/toast";
 import { resolveAndPersistPreferredEditor } from "../editorPreferences";
-import { useClientSettings, useMigrateAskFewerQuestions } from "../hooks/useSettings";
+import { AskFewerQuestionsMigration } from "../components/AskFewerQuestionsMigration";
+import { useClientSettings } from "../hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -375,11 +376,6 @@ function DocumentTitleSync() {
   return null;
 }
 
-function MigrateQuestionPreference({ environmentId }: { environmentId: EnvironmentId }) {
-  useMigrateAskFewerQuestions(environmentId);
-  return null;
-}
-
 function HostedStaticEnvironmentBootstrap() {
   const { environments } = useEnvironments();
   const activeEnvironmentId = useActiveEnvironmentId();
@@ -405,9 +401,7 @@ function HostedStaticEnvironmentBootstrap() {
     setActiveEnvironmentId(firstSavedEnvironment.environmentId);
   }, [activeEnvironmentId, environments]);
 
-  return activeEnvironmentId ? (
-    <MigrateQuestionPreference environmentId={activeEnvironmentId} />
-  ) : null;
+  return <AskFewerQuestionsMigration environments={environments} />;
 }
 
 /** Styled fallback for unmatched top-level URLs so users always have a heading, landmark, and recovery action. */

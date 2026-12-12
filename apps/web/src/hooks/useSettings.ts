@@ -10,8 +10,8 @@
  * cannot silently read the wrong server's settings.
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import type { Atom } from "effect/unstable/reactivity";
+import { RegistryContext, useAtom, useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/unstable/reactivity";
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
@@ -423,16 +423,43 @@ export function useSidebarV2Enabled(): boolean {
 export const selectAskFewerQuestions = (settings: UnifiedSettings) =>
   settings.askFewerQuestionsEnabled ?? settings.askFewerQuestions;
 
-/** Only migrate an existing opt-in. An untouched device has no choice to send. */
-export function useMigrateAskFewerQuestions(environmentId: EnvironmentId) {
-  const optedIn = useClientSettings((settings) => settings.askFewerQuestions);
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+// The switch, keyboard submission and option auto-advance can run before the
+// settings stream catches up. Each write owns its rollback, even across rapid taps.
+const pendingQuestionChoice = Atom.family((_id: EnvironmentId) =>
+  Atom.make<{ readonly enabled: boolean; readonly accepted: boolean } | null>(null),
+);
+
+export function useAskFewerQuestions(environmentId: EnvironmentId) {
+  const saved = useEnvironmentSettings(environmentId, selectAskFewerQuestions);
+  const [pending, setPending] = useAtom(pendingQuestionChoice(environmentId));
   const update = useUpdateEnvironmentSettings(environmentId);
-  const needsMigration =
-    optedIn && settings !== null && settings.askFewerQuestionsEnabled === undefined;
   useEffect(() => {
-    if (needsMigration) void update({ initializeAskFewerQuestions: true });
-  }, [needsMigration, update]);
+    if (pending?.accepted && pending.enabled === saved) {
+      setPending((current) => (current === pending ? null : current));
+    }
+  }, [pending, saved, setPending]);
+
+  const change = async (enabled: boolean) => {
+    const choice = { enabled, accepted: false };
+    setPending(choice);
+    const accepted = await update({ askFewerQuestionsEnabled: enabled });
+    setPending((current) =>
+      current !== choice ? current : accepted ? { enabled, accepted } : null,
+    );
+  };
+  return { enabled: pending?.enabled ?? saved, change };
+}
+
+/** Resolve at submission time, even if an auto-advance callback captured an older render. */
+export function useReadAskFewerQuestions(environmentId: EnvironmentId) {
+  const registry = useContext(RegistryContext);
+  return useCallback(
+    () =>
+      registry.get(pendingQuestionChoice(environmentId))?.enabled ??
+      registry.get(serverEnvironment.settingsValueAtom(environmentId))?.askFewerQuestionsEnabled ??
+      getClientSettings().askFewerQuestions,
+    [environmentId, registry],
+  );
 }
 
 /** Read current settings for one environment, merged with client-local preferences. */
