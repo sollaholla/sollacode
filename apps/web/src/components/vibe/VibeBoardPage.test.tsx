@@ -2978,7 +2978,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("prefers Builder model over Advisor model for Auto intake and renders Max review rounds controls", async () => {
+  it("prefers Builder model over Advisor model for Auto intake and omits Max review rounds controls", async () => {
     const builderSelection: ModelSelection = {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-builder",
@@ -3005,18 +3005,16 @@ describe("VibeBoardPage", () => {
     try {
       await render();
 
-      // Desktop header renders Max review rounds immediately; expanding settings mounts mobile drawer copy too.
-      const collapsedTriggers = container.querySelectorAll('[aria-label="Max review rounds"]');
-      expect(collapsedTriggers.length).toBe(1);
-      expect(collapsedTriggers[0]?.textContent).toContain("Max 4 rounds");
+      // Neither the desktop header nor the expanded mobile settings drawer renders Max review rounds controls.
+      expect(container.querySelectorAll('[aria-label="Max review rounds"]').length).toBe(0);
+      expect(container.textContent).not.toContain("Max 4 rounds");
       await act(async () => {
         container
           .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
           ?.click();
       });
-      const maxRoundTriggers = container.querySelectorAll('[aria-label="Max review rounds"]');
-      expect(maxRoundTriggers.length).toBeGreaterThanOrEqual(2);
-      expect(maxRoundTriggers[0]?.textContent).toContain("Max 4 rounds");
+      expect(container.querySelectorAll('[aria-label="Max review rounds"]').length).toBe(0);
+      expect(container.textContent).not.toContain("Max 4 rounds");
 
       // Open the Auto intake dialog and submit a request -> must send Builder model, not Advisor model.
       const newRequestButton = Array.from(container.querySelectorAll("button")).find((button) =>

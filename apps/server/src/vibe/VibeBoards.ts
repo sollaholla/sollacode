@@ -2076,31 +2076,6 @@ export const make = Effect.gen(function* () {
             : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
-        // Propagate an updated review-round cap to untouched queued items so
-        // changing the board limit takes effect before those items start.
-        if (
-          input.maxReviewRounds !== undefined &&
-          input.maxReviewRounds !== board.maxReviewRounds
-        ) {
-          const queuedItems = yield* store
-            .listProjectItemsByStatus(input.projectId, ["queued"])
-            .pipe(Effect.mapError(storeFailure("listing queued items")));
-          for (const queuedItem of queuedItems) {
-            if (
-              queuedItem.reviewRound === 0 &&
-              queuedItem.reviewRoundLimit !== next.maxReviewRounds
-            ) {
-              yield* store
-                .saveItem({
-                  ...queuedItem,
-                  reviewRoundLimit: next.maxReviewRounds,
-                  updatedAt: now,
-                })
-                .pipe(Effect.mapError(storeFailure("updating queued item review limit")));
-            }
-          }
-        }
-
         if (input.gitRepoPath !== undefined) {
           detections.delete(current.gitRepoPath ?? current.projectRoot);
           detections.delete(gitRepoPath ?? context.projectRoot);
@@ -5759,7 +5734,6 @@ export const make = Effect.gen(function* () {
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
-          reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 2),
           ...(invalidatedByConflictOrBlocker
             ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item) }
             : {}),
@@ -6096,7 +6070,6 @@ export const make = Effect.gen(function* () {
       "Deployment metadata for the latest failure",
       "```json\n" + evidence + "\n```",
     ].join("\n\n");
-    const roundBudget = Math.max(1, board.maxReviewRounds);
     const item = newQueuedItem({
       itemId,
       projectId: release.projectId,
@@ -6106,7 +6079,7 @@ export const make = Effect.gen(function* () {
       ),
       description,
       position: paused.firstPosition - 1,
-      reviewRoundLimit: roundBudget,
+      reviewRoundLimit: board.maxReviewRounds,
       mergePriority: blocksBoard,
       deployRecovery,
       itemType: "bug",
@@ -6121,10 +6094,6 @@ export const make = Effect.gen(function* () {
       prior && prior.status !== "done" && !overflow
         ? Option.getOrUndefined(yield* store.getItem(itemId))
         : undefined;
-    const nextReviewRoundLimit =
-      prior?.status === "done"
-        ? prior.reviewRound + roundBudget
-        : (retained?.reviewRoundLimit ?? roundBudget);
     const next: VibeItemRecord = {
       ...(retained ?? item),
       repositoryRoot:
@@ -6136,7 +6105,6 @@ export const make = Effect.gen(function* () {
       mergePriority: blocksBoard,
       priority: blocksBoard ? "blocker" : "high",
       reviewRound: prior?.reviewRound ?? 0,
-      reviewRoundLimit: nextReviewRoundLimit,
       reviewInvalidatedThroughRound: prior ? nextInvalidatedReviewRound(prior) : null,
       ...(retained?.status === "queued" ? { position: item.position } : {}),
       ...(!manual && retained?.status === "needs-you" && prior?.mergePriority === false
@@ -6155,14 +6123,6 @@ export const make = Effect.gen(function* () {
             advisorPromptAttempts: 0,
             advisorReason: null,
             submittedAt: null,
-            ...(retained.attention?.kind === "review-cap"
-              ? {
-                  reviewRoundLimit: Math.max(
-                    retained.reviewRoundLimit,
-                    retained.reviewRound + roundBudget,
-                  ),
-                }
-              : {}),
           }
         : {}),
       ...(manual
