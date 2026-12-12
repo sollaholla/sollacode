@@ -19,6 +19,7 @@ import type {
   StorageCleanupAskChatsResult,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { HardDriveIcon, LoaderCircleIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cn, newCommandId, newMessageId, newThreadId } from "~/lib/utils";
@@ -52,10 +53,16 @@ export function StorageCleanupPopover({
   environmentId,
   storage,
   className,
+  compact = false,
+  hostLabel: triggerHostLabel,
+  popoverAlign = "end",
 }: {
   readonly environmentId: EnvironmentId;
   readonly storage: NonNullable<HostVitals["storage"]>;
   readonly className?: string;
+  readonly compact?: boolean | undefined;
+  readonly hostLabel?: string | undefined;
+  readonly popoverAlign?: "start" | "center" | "end" | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const request = useRef<CleanupRequest | null>(null);
@@ -89,7 +96,9 @@ export function StorageCleanupPopover({
   const [chatReceipt, setChatReceipt] = useState<StorageCleanupAskChatsResult | null>(null);
   const [chatError, setChatError] = useState(false);
   const canAskChats = connected && environment?.serverConfig?.storageCleanupAskChats === true;
-  const hostLabel = environment?.label ?? "this machine";
+  const hostLabel = environment?.label
+    ? redactSensitiveTextInline(environment.label)
+    : "this machine";
   const bulkStatus = askingChats
     ? "Asking chats…"
     : chatError || chatReceipt?.failed
@@ -195,40 +204,67 @@ export function StorageCleanupPopover({
       });
   }, [destination, navigate, navigationFailed]);
 
+  const safeTriggerHostLabel = triggerHostLabel
+    ? redactSensitiveTextInline(triggerHostLabel)
+    : undefined;
+  const triggerAriaLabel = `${safeTriggerHostLabel ? `${safeTriggerHostLabel}: ` : ""}Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`;
+  const iconClassName = compact ? "size-3 md:size-3.5" : "size-3.5";
+  const triggerContent = (
+    <>
+      {askingChats ? (
+        <LoaderCircleIcon
+          className={cn(iconClassName, "animate-spin motion-reduce:animate-none")}
+          aria-hidden
+        />
+      ) : (
+        <HardDriveIcon className={iconClassName} aria-hidden />
+      )}
+      {safeTriggerHostLabel ? (
+        <>
+          <span className="max-w-14 truncate text-muted-foreground sm:max-w-24">
+            {safeTriggerHostLabel}
+          </span>
+          <span aria-hidden="true" className="text-muted-foreground/50">
+            ·
+          </span>
+        </>
+      ) : null}
+      <span className="whitespace-nowrap">{formatStorageBytes(storage.freeBytes)}</span>
+      {bulkStatus ? (
+        <span role="status" className="rounded-full bg-surface-hover px-1.5 text-foreground">
+          {bulkStatus}
+        </span>
+      ) : null}
+    </>
+  );
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        aria-label={`Storage: ${describeStorage(storage)}. ${bulkStatus ?? "Free up storage space"}`}
-        // Outlined like the header controls beside it. On narrow mobile bars,
-        // keep a 44px transparent outer hit box around a 28px bordered pill so
-        // it aligns with the 28px HostVitalsChip battery reading beside it.
+        aria-label={triggerAriaLabel}
+        // Outlined like the header controls beside it. Compact mode keeps the
+        // layout box aligned with neighboring mobile header controls while
+        // relying on Button's non-bloating coarse-pointer hit area.
         render={
           <ToolbarControl
             className={cn(
-              "group/storage-trigger border-[var(--line)] max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+              compact
+                ? "group/storage-trigger border-[var(--line)] hover:border-foreground/40 max-md:h-6.5 max-md:min-h-6.5 max-md:min-w-0 max-md:gap-1 max-md:rounded-md max-md:px-1.5 max-md:text-[11px] max-sm:h-6.5 max-sm:min-h-6.5 max-sm:min-w-0 max-sm:px-1.5 sm:max-md:h-6.5 sm:max-md:min-h-6.5 sm:max-md:min-w-0 sm:max-md:px-1.5 sm:max-md:text-[11px] pointer-coarse:max-md:min-h-6.5 pointer-coarse:max-md:min-w-0"
+                : "group/storage-trigger border-[var(--line)] max-sm:h-11 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
               className,
             )}
           />
         }
       >
-        <span className="inline-flex h-7 items-center gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 transition-colors group-hover/storage-trigger:border-foreground/40 sm:contents">
-          {askingChats ? (
-            <LoaderCircleIcon
-              className="size-3.5 animate-spin motion-reduce:animate-none"
-              aria-hidden
-            />
-          ) : (
-            <HardDriveIcon className="size-3.5" aria-hidden />
-          )}
-          {formatStorageBytes(storage.freeBytes)}
-          {bulkStatus ? (
-            <span role="status" className="rounded-full bg-surface-hover px-1.5 text-foreground">
-              {bulkStatus}
-            </span>
-          ) : null}
-        </span>
+        {compact ? (
+          triggerContent
+        ) : (
+          <span className="inline-flex h-7 items-center gap-1.5 rounded-[10px] border border-[var(--line)] px-2.5 transition-colors group-hover/storage-trigger:border-foreground/40 sm:contents">
+            {triggerContent}
+          </span>
+        )}
       </PopoverTrigger>
-      <PopoverPopup side="bottom" align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+      <PopoverPopup side="bottom" align={popoverAlign} className="w-80 max-w-[calc(100vw-2rem)]">
         <PopoverTitle className="text-sm">Free up storage space</PopoverTitle>
         <p className="mt-1 text-xs tabular-nums text-muted-foreground">
           {describeStorage(storage)}

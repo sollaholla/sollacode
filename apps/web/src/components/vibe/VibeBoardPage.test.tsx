@@ -6,6 +6,7 @@ import {
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
+  type HostVitals,
   type ModelSelection,
   type ProviderAccountSwitchState,
   type ProviderApiKeyAccounts,
@@ -23,6 +24,7 @@ import {
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -68,6 +70,9 @@ const fixture = vi.hoisted(() => ({
   vcsStatusByScope: new Map<string, VcsStatusResult | null>(),
   defaultVcsStatus: null as VcsStatusResult | null,
   vcsStatusQueries: [] as Array<{ readonly environmentId: string; readonly cwd: string }>,
+  hostVitalsByEnv: new Map<string, HostVitals | null>(),
+  hostVitalsQueries: [] as Array<string>,
+  primaryEnvironmentId: null as EnvironmentId | null,
   refreshVcsStatus: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
   vcsPull: vi.fn(async (_args?: unknown) => ({
     _tag: "Success",
@@ -198,7 +203,10 @@ vi.mock("../../hooks/useSettings", async (importOriginal) => ({
 
 vi.mock("../../state/entities", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/entities")>()),
+  useProject: () => null,
   useProjects: () => fixture.projects,
+  useThreadShell: () => null,
+  useThreadShells: () => [],
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
@@ -206,11 +214,18 @@ vi.mock("../../state/environments", () => ({
   useEnvironment: (id: EnvironmentId | null) => {
     if (!id) return null;
     const label = fixture.configs.get(id)?.environment.label;
-    return label ? { environmentId: id, label } : null;
+    return label
+      ? {
+          environmentId: id,
+          label,
+          connection: { phase: "connected" },
+          serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+        }
+      : null;
   },
   useEnvironments: () => [],
   useEnvironmentsWhen: () => [],
-  usePrimaryEnvironmentId: () => null,
+  usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
   usePrimaryEnvironment: () => null,
   useEnvironmentLabelsById: () => new Map(),
   useEnvironmentHttpBaseUrl: () => null,
@@ -227,6 +242,12 @@ vi.mock("../../state/server", async (importOriginal) => ({
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
     configValueAtom: () => fixture.serverConfigAtom,
+    hostVitals: (target: { readonly environmentId: string }) => ({
+      _tag: "hostVitals",
+      environmentId: target.environmentId,
+    }),
+    startStorageCleanup: { _tag: "startStorageCleanup" },
+    askChatsToCleanStorage: { _tag: "askChatsToCleanStorage" },
     upsertKeybinding: { _tag: "upsertKeybinding" },
     refreshProviders: { _tag: "refreshProviders" },
     consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
@@ -308,6 +329,15 @@ vi.mock("../../state/query", async (importOriginal) => ({
         : fixture.defaultVcsStatus;
       return {
         data: status,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    if (atom?._tag === "hostVitals" && atom.environmentId) {
+      fixture.hostVitalsQueries.push(atom.environmentId);
+      return {
+        data: fixture.hostVitalsByEnv.get(atom.environmentId) ?? null,
         error: null,
         isPending: false,
         refresh: vi.fn(),
@@ -611,6 +641,9 @@ describe("VibeBoardPage", () => {
     fixture.vcsStatusByScope.clear();
     fixture.defaultVcsStatus = null;
     fixture.vcsStatusQueries.length = 0;
+    fixture.hostVitalsByEnv.clear();
+    fixture.hostVitalsQueries.length = 0;
+    fixture.primaryEnvironmentId = null;
     fixture.refreshVcsStatus.mockClear();
     fixture.vcsPull.mockClear();
     fixture.updateProject.mockReset();
@@ -5890,6 +5923,230 @@ describe("VibeBoardPage", () => {
           expect(controlsRect.height, `height at ${boundaryWidth}px`).toBeGreaterThanOrEqual(24);
           expect(boundaryHeader.scrollWidth).toBeLessThanOrEqual(boundaryHeader.clientWidth);
         }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders HostVitalsChip scoped to the board's environmentId (including remote environments) and opens the interactive storage cleanup popover", async () => {
+    const remoteEnvId = "remote-build-host" as EnvironmentId;
+    fixture.primaryEnvironmentId = ENV_ID;
+    fixture.configs = new Map([
+      [ENV_ID, { providers: [], environment: { label: "Studio Mac" } }],
+      [remoteEnvId, { providers: [], environment: { label: "Build Server" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Remote Acme",
+        workspaceRoot: "/Users/me/remote-acme",
+        defaultModelSelection: null,
+      },
+    ];
+    fixture.boardResult = AsyncResult.success(makeSnapshot({}));
+    fixture.hostVitalsByEnv.set(remoteEnvId, {
+      readAt: DateTime.makeUnsafe(0),
+      battery: { percent: 76, pluggedIn: false },
+      storage: { freeBytes: 18_000_000_000, totalBytes: 500_000_000_000 },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+      const header = container.querySelector<HTMLElement>("header")!;
+      const chips = header.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(chips).toHaveLength(1);
+      expect(chips[0]?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+      expect(chips[0]?.textContent).toContain("18 GB");
+      expect(fixture.hostVitalsQueries).toContain(remoteEnvId);
+      expect(fixture.hostVitalsQueries).not.toContain(ENV_ID);
+
+      const trigger = chips[0]?.querySelector<HTMLButtonElement>("button");
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger?.click());
+      expect(document.body.textContent).toContain("Free up storage space");
+      expect(document.body.textContent).toContain("Dedicated workspace on Build Server");
+
+      // Also renders cleanly while board snapshot has not loaded yet.
+      fixture.boardResult = AsyncResult.initial();
+      await render(remoteEnvId);
+      const loadingChips = container
+        .querySelector<HTMLElement>("header")!
+        .querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(loadingChips).toHaveLength(1);
+      expect(loadingChips[0]?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the board header storage chip compact, aligned on Row 1 on sidebar-open desktop (<= 2 rows, popover inside pane), and mount-stable across mobile/desktop resizes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers.toSorted((a, b) => a - b);
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          status: "running",
+          usesWorktrees: true,
+          releaseApproval: "auto",
+        }),
+      );
+      fixture.defaultVcsStatus = {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 0,
+        behindCount: 0,
+        hasWorkingTreeChanges: false,
+        workingTree: {
+          files: [],
+          insertions: 0,
+          deletions: 0,
+        },
+        pr: null,
+      };
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: { percent: 100, pluggedIn: true },
+        storage: { freeBytes: 48_000_000_000, totalBytes: 500_000_000_000 },
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        // 1. Mobile (375px and 430px) + tablet sm:max-md (680px): single mounted chip, compact height (<= 30px), font-size parity with battery, no overflow.
+        for (const [width, height] of [
+          [375, 812],
+          [430, 932],
+          [680, 800],
+        ] as const) {
+          await page.viewport(width, height);
+          await render();
+          const header = container.querySelector<HTMLElement>("header")!;
+          const chips = header.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+          expect(chips, `chip count at ${width}px`).toHaveLength(1);
+          const btn = chips[0]!.querySelector<HTMLButtonElement>("button")!;
+          const batterySpan = chips[0]!.querySelector<HTMLSpanElement>("span")!;
+          const btnRect = btn.getBoundingClientRect();
+          const headerRect = header.getBoundingClientRect();
+          expect(header.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(
+            header.clientWidth,
+          );
+          expect(btnRect.height, `chip height at ${width}px`).toBeLessThanOrEqual(30);
+          expect(btnRect.height, `chip min height at ${width}px`).toBeGreaterThanOrEqual(24);
+          expect(btnRect.right, `chip right bound at ${width}px`).toBeLessThanOrEqual(
+            headerRect.right + 0.5,
+          );
+          expect(headerRect.height, `header height at ${width}px`).toBeLessThanOrEqual(92);
+          // Battery and storage pills stay typographically matched (11px below md, including 640-767px).
+          expect(getComputedStyle(btn).fontSize, `font size parity at ${width}px`).toBe(
+            getComputedStyle(batterySpan).fontSize,
+          );
+        }
+
+        // Open the cleanup popover on mobile and verify resizing across 768px preserves the mounted popover (no remount reset).
+        await page.viewport(680, 800);
+        await render();
+        const storageBtnBeforeResize = container.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => storageBtnBeforeResize.click());
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        // 2. Sidebar-open desktop (1280x800 viewport with 288px sidebar -> 992px main pane offset by 288px):
+        //    HostVitalsChip stays on Row 1 beside status, total header stays <= 2 rows (<= 96px),
+        //    and the cleanup popover stays strictly inside the board pane (never crosses the left sidebar divider).
+        await page.viewport(1280, 800);
+        container.style.marginLeft = "288px";
+        container.style.width = "992px";
+        await render();
+        expect(document.body.textContent).toContain("Free up storage space");
+
+        const popoverEl = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
+        const paneRect = container.getBoundingClientRect();
+        const popoverRect = popoverEl.getBoundingClientRect();
+        expect(popoverRect.left).toBeGreaterThanOrEqual(paneRect.left - 1);
+        expect(popoverRect.right).toBeLessThanOrEqual(paneRect.right + 1);
+
+        // Close popover before measuring header layout.
+        const desktopStorageBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        await act(async () => desktopStorageBtn.click());
+
+        const desktopHeader = container.querySelector<HTMLElement>("header")!;
+        const desktopChips = desktopHeader.querySelectorAll<HTMLElement>(
+          '[data-slot="host-vitals-chip"]',
+        );
+        expect(desktopChips).toHaveLength(1);
+        const desktopHeading = desktopHeader.querySelector<HTMLElement>("h1")!;
+        const desktopStatus = desktopHeader.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
+        const desktopNewBtn = [...desktopHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => b.textContent?.trim() === "New item",
+        )!;
+        const desktopAgentsSelect = desktopHeader.querySelector<HTMLElement>(
+          '[aria-label="Concurrent agents"]',
+        )!;
+        const desktopHeaderRect = desktopHeader.getBoundingClientRect();
+        const desktopBtnRect = desktopStorageBtn.getBoundingClientRect();
+        expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
+        expect(desktopBtnRect.height).toBeGreaterThanOrEqual(24);
+        expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+        // Storage chip stays on Row 1 aligned with heading & status, never orphaned onto a 3rd row.
+        expect(distinctRowCenters([desktopHeading, desktopStatus, desktopStorageBtn])).toHaveLength(
+          1,
+        );
+        expect(
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopAgentsSelect,
+            desktopNewBtn,
+          ]).length,
+        ).toBeLessThanOrEqual(2);
+        expect(desktopHeaderRect.height).toBeLessThanOrEqual(96);
+
+        // 3. Wide desktop (1520px viewport with 288px sidebar -> 1232px main pane): single-row header.
+        await page.viewport(1520, 900);
+        container.style.width = "1232px";
+        await render();
+        expect(
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopAgentsSelect,
+            desktopNewBtn,
+          ]),
+        ).toHaveLength(1);
       } finally {
         await unmount();
         container.remove();

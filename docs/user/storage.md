@@ -5,9 +5,10 @@ attachments in the environment that owns the thread.
 
 ## Start a storage cleanup thread
 
-Tap the free-space number beside the disk icon in the thread header or the phone browser's top
-bar. The chip is also available in the desktop app on the host itself. The popup shows the
-machine's free and total space and a **Create cleanup thread** button.
+Tap the free-space number beside the disk icon in the thread header, the Vibe overview or project
+board header, or the phone browser's top bar. The chip is also available in the desktop app on the
+host itself. The popup shows the machine's free and total space and a **Create cleanup thread**
+button.
 
 The button starts a dedicated thread in a **Storage cleanup** workspace on the machine whose
 storage is displayed. The host creates and checks its own maintenance folder and uses its

@@ -33,13 +33,16 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { isElectron } from "../../env";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
-import { useProjects } from "../../state/entities";
+import { useActiveEnvironmentId, useProjects } from "../../state/entities";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
+import { HostVitalsChip } from "../chat/HostVitalsChip";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
@@ -49,6 +52,42 @@ import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
 const REFRESH_START_FALLBACK_MS = 500;
 const REFRESH_COMPLETE_CLEAR_MS = 4000;
+
+export interface VibeOverviewEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+}
+
+/**
+ * Orders Vibe-capable environments so the most relevant host leads the header:
+ * last visited Vibe board first, then active environment, then primary
+ * environment, then any remaining connected environments in discovery order.
+ */
+export function orderVibeOverviewEnvironments(input: {
+  readonly environments: ReadonlyArray<VibeOverviewEnvironment>;
+  readonly lastBoardEnvironmentId: EnvironmentId | null;
+  readonly activeEnvironmentId: EnvironmentId | null;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+}): ReadonlyArray<VibeOverviewEnvironment> {
+  if (input.environments.length <= 1) {
+    return input.environments;
+  }
+  const preferredOrder = [
+    input.lastBoardEnvironmentId,
+    input.activeEnvironmentId,
+    input.primaryEnvironmentId,
+  ].filter((id): id is EnvironmentId => id !== null);
+  const rank = (environmentId: EnvironmentId) => {
+    const index = preferredOrder.indexOf(environmentId);
+    return index === -1 ? preferredOrder.length : index;
+  };
+  return input.environments
+    .map((env, index) => ({ env, index, priority: rank(env.environmentId) }))
+    .toSorted((left, right) =>
+      left.priority !== right.priority ? left.priority - right.priority : left.index - right.index,
+    )
+    .map((entry) => entry.env);
+}
 
 export function getVibeOverviewHeaderClassName(electron: boolean) {
   return cn(
@@ -350,6 +389,12 @@ function VibeProjectCard({
 export function VibeOverviewPage() {
   const configs = useAtomValue(environmentServerConfigsAtom);
   const allProjects = useProjects();
+  const activeEnvironmentId = useActiveEnvironmentId();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const lastBoardEnvironmentId = useVibeNavigationStore(
+    (state) => state.lastBoard?.environmentId ?? null,
+  );
+  const isWideDesktop = useMediaQuery("xl");
   const projectOverviews = useProjectOverviews();
   const [boardsByEnv, setBoardsByEnv] = useState<
     ReadonlyMap<EnvironmentId, ReadonlyMap<ProjectId, VibeBoardSummary>>
@@ -376,6 +421,30 @@ export function VibeOverviewPage() {
           label: config.environment.label,
         })),
     [configs],
+  );
+  const orderedStorageEnvironments = useMemo(
+    () =>
+      orderVibeOverviewEnvironments({
+        environments: vibeEnvironments,
+        lastBoardEnvironmentId,
+        activeEnvironmentId,
+        primaryEnvironmentId,
+      }),
+    [activeEnvironmentId, lastBoardEnvironmentId, primaryEnvironmentId, vibeEnvironments],
+  );
+  const isMultiEnvironment = orderedStorageEnvironments.length > 1;
+  const headerStorageEnvironments = useMemo(() => {
+    if (orderedStorageEnvironments.length <= 1) {
+      return orderedStorageEnvironments;
+    }
+    if (isWideDesktop && orderedStorageEnvironments.length <= 2) {
+      return orderedStorageEnvironments;
+    }
+    return orderedStorageEnvironments.slice(0, 1);
+  }, [isWideDesktop, orderedStorageEnvironments]);
+  const overflowStorageEnvironments = useMemo(
+    () => orderedStorageEnvironments.slice(headerStorageEnvironments.length),
+    [headerStorageEnvironments.length, orderedStorageEnvironments],
   );
 
   const projectsByEnv = useMemo(() => {
@@ -568,57 +637,80 @@ export function VibeOverviewPage() {
             </div>
           </div>
 
-          {hasProjects ? (
+          {hasProjects || headerStorageEnvironments.length > 0 ? (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <div
-                data-testid="vibe-overview-summary"
-                className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex"
-              >
-                <span>
-                  <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
-                  {totalProjects === 1 ? "project" : "projects"}
-                </span>
-                <span aria-hidden="true" className="h-3 w-px bg-border/70" />
-                <span>
-                  <span className="font-medium tabular-nums text-foreground">
-                    {formatTokenCount(totalTokens30d)}
-                  </span>{" "}
-                  tokens (30d)
-                </span>
-                <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
-              </div>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-disabled={isRefreshingStats || undefined}
-                      aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
-                      aria-busy={isRefreshingStats || undefined}
-                      data-no-press-scale={isRefreshingStats ? "" : undefined}
-                      className="text-xs sm:text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
-                      onClick={handleRefreshStats}
-                    />
-                  }
+              {hasProjects ? (
+                <div
+                  data-testid="vibe-overview-summary"
+                  className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex wco:max-md:hidden"
                 >
-                  <RefreshCwIcon
-                    className={cn(
-                      "size-4 text-current sm:size-3.5",
-                      isRefreshingStats && "animate-spin motion-reduce:animate-none",
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="hidden sm:inline">Refresh</span>
-                </TooltipTrigger>
-                <TooltipPopup side="bottom">
-                  {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
-                </TooltipPopup>
-              </Tooltip>
-              <span role="status" aria-live="polite" className="sr-only">
-                {refreshStatusMessage}
-              </span>
+                  <span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {totalProjects}
+                    </span>{" "}
+                    {totalProjects === 1 ? "project" : "projects"}
+                  </span>
+                  <span aria-hidden="true" className="h-3 w-px bg-border/70" />
+                  <span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {formatTokenCount(totalTokens30d)}
+                    </span>{" "}
+                    tokens (30d)
+                  </span>
+                  <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
+                </div>
+              ) : null}
+              {headerStorageEnvironments.length > 0 ? (
+                <div
+                  data-slot="vibe-overview-host-vitals"
+                  className="flex shrink-0 items-center gap-1.5 empty:hidden"
+                >
+                  {headerStorageEnvironments.map((env) => (
+                    <HostVitalsChip
+                      key={env.environmentId}
+                      environmentId={env.environmentId}
+                      hostLabel={isMultiEnvironment ? env.label : undefined}
+                      compact
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {hasProjects ? (
+                <>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-disabled={isRefreshingStats || undefined}
+                          aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
+                          aria-busy={isRefreshingStats || undefined}
+                          data-no-press-scale={isRefreshingStats ? "" : undefined}
+                          className="text-xs sm:text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
+                          onClick={handleRefreshStats}
+                        />
+                      }
+                    >
+                      <RefreshCwIcon
+                        className={cn(
+                          "size-4 text-current sm:size-3.5",
+                          isRefreshingStats && "animate-spin motion-reduce:animate-none",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="hidden sm:inline">Refresh</span>
+                    </TooltipTrigger>
+                    <TooltipPopup side="bottom">
+                      {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
+                    </TooltipPopup>
+                  </Tooltip>
+                  <span role="status" aria-live="polite" className="sr-only">
+                    {refreshStatusMessage}
+                  </span>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -632,7 +724,7 @@ export function VibeOverviewPage() {
           {hasProjects ? (
             <div
               data-testid="vibe-overview-mobile-summary"
-              className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden"
+              className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden wco:max-md:flex"
             >
               <span>
                 <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
@@ -644,6 +736,22 @@ export function VibeOverviewPage() {
                 </span>{" "}
                 tokens (30d)
               </span>
+            </div>
+          ) : null}
+
+          {overflowStorageEnvironments.length > 0 ? (
+            <div
+              data-slot="vibe-overview-overflow-host-vitals"
+              className="flex flex-wrap items-center gap-1.5 empty:hidden"
+            >
+              {overflowStorageEnvironments.map((env) => (
+                <HostVitalsChip
+                  key={env.environmentId}
+                  environmentId={env.environmentId}
+                  hostLabel={env.label}
+                  compact
+                />
+              ))}
             </div>
           ) : null}
 

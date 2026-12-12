@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import type { EnvironmentId, ProjectId, VibeBoardSummary } from "@t3tools/contracts";
+import type { EnvironmentId, HostVitals, ProjectId, VibeBoardSummary } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -20,6 +21,16 @@ const fixture = vi.hoisted(() => ({
   isLoading: false,
   error: null as string | null,
   isElectron: false,
+  activeEnvironmentId: null as EnvironmentId | null,
+  primaryEnvironmentId: "env-1" as EnvironmentId | null,
+  hostVitalsByEnv: new Map<string, HostVitals | null>(),
+  hostVitalsQueries: [] as Array<string>,
+  startStorageCleanup: vi.fn(async () =>
+    AsyncResult.success({ projectId: "cleanup-proj", threadId: "cleanup-thread" }),
+  ),
+  askChatsToCleanStorage: vi.fn(async () =>
+    AsyncResult.success({ requested: 1, skipped: 0, failed: 0 }),
+  ),
   configs: new Map<
     string,
     { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
@@ -54,11 +65,63 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 
 vi.mock("../../state/entities", () => ({
+  useActiveEnvironmentId: () => fixture.activeEnvironmentId,
+  useProject: () => null,
   useProjects: () => fixture.projects,
+  useThreadShell: () => null,
+  useThreadShells: () => [],
+}));
+
+vi.mock("../../state/environments", () => ({
+  usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
+  useEnvironment: (id: EnvironmentId | null) => {
+    if (!id) return null;
+    const config = fixture.configs.get(id);
+    if (!config) return null;
+    return {
+      environmentId: id,
+      label: config.environment.label,
+      connection: { phase: "connected" },
+      serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
+    };
+  },
+}));
+
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (
+    atom: { readonly _tag?: string; readonly environmentId?: string } | null,
+  ) => {
+    if (atom?._tag === "hostVitals" && atom.environmentId) {
+      fixture.hostVitalsQueries.push(atom.environmentId);
+      return {
+        data: fixture.hostVitalsByEnv.get(atom.environmentId) ?? null,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    return { data: null, error: null, isPending: false, refresh: vi.fn() };
+  },
 }));
 
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: fixture.configsAtom,
+  serverEnvironment: {
+    hostVitals: (target: { readonly environmentId: string }) => ({
+      _tag: "hostVitals",
+      environmentId: target.environmentId,
+    }),
+    startStorageCleanup: { _tag: "startStorageCleanup" },
+    askChatsToCleanStorage: { _tag: "askChatsToCleanStorage" },
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: { readonly _tag?: string }) => {
+    if (cmd?._tag === "startStorageCleanup") return fixture.startStorageCleanup;
+    if (cmd?._tag === "askChatsToCleanStorage") return fixture.askChatsToCleanStorage;
+    return vi.fn(async () => AsyncResult.success(undefined));
+  },
 }));
 
 vi.mock("../../state/vibe", () => ({
@@ -91,8 +154,14 @@ import {
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
 } from "../../workspaceTitlebar";
+import { useVibeNavigationStore } from "../../vibeStore";
 import { SidebarProvider } from "../ui/sidebar";
-import { getVibeOverviewHeaderClassName, VibeOverviewPage } from "./VibeOverviewPage";
+import { TooltipProvider } from "../ui/tooltip";
+import {
+  getVibeOverviewHeaderClassName,
+  orderVibeOverviewEnvironments,
+  VibeOverviewPage,
+} from "./VibeOverviewPage";
 
 function makeBoardSummary(
   projectId: string,
@@ -127,6 +196,13 @@ describe("VibeOverviewPage", () => {
     fixture.isLoading = false;
     fixture.error = null;
     fixture.isElectron = false;
+    fixture.activeEnvironmentId = null;
+    fixture.primaryEnvironmentId = "env-1" as EnvironmentId;
+    fixture.hostVitalsByEnv = new Map();
+    fixture.hostVitalsQueries = [];
+    fixture.startStorageCleanup.mockClear();
+    fixture.askChatsToCleanStorage.mockClear();
+    useVibeNavigationStore.setState({ lastBoard: null, returnPath: null });
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
@@ -1091,4 +1167,286 @@ describe("VibeOverviewPage", () => {
       container.remove();
     }
   });
+
+  it("renders the host storage indicator scoped to the connected Vibe environment and opens the cleanup popover", async () => {
+    const remoteEnvId = "remote-studio" as EnvironmentId;
+    fixture.primaryEnvironmentId = "local-env" as EnvironmentId;
+    fixture.configs = new Map([
+      [remoteEnvId, { vibeBoards: true, environment: { label: "Remote Studio" } }],
+    ]);
+    fixture.hostVitalsByEnv = new Map([
+      [
+        remoteEnvId,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 42_000_000_000, totalBytes: 500_000_000_000 },
+        },
+      ],
+    ]);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+      const chip = header.querySelector<HTMLElement>(
+        `[data-slot="host-vitals-chip"][data-environment-id="${remoteEnvId}"]`,
+      );
+      expect(chip).not.toBeNull();
+      expect(chip?.textContent).toContain("42 GB");
+      // Single connected environment renders the clean free-space reading without repeating the host name.
+      expect(chip?.textContent).not.toContain("Remote Studio");
+      expect(fixture.hostVitalsQueries).toContain(remoteEnvId);
+
+      const trigger = chip?.querySelector<HTMLButtonElement>("button");
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger?.click());
+      expect(document.body.textContent).toContain("Free up storage space");
+      expect(document.body.textContent).toContain("Dedicated workspace on Remote Studio");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("prioritizes the active Vibe environment and shows labeled storage chips for multiple connected environments", async () => {
+    const envA = "env-local" as EnvironmentId;
+    const envB = "env-remote" as EnvironmentId;
+    const envC = "env-build" as EnvironmentId;
+
+    expect(
+      orderVibeOverviewEnvironments({
+        environments: [
+          { environmentId: envA, label: "Studio Mac" },
+          { environmentId: envB, label: "Remote Mini" },
+          { environmentId: envC, label: "Build Box" },
+        ],
+        lastBoardEnvironmentId: envB,
+        activeEnvironmentId: envC,
+        primaryEnvironmentId: envA,
+      }).map((entry) => entry.environmentId),
+    ).toEqual([envB, envC, envA]);
+
+    fixture.primaryEnvironmentId = envA;
+    fixture.activeEnvironmentId = envB;
+    fixture.configs = new Map([
+      [envA, { vibeBoards: true, environment: { label: "Studio Mac" } }],
+      [envB, { vibeBoards: true, environment: { label: "Remote Mini" } }],
+    ]);
+    fixture.hostVitalsByEnv = new Map([
+      [
+        envA,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 120_000_000_000, totalBytes: 1_000_000_000_000 },
+        },
+      ],
+      [
+        envB,
+        {
+          readAt: DateTime.makeUnsafe(0),
+          battery: null,
+          storage: { freeBytes: 14_000_000_000, totalBytes: 500_000_000_000 },
+        },
+      ],
+    ]);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+      // Active environment leads in the header, labeled so multi-host storage is unambiguous.
+      const headerChip = header.querySelector<HTMLElement>(
+        `[data-slot="host-vitals-chip"][data-environment-id="${envB}"]`,
+      );
+      expect(headerChip).not.toBeNull();
+      expect(headerChip?.textContent).toContain("Remote Mini");
+      expect(headerChip?.textContent).toContain("14 GB");
+
+      // Both connected environments are mounted exactly once across header + overflow strip.
+      const allChips = container.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+      expect(allChips).toHaveLength(2);
+      expect(
+        container.querySelector(`[data-slot="host-vitals-chip"][data-environment-id="${envA}"]`)
+          ?.textContent,
+      ).toContain("120 GB");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the overview header compact and non-overflowing with live storage vitals across phone, tablet, desktop, and Electron WCO",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 25_000 }] } },
+        },
+      ];
+      fixture.hostVitalsByEnv = new Map([
+        [
+          "env-1",
+          {
+            readAt: DateTime.makeUnsafe(0),
+            battery: null,
+            storage: { freeBytes: 48_000_000_000, totalBytes: 500_000_000_000 },
+          },
+        ],
+      ]);
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        for (const [width, height, expectedHeaderHeight] of [
+          [375, 812, 48],
+          [680, 800, 48],
+          [1280, 800, 52],
+          [1600, 900, 52],
+        ] as const) {
+          await page.viewport(width, height);
+          await act(async () =>
+            root.render(
+              <TooltipProvider>
+                <SidebarProvider className="h-full">
+                  <VibeOverviewPage />
+                </SidebarProvider>
+              </TooltipProvider>,
+            ),
+          );
+          const header = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-overview-header"]',
+          )!;
+          const storageBtn = header.querySelector<HTMLButtonElement>(
+            '[data-slot="host-vitals-chip"] button',
+          )!;
+          const headerRect = header.getBoundingClientRect();
+          const btnRect = storageBtn.getBoundingClientRect();
+          expect(headerRect.height, `header height at ${width}px`).toBeCloseTo(
+            expectedHeaderHeight,
+            0,
+          );
+          expect(header.scrollWidth, `overflow at ${width}px`).toBeLessThanOrEqual(
+            header.clientWidth + 1,
+          );
+          expect(btnRect.height, `chip height at ${width}px`).toBeLessThanOrEqual(30);
+          expect(btnRect.height, `chip min height at ${width}px`).toBeGreaterThanOrEqual(24);
+          expect(btnRect.right, `chip right bound at ${width}px`).toBeLessThanOrEqual(
+            headerRect.right + 0.5,
+          );
+        }
+
+        // Electron WCO at 680px keeps full right native-controls clearance with storage chip visible.
+        container.classList.add("wco");
+        container.style.setProperty("--workspace-controls-left", "90px");
+        container.style.setProperty("--workspace-native-controls-inset", "140px");
+        await page.viewport(680, 800);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <SidebarProvider key="wco-storage" open={false} className="h-full">
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        const wcoHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        wcoHeader.style.transition = "none";
+        wcoHeader.className = getVibeOverviewHeaderClassName(true);
+        const wcoRefresh = wcoHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const wcoStorageBtn = wcoHeader.querySelector<HTMLButtonElement>(
+          '[data-slot="host-vitals-chip"] button',
+        )!;
+        const wcoHeaderRect = wcoHeader.getBoundingClientRect();
+        expect(wcoHeader.scrollWidth).toBeLessThanOrEqual(wcoHeader.clientWidth + 1);
+        expect(wcoStorageBtn.getBoundingClientRect().width).toBeGreaterThan(40);
+        expect(
+          wcoHeaderRect.right - wcoRefresh.getBoundingClientRect().right,
+        ).toBeGreaterThanOrEqual(139);
+
+        // Multi-environment narrow phone (375px) with remote battery keeps header single-row without overflow.
+        container.classList.remove("wco");
+        container.style.removeProperty("--workspace-controls-left");
+        container.style.removeProperty("--workspace-native-controls-inset");
+        fixture.primaryEnvironmentId = "env-local" as EnvironmentId;
+        fixture.activeEnvironmentId = "env-remote" as EnvironmentId;
+        fixture.configs = new Map([
+          ["env-local", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+          ["env-remote", { vibeBoards: true, environment: { label: "Remote Build Machine" } }],
+        ]);
+        fixture.hostVitalsByEnv = new Map([
+          [
+            "env-local",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: null,
+              storage: { freeBytes: 120_000_000_000, totalBytes: 1_000_000_000_000 },
+            },
+          ],
+          [
+            "env-remote",
+            {
+              readAt: DateTime.makeUnsafe(0),
+              battery: { percent: 87, pluggedIn: false },
+              storage: { freeBytes: 14_000_000_000, totalBytes: 500_000_000_000 },
+            },
+          ],
+        ]);
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <SidebarProvider key="multi-mobile" className="h-full">
+                <VibeOverviewPage />
+              </SidebarProvider>
+            </TooltipProvider>,
+          ),
+        );
+        const multiHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        expect(multiHeader.getBoundingClientRect().height).toBeCloseTo(48, 0);
+        expect(multiHeader.scrollWidth).toBeLessThanOrEqual(multiHeader.clientWidth + 1);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 });
