@@ -6582,4 +6582,425 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("applies unified toolbar sizing, radius, and border classes across desktop and mobile Vibe board header controls", async () => {
+    const buildScript = {
+      id: "build",
+      name: "Build & Relaunch Release",
+      command: "pnpm build",
+      icon: "play" as const,
+      runOnWorktreeCreate: false,
+    };
+    fixture.projects = [
+      {
+        environmentId: ENV_ID,
+        id: PROJECT_ID,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+        defaultModelSelection: null,
+        scripts: [buildScript],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+      isRepo: true,
+      refName: "main",
+      isDefaultRef: true,
+      hasUpstream: true,
+      hasPrimaryRemote: true,
+      aheadCount: 4,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+      pr: null,
+    });
+    const untaggedItem = makeItem("untagged-1", "queued");
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        releaseApproval: "auto",
+        items: [untaggedItem],
+      }),
+      repositoryRoot: "/Users/me/acme",
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const header = container.querySelector<HTMLElement>("header")!;
+
+      const agentsSelect = header.querySelector<HTMLElement>('[aria-label="Concurrent agents"]')!;
+      const gradeSelect = header.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+      const autoTagBtn = header.querySelector<HTMLButtonElement>(
+        'button[aria-label="Auto-apply tags to untagged items"]',
+      )!;
+      const gitInfoChip = header.querySelector<HTMLElement>('[data-slot="vibe-git-info-chip"]')!;
+      const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+      )!;
+      const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) =>
+          b.className.includes("max-md:hidden") &&
+          b.getAttribute("aria-label") === "Pause Vibe board",
+      )!;
+      const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.className.includes("max-md:hidden") && b.textContent?.trim() === "New item",
+      )!;
+
+      for (const select of [agentsSelect, gradeSelect]) {
+        expect(select.className).toContain("h-7");
+        expect(select.className).toContain("rounded-[10px]");
+        expect(select.className).toContain("border-[var(--line-strong)]");
+        expect(select.className).not.toContain("h-8");
+        expect(select.className).not.toContain("border-zinc-500");
+      }
+
+      expect(autoTagBtn.className).toContain("md:size-7");
+      expect(autoTagBtn.className).toContain("md:rounded-[10px]");
+      expect(autoTagBtn.className).toContain("border-[var(--line-strong)]");
+      expect(autoTagBtn.className).not.toContain("md:size-8");
+
+      expect(gitInfoChip.className).toContain("h-7");
+      expect(gitInfoChip.className).toContain("rounded-[10px]");
+      expect(gitInfoChip.className).toContain("border-[var(--line-strong)]");
+
+      for (const btn of [releaseBtn, pauseBtn]) {
+        expect(btn.className).toContain("h-7");
+        expect(btn.className).toContain("rounded-[10px]");
+        expect(btn.className).toContain("border-[var(--line-strong)]");
+      }
+
+      expect(newItemBtn.className).toContain("h-7");
+      expect(newItemBtn.className).toContain("rounded-[10px]");
+      expect(newItemBtn.className).toContain("bg-primary");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies unified heights, 1px borders, border colors, split dividers, and corner radii across desktop (light & dark), Release states, and mobile controls",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const buildScript = {
+        id: "build",
+        name: "Build & Relaunch Release",
+        command: "pnpm build",
+        icon: "play" as const,
+        runOnWorktreeCreate: false,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+          scripts: [buildScript],
+        },
+      ];
+      fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 487,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        hasWorkingTreeChanges: false,
+        workingTree: { files: [], insertions: 0, deletions: 0 },
+        pr: null,
+      });
+
+      const untaggedItem = makeItem("untagged-1", "queued");
+      const baseSnapshot = {
+        ...makeSnapshot({
+          status: "running",
+          usesWorktrees: true,
+          releaseApproval: "auto",
+          items: [untaggedItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+      };
+      fixture.boardResult = AsyncResult.success(baseSnapshot);
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+      try {
+        // Wide desktop viewport (1600x900) so all labels, Git chip, and split-button dividers render on one row.
+        await page.viewport(1600, 900);
+
+        for (const isDark of [false, true]) {
+          document.documentElement.classList.toggle("dark", isDark);
+          const themeLabel = isDark ? "dark" : "light";
+          fixture.boardResult = AsyncResult.success(baseSnapshot);
+          await render();
+
+          const header = container.querySelector<HTMLElement>("header")!;
+          const agentsSelect = header.querySelector<HTMLElement>(
+            '[aria-label="Concurrent agents"]',
+          )!;
+          const gradeSelect = header.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+          const runScriptBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Run Build & Relaunch Release"]',
+          )!;
+          const scriptActionsBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Script actions"]',
+          )!;
+          const scriptDivider = header.querySelector<HTMLElement>(
+            '[aria-label="Project scripts"] [data-slot="separator"]',
+          )!;
+          const gitInfoChip = header.querySelector<HTMLElement>(
+            '[data-slot="vibe-git-info-chip"]',
+          )!;
+          const pushBtn = [
+            ...header.querySelectorAll<HTMLButtonElement>('[aria-label="Git actions"] button'),
+          ].find((b) => b.textContent?.includes("Push"))!;
+          const gitOptionsBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Git action options"]',
+          )!;
+          const gitDivider = header.querySelector<HTMLElement>(
+            '[aria-label="Git actions"] [data-slot="separator"]',
+          )!;
+          const autoTagBtn = header.querySelector<HTMLButtonElement>(
+            'button[aria-label="Auto-apply tags to untagged items"]',
+          )!;
+          const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+          )!;
+          const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) =>
+              b.className.includes("max-md:hidden") &&
+              b.getAttribute("aria-label") === "Pause Vibe board",
+          )!;
+          const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.className.includes("max-md:hidden") && b.textContent?.trim() === "New item",
+          )!;
+
+          const allDesktopControls = [
+            agentsSelect,
+            gradeSelect,
+            runScriptBtn,
+            scriptActionsBtn,
+            gitInfoChip,
+            pushBtn,
+            gitOptionsBtn,
+            autoTagBtn,
+            releaseBtn,
+            pauseBtn,
+            newItemBtn,
+          ];
+          const outlinedControls = [
+            agentsSelect,
+            gradeSelect,
+            runScriptBtn,
+            scriptActionsBtn,
+            gitInfoChip,
+            pushBtn,
+            gitOptionsBtn,
+            autoTagBtn,
+            releaseBtn,
+            pauseBtn,
+          ];
+
+          const expectedHeight = 28;
+          const firstCenterY =
+            agentsSelect.getBoundingClientRect().top +
+            agentsSelect.getBoundingClientRect().height / 2;
+          const expectedBorderColor = isDark ? "rgba(255, 255, 255, 0.38)" : "rgba(0, 0, 0, 0.46)";
+          expect(getComputedStyle(runScriptBtn).borderTopColor, `${themeLabel} baseline`).toBe(
+            expectedBorderColor,
+          );
+
+          // Every desktop control shares the exact 28px height and single-row vertical center.
+          for (const control of allDesktopControls) {
+            const rect = control.getBoundingClientRect();
+            expect(
+              Math.abs(rect.height - expectedHeight),
+              `${themeLabel} height for ${control.getAttribute("aria-label") ?? control.textContent}`,
+            ).toBeLessThanOrEqual(0.5);
+            const centerY = rect.top + rect.height / 2;
+            expect(
+              Math.abs(centerY - firstCenterY),
+              `${themeLabel} vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
+            ).toBeLessThanOrEqual(1);
+          }
+
+          // Every outlined control shares 1px border width and the exact same border color.
+          for (const control of outlinedControls) {
+            const style = getComputedStyle(control);
+            expect(style.borderTopWidth, `${themeLabel} borderTopWidth`).toBe("1px");
+            expect(style.borderBottomWidth, `${themeLabel} borderBottomWidth`).toBe("1px");
+            expect(style.borderTopColor, `${themeLabel} borderTopColor`).toBe(expectedBorderColor);
+          }
+
+          // Split-button vertical dividers are 1px wide and match the shared outer border color.
+          for (const divider of [scriptDivider, gitDivider]) {
+            const style = getComputedStyle(divider);
+            expect(divider.getBoundingClientRect().width, `${themeLabel} divider width`).toBe(1);
+            expect(style.backgroundColor, `${themeLabel} divider color`).toBe(expectedBorderColor);
+          }
+
+          // Standalone controls and outer split-button corners all share the same 10px radius.
+          for (const control of [
+            agentsSelect,
+            gradeSelect,
+            gitInfoChip,
+            autoTagBtn,
+            releaseBtn,
+            pauseBtn,
+            newItemBtn,
+          ]) {
+            expect(getComputedStyle(control).borderTopLeftRadius, `${themeLabel} radius`).toBe(
+              "10px",
+            );
+          }
+          expect(getComputedStyle(runScriptBtn).borderTopLeftRadius).toBe("10px");
+          expect(getComputedStyle(scriptActionsBtn).borderTopRightRadius).toBe("10px");
+          expect(getComputedStyle(pushBtn).borderTopLeftRadius).toBe("10px");
+          expect(getComputedStyle(gitOptionsBtn).borderTopRightRadius).toBe("10px");
+
+          // Semantic accent on + New item is preserved (non-transparent primary fill).
+          expect(getComputedStyle(newItemBtn).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+          // Active Release states (deploy failed, ready count, active deploy) and Resume (paused)
+          // preserve semantic accents while keeping the exact 28px height and 10px radius.
+          const readyItem: VibeItem = {
+            ...makeItem("ready-1", "ready-to-release"),
+            workspaceKind: "worktree",
+            branch: "vibe/ready-1",
+            baseBranch: "main",
+            repositoryRoot: "/Users/me/acme",
+            mergedCommit: null,
+          };
+          for (const [stateName, stateSnapshot] of [
+            ["deploy-failed", { ...baseSnapshot, failedDeployCount: 1, activeDeployCount: 0 }],
+            ["ready-count", { ...baseSnapshot, items: [untaggedItem, readyItem] }],
+            ["deploying", { ...baseSnapshot, activeDeployCount: 1, failedDeployCount: 0 }],
+            [
+              "paused",
+              {
+                ...baseSnapshot,
+                board: { ...baseSnapshot.board, status: "paused" as const },
+              },
+            ],
+          ] as const) {
+            fixture.boardResult = AsyncResult.success(stateSnapshot);
+            await render();
+            const currentHeader = container.querySelector<HTMLElement>("header")!;
+            const currentRelease = [
+              ...currentHeader.querySelectorAll<HTMLButtonElement>("button"),
+            ].find(
+              (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+            )!;
+            const currentPauseOrResume = [
+              ...currentHeader.querySelectorAll<HTMLButtonElement>("button"),
+            ].find(
+              (b) =>
+                b.className.includes("max-md:hidden") &&
+                (b.getAttribute("aria-label") === "Pause Vibe board" ||
+                  b.getAttribute("aria-label") === "Resume Vibe board"),
+            )!;
+            expect(
+              Math.abs(currentRelease.getBoundingClientRect().height - 28),
+              `${themeLabel} ${stateName} Release height`,
+            ).toBeLessThanOrEqual(0.5);
+            expect(getComputedStyle(currentRelease).borderTopLeftRadius).toBe("10px");
+            expect(
+              Math.abs(currentPauseOrResume.getBoundingClientRect().height - 28),
+              `${themeLabel} ${stateName} Pause/Resume height`,
+            ).toBeLessThanOrEqual(0.5);
+            expect(getComputedStyle(currentPauseOrResume).borderTopLeftRadius).toBe("10px");
+
+            if (stateName === "deploy-failed") {
+              expect(currentRelease.textContent).toContain("Deploy failed");
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "ready-count") {
+              expect(currentRelease.textContent).toContain("1");
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "deploying") {
+              expect(getComputedStyle(currentRelease).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            } else if (stateName === "paused") {
+              expect(currentPauseOrResume.textContent).toContain("Resume");
+              expect(getComputedStyle(currentPauseOrResume).backgroundColor).not.toBe(
+                "rgba(0, 0, 0, 0)",
+              );
+            }
+          }
+        }
+
+        // Mobile viewport (375x812): compact controls stay proportional (no 44px visible chrome inflation)
+        // and mobile settings drawer controls share unified 36px height and border color.
+        document.documentElement.classList.remove("dark");
+        fixture.boardResult = AsyncResult.success(baseSnapshot);
+        await page.viewport(375, 812);
+        await render();
+
+        const mobileHeader = container.querySelector<HTMLElement>("header")!;
+        const mobileActionsBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Actions"]',
+        )!;
+        const mobileGitBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Git actions"]',
+        )!;
+        const mobilePauseBtn = [...mobileHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) =>
+            !b.className.includes("max-md:hidden") &&
+            b.getAttribute("aria-label") === "Pause Vibe board",
+        )!;
+        const mobileNewBtn = [...mobileHeader.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => !b.className.includes("max-md:hidden") && b.textContent?.trim() === "New",
+        )!;
+        for (const control of [mobileActionsBtn, mobileGitBtn, mobilePauseBtn, mobileNewBtn]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
+        }
+
+        const mobileReleaseBtn = [
+          ...mobileHeader.querySelectorAll<HTMLButtonElement>("button"),
+        ].find(
+          (b) => !b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+        )!;
+        const mobileModelsBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Models and board settings"]',
+        )!;
+        const mobileAutoTagBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Auto-apply tags to untagged items"]',
+        )!;
+        for (const control of [mobileReleaseBtn, mobileModelsBtn, mobileAutoTagBtn]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 26)).toBeLessThanOrEqual(0.5);
+        }
+
+        // Open mobile settings drawer and confirm selects + switch share height and border color.
+        await act(async () => mobileModelsBtn.click());
+        const drawer = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
+        const mobileAgentsSelect = drawer.querySelector<HTMLElement>(
+          '[aria-label="Concurrent agents"]',
+        )!;
+        const mobileGradeSelect = drawer.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+        const mobileAutoDequeueSwitch = drawer.querySelector<HTMLElement>('button[role="switch"]')!;
+        const drawerBorderColor = getComputedStyle(mobileAgentsSelect).borderTopColor;
+        for (const control of [mobileAgentsSelect, mobileGradeSelect, mobileAutoDequeueSwitch]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 36)).toBeLessThanOrEqual(0.5);
+          expect(getComputedStyle(control).borderTopWidth).toBe("1px");
+          expect(getComputedStyle(control).borderTopColor).toBe(drawerBorderColor);
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

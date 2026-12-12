@@ -386,6 +386,16 @@ describe("VibeBoardProjectControls", () => {
     const gitInfoChip = container.querySelector('[data-slot="vibe-git-info-chip"]');
     expect(gitInfoChip?.textContent).toContain("main");
     expect(gitInfoChip?.textContent).toContain("↓3");
+    // Git branch chip and split-button dividers share the unified strong toolbar border token
+    expect(gitInfoChip?.className).toContain("h-7");
+    expect(gitInfoChip?.className).toContain("rounded-[10px]");
+    expect(gitInfoChip?.className).toContain("border-[var(--line-strong)]");
+    expect(gitInfoChip?.className).not.toContain("border-border/75");
+    const splitSeparators = Array.from(container.querySelectorAll('[data-slot="separator"]'));
+    expect(splitSeparators.length).toBeGreaterThanOrEqual(2);
+    for (const separator of splitSeparators) {
+      expect(separator.className).toContain("bg-[var(--line-strong)]");
+    }
 
     const pullBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Pull"),
