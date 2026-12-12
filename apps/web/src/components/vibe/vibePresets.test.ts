@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { astraModel, expectedAstra } from "../../../test/vibeCodex";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { buildVibeRolePresets } from "./vibePresets";
 
@@ -54,6 +55,33 @@ function makeEntry(
 }
 
 describe("buildVibeRolePresets", () => {
+  it.each(["codex", "codex_team"])("selects Standard Astra for all five roles on %s", (id) => {
+    const entry = makeEntry("codex", id, "Team", [
+      makeModel("gpt-6-astra", "GPT-6 Astra", [], true),
+      makeModel("gpt-6.3-astra-preview", "Preview"),
+      astraModel,
+    ]);
+    const [preset] = buildVibeRolePresets([{ ...entry, isDefault: id === "codex" }]);
+    const medium = expectedAstra("medium", id);
+    expect(preset).toMatchObject({
+      label: id === "codex" ? "Codex" : "Team",
+      builder: medium,
+      advisor: expectedAstra("high", id),
+      reviewer: medium,
+      release: medium,
+      deploy: medium,
+    });
+  });
+
+  it("keeps the Codex preference order without Astra and skips empty catalogs", () => {
+    const entry = makeEntry("codex", "codex", "Codex", [
+      makeModel("other", "Other", [], true),
+      makeModel("gpt-6-astra", "GPT-6 Astra"),
+    ]);
+    expect(buildVibeRolePresets([entry])[0]?.builder.model).toBe("gpt-6-astra");
+    expect(buildVibeRolePresets([{ ...entry, models: [] }])).toEqual([]);
+  });
+
   it("builds the Antigravity default preset matching Gemini 4 Neon (medium / xhigh / high)", () => {
     const entries = [
       makeEntry("codex", "codex", "Codex", [
@@ -105,6 +133,8 @@ describe("buildVibeRolePresets", () => {
       options: [{ id: "effort", value: "high" }],
     });
 
+    expect(agy.deploy).toBeUndefined();
+    expect(claude.deploy).toBeUndefined();
     const codex = presets[2]!;
     expect(codex.builder).toEqual({
       instanceId: "codex",

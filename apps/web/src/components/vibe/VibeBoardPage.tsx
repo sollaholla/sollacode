@@ -3002,7 +3002,9 @@ export function VibeBoardPage({
           sameNullableSelection(rawAdvisor, preset.advisor) &&
           sameNullableSelection(rawReviewer, preset.reviewer) &&
           sameNullableSelection(rawRelease, preset.release) &&
-          (rawDeploy === null || sameNullableSelection(rawDeploy, preset.release)),
+          (preset.deploy
+            ? sameNullableSelection(rawDeploy, preset.deploy)
+            : rawDeploy === null || sameNullableSelection(rawDeploy, preset.release)),
       ) ?? null
     );
   }, [board, draftAdvisor, draftBuilder, draftDeploy, draftRelease, draftReviewer, rolePresets]);
@@ -4655,7 +4657,7 @@ export function VibeBoardPage({
                                       setDraftAdvisor(preset.advisor);
                                       setDraftReviewer(preset.reviewer);
                                       setDraftRelease(preset.release);
-                                      setDraftDeploy(null);
+                                      setDraftDeploy(preset.deploy ?? null);
                                     }}
                                     className={cn(
                                       "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",

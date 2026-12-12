@@ -6263,6 +6263,43 @@ describe("VibeBoards", () => {
     },
   );
 
+  it.effect("persists all five Codex role selections independently", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const selection = (effort: string): ModelSelection => ({
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [
+          { id: "reasoningEffort", value: effort },
+          { id: "serviceTier", value: "default" },
+        ],
+      });
+      const medium = selection("medium");
+      const high = selection("high");
+      yield* boards.updateBoard({
+        projectId,
+        modelSelection: medium,
+        advisorModelSelection: high,
+        reviewerModelSelection: medium,
+        releaseModelSelection: medium,
+        deployModelSelection: medium,
+        expectedWorkspaceRoot: world.workspaceRoot,
+      });
+      const { board } = yield* boards.snapshot(projectId);
+      assert.deepStrictEqual(board.modelSelection, medium);
+      assert.deepStrictEqual(board.advisorModelSelection, high);
+      assert.deepStrictEqual(board.reviewerModelSelection, medium);
+      assert.deepStrictEqual(board.releaseModelSelection, medium);
+      assert.deepStrictEqual(board.deployModelSelection, medium);
+
+      yield* boards.updateBoard({ projectId, releaseModelSelection: high });
+      const reopened = yield* boards.snapshot(projectId);
+      assert.deepStrictEqual(reopened.board.releaseModelSelection, high);
+      assert.deepStrictEqual(reopened.board.deployModelSelection, medium);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect(
     "defaults to manual deploy mode, persists per-project deploy config, validates paths, and runs manual deploy with remembered model",
     () => {
