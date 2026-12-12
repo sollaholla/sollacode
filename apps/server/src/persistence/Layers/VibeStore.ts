@@ -44,6 +44,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
+import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
   VibeAdvisorReason,
@@ -1608,11 +1609,19 @@ const makeVibeStore = Effect.gen(function* () {
       requestedAt: IsoDateTime,
     }),
     execute: ({ threadId, messageId }) => sql`
-      SELECT turn_id AS "turnId", state, requested_at AS "requestedAt"
-      FROM projection_turns
-      WHERE thread_id = ${threadId} AND pending_message_id = ${messageId}
-      ORDER BY row_id DESC
-      LIMIT 1
+      WITH started AS (
+        SELECT turn_id, state, requested_at
+        FROM projection_turns
+        WHERE thread_id = ${threadId} AND pending_message_id = ${messageId}
+          AND turn_id IS NOT NULL
+        ORDER BY COALESCE(started_at, requested_at) DESC, row_id DESC
+        LIMIT 1
+      )
+      SELECT turn_id AS "turnId", state, requested_at AS "requestedAt" FROM started
+      UNION ALL
+      SELECT NULL, state, created_at FROM thread_work_obligations
+      WHERE thread_id = ${threadId} AND source_turn_id = ${activeTurnWorkSourceId(MessageId.make(messageId))}
+        AND kind = 'active-turn-recovery' AND NOT EXISTS (SELECT 1 FROM started)
     `,
   });
 

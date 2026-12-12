@@ -165,7 +165,7 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
 
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
-/** A prompt with no turn after this long is sent again. */
+/** Retry only a dispatch with no provider turn or durable delivery owner. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
 export const VIBE_MAX_PROMPT_RETRIES = 2;
@@ -225,7 +225,7 @@ export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerS
 
 type ChatObservation =
   | { readonly kind: "missing-thread" }
-  | { readonly kind: "not-started"; readonly stalledMs: number }
+  | { readonly kind: "not-started"; readonly cancelled: boolean }
   | { readonly kind: "busy" }
   | {
       readonly kind: "settled";
@@ -836,24 +836,38 @@ export const make = Effect.gen(function* () {
   }) =>
     Effect.gen(function* (): Effect.fn.Return<ChatObservation> {
       const now = yield* Clock.currentTimeMillis;
-      const shell = yield* getShell(input.threadId);
-      if (Option.isNone(shell)) return { kind: "missing-thread" };
-      const turn = yield* store
+      const shell = yield* projections.getThreadShellById(input.threadId).pipe(Effect.result);
+      if (shell._tag === "Failure") return { kind: "busy" };
+      if (Option.isNone(shell.success)) return { kind: "missing-thread" };
+      const chat = shell.success.value;
+      const receipt = yield* store
         .getPromptTurn({ threadId: input.threadId, messageId: input.messageId })
-        .pipe(Effect.orElseSucceed(() => Option.none()));
-      if (Option.isNone(turn) || turn.value.turnId === null) {
+        .pipe(Effect.result);
+      // A read failure is not evidence that dispatch failed.
+      if (receipt._tag === "Failure") return { kind: "busy" };
+      const turn = Option.getOrNull(receipt.success);
+      const latest = chat.latestTurn;
+      if (!turn || (turn.turnId === null && turn.state !== "completed")) {
         settleSeen.delete(input.threadId);
+        // Orchestration owns delivery across queueing, backoff and restarts.
+        // A fresh command here can race the provider and hide its real turn.
+        if (vibeThreadHasActiveTurn(chat) || (turn && turn.state !== "cancelled")) {
+          return { kind: "busy" };
+        }
         const dispatched = isoMs(input.dispatchedAt);
-        return { kind: "not-started", stalledMs: dispatched === null ? 0 : now - dispatched };
+        if (!turn && (dispatched === null || now - dispatched < VIBE_PROMPT_START_STALL_MS)) {
+          return { kind: "busy" };
+        }
+        return { kind: "not-started", cancelled: turn?.state === "cancelled" };
       }
-      const latest = shell.value.latestTurn;
       const waiting =
         latest === null ||
         !TERMINAL_TURN_STATES.has(latest.state) ||
-        latest.requestedAt < turn.value.requestedAt ||
-        (shell.value.pendingWork ?? null) !== null ||
-        shell.value.hasPendingUserInput ||
-        shell.value.hasPendingApprovals;
+        // A completed steer uses the host turn, which can predate the prompt.
+        (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
+        (chat.pendingWork ?? null) !== null ||
+        chat.hasPendingUserInput ||
+        chat.hasPendingApprovals;
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -868,7 +882,7 @@ export const make = Effect.gen(function* () {
         kind: "settled",
         state: latest.state,
         settledForMs: now - seen.since,
-        shell: shell.value,
+        shell: chat,
       };
     });
 
@@ -1849,14 +1863,13 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "not-started": {
-          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
-          if (item.advisorPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+          if (observed.cancelled || item.advisorPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
             yield* finishAdvisor({
               item,
               board,
               context,
               guidance: null,
-              fallbackNote: "Advisor did not start in time; continuing with builder.",
+              fallbackNote: "Advisor could not start. Continuing with builder.",
             });
             return;
           }
@@ -1976,7 +1989,9 @@ export const make = Effect.gen(function* () {
         yield* setUpWorker(item, board, context);
         return;
       }
-      const shell = yield* getShell(item.workerThreadId);
+      const lookup = yield* projections.getThreadShellById(item.workerThreadId).pipe(Effect.result);
+      if (lookup._tag === "Failure") return;
+      const shell = lookup.success;
       if (Option.isNone(shell)) {
         const workerState = yield* getThreadState(item.workerThreadId);
         if (item.promptMessageId === null) {
@@ -2175,18 +2190,24 @@ export const make = Effect.gen(function* () {
         case "busy":
           return;
         case "not-started": {
-          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
-          if (item.promptAttempts >= VIBE_MAX_PROMPT_RETRIES || item.promptText === null) {
+          if (
+            observed.cancelled ||
+            item.promptAttempts >= VIBE_MAX_PROMPT_RETRIES ||
+            item.promptText === null
+          ) {
             yield* needsYou(
               item,
               "dispatch-failed",
-              "The item's prompt never started a turn in its chat, even after retries.",
+              "The builder could not start. Check its chat for provider errors, then retry the item.",
             );
             return;
           }
           const attempt = item.promptAttempts + 1;
           const saved = yield* patchItem(item, (latest, now) =>
-            latest.promptMessageId === item.promptMessageId
+            latest.status === "working" &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.promptMessageId === item.promptMessageId &&
+            latest.promptAttempts === item.promptAttempts
               ? { ...latest, promptAttempts: attempt, promptDispatchedAt: now, updatedAt: now }
               : null,
           );
@@ -2921,13 +2942,12 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "not-started": {
-          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
-          if (review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+          if (observed.cancelled || review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
             yield* closeReview(review, "invalid");
             yield* needsYou(
               item,
               "dispatch-failed",
-              "The reviewer's prompt never started a turn, even after retries.",
+              "The reviewer could not start. Check its chat for provider errors, then retry the item.",
             );
             return;
           }
@@ -4055,12 +4075,11 @@ export const make = Effect.gen(function* () {
         releaseMissingThreadRecoveries.delete(item.itemId);
       }
       if (observed.kind === "not-started") {
-        if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
-        if (item.releasePromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+        if (observed.cancelled || item.releasePromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
           yield* needsYou(
             item,
             "dispatch-failed",
-            "Release Agent did not start a turn after retries.",
+            "Release Agent could not start. Check its chat for provider errors before retrying.",
           );
           return;
         }
@@ -4398,23 +4417,51 @@ export const make = Effect.gen(function* () {
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
 
-        // 1. If the user manually resumed the chat and it is actively running again,
-        //    clear the Needs-you alert immediately and return the item to Working.
-        if (vibeThreadHasActiveTurn(shell.value)) {
+        // An older scheduler could raise dispatch-failed before the provider
+        // started. The matching turn may already have finished while offline.
+        const builderDispatch =
+          item.attention?.kind === "dispatch-failed" &&
+          item.activeReviewId === null &&
+          item.releaseThreadId === null &&
+          item.promptMessageId !== null;
+        const active = vibeThreadHasActiveTurn(shell.value);
+        const lateTurn =
+          !active && builderDispatch && item.promptMessageId !== null
+            ? Option.getOrNull(
+                yield* store
+                  .getPromptTurn({
+                    threadId: item.workerThreadId,
+                    messageId: item.promptMessageId,
+                  })
+                  .pipe(Effect.orElseSucceed(() => Option.none())),
+              )
+            : null;
+        if (
+          active ||
+          (lateTurn?.turnId != null && lateTurn.turnId === shell.value.latestTurn?.turnId)
+        ) {
           const saved = yield* patchItem(item, (latest, now) =>
-            canReconcileNeedsYou(latest) && latest.workerThreadId === item.workerThreadId
+            canReconcileNeedsYou(latest) &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.promptMessageId === item.promptMessageId &&
+            latest.attention?.at === item.attention?.at
               ? {
                   ...latest,
                   status: "working",
                   attention: null,
-                  promptDispatchedAt: now,
+                  promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
                   updatedAt: now,
                 }
               : null,
           );
           if (saved !== null) {
             settleSeen.delete(item.workerThreadId);
-            yield* note(saved, "Resumed automatically — agent is working again.");
+            yield* note(
+              saved,
+              active
+                ? "Resumed automatically. The agent is working again."
+                : "Cleared the startup warning after confirming the builder turn.",
+            );
           }
           continue;
         }
@@ -4555,8 +4602,7 @@ export const make = Effect.gen(function* () {
           });
           if (
             observed.kind === "busy" ||
-            (observed.kind === "settled" && observed.settledForMs < VIBE_SETTLE_STABLE_MS) ||
-            (observed.kind === "not-started" && observed.stalledMs < VIBE_PROMPT_START_STALL_MS)
+            (observed.kind === "settled" && observed.settledForMs < VIBE_SETTLE_STABLE_MS)
           )
             return;
         }
@@ -4785,9 +4831,11 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (observed.kind === "not-started") {
-        if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
-        if (release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
-          yield* failDeploy(release, "Deploy Agent did not start a turn after retries.");
+        if (observed.cancelled || release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+          yield* failDeploy(
+            release,
+            "Deploy Agent could not start. Check its chat for provider errors before retrying.",
+          );
           return;
         }
         if (!(yield* validateExecution)) return;

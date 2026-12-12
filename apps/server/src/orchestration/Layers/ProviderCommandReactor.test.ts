@@ -7939,6 +7939,88 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
+  it("recovers a Codex startup retry without publishing a failure or resending the prompt", async () => {
+    let failStartup = true;
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: (session) =>
+        failStartup
+          ? Effect.fail(
+              new ProviderAdapterRequestError({
+                provider: "codex",
+                method: "thread.start",
+                detail: "temporary startup failure",
+              }),
+            )
+          : Effect.succeed(session),
+    });
+    const threadId = ThreadId.make("thread-1");
+    const messageId = asMessageId("vibe:example:1");
+    const now = "2026-01-01T00:00:01.000Z";
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-turn-start-provider-retry"),
+      threadId,
+      message: {
+        messageId,
+        role: "user",
+        text: "start once",
+        inputOrigin: "agent-loop",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required",
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claim = () =>
+      harness.claimObligation({
+        obligationId: obligation!.obligationId,
+        now,
+        leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const first = await claim();
+    const handler = handlers.get(key.kind)!;
+    const result = await harness.attemptWork(handler(first!));
+    expect(result.state).toBe("sleeping");
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    const readThread = async () =>
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId);
+    expect((await readThread())?.session?.lastError ?? null).toBeNull();
+    await harness.transitionObligation({
+      obligationId: first!.obligationId,
+      expectedState: first!.state,
+      expectedAttempt: first!.attempt,
+      state: "pending",
+      nextAttemptAt: null,
+      claimedAt: null,
+      leaseExpiresAt: null,
+      blockedReason: null,
+      updatedAt: now,
+    });
+    failStartup = false;
+    await harness.attemptWork(handler((await claim())!));
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+    const thread = await readThread();
+    expect(thread?.session?.lastError).toBeNull();
+    expect(
+      thread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+    ).toHaveLength(0);
+  });
+
   effectIt.effect("settles a failed provider startup and allows a clean retry", () =>
     Effect.gen(function* () {
       let failStartup = true;
@@ -7950,6 +8032,7 @@ describe("ProviderCommandReactor", () => {
                   new ProviderAdapterRequestError({
                     provider: "codex",
                     method: "thread.start",
+                    failureKind: "local-control-timeout",
                     detail: "deterministic startup failure",
                   }),
                 )
@@ -8453,6 +8536,9 @@ describe("ProviderCommandReactor", () => {
     expect(failedThread?.session?.lastError).toContain("Use Resume to try again");
     expect(failedThread?.session?.lastError).not.toContain("Gave up after");
     expect(failedThread?.session?.status).toBe("error");
+    expect(
+      failedThread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+    ).toHaveLength(1);
     expect(harness.sendTurn).not.toHaveBeenCalled();
   });
 
