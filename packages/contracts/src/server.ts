@@ -1042,6 +1042,7 @@ export const ProjectStorageInput = Schema.Struct({
 export type ProjectStorageInput = typeof ProjectStorageInput.Type;
 
 const ProjectStorageEntry = Schema.Struct({
+  allocated: Schema.Number,
   path: ProjectStoragePath,
   kind: Schema.Literals(["folder", "file", "skipped"]),
   bytes: Schema.Number,
@@ -1059,6 +1060,7 @@ export const ProjectStorageResult = Schema.Union([
     skipped: NonNegativeInt,
     limited: Schema.Boolean,
     total: Schema.Number,
+    allocated: Schema.Number,
     cache: Schema.Number,
     entries: Schema.Array(ProjectStorageEntry),
     candidates: Schema.Array(ProjectStorageEntry),

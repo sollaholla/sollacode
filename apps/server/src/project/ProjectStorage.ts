@@ -1,8 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off - Native directory handles, inode checks and idle cursor expiry outside Effect.
-import { randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, opendir, realpath, statfs } from "node:fs/promises";
-import path from "node:path";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import {
   ProjectStorageError,
   type ProjectStorageEntry,
@@ -42,28 +42,32 @@ function parts(relative: string) {
 
 async function resolveEntry(root: string, relative: string) {
   let file = root;
-  let stat = await lstat(file);
+  let stat = await NodeFSP.lstat(file);
   const device = stat.dev;
   if (
     !stat.isDirectory() ||
-    !path.isAbsolute(root) ||
-    path.parse(root).root === root ||
-    (await realpath(root)) !== root
+    !NodePath.isAbsolute(root) ||
+    NodePath.parse(root).root === root ||
+    (await NodeFSP.realpath(root)) !== root
   )
     fail("Choose a physical project folder.");
   for (const name of parts(relative)) {
-    file = path.join(file, name);
-    stat = await lstat(file);
+    file = NodePath.join(file, name);
+    stat = await NodeFSP.lstat(file);
     if (stat.isSymbolicLink() || stat.dev !== device)
       fail("Links and mounted volumes are excluded.");
   }
-  if ((await realpath(file)) !== file) fail("Path changed.");
+  if ((await NodeFSP.realpath(file)) !== file) fail("Path changed.");
   return { file, stat };
 }
 
-function row(relative: string, stat: Stats): ProjectStorageEntry {
+function allocation(stat: NodeFS.Stats) {
+  return NodePath.sep === "/" && Number.isFinite(stat.blocks) ? stat.blocks * 512 : stat.size;
+}
+function row(relative: string, stat: NodeFS.Stats): ProjectStorageEntry {
   const bytes = stat.isFile() ? stat.size : 0;
   return {
+    allocated: allocation(stat),
     path: relative,
     kind: stat.isFile() ? "file" : stat.isDirectory() ? "folder" : "skipped",
     bytes,
@@ -92,7 +96,10 @@ async function inspect(root: string, relative: string): Promise<ProjectStorageRe
     )
   )
     return hidden;
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const handle = await NodeFSP.open(
+    file,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
+  );
   try {
     const current = await handle.stat();
     if (
@@ -100,7 +107,7 @@ async function inspect(root: string, relative: string): Promise<ProjectStorageRe
       current.ino !== stat.ino ||
       current.dev !== stat.dev ||
       current.nlink !== 1 ||
-      (await realpath(file)) !== file
+      (await NodeFSP.realpath(file)) !== file
     )
       return hidden;
     const buffer = Buffer.alloc(4096);
@@ -129,15 +136,17 @@ function createScan(root: string, folder: string) {
   let count = 0,
     skipped = 0,
     total = 0,
+    allocated = 0,
     cache = 0,
     limited = false,
     done = false;
   async function* walk(directory: string, parent?: ProjectStorageEntry): AsyncGenerator<void> {
     const { file, stat } = await resolveEntry(root, directory);
     if (!stat.isDirectory()) return fail("Folder unavailable.");
-    const dir = await opendir(file);
+    if (!parent) allocated = allocation(stat);
+    const dir = await NodeFSP.opendir(file);
     try {
-      if ((await lstat(file)).ino !== stat.ino || (await realpath(file)) !== file)
+      if ((await NodeFSP.lstat(file)).ino !== stat.ino || (await NodeFSP.realpath(file)) !== file)
         return fail("Folder changed.");
       while (!limited) {
         const child = await dir.read();
@@ -150,7 +159,7 @@ function createScan(root: string, folder: string) {
         let item: ProjectStorageEntry | undefined;
         try {
           parts(relative);
-          const info = await lstat(path.join(file, child.name));
+          const info = await NodeFSP.lstat(NodePath.join(file, child.name));
           if (
             info.dev !== stat.dev ||
             info.isSymbolicLink() ||
@@ -161,6 +170,8 @@ function createScan(root: string, folder: string) {
           if (!parent) entries.push(item);
           const owner = parent ?? item;
           if (info.isDirectory()) {
+            allocated += item.allocated;
+            if (parent) Object.assign(parent, { allocated: parent.allocated + item.allocated });
             yield;
             yield* walk(relative, owner);
           } else {
@@ -172,10 +183,12 @@ function createScan(root: string, folder: string) {
               }
               links.add(key);
             }
+            allocated += item.allocated;
             total += item.bytes;
             cache += item.cache;
             if (parent)
               Object.assign(parent, {
+                allocated: parent.allocated + item.allocated,
                 bytes: parent.bytes + item.bytes,
                 cache: parent.cache + item.cache,
               });
@@ -196,8 +209,15 @@ function createScan(root: string, folder: string) {
           }
         } catch {
           skipped++;
-          if (!parent && !item && relative.length <= 1024)
-            entries.push({ path: relative, kind: "skipped", bytes: 0, cache: 0, modified: 0 });
+          if (!parent && !item && relative.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(relative))
+            entries.push({
+              path: relative,
+              kind: "skipped",
+              allocated: 0,
+              bytes: 0,
+              cache: 0,
+              modified: 0,
+            });
           if (item) Object.assign(item, { reason: "Incomplete folder" });
         }
         yield;
@@ -228,6 +248,7 @@ function createScan(root: string, folder: string) {
         count,
         skipped,
         total,
+        allocated,
         cache,
         limited,
         folders: entries.length,
@@ -244,12 +265,12 @@ function createScan(root: string, folder: string) {
   };
 }
 
-function identity(stat: Stats) {
+function identity(stat: NodeFS.Stats) {
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
 }
 async function available(root: string) {
   try {
-    const fs = await statfs(root);
+    const fs = await NodeFSP.statfs(root);
     return fs.bavail * fs.bsize;
   } catch {
     return null;
@@ -263,24 +284,29 @@ export function createProjectStorage() {
     string,
     { scope: string; scan: ReturnType<typeof createScan>; timer: NodeJS.Timeout }
   >();
-  const plans = new Map<string, { scope: string; targets: Candidate[]; expires: number }>();
+  const plans = new Map<
+    string,
+    { scope: string; session: string; targets: Candidate[]; expires: number }
+  >();
   function discard(key: string) {
     const current = scans.get(key);
     if (current) {
       clearTimeout(current.timer);
       scans.delete(key);
+      for (const [token, plan] of plans) if (plan.session === key) plans.delete(token);
       void current.scan.close().catch(() => undefined);
     }
   }
   return async (
     root: string,
     { projectId, request }: ProjectStorageInput,
+    stillIdle: () => Promise<boolean> = async () => true,
   ): Promise<ProjectStorageResult> => {
     const scope = JSON.stringify([root, projectId]);
     if (request.action === "inspect") return inspect(root, request.path);
     if (request.action === "scan") {
       if (scans.size >= 4) discard(scans.keys().next().value!);
-      const session = randomUUID();
+      const session = NodeCrypto.randomUUID();
       const scan = createScan(root, request.path);
       scans.set(session, {
         scope,
@@ -302,7 +328,8 @@ export function createProjectStorage() {
       const before = await available(root);
       const failures: string[] = [];
       for (const target of plan.targets) {
-        if (!(await validate(root, target, true))) failures.push(target.entry.path);
+        if (!(await stillIdle().catch(() => false)) || !(await validate(root, target, true)))
+          failures.push(target.entry.path);
       }
       const after = await available(root);
       return {
@@ -334,14 +361,20 @@ export function createProjectStorage() {
           "A file changed, is active, or could not be verified as an ignored cache. Refresh and exclude it. Cleanup requires Git, Python 3 and lsof on this host.",
         );
     }
-    const confirmation = randomUUID();
-    if (plans.size >= 4) plans.clear();
-    plans.set(confirmation, { scope, targets, expires: Date.now() + 60000 });
+    const confirmation = NodeCrypto.randomUUID();
+    if (scans.get(request.session) !== current) return fail("Scan cancelled. Refresh the folder.");
+    for (const [token, plan] of plans) if (plan.session === request.session) plans.delete(token);
+    plans.set(confirmation, {
+      scope,
+      session: request.session,
+      targets,
+      expires: Date.now() + 60000,
+    });
     return {
       kind: "review",
       confirmation,
       targets: targets.map((t) => t.entry),
-      estimated: targets.reduce((sum, t) => sum + t.entry.bytes, 0),
+      estimated: targets.reduce((sum, t) => sum + t.entry.allocated, 0),
     };
   };
 }

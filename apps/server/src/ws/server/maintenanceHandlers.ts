@@ -48,6 +48,8 @@ import * as WorkspacePaths from "../../workspace/WorkspacePaths.ts";
 import { nowIso } from "../helpers.ts";
 import { type ServerWsHandlers, type WsRpcSessionContext } from "../shared.ts";
 
+const isStorageError = Schema.is(ProjectStorageError);
+
 type MaintenanceServerHandlers = Pick<
   ServerWsHandlers,
   | typeof WS_METHODS.serverGetTraceDiagnostics
@@ -97,33 +99,58 @@ export const makeMaintenanceServerHandlers = (
     const chatHistoryCleanup = yield* makeChatHistoryCleanup(orchestrationEngine.dispatch);
 
     const storage = createProjectStorage();
+    const runStorageCheck = Effect.runPromiseWith(yield* Effect.context<never>());
     const projectStorage = Effect.fn("Ws.projectStorage")(
       function* (input: ProjectStorageInput) {
         const project = yield* projectionSnapshotQuery.getProjectShellById(input.projectId);
         if (Option.isNone(project))
           return yield* new ProjectStorageError({ detail: "Project unavailable." });
         const root = project.value.workspaceRoot;
-        if (input.request.action === "review" || input.request.action === "delete") {
-          const snapshot = yield* projectionSnapshotQuery.getShellSnapshot();
-          if (
-            snapshot.threads.some(
-              (thread) =>
-                thread.projectId === input.projectId &&
-                (thread.session?.activeTurnId || thread.latestTurn?.state === "running"),
-            ) ||
-            snapshot.projects.some(
-              (other) => other.id !== input.projectId && other.workspaceRoot === root,
-            )
-          ) {
-            return yield* new ProjectStorageError({
-              detail: "This workspace is shared or busy. Cleanup is paused.",
-            });
-          }
+        const overlaps = (a: string, b: string) => {
+          const relative = path.relative(a, b);
+          return (
+            !relative ||
+            (relative !== ".." &&
+              !relative.startsWith(".." + path.sep) &&
+              !path.isAbsolute(relative))
+          );
+        };
+        const idle = projectionSnapshotQuery
+          .getShellSnapshot()
+          .pipe(
+            Effect.map(
+              (snapshot) =>
+                snapshot.projects.some(
+                  (other) => other.id === input.projectId && other.workspaceRoot === root,
+                ) &&
+                !overlaps(root, NodeOS.homedir()) &&
+                !overlaps(root, config.baseDir) &&
+                !snapshot.threads.some(
+                  (thread) =>
+                    thread.projectId === input.projectId &&
+                    (thread.session?.status === "running" ||
+                      thread.session?.activeTurnId ||
+                      thread.latestTurn?.state === "running"),
+                ) &&
+                !snapshot.projects.some(
+                  (other) =>
+                    other.id !== input.projectId &&
+                    (overlaps(root, other.workspaceRoot) || overlaps(other.workspaceRoot, root)),
+                ),
+            ),
+          );
+        if (
+          (input.request.action === "review" || input.request.action === "delete") &&
+          !(yield* idle)
+        ) {
+          return yield* new ProjectStorageError({
+            detail: "This workspace is protected, shared or busy. Cleanup is paused.",
+          });
         }
         return yield* Effect.tryPromise({
-          try: () => storage(root, input),
+          try: (signal) => storage(root, input, () => runStorageCheck(idle, { signal })),
           catch: (cause) =>
-            Schema.is(ProjectStorageError)(cause)
+            isStorageError(cause)
               ? cause
               : new ProjectStorageError({
                   detail: "Path unavailable or changed. Refresh the folder.",

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bounded subprocess for descriptor-relative unlink.
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
 import type { ProjectStorageEntry } from "@t3tools/contracts";
 
 export interface Candidate {
@@ -10,7 +10,7 @@ export interface Candidate {
 
 export function cacheReason(relative: string) {
   if (
-    !/^(?:(?:packages|apps)\/[\w-]+\/)?(?:\.cache\/|node_modules\/\.cache\/)?(?:[\w.-]+\.tsbuildinfo|\.eslintcache)$/.test(
+    !/^(?:(?:packages|apps)\/[\w-]+\/)?(?:\.solla-cache\/[\w-]+\/cache\/|\.cache\/|node_modules\/\.cache\/)?(?:[\w.-]+\.tsbuildinfo|\.eslintcache)$/.test(
       relative,
     )
   )
@@ -32,8 +32,12 @@ def git(*args):
     return subprocess.run(['/usr/bin/git','-c','core.fsmonitor=false','--no-optional-locks',*args],
         cwd=root, check=True, capture_output=True, timeout=3).stdout
 require(git('rev-parse','--show-toplevel').rstrip(b'\n') == os.fsencode(root))
-require(not git('ls-files','--cached','--',name))
-git('check-ignore','--',name)
+def check_git():
+    require(not git('ls-files','--cached','--',name))
+    require(not git('ls-tree','HEAD','--',name))
+    git('check-ignore','--',name)
+    require(not os.path.lexists(os.path.join(root, '.git', 'index.lock')))
+check_git()
 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 parent = os.open('/',flags)
 for component in root.strip('/').split('/'):
@@ -45,7 +49,11 @@ for component in ['.'] + parts[:-1]:
     info = os.fstat(parent)
     require(info.st_dev == device and info.st_uid == os.getuid() and not info.st_mode & 0o022)
     for marker in ['.lock','LOCK','lock',parts[-1]+'.lock']:
-        require(not os.path.lexists(os.path.join(root,os.path.dirname(name),marker)))
+        try:
+            os.stat(marker,dir_fd=parent,follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        sys.exit(1)
 leaf = parts[-1]
 def fingerprint(s):
     return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
@@ -64,6 +72,8 @@ if leaf.endswith('.tsbuildinfo'):
     require(type(data) is dict and type(data.get('version')) is str)
     body = data.get('program',data)
     require(type(body.get('fileNames')) is list and type(body.get('fileInfos')) is list)
+    require(len(body['fileNames']) > 0 and all(type(k) is str for k in body['fileNames']))
+    require(not set(data).intersection({'token','password','secret','credentials','privateKey'}))
 else:
     require(type(data) is list and len(data)>1 and type(data[0]) is dict and len(data[0])>0)
     require(all(k.startswith(root+'/') and type(v) is str and v.isdigit() for k,v in data[0].items()))
@@ -71,14 +81,16 @@ else:
 lsof = '/usr/sbin/lsof' if os.path.exists('/usr/sbin/lsof') else '/usr/bin/lsof'
 probe = subprocess.run([lsof,'-nP','-Fp','--',os.path.join(root,name)],capture_output=True,timeout=4)
 require(probe.returncode==1 and not probe.stdout and not probe.stderr)
+if action=='delete':
+    check_git()
 require(fingerprint(current()) == fingerprint(s) == fingerprint(os.lstat(os.path.join(root,name))))
 if action=='delete':
     os.unlink(leaf,dir_fd=parent)
 `;
 
 export async function checkCache(root: string, target: Candidate, remove: boolean) {
-  if (!cacheReason(target.entry.path) || process.platform === "win32") return false;
-  await promisify(execFile)(
+  if (!cacheReason(target.entry.path)) return false;
+  await NodeUtil.promisify(NodeChildProcess.execFile)(
     "/usr/bin/python3",
     [
       "-IS",
