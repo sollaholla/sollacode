@@ -20,7 +20,12 @@ import {
   CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
   CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
 } from "../CodexDeveloperInstructions.ts";
-import { checkReviewerInventory } from "./codexSessionRuntime/reviewerIsolation.ts";
+import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
+import {
+  checkReviewerInventory,
+  disabledReviewerFeatures,
+  isReviewerToolApproval,
+} from "./codexSessionRuntime/reviewerIsolation.ts";
 import { CODEX_APP_SERVER_CONFIG_ARGS, codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import {
   buildTurnStartParams,
@@ -1100,44 +1105,98 @@ describe("Codex retained background task stops", () => {
   );
 });
 
+it("only approves scoped background calls, including read-only artifact actions", () => {
+  const approval = (tool_name: string, action?: string, serverName = "t3-code") =>
+    isReviewerToolApproval({
+      threadId: "thread-1",
+      serverName,
+      mode: "form",
+      message: "Allow?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: {
+        codex_approval_kind: "mcp_tool_call",
+        tool_name,
+        tool_params: action ? { action } : {},
+      },
+    });
+  for (const name of ["vibe_submit_review", "vibe_report_progress", "thread_history_query"]) {
+    NodeAssert.equal(approval(name), true);
+    NodeAssert.equal(approval(name, undefined, "external"), false);
+  }
+  for (const action of ["get", "list"]) NodeAssert.equal(approval("thread_artifact", action), true);
+  for (const action of ["publish", "delete", "archive", "restore", undefined])
+    NodeAssert.equal(approval("thread_artifact", action), false);
+  for (const name of ["preview_open", "vibe_board", "workspace_consult", "desktop"])
+    NodeAssert.equal(approval(name), false);
+});
+
 it.effect(
-  "admits a scoped reviewer and stops before native dispatch on unsafe or incomplete inventory",
+  "requires a complete disabled feature set and connected review tools before dispatch",
   () =>
     Effect.gen(function* () {
       const server = {
         name: "t3-code",
         authStatus: "bearerToken",
+        runtimeStatus: "connected",
         resourceTemplates: [],
         resources: [],
-        tools: {},
+        tools: Object.fromEntries(
+          reviewerTools.map((name) => [name, { name, inputSchema: { type: "object" } }]),
+        ),
       } as const;
-      const features = {
-        data: [{ name: "shell_tool", enabled: false, defaultEnabled: true, stage: "stable" }],
-      } as const;
-      let dispatched = 0;
-      const send = (servers: EffectCodexSchema.V2ListMcpServerStatusResponse, shell = false) =>
-        checkReviewerInventory(servers, { data: [{ ...features.data[0], enabled: shell }] }).pipe(
-          Effect.map(() => {
-            dispatched++;
-          }),
-          Effect.result,
-        );
+      const features: EffectCodexSchema.V2ExperimentalFeatureListResponse = {
+        data: [...disabledReviewerFeatures, "unified_exec"].map((name) => ({
+          name,
+          enabled: name === "unified_exec",
+          defaultEnabled: true,
+          stage: "stable",
+        })),
+      };
+      const safe = { data: [server] };
+      const check = (servers: EffectCodexSchema.V2ListMcpServerStatusResponse, flags = features) =>
+        checkReviewerInventory(servers, flags).pipe(Effect.result);
       for (const servers of [
         { data: [] },
         { data: [server], nextCursor: "more" },
         { data: [server, { ...server, name: "desktop" }] },
         { data: [{ ...server, pluginId: "plugin" }] },
+        { data: [{ ...server, tools: {} }] },
+        { data: [{ ...server, runtimeStatus: "failed" as const }] },
+        {
+          data: [
+            {
+              ...server,
+              tools: { ...server.tools, preview_open: { name: "preview_open", inputSchema: {} } },
+            },
+          ],
+        },
+      ])
+        NodeAssert.equal((yield* check(servers))._tag, "Failure");
+      for (const name of [
+        "computer_use",
+        "multi_agent_v2",
+        "multi_agent",
+        "shell_tool",
+        "browser_use",
+        "js_repl",
+        "apps",
+        "plugins",
+        "hooks",
+        "code_mode",
       ]) {
-        NodeAssert.equal((yield* send(servers))._tag, "Failure");
+        const missing = features.data.filter((feature) => feature.name !== name);
+        NodeAssert.equal((yield* check(safe, { data: missing }))._tag, "Failure", name);
+        const enabled = features.data.map((feature) =>
+          feature.name === name ? { ...feature, enabled: true } : feature,
+        );
+        NodeAssert.equal((yield* check(safe, { data: enabled }))._tag, "Failure", name);
       }
-      NodeAssert.equal((yield* send({ data: [server] }, true))._tag, "Failure");
+      NodeAssert.equal((yield* check(safe, { ...features, nextCursor: "more" }))._tag, "Failure");
       NodeAssert.equal(
-        (yield* checkReviewerInventory({ data: [server] }, { data: [] }).pipe(Effect.result))._tag,
+        (yield* check(safe, { data: [...features.data, ...features.data] }))._tag,
         "Failure",
       );
-      NodeAssert.equal(dispatched, 0);
-      NodeAssert.equal((yield* send({ data: [server] }))._tag, "Success");
-      NodeAssert.equal(dispatched, 1);
+      NodeAssert.equal((yield* check(safe))._tag, "Success");
       const params = yield* buildTurnStartParams({
         threadId: "provider-id",
         runtimeMode: "approval-required",

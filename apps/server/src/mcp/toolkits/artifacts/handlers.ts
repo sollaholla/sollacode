@@ -1,4 +1,5 @@
 import {
+  isVibeReviewThreadId,
   ThreadArtifactId,
   ThreadArtifactInvalidInputError,
   ThreadArtifactStorageError,
@@ -79,6 +80,18 @@ export const handleThreadArtifact = Effect.fn("ThreadArtifact.handle")(function*
     return yield* new ThreadArtifactInvalidInputError({
       field: "capability",
       reason: "this provider session cannot manage artifacts",
+    });
+  }
+  // A side chat can resolve to its builder. Check the caller before resolving
+  // the owner or reading any files supplied in a publish request.
+  if (
+    isVibeReviewThreadId(invocation.threadId) &&
+    input.action !== "list" &&
+    input.action !== "get"
+  ) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: "action",
+      reason: "Vibe reviewers may only list or get artifacts.",
     });
   }
   const service = yield* ThreadArtifactService;

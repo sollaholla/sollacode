@@ -57,7 +57,7 @@ In **Models and board settings**, choose **Codex** to preview GPT-6.3 Astra on t
 
 ## Review rounds & automatic releases
 
-Automated reviewers work in the background. Codex and Claude reviewer chats can inspect the supplied Git diff, read authorized evidence and submit grades. Claude can also search and read files. Vibe blocks other reviewer providers until they can enforce these limits. Builder, Advisor and Release settings are unchanged.
+Automated reviewers work in the background. Codex and Claude reviewer chats can inspect the supplied Git diff, read authorized evidence and submit grades. Reviewers can list and open artifacts, but cannot publish, archive, restore or delete them. Claude can also search and read files. Codex pauses if it cannot verify the review tools or confirm that desktop, shell and delegation tools are disabled. Vibe blocks other reviewer providers until they can enforce these limits. Builder, Advisor and Release settings are unchanged.
 
 A reviewer cannot use a shell, drive the browser or take over your desktop. A task may tell the builder to open Release History or a Deploy chat. That instruction grants the reviewer no access. If a tool refuses access, the reviewer must respect the denial, use independent evidence already available to it and identify any missing check as a blocker. Retries, model changes and restarts keep these restrictions. Use **Stop** to halt the review itself.
 

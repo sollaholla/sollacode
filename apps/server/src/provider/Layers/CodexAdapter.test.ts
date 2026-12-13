@@ -402,7 +402,9 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         "apps",
         "plugins",
         "multi_agent",
-        "node_repl",
+        "multi_agent_v2",
+        "js_repl",
+        "browser_use",
         "computer_use",
       ]) {
         NodeAssert.ok(args.includes("features." + feature + "=false"));

@@ -102,6 +102,7 @@ export const createCodexSessionOperations = (
         });
       }
       const providerThreadId = opened.thread.id;
+      if (reviewer) yield* verifyReviewerTools(providerThreadId);
       const session = {
         ...(yield* Ref.get(sessionRef)),
         status: "ready",

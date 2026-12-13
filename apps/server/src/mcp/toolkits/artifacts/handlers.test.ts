@@ -115,19 +115,29 @@ const makeHarness = () => {
   const listInputs: ThreadArtifactListInput[] = [];
   const publishInputs: ThreadArtifactPublishInput[] = [];
   const deleteInputs: ThreadArtifactDeleteResult[] = [];
+  const archived: boolean[] = [];
+  const reads: ThreadId[] = [];
   const service = ThreadArtifactService.of({
     list: (input) =>
       Effect.sync(() => {
         listInputs.push(input);
         return { threadId: input.threadId, artifacts: [] };
       }),
-    get: () => Effect.die("unused"),
+    get: (input) =>
+      Effect.sync(() => {
+        reads.push(input.threadId);
+        return detail;
+      }),
     publish: (input) =>
       Effect.sync(() => {
         publishInputs.push(input);
         return detail;
       }),
-    setArchived: () => Effect.die("unused"),
+    setArchived: (input) =>
+      Effect.sync(() => {
+        archived.push(input.archived);
+        return detail;
+      }),
     deleteArtifact: (input) =>
       Effect.sync(() => {
         deleteInputs.push(input);
@@ -139,7 +149,7 @@ const makeHarness = () => {
     subscribe: () => Stream.die("unused"),
     cleanupDeletedThread: () => Effect.die("unused"),
   });
-  return { service, listInputs, publishInputs, deleteInputs };
+  return { service, listInputs, publishInputs, deleteInputs, archived, reads };
 };
 
 /**
@@ -179,7 +189,72 @@ const runAs = <A, E, R>(
     Effect.provide(projectionsWith(shellsById)),
   );
 
+const seedRevision = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = yield* ServerConfig.ServerConfig;
+  const revisionRoot = path.join(config.artifactsDir, artifactId, "revisions", "1");
+  yield* fileSystem.makeDirectory(path.join(revisionRoot, "site"), { recursive: true });
+  yield* fileSystem.writeFileString(
+    path.join(revisionRoot, "site", "index.html"),
+    "<h1>Release notes</h1>",
+  );
+  yield* fileSystem.writeFileString(
+    path.join(revisionRoot, "icon.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>',
+  );
+});
+
 it.layer(testLayer)("thread artifact toolkit", (it) => {
+  it.effect(
+    "lets a reviewer inspect parent evidence without writing or deleting any revision",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        yield* seedRevision;
+        const threadId = ThreadId.make("vibe-review:item:1");
+        const call = (input: ThreadArtifactToolInput) =>
+          handleThreadArtifact(input).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...invocation(),
+              threadId,
+            }),
+            Effect.provideService(ThreadArtifactService, harness.service),
+            Effect.provide(
+              projectionsWith(
+                new Map([
+                  [threadId, { isSideChat: true, sideChatParentThreadId: callerThreadId }],
+                  [callerThreadId, {}],
+                ]),
+              ),
+            ),
+          );
+        yield* call({ action: "list" });
+        for (const action of ["delete", "archive", "restore", "publish"] as const) {
+          const input = yield* decodeInput({
+            action,
+            artifactId,
+            key: artifactKey,
+            title: "Notes",
+            kind: "web",
+            entryPath: "index.html",
+            files: [{ path: "index.html", contentType: "text/html", text: "test" }],
+          });
+          expect(yield* Effect.flip(call(input))).toMatchObject({
+            _tag: "ThreadArtifactInvalidInputError",
+            field: "action",
+            reason: expect.stringContaining("only list or get"),
+          });
+        }
+        yield* call({ action: "get", artifactId });
+        expect(harness.listInputs.map((input) => input.threadId)).toEqual([callerThreadId]);
+        expect(harness.reads).toEqual([callerThreadId]);
+        expect(harness.publishInputs).toEqual([]);
+        expect(harness.deleteInputs).toEqual([]);
+        expect(harness.archived).toEqual([]);
+      }),
+  );
+
   it.effect("accepts delete through the tool schema and binds it to the credential owner", () =>
     Effect.gen(function* () {
       const harness = makeHarness();
@@ -294,20 +369,7 @@ it.layer(testLayer)("thread artifact toolkit", (it) => {
 
   it.effect("publishes for the credential thread and returns remote-safe artifact addresses", () =>
     Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const config = yield* ServerConfig.ServerConfig;
-      const revisionRoot = path.join(config.artifactsDir, artifactId, "revisions", "1");
-      yield* fileSystem.makeDirectory(path.join(revisionRoot, "site"), { recursive: true });
-      yield* fileSystem.writeFileString(
-        path.join(revisionRoot, "site", "index.html"),
-        "<h1>Release notes</h1>",
-      );
-      yield* fileSystem.writeFileString(
-        path.join(revisionRoot, "icon.svg"),
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>',
-      );
-
+      yield* seedRevision;
       const harness = makeHarness();
       const result = yield* runAs(
         handleThreadArtifact({

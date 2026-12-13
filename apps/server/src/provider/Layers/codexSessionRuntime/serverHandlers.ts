@@ -24,6 +24,7 @@ import {
   codexBackgroundImageViewEvent,
   hydrateCodexBackgroundTaskMetadata,
 } from "./backgroundTasks.ts";
+import { isReviewerToolApproval } from "./reviewerIsolation.ts";
 import {
   isMcpToolApproval,
   mcpFormElicitationContent,
@@ -465,13 +466,17 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
       Effect.gen(function* () {
-        if (reviewer) return { action: "decline" as const };
-        if (acceptsEveryRequest && isMcpToolApproval(payload)) {
+        if (
+          reviewer
+            ? isReviewerToolApproval(payload)
+            : acceptsEveryRequest && isMcpToolApproval(payload)
+        ) {
           return {
             action: "accept" as const,
             content: {},
           } satisfies EffectCodexSchema.McpServerElicitationRequestResponse;
         }
+        if (reviewer) return { action: "decline" as const };
         const questions = mcpFormElicitationQuestions(payload);
         if (!questions) {
           return {
