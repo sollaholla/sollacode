@@ -2652,7 +2652,11 @@ const makeVibeStore = Effect.gen(function* () {
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
               AND event_type = 'thread.turn-interrupt-requested' AND sequence > source.seq
           ) THEN 'stop-requested'
-          WHEN source.seq IS NULL OR EXISTS (SELECT 1 FROM cancellation) OR EXISTS (
+          -- Recovery supervision records this exact reason from turn state alone.
+          -- Other cancellations, including a missing reason, still block recovery.
+          WHEN source.seq IS NULL OR EXISTS (
+            SELECT 1 FROM cancellation WHERE blocked_reason IS NOT 'turn was interrupted'
+          ) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
               AND event_type IN ('thread.session-stop-requested', 'thread.settled', 'thread.turn-start-requested')

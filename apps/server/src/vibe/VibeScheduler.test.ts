@@ -682,6 +682,24 @@ describe("interrupted reviewer", () => {
     `;
   });
 
+  const interruptReview = Effect.fn("test.interruptReview")(function* (
+    world: World,
+    threadId: ThreadId,
+    messageId: MessageId,
+    reason: string | null = "turn was interrupted",
+  ) {
+    yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO thread_work_obligations
+        (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+         blocked_reason, created_at, updated_at)
+      VALUES (${messageId}, ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+        'cancelled', 'codex', ${reason}, ${now}, ${now})
+    `;
+  });
+
   const start = Effect.fn("test.startReview")(function* (world: World) {
     const boards = yield* setUp;
     const scheduler = yield* VibeScheduler;
@@ -704,11 +722,11 @@ describe("interrupted reviewer", () => {
   it.effect("resumes the same round once per interruption and stops at the retry limit", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      const { store, itemId, review, threadId, starts } = yield* start(world);
+      const { boards, store, itemId, review, threadId, starts } = yield* start(world);
       let messageId = review.promptMessageId;
       for (let attempt = 0; attempt <= VIBE_MAX_PROMPT_RETRIES; attempt++) {
         yield* recordEvent(threadId, 2 + attempt, messageId);
-        yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+        yield* interruptReview(world, threadId, messageId);
         yield* drainSettled;
         assert.strictEqual(turnStarts(world).length, starts + attempt);
         yield* afterGrace;
@@ -722,6 +740,7 @@ describe("interrupted reviewer", () => {
           assert.strictEqual(item.attention?.kind, "review-not-submitted");
           assert.include(item.attention?.message ?? "", "exhausted");
           assert.include(item.attention?.message ?? "", "Retry now");
+          assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "queued");
           return;
         }
         assert.strictEqual(item.status, "reviewing");
@@ -743,11 +762,7 @@ describe("interrupted reviewer", () => {
     return Effect.gen(function* () {
       const { scheduler, store, itemId, review, threadId, starts } = yield* start(world);
       yield* recordEvent(threadId, 2, review.promptMessageId);
-      yield* settleTurn(world, {
-        threadId,
-        messageId: review.promptMessageId,
-        state: "interrupted",
-      });
+      yield* interruptReview(world, threadId, review.promptMessageId);
       world.liveBuilder = threadId;
       yield* drainSettled;
       yield* afterGrace;
@@ -783,11 +798,13 @@ describe("interrupted reviewer", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  for (const signal of [
-    "missing start",
-    "stop request",
-    "cancelled delivery",
-    "newer prompt",
+  for (const [signal, reason] of [
+    ["missing start"],
+    ["stop request"],
+    ["cancelled delivery", "thread.turn-interrupt-requested"],
+    ["null cancellation reason", null],
+    ["different cancellation reason", "turn was interrupted by another operation"],
+    ["newer prompt"],
   ] as const) {
     it.effect(`pauses with a retry for a ${signal}`, () => {
       const world = newWorld();
@@ -795,16 +812,9 @@ describe("interrupted reviewer", () => {
         const { boards, store, itemId, review, threadId, starts } = yield* start(world);
         const messageId = review.promptMessageId;
         if (signal !== "missing start") yield* recordEvent(threadId, 2, messageId);
-        yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+        yield* interruptReview(world, threadId, messageId, reason);
         if (signal === "stop request") yield* recordEvent(threadId, 3);
         if (signal === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("other"));
-        if (signal === "cancelled delivery") {
-          const sql = yield* SqlClient.SqlClient;
-          const now = DateTime.formatIso(yield* DateTime.now);
-          yield* sql`INSERT INTO thread_work_obligations
-            (obligation_id,thread_id,source_turn_id,kind,state,provider_instance_id,blocked_reason,created_at,updated_at)
-            VALUES ('review',${threadId},${`turn-start:${messageId}`},'active-turn-recovery','cancelled','codex','thread.turn-interrupt-requested',${now},${now})`;
-        }
         yield* drainSettled;
         yield* afterGrace;
         const item = yield* getItem(itemId);
