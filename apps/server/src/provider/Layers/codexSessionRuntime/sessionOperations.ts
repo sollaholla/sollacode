@@ -76,13 +76,20 @@ export const createCodexSessionOperations = (
     let reviewerDisabledServers: ReadonlySet<string> = new Set();
     // Read raw: only the server table matters, and the rest of the user's
     // config must not be able to fail schema decoding.
-    const readReviewerConfig = client.raw.request("config/read", { cwd: options.cwd });
+    const codexCwd = options.codexCwd ?? options.cwd;
+    const readReviewerConfig = client.raw.request("config/read", { cwd: codexCwd });
+    // Thread opens and status requests reload configuration and start any server
+    // they find, so check the names immediately before each one.
+    const checkReviewerServerNames = Effect.flatMap(readReviewerConfig, (read) =>
+      checkReviewerServerNamesUnchanged(read, reviewerDisabledServers),
+    );
     const listMcpServers = Effect.fn("CodexSessionRuntime.listMcpServers")(function* (
       threadId: string,
     ) {
       const data: Array<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> = [];
       let cursor: string | undefined;
       for (let page = 0; page < MAX_REVIEWER_MCP_STATUS_PAGES; page++) {
+        yield* checkReviewerServerNames;
         const response = yield* client.request("mcpServerStatus/list", {
           threadId,
           limit: MAX_REVIEWER_MCP_SERVERS,
@@ -98,8 +105,6 @@ export const createCodexSessionOperations = (
     const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
       threadId: string,
     ) {
-      // Must precede the status request, which launches any server it finds.
-      yield* checkReviewerServerNamesUnchanged(yield* readReviewerConfig, reviewerDisabledServers);
       const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
@@ -121,10 +126,11 @@ export const createCodexSessionOperations = (
 
       const opened = yield* openCodexThread({
         configOverrides,
+        beforeOpen: reviewer ? checkReviewerServerNames : undefined,
         client,
         threadId: options.threadId,
         runtimeMode: options.runtimeMode,
-        cwd: options.cwd,
+        cwd: codexCwd,
         requestedModel,
         serviceTier: options.serviceTier,
         autoCompactionTokenLimit: options.autoCompactionTokenLimit,
@@ -147,7 +153,7 @@ export const createCodexSessionOperations = (
       const session = {
         ...(yield* Ref.get(sessionRef)),
         status: "ready",
-        cwd: opened.cwd,
+        cwd: options.codexCwd === undefined ? opened.cwd : options.cwd,
         model: opened.model,
         resumeCursor: { threadId: providerThreadId },
         updatedAt: yield* nowIso,

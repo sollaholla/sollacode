@@ -49,6 +49,8 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
     boundInstanceId,
     childProcessSpawner,
     crypto,
+    fileSystem,
+    serverConfig,
     runtimeEventQueue,
     sessions,
     writeNativeEvent,
@@ -87,8 +89,28 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
             issue: "Background review requires a scoped Solla tool session.",
           });
         }
+        // Codex reads `.codex/config.toml` from its working directory and the
+        // reviewed checkout is builder-controlled, so a review runs Codex in an
+        // empty Solla-owned directory instead. Anything found there is refused.
+        const codexCwd = reviewer
+          ? yield* Effect.gen(function* () {
+              const directory = `${serverConfig.stateDir}/codex-review`;
+              yield* fileSystem.makeDirectory(directory, { recursive: true });
+              return (yield* fileSystem.readDirectory(directory)).length === 0
+                ? directory
+                : undefined;
+            }).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+        if (reviewer && codexCwd === undefined) {
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "startSession",
+            issue: "Background review requires an empty Codex working directory.",
+          });
+        }
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
+          ...(codexCwd ? { codexCwd } : {}),
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
           binaryPath: codexConfig.binaryPath,

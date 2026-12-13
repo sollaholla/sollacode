@@ -87,6 +87,8 @@ it.skipIf(!binaryPath)(
   "starts and resumes a real Codex reviewer with only background tools and submits both grades",
   async () => {
     const home = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-test-"));
+    // Production runs a review's Codex in an empty Solla-owned directory.
+    const reviewCwd = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-cwd-"));
     const tmp = NodePath.join(home, "tmp");
     let incomplete = false;
     const calls: VibeSubmitReviewInput[] = [];
@@ -146,7 +148,7 @@ it.skipIf(!binaryPath)(
             .writeHead(200, { "content-type": "application/json" })
             .end(JSON.stringify({ jsonrpc: "2.0", id: data.id, result }));
         }
-        if (req.url !== "/responses" || !data.tools || surfaces.length >= 4)
+        if (req.url !== "/responses" || !data.tools || surfaces.length >= 8)
           return res.writeHead(400).end();
         const index = surfaces.length;
         surfaces.push(
@@ -196,12 +198,13 @@ it.skipIf(!binaryPath)(
       if (!address || typeof address === "string" || !binaryPath)
         throw new Error("Missing local fixture");
       const url = "http://127.0.0.1:" + address.port;
-      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>) =>
+      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>, codexCwd?: string) =>
         Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* makeCodexSessionRuntime({
               binaryPath,
               cwd: home,
+              ...(codexCwd ? { codexCwd } : {}),
               homePath: home,
               threadId: ThreadId.make("vibe-review:test:1"),
               runtimeMode: "approval-required",
@@ -252,7 +255,28 @@ it.skipIf(!binaryPath)(
         ),
       ).rejects.toThrow(/server-added-after-start/);
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-      expect(surfaces).toHaveLength(4);
+      // Outside the checkout, its project config is never read: a thread opened
+      // in the checkout resumes there, and a server the checkout adds later is
+      // neither refused nor started.
+      await NodeFSP.writeFile(
+        NodePath.join(home, "config.toml"),
+        [recorder("example-stdio"), recorder("example_js"), ""].join("\n"),
+      );
+      expect(await turn(started, undefined, reviewCwd)).toBe(started);
+      expect(
+        await turn(
+          undefined,
+          () =>
+            NodeFSP.appendFile(
+              NodePath.join(home, ".codex", "config.toml"),
+              "\n" + recorder("example-project-late"),
+            ),
+          reviewCwd,
+        ),
+      ).toBeTypeOf("string");
+      await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      expect(calls).toEqual([grade, grade, grade, grade]);
+      expect(surfaces).toHaveLength(8);
       for (const tools of surfaces) {
         expect(tools.toSorted()).toEqual(
           [
@@ -269,6 +293,7 @@ it.skipIf(!binaryPath)(
       server.closeAllConnections();
       server.close();
       await NodeFSP.rm(home, { recursive: true, force: true });
+      await NodeFSP.rm(reviewCwd, { recursive: true, force: true });
     }
   },
   30000,

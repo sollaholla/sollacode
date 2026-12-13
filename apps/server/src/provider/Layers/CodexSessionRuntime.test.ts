@@ -679,12 +679,17 @@ describe("openCodexThread", () => {
         },
       };
       const configOverrides = { "mcp_servers.example-stdio.enabled": false };
+      let prechecks = 0;
+      const beforeOpen = Effect.sync(() => {
+        prechecks += 1;
+      });
       for (const [resumeThreadId, forkThread] of [
         [undefined, false],
         ["prior", false],
         ["prior", true],
       ] as const) {
         yield* openCodexThread({
+          beforeOpen,
           client,
           threadId: ThreadId.make("vibe-review:item:1"),
           runtimeMode: "approval-required",
@@ -708,6 +713,21 @@ describe("openCodexThread", () => {
           "mcp_servers.example-stdio.enabled": false,
         });
       }
+      // Every request, including the fork fallback, is preceded by the check.
+      NodeAssert.equal(prechecks, configs.length);
+      const blocked = yield* openCodexThread({
+        beforeOpen: Effect.fail("refused" as const),
+        client,
+        threadId: ThreadId.make("vibe-review:item:1"),
+        runtimeMode: "approval-required",
+        cwd: "/tmp/project",
+        requestedModel: undefined,
+        serviceTier: undefined,
+        resumeThreadId: undefined,
+        forkThread: false,
+      }).pipe(Effect.flip);
+      NodeAssert.equal(blocked, "refused");
+      NodeAssert.equal(configs.length, 4);
     }),
   );
 

@@ -331,7 +331,7 @@ interface CodexThreadOpenClient {
   ) => Effect.Effect<CodexRpc.ClientRequestResponsesByMethod[M], CodexErrors.CodexAppServerError>;
 }
 
-export const openCodexThread = (input: {
+export const openCodexThread = <E = never>(input: {
   readonly client: CodexThreadOpenClient;
   readonly threadId: ThreadId;
   readonly runtimeMode: RuntimeMode;
@@ -343,8 +343,19 @@ export const openCodexThread = (input: {
   readonly forkThread: boolean;
   /** Thread-scoped config paths; applied identically on start, resume and fork. */
   readonly configOverrides?: Readonly<Record<string, boolean>> | undefined;
-}): Effect.Effect<CodexThreadOpenResponse, CodexErrors.CodexAppServerError> => {
+  /** Runs immediately before every start, resume or fork request, including fallbacks. */
+  readonly beforeOpen?: Effect.Effect<void, E> | undefined;
+}): Effect.Effect<CodexThreadOpenResponse, CodexErrors.CodexAppServerError | E> => {
   const resumeThreadId = input.resumeThreadId;
+  const client = {
+    request: <M extends CodexThreadOpenMethod>(
+      method: M,
+      payload: CodexRpc.ClientRequestParamsByMethod[M],
+    ) =>
+      input.beforeOpen
+        ? Effect.andThen(input.beforeOpen, () => input.client.request(method, payload))
+        : input.client.request(method, payload),
+  };
   const startParams = buildThreadStartParams({
     cwd: input.cwd,
     runtimeMode: input.runtimeMode,
@@ -355,12 +366,12 @@ export const openCodexThread = (input: {
   });
 
   if (resumeThreadId === undefined) {
-    return input.client.request("thread/start", startParams);
+    return client.request("thread/start", startParams);
   }
 
   if (input.forkThread) {
     const { ephemeral, ...forkOverrides } = startParams;
-    return input.client
+    return client
       .request("thread/fork", {
         threadId: resumeThreadId,
         ...forkOverrides,
@@ -378,12 +389,12 @@ export const openCodexThread = (input: {
               threadId: input.threadId,
               resumeThreadId,
               cause: error,
-            }).pipe(Effect.andThen(input.client.request("thread/start", startParams))),
+            }).pipe(Effect.andThen(client.request("thread/start", startParams))),
         ),
       );
   }
 
-  return input.client
+  return client
     .request("thread/resume", {
       threadId: resumeThreadId,
       ...startParams,
@@ -396,7 +407,7 @@ export const openCodexThread = (input: {
           resumeThreadId,
           recoverable: true,
           cause: error,
-        }).pipe(Effect.andThen(input.client.request("thread/start", startParams))),
+        }).pipe(Effect.andThen(client.request("thread/start", startParams))),
       ),
     );
 };

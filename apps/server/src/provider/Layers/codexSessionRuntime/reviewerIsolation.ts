@@ -95,6 +95,8 @@ export type ReviewerIsolationReason =
   | "feature-not-disabled";
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
+/** Largest single app-server message a review session will buffer (32 Mi UTF-16 units). */
+export const REVIEWER_MAX_INCOMING_MESSAGE_LENGTH = 32 * 1024 * 1024;
 export const MAX_REVIEWER_MCP_STATUS_PAGES = 8;
 // Codex `-c` and thread config paths split on dots and do not accept quoted
 // keys, so only names that are valid bare TOML keys can be disabled safely.

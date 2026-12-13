@@ -412,6 +412,32 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       const allowed = args.find((arg) => arg.startsWith("mcp_servers.t3-code.enabled_tools="));
       NodeAssert.ok(allowed && allowed.includes("vibe_submit_review"));
       NodeAssert.ok(!allowed.includes("preview") && !allowed.includes("vibe_board"));
+      // Codex runs outside the reviewed checkout; Solla still reports the checkout.
+      const codexCwd = options.codexCwd ?? "";
+      NodeAssert.equal(NodePath.basename(codexCwd), "codex-review");
+      NodeAssert.equal(options.cwd, process.cwd());
+      NodeAssert.deepEqual(NodeFS.readdirSync(codexCwd), []);
+      // A file planted in that directory stops the review instead of being read.
+      const planted = NodePath.join(codexCwd, ".codex");
+      NodeFS.mkdirSync(planted);
+      McpProviderSession.setMcpProviderSession({
+        environmentId: EnvironmentId.make("test"),
+        threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerSessionId: "test",
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorizationHeader: "Bearer test",
+      });
+      const refused = yield* adapter.startSession(input).pipe(
+        Effect.flip,
+        Effect.ensuring(
+          Effect.sync(() => {
+            McpProviderSession.clearMcpProviderSession(threadId);
+            NodeFS.rmSync(planted, { recursive: true, force: true });
+          }),
+        ),
+      );
+      NodeAssert.match(refused.message, /empty Codex working directory/);
     }),
   );
 

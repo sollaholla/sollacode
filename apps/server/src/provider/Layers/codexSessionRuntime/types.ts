@@ -87,6 +87,11 @@ export interface CodexSessionRuntimeOptions {
   readonly launchArgs?: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly cwd: string;
+  /**
+   * Directory Codex itself runs in and resolves project configuration from.
+   * Defaults to `cwd`, which is still reported as the session directory.
+   */
+  readonly codexCwd?: string;
   readonly runtimeMode: RuntimeMode;
   readonly model?: string;
   readonly serviceTier?: CodexServiceTier | undefined;
