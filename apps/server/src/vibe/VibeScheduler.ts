@@ -302,14 +302,6 @@ function exhaustedBeforeStart(turn: VibePromptTurn | null) {
   return pause === "stopped" || pause === "provider-unavailable";
 }
 
-// The first sequence is durable across a restart between chat creation and dispatch.
-const recoveryPrefix = (itemId: VibeItemId, seq: number) =>
-  `${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}:retry-${seq}-`;
-
-const firstBuilderPrompt = (item: VibeItemRecord) =>
-  item.promptSeq === 1 ||
-  item.workerThreadId?.startsWith(recoveryPrefix(item.itemId, item.promptSeq)) === true;
-
 const sameBuilderAttempt = (current: VibeItemRecord, item: VibeItemRecord) =>
   current.status === "working" &&
   current.workerThreadId === item.workerThreadId &&
@@ -1081,6 +1073,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Order prompt sends against a concurrent pause so its interrupt always comes last.
         const itemId = itemIdOfVibeThread(input.threadId);
+        let attachments = input.attachments;
         if (itemId) {
           const item = yield* store.getItem(VibeItemId.make(itemId));
           if (input.builderRetry) {
@@ -1091,6 +1084,18 @@ export const make = Effect.gen(function* () {
           }
           if (Option.isSome(item)) {
             if (item.value.status === "queued") return;
+            // Agent-loop messages are excluded from the provider's carry walk.
+            // Include the current images on every brief until this chat accepts one.
+            const current = item.value;
+            if (
+              current.workerThreadId === input.threadId &&
+              current.attachments?.length &&
+              input.messageId ===
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}` &&
+              !(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))
+            ) {
+              attachments = current.attachments;
+            }
             if (item.value.status === "needs-you" || item.value.mergePriority) {
               const gate = yield* boards.activationGate(item.value.projectId);
               if (
@@ -1114,7 +1119,7 @@ export const make = Effect.gen(function* () {
             role: "user",
             text: input.text,
             inputOrigin: "agent-loop",
-            attachments: [...(input.attachments ?? [])],
+            attachments: [...(attachments ?? [])],
           },
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
           runtimeMode: "full-access",
@@ -1543,9 +1548,6 @@ export const make = Effect.gen(function* () {
         messageId,
         text,
         ...(modelSelection !== null ? { modelSelection } : {}),
-        ...(firstBuilderPrompt(saved) && saved.attachments && saved.attachments.length > 0
-          ? { attachments: saved.attachments }
-          : {}),
       }).pipe(
         Effect.tap(() => finishRevisionHandoff(saved)),
         // The stall check re-sends under a fresh command id if this never lands.
@@ -2186,7 +2188,7 @@ export const make = Effect.gen(function* () {
       const next = {
         ...current,
         workerThreadId: replace
-          ? ThreadId.make(`${recoveryPrefix(current.itemId, promptSeq + 1)}${randomSuffix()}`)
+          ? ThreadId.make(`${VIBE_WORKER_THREAD_ID_PREFIX}${current.itemId}:${randomSuffix()}`)
           : threadId,
         promptMessageId: null,
         promptText: null,
@@ -2263,7 +2265,7 @@ export const make = Effect.gen(function* () {
               yield* needsYou(
                 item,
                 "setup-failed",
-                item.workerThreadId.startsWith(recoveryPrefix(item.itemId, item.promptSeq + 1))
+                item.promptSeq > 0
                   ? "Could not open the fresh builder chat. Check the selected model and host connection, then retry the item."
                   : `Could not open the item's chat: ${created.failure.message}`,
               );
@@ -2452,7 +2454,7 @@ export const make = Effect.gen(function* () {
             yield* needsYou(
               item,
               "dispatch-failed",
-              (item.promptSeq > 1 && firstBuilderPrompt(item)
+              (item.promptSeq > 1 && shell.value.latestTurn === null
                 ? "The fresh builder could not start. Check its chat for the delivery error. "
                 : "") + builderStartFailure(observed.cancelled, observed.reason),
               { builderAttempt: true },
@@ -2473,12 +2475,6 @@ export const make = Effect.gen(function* () {
             threadId: item.workerThreadId,
             messageId: saved.promptMessageId,
             text: saved.promptText,
-            ...(firstBuilderPrompt(saved) &&
-            saved.promptMessageId ===
-              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${saved.itemId}:${saved.promptSeq}` &&
-            saved.attachments
-              ? { attachments: saved.attachments }
-              : {}),
             ...(builderModel !== null ? { modelSelection: builderModel } : {}),
           }).pipe(
             Effect.tap(() => finishRevisionHandoff(saved)),

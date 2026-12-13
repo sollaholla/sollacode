@@ -3817,82 +3817,128 @@ const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, 
   );
 };
 
-it.effect("recovers an exhausted revision in one fresh builder after explicit retry", () =>
-  withReviewerEditRepo((world) =>
-    Effect.gen(function* () {
-      const boards = yield* setUp;
-      const scheduler = yield* VibeScheduler;
-      const { itemId } = yield* boards.createItem({
-        projectId,
-        title: "Settings",
-        description: "Build from the mockup.",
-        attachments: [mockupUpload],
-      });
-      yield* scheduler.drain;
-      yield* scheduler.drain;
-      const original = yield* getItem(itemId);
-      assert.ok(original.workerThreadId && original.worktreePath);
-      const review = yield* handInAndOpenReview(world, itemId);
-      yield* gradeAndSettle(world, review, failingGrades);
-      yield* scheduler.drain;
-      const file = NodePath.join(original.worktreePath, "app.txt");
-      NodeFS.writeFileSync(file, "unfinished work");
-      yield* exhaustBuilder(itemId);
-      yield* boards.retryItem(itemId, "front");
-      yield* scheduler.drain;
-      assert.strictEqual(lastTurnStart(world).threadId, original.workerThreadId);
-      assert.strictEqual((yield* getItem(itemId)).promptSeq, 3);
-      yield* exhaustBuilder(itemId);
-      const clicks = yield* Effect.all(
-        [
-          Effect.result(boards.retryItem(itemId, "end")),
-          Effect.result(boards.retryItem(itemId, "end")),
-        ],
-        { concurrency: "unbounded" },
-      );
-      assert.lengthOf(
-        clicks.filter((result) => result._tag === "Success"),
-        1,
-      );
-      const burst = Effect.all([scheduler.drain, scheduler.drain, scheduler.drain], {
-        concurrency: "unbounded",
-      });
-      yield* burst;
-      yield* scheduler.drain;
-      const next = yield* getItem(itemId);
-      assert.ok(next.workerThreadId && next.promptMessageId);
-      assert.notStrictEqual(next.workerThreadId, original.workerThreadId);
-      assert.isTrue(
-        Option.isNone(yield* boards.store.getItemByWorkerThread(original.workerThreadId)),
-      );
-      assert.strictEqual(world.shells.get(original.workerThreadId)?.archivedAt, null);
-      yield* Effect.flip(
-        boards.submitWork({ threadId: original.workerThreadId, summary: "Stale hand-in" }),
-      );
-      assert.strictEqual(
-        world.shells.get(next.workerThreadId)?.worktreePath,
-        original.worktreePath,
-      );
-      assert.strictEqual(next.branch, original.branch);
-      assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "unfinished work");
-      const start = lastTurnStart(world);
-      assert.strictEqual(start.threadId, next.workerThreadId);
-      assert.strictEqual(start.message.messageId, `vibe:${itemId}:4`);
-      assert.include(start.message.text, "Build from the mockup.");
-      assert.include(start.message.text, "The save button has no label");
-      assert.notInclude(start.message.text, "private diagnostic");
-      assert.deepStrictEqual(start.message.attachments, original.attachments);
-      yield* exhaustBuilder(itemId);
-      yield* burst;
-      const paused = yield* getItem(itemId);
-      assert.include(paused.attention?.message ?? "", "fresh builder");
-      assert.lengthOf(
-        turnStarts(world).filter((t) => t.threadId === next.workerThreadId),
-        1,
-      );
-    }),
-  ),
-);
+for (const archived of [false, true]) {
+  it.effect(
+    `recovers an exhausted revision with images when the queued builder is ${archived ? "archived" : "idle"}`,
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const { itemId } = yield* boards.createItem({
+            projectId,
+            title: "Settings",
+            description: "Build from the mockup.",
+            attachments: [mockupUpload],
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const original = yield* getItem(itemId);
+          assert.ok(original.workerThreadId && original.worktreePath);
+          const review = yield* handInAndOpenReview(world, itemId);
+          yield* gradeAndSettle(world, review, failingGrades);
+          yield* scheduler.drain;
+          const file = NodePath.join(original.worktreePath, "app.txt");
+          NodeFS.writeFileSync(file, "unfinished work");
+          assert.deepStrictEqual(lastTurnStart(world).message.attachments, []);
+          yield* exhaustBuilder(itemId);
+          yield* boards.retryItem(itemId, "front");
+          yield* scheduler.drain;
+          assert.strictEqual(lastTurnStart(world).threadId, original.workerThreadId);
+          assert.strictEqual((yield* getItem(itemId)).promptSeq, 3);
+          yield* exhaustBuilder(itemId);
+          const clicks = yield* Effect.all(
+            [
+              Effect.result(boards.retryItem(itemId, "end")),
+              Effect.result(boards.retryItem(itemId, "end")),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.lengthOf(
+            clicks.filter((result) => result._tag === "Success"),
+            1,
+          );
+          if (archived) yield* archiveThread(world, original.workerThreadId);
+          const burst = Effect.all([scheduler.drain, scheduler.drain, scheduler.drain], {
+            concurrency: "unbounded",
+          });
+          yield* burst;
+          yield* scheduler.drain;
+          const next = yield* getItem(itemId);
+          assert.ok(next.workerThreadId && next.promptMessageId);
+          assert.notStrictEqual(next.workerThreadId, original.workerThreadId);
+          assert.isTrue(
+            Option.isNone(yield* boards.store.getItemByWorkerThread(original.workerThreadId)),
+          );
+          assert.strictEqual(
+            world.shells.get(original.workerThreadId)?.archivedAt !== null,
+            archived,
+          );
+          yield* Effect.flip(
+            boards.submitWork({ threadId: original.workerThreadId, summary: "Stale hand-in" }),
+          );
+          assert.strictEqual(
+            world.shells.get(next.workerThreadId)?.worktreePath,
+            original.worktreePath,
+          );
+          assert.strictEqual(next.branch, original.branch);
+          assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "unfinished work");
+          const start = lastTurnStart(world);
+          assert.strictEqual(start.threadId, next.workerThreadId);
+          assert.strictEqual(start.message.messageId, `vibe:${itemId}:4`);
+          assert.include(start.message.text, "Build from the mockup.");
+          assert.include(start.message.text, "The save button has no label");
+          assert.notInclude(start.message.text, "private diagnostic");
+          assert.deepStrictEqual(start.message.attachments, original.attachments);
+          yield* exhaustBuilder(itemId);
+          yield* burst;
+          const paused = yield* getItem(itemId);
+          assert.include(paused.attention?.message ?? "", "fresh builder");
+          assert.lengthOf(
+            turnStarts(world).filter((t) => t.threadId === next.workerThreadId),
+            1,
+          );
+          // A manual turn is not proof that the builder received its brief.
+          if (archived) {
+            yield* settleTurn(world, {
+              threadId: next.workerThreadId,
+              messageId: "manual",
+              state: "completed",
+            });
+          }
+          yield* boards.retryItem(itemId, "front");
+          yield* burst;
+          const retry = lastTurnStart(world);
+          assert.strictEqual(retry.threadId, next.workerThreadId);
+          assert.strictEqual(retry.message.messageId, `vibe:${itemId}:5`);
+          assert.deepStrictEqual(retry.message.attachments, original.attachments);
+          assert.lengthOf(
+            turnStarts(world).filter((t) => t.threadId === next.workerThreadId),
+            2,
+          );
+          const sql = yield* SqlClient.SqlClient;
+          const at = DateTime.formatIso(yield* DateTime.now);
+          if (archived) {
+            yield* sql`
+              INSERT INTO projection_thread_activities
+                (activity_id, thread_id, kind, tone, summary, payload_json, created_at)
+              VALUES ('accepted', ${next.workerThreadId}, 'message.delivered', 'info', 'Accepted',
+                json_object('messageId', ${retry.message.messageId}), ${at})
+            `;
+          } else {
+            yield* sql`
+              INSERT INTO thread_work_obligations
+                (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+                 created_at, updated_at)
+              VALUES ('accepted', ${next.workerThreadId}, ${`turn-start:${retry.message.messageId}`},
+                'active-turn-recovery', 'completed', 'codex', ${at}, ${at})
+            `;
+          }
+          assert.isTrue(yield* boards.store.hasDeliveredBuilderPrompt(next.workerThreadId, itemId));
+        }),
+      ),
+  );
+}
 
 const assertReviewerEditHold = (item: VibeItemRecord, nextItemId: VibeItemId) =>
   Effect.gen(function* () {

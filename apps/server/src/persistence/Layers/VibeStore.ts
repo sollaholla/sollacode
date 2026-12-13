@@ -10,6 +10,7 @@ import {
   ThreadId,
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VibeAttentionKind,
   VibeBoardStatus,
   VibeDeployAttempt,
@@ -2614,6 +2615,30 @@ const makeVibeStore = Effect.gen(function* () {
     getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
+    hasDeliveredBuilderPrompt: (threadId, itemId) => {
+      // Only the numbered item prompts carry the brief and its images. Manual
+      // turns, model switches and unbound start requests do not count.
+      const prefix = `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${itemId}:`;
+      const sourcePrefix = activeTurnWorkSourceId(MessageId.make(prefix));
+      return sql`
+        SELECT 1 FROM projection_turns
+        WHERE thread_id = ${threadId} AND turn_id IS NOT NULL
+          AND instr(pending_message_id, ${prefix}) = 1
+        UNION ALL
+        SELECT 1 FROM thread_work_obligations
+        WHERE thread_id = ${threadId} AND kind = 'active-turn-recovery'
+          AND state = 'completed' AND blocked_reason IS NULL
+          AND instr(source_turn_id, ${sourcePrefix}) = 1
+        UNION ALL
+        SELECT 1 FROM projection_thread_activities
+        WHERE thread_id = ${threadId} AND kind = 'message.delivered'
+          AND instr(json_extract(payload_json, '$.messageId'), ${prefix}) = 1
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.hasDeliveredBuilderPrompt")),
+      );
+    },
     getBuilderContinuation: (input) =>
       builderContinuationRow(input).pipe(
         Effect.mapError(mapStoreError("VibeStore.getBuilderContinuation")),
