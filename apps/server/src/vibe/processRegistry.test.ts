@@ -1,11 +1,13 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import { jobMarker, environmentOwner, type JobOwner } from "./posixJobs.ts";
 import { checkoutIdentity, partialEvidence } from "./processEvidence.ts";
 import {
   ownedCommand,
   stopGroups,
-  parseProcesses,
+  parseWindowsJobs,
+  currentSession,
   type JobProcess,
   processHost,
   windowsJobHost,
@@ -15,13 +17,14 @@ import {
 
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { makeProcessRegistry } from "./processRegistry.ts";
 
-const job = { pid: 120, group: 120, started: "100", executable: "runner" };
+const job = { pid: 120, group: 120, session: 120, started: "100", executable: "runner" };
 const fixture = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* runMigrations();
@@ -39,9 +42,9 @@ const fixture = Effect.gen(function* () {
   const live = new Map<string, JobProcess[]>();
   const stopped: string[] = [];
   const host = {
-    inspect: async (tokens: readonly string[]) =>
-      new Map(tokens.map((t) => [t, live.get(t) ?? []])),
-    stop: async (token: string) => {
+    inspect: async (owners: readonly JobOwner[]) =>
+      new Map(owners.map(({ token }) => [token, live.get(token) ?? []])),
+    stop: async ({ token }: JobOwner) => {
       stopped.push(token);
       live.delete(token);
     },
@@ -53,15 +56,65 @@ const fixture = Effect.gen(function* () {
     yield* first.finishLaunch(thread);
     const env: NodeJS.ProcessEnv = { SOLLA_THREAD_ID: thread };
     ownedCommand({ command: "runner", args: [], shell: false }, env);
-    const token = env.SOLLA_JOB;
+    const token = currentSession(thread);
     assert.isDefined(token);
-    live.set(token, [{ ...job, pid, group: pid }]);
+    live.set(token, [{ ...job, pid, group: pid, session: pid }]);
     return token;
   });
   return { sql, live, stopped, registry, first, start };
 });
 
 it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
+  it.effect(
+    "batches active sessions, skips idle ticks and services stops before the next sample",
+    () =>
+      Effect.gen(function* () {
+        const { sql, start, live } = yield* fixture;
+        const calls: number[] = [];
+        const registry = makeProcessRegistry(sql, "first", {
+          inspect: async (owners) => {
+            calls.push(owners.length);
+            return live;
+          },
+          stop: async (owner) => {
+            live.delete(owner.token);
+          },
+        });
+        const idle = performance.now();
+        yield* registry.sweep;
+        yield* registry.sweep;
+        assert.deepEqual(calls, []);
+        console.info(
+          "registry idle",
+          JSON.stringify({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
+        );
+        yield* start("vibe-item:a", 110);
+        yield* start("vibe-item:b", 111);
+        const began = performance.now();
+        yield* registry.sweep;
+        for (let i = 0; i < 7; i++) {
+          yield* TestClock.adjust("2 seconds");
+          yield* registry.sweep;
+        }
+        assert.deepEqual(calls, [2]);
+        console.info(
+          "registry fake clock",
+          JSON.stringify({
+            ticks: 8,
+            scans: calls.length,
+            sessions: calls[0],
+            bytes: Buffer.byteLength(JSON.stringify([...live.values()])),
+            ms: performance.now() - began,
+          }),
+        );
+        yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
+        yield* registry.sweep;
+        assert.deepEqual(calls, [2, 1]);
+        yield* TestClock.adjust("2 seconds");
+        yield* registry.sweep;
+        assert.deepEqual(calls, [2, 1, 2]);
+      }),
+  );
   it.effect("stops only the paused item even across immediate reclaim and restart", () =>
     Effect.gen(function* () {
       const { sql, live, registry, start, stopped } = yield* fixture;
@@ -218,21 +271,33 @@ it("revalidates the exact process before signaling a detached POSIX group", () =
   assert.deepEqual(sent, []);
   stopGroups([job], [job], (pid) => sent.push(pid));
   assert.deepEqual(sent, [-120]);
+  const shared = { ...job, session: 10 };
+  stopGroups([shared], [shared], (pid) => sent.push(pid));
+  assert.deepEqual(sent, [-120, 120]);
 });
 it("parses only known job members, never a command name", () => {
   const token = "a".repeat(32);
-  const row = "120 120 Sun Dec 13 12:34:56 2026 runner runner SOLLA_JOB=" + token;
-  assert.equal(parseProcesses(row, new Set([token]), false).get(token)?.length, 1);
-  assert.equal(parseProcesses(row, new Set(), false).size, 0);
-  assert.throws(() => parseProcesses(token + " 1 110 app", new Set([token]), true));
+  const owner = { token, thread_id: "vibe-item:a" };
+  const marker = jobMarker(owner);
+  const owners = new Map([[marker, owner]]);
+  const data = (entry: string) => Buffer.from("SOLLA_THREAD_ID=vibe-item:a\0" + entry + "\0");
+  const oversized = Buffer.concat([data("SOLLA_JOB=" + marker), Buffer.alloc(1024 * 1024)]);
+  for (let i = 0; i < 2; i++) {
+    assert.isUndefined(environmentOwner(oversized, owners));
+    assert.equal(environmentOwner(data("SOLLA_JOB=" + marker), owners), owner);
+  }
+  assert.isUndefined(environmentOwner(data("NOTE=example SOLLA_JOB=" + marker), owners));
+  assert.isUndefined(
+    environmentOwner(data("SOLLA_JOB=" + marker + "\0SOLLA_JOB=" + marker), owners),
+  );
+  assert.isUndefined(environmentOwner(data("SOLLA_JOB=" + marker + "\0SOLLA_THREAD_ID=b"), owners));
+  assert.throws(() => parseWindowsJobs(token + " 1 110 app", new Set([token])));
   const executable = String.raw`C:\Example Tools\runner.exe`;
   assert.deepEqual(
-    parseProcesses(token + " 420 132123456789012345 " + executable, new Set([token]), true).get(
-      token,
-    ),
+    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])).get(token),
     [{ pid: 420, started: "132123456789012345", executable, group: 0 }],
   );
-  assert.throws(() => parseProcesses("x".repeat(1024 * 1024 + 1), new Set([token]), false));
+  assert.throws(() => parseWindowsJobs("x".repeat(1024 * 1024 + 1), new Set([token])));
 });
 
 it("retains bounded partial evidence without following links or changing originals", async () => {
@@ -293,13 +358,14 @@ it(
         }),
       ]);
       const pid = Number(String(data).trim());
-      const saved = (await processHost.inspect([token], [pid])).get(token) ?? [];
+      const saved =
+        (await processHost.inspect([{ token, thread_id: thread }], [pid])).get(token) ?? [];
       assert.isTrue(saved.some((p) => p.pid === pid));
       if (!windowsJobHost) {
         assert.equal(pid, child.pid);
         assert.equal(saved[0]?.group, child.pid);
       }
-      await processHost.stop(token, saved);
+      await processHost.stop({ token, thread_id: thread }, saved);
       const [code, signal] = await exit;
       if (windowsJobHost) assert.notEqual(code, 0);
       else assert.equal(signal, "SIGKILL");
@@ -310,4 +376,101 @@ it(
     }
   },
   30000,
+);
+
+it.skipIf(windowsJobHost)(
+  "rejects embedded ownership on a foreign leader and batches large unrelated environments",
+  async () => {
+    const a = { token: NodeCrypto.randomBytes(16).toString("hex"), thread_id: "vibe-item:one" };
+    const b = { token: NodeCrypto.randomBytes(16).toString("hex"), thread_id: "vibe-item:two" };
+    const start = (env: NodeJS.ProcessEnv) =>
+      NodeChildProcess.spawn(
+        process.execPath,
+        ["-e", "process.stdin.resume();console.log('ready')"],
+        {
+          detached: true,
+          stdio: "pipe",
+          env,
+        },
+      );
+    const children: ReturnType<typeof start>[] = [];
+    const signals: number[] = [];
+    const metrics = { scans: 0, bytes: 0, skipped: 0 };
+    try {
+      const idle = performance.now();
+      await processHost.inspect([], undefined, metrics);
+      console.info("idle", JSON.stringify({ ...metrics, ms: performance.now() - idle }));
+      assert.equal(metrics.scans, 0);
+      const tag = jobMarker(a);
+      children.push(start({ SOLLA_THREAD_ID: a.thread_id, SOLLA_JOB: tag }));
+      children.push(start({ SOLLA_THREAD_ID: b.thread_id, SOLLA_JOB: jobMarker(b) }));
+      children.push(start({ NOTE: "example SOLLA_JOB=" + tag }));
+      // Each entry fits Linux's per-string limit. The two unrelated
+      // environments together exceed the per-record budget of 1 MiB.
+      const large = Object.fromEntries(
+        Array.from({ length: 5 }, (_, i) => ["LARGE" + i, "x".repeat(110000)]),
+      );
+      children.push(start({ ...large, SOLLA_THREAD_ID: b.thread_id, SOLLA_JOB: tag }));
+      children.push(
+        start({ ...large, NOTE: "example SOLLA_JOB=" + tag, SOLLA_THREAD_ID: a.thread_id }),
+      );
+      await Promise.all(
+        children.map(
+          (c) =>
+            new Promise<void>((resolve, reject) => {
+              c.once("error", reject);
+              c.once("exit", () => reject(Error("Fixture exited")));
+              c.stdout.once("data", () => resolve());
+            }),
+        ),
+      );
+      const pids = children.map((c) => Number(c.pid));
+      const started = performance.now();
+      const first = await processHost.inspect([a, b], pids, metrics);
+      console.info(
+        "two sessions, five fixture groups",
+        JSON.stringify({ ...metrics, ms: performance.now() - started }),
+      );
+      assert.equal(metrics.scans, 1);
+      assert.isAbove(metrics.bytes, 1024 * 1024);
+      assert.deepEqual(
+        first.get(a.token)?.map((p) => p.pid),
+        [pids[0]],
+      );
+      assert.deepEqual(
+        first.get(b.token)?.map((p) => p.pid),
+        [pids[1]],
+      );
+      const saved = first.get(a.token)?.[0];
+      assert.isDefined(saved);
+      // Even a recorded PID must independently pass fresh kernel membership.
+      await processHost.stop(
+        a,
+        pids.slice(2).map((pid) => ({ ...saved, pid, group: pid, session: pid })),
+        (pid) => signals.push(pid),
+      );
+      assert.deepEqual(signals, []);
+      const secondStart = performance.now();
+      const again = await processHost.inspect([a, b], pids, metrics);
+      assert.deepEqual(again, first);
+      assert.equal(metrics.scans, 2);
+      console.info(
+        "repeat scan",
+        JSON.stringify({
+          ...metrics,
+          signals: signals.length,
+          repeatMs: performance.now() - secondStart,
+        }),
+      );
+    } finally {
+      for (const child of children) child.stdin.end();
+      await Promise.all(
+        children.map((c) =>
+          c.exitCode !== null || c.signalCode !== null || !c.pid
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => c.once("exit", () => resolve())),
+        ),
+      );
+    }
+  },
 );

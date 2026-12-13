@@ -62,6 +62,7 @@ const decodeSnapshot = Schema.decodeUnknownOption(
         started: Schema.String,
         executable: Schema.String,
         group: Schema.Int,
+        session: Schema.optionalKey(Schema.Int),
       }),
     ).check(Schema.isMaxLength(128)),
   ),
@@ -109,7 +110,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     const valid = rows.filter((r) => validToken(r.token));
     if (target && (valid.length !== rows.length || rows.length === 256))
       return yield* Effect.fail(new Error("Cannot verify all Vibe jobs"));
-    const results = yield* Effect.tryPromise(() => host.inspect(valid.map((r) => r.token)));
+    const results = yield* Effect.tryPromise(() => host.inspect(valid));
     if (sample && !cursor) nextSample = now + 15000;
     for (const row of valid) {
       const token = row.token;
@@ -197,7 +198,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         }),
       );
       if (row.stopping && live.length) {
-        yield* Effect.tryPromise(() => host.stop(token, live)).pipe(
+        yield* Effect.tryPromise(() => host.stop(row, live)).pipe(
           Effect.catch(() => Effect.logWarning("Vibe job stop failed, retrying")),
         );
       }
@@ -276,28 +277,40 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     if (!trackedThread(thread)) return;
     const entry = yield* owner(thread);
     if (!entry) return yield* Effect.fail(new Error("Inactive Vibe session"));
-    const pending =
-      yield* sql`SELECT 1 FROM vibe_process_sessions WHERE settled=0 AND (epoch<>${epoch} OR stopping=1)
- AND (item_id=${entry.item_id} OR release_id=${entry.release_id}) LIMIT 1`;
+    const pending = yield* sql`
+      SELECT 1 FROM vibe_process_sessions WHERE settled=0 AND (epoch<>${epoch} OR stopping=1)
+        AND (item_id=${entry.item_id} OR release_id=${entry.release_id}) LIMIT 1
+    `;
     if (pending.length) {
       yield* exclusive(reconcile(entry));
       if (!(yield* owner(thread)))
         return yield* Effect.fail(new Error("Vibe session paused during recovery"));
     }
-    const rows =
-      yield* sql<Session>`SELECT token,notice,settled,stopping,thread_id FROM vibe_process_sessions
- WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id}) AND retiring=0 AND notice IS NOT NULL AND (settled=0 OR delivered=0)
- ORDER BY settled,rowid DESC LIMIT 8`;
+    const rows = yield* sql<{ token: string; notice: string; settled: number; thread_id: string }>`
+      SELECT token,notice,settled,thread_id FROM vibe_process_sessions
+      WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id})
+        AND retiring=0 AND notice IS NOT NULL AND (settled=0 OR delivered=0)
+      ORDER BY settled,rowid DESC LIMIT 8
+    `;
     if (!rows.length) return;
+    // A survivor warning is not a rerun receipt. Keep the interruption pending
+    // until a dispatch after exit actually reaches the provider.
+    const waiting = rows.some((row) => !row.settled);
     return {
-      text:
-        rows.map((row) => row.notice).join("\n") +
-        "\nDo not duplicate live jobs. Verify which jobs are still running before starting anything. Wait for survivors to finish. Rerun interrupted checks that lack a complete result. Preserve partial outputs and use fresh output paths. Verify external deploy state and existing approvals before any retry.",
-      acknowledge: Effect.forEach(
-        rows.filter((row) => role(row.thread_id) === role(thread)),
-        (row) => sql`UPDATE vibe_process_sessions SET delivered=1 WHERE token=${row.token}`,
-        { discard: true },
-      ),
+      text: [
+        ...rows.map((row) => row.notice),
+        waiting
+          ? "Do not duplicate live jobs. Wait for survivors to finish before rerunning any interrupted checks."
+          : "Rerun interrupted checks that lack a complete result. Verify there is no live copy first.",
+        "Preserve partial outputs and use fresh output paths. Verify external deploy state and existing approvals before any retry.",
+      ].join("\n"),
+      acknowledge: waiting
+        ? Effect.void
+        : Effect.forEach(
+            rows.filter((row) => role(row.thread_id) === role(thread)),
+            (row) => sql`UPDATE vibe_process_sessions SET delivered=1 WHERE token=${row.token}`,
+            { discard: true },
+          ),
     };
   });
   return { start, finishLaunch, stop, sweep, recovery };

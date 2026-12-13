@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Inspect kernel processes outside the provider's scope.
-import * as NodeChildProcess from "node:child_process";
-import * as NodeUtil from "node:util";
+import { jobMarker, posixJobs, type JobOwner, type ScanMetrics } from "./posixJobs.ts";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";
 import { windowsJobCommand, windowsJobs } from "./windowsJobs.ts";
 
@@ -12,6 +11,7 @@ export interface JobProcess {
   started: string;
   executable: string;
   group: number;
+  session?: number;
 }
 
 export const validToken = (value: string) => /^[a-f0-9]{32}$/u.test(value);
@@ -35,11 +35,13 @@ export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessE
   const token = sessions.get(env.SOLLA_THREAD_ID ?? "");
   delete env.SOLLA_JOB;
   if (!token) return command;
-  env.SOLLA_JOB = token;
+  env.SOLLA_JOB = windowsJobHost
+    ? token
+    : jobMarker({ token, thread_id: env.SOLLA_THREAD_ID ?? "" });
   return windowsJobHost ? windowsJobCommand(command, env) : command;
 }
 
-export function parseProcesses(raw: string, tokens: ReadonlySet<string>, windows: boolean) {
+export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>) {
   const found = new Map<string, JobProcess[]>();
   if (raw.length > 32 * 1024 * 1024) throw Error("Process listing exceeds limit");
   const lines = raw.split(/\r?\n/u, 32769);
@@ -47,23 +49,11 @@ export function parseProcesses(raw: string, tokens: ReadonlySet<string>, windows
   for (const line of lines) {
     if (!line) continue;
     if (line.length > 1024 * 1024) throw Error("Process listing exceeds limit");
-    if (!windows && !line.includes(" SOLLA_JOB=")) continue;
-    const match = windows
-      ? /^([a-f0-9]{32}) (\d+) (\d+) (.+)$/u.exec(line)
-      : /^\s*(\d+)\s+(\d+)\s+([A-Za-z]{3} [A-Za-z]{3} +\d{1,2} \d\d:\d\d:\d\d \d{4})\s+(\S+)/u.exec(
-          line,
-        );
-    if (!match) {
-      if (windows) throw Error("Invalid job listing");
-      continue;
-    }
-    const tag = " SOLLA_JOB=";
-    const token = windows
-      ? match[1]
-      : line.slice(line.lastIndexOf(tag) + tag.length).split(" ", 1)[0];
+    const match = /^([a-f0-9]{32}) (\d+) (\d+) (.+)$/u.exec(line);
+    if (!match) throw Error("Invalid job listing");
+    const token = match[1];
     if (!token || !tokens.has(token)) continue;
-    const pid = Number(match[windows ? 2 : 1]),
-      group = windows ? 0 : Number(match[2]);
+    const pid = Number(match[2]);
     const started = match[3],
       executable = match[4];
     if (
@@ -71,16 +61,13 @@ export function parseProcesses(raw: string, tokens: ReadonlySet<string>, windows
       pid <= 1 ||
       pid > 2147483647 ||
       pid === process.pid ||
-      !Number.isSafeInteger(group) ||
-      group < 0 ||
-      group > 2147483647 ||
       !started ||
       !executable ||
       executable.length > 2048
     )
       throw Error("Invalid job identity");
     const list = found.get(token) ?? [];
-    list.push({ pid, group, started, executable });
+    list.push({ pid, group: 0, started, executable });
     found.set(token, list);
   }
   return found;
@@ -90,7 +77,8 @@ export const sameProcess = (a: JobProcess, b: JobProcess) =>
   a.pid === b.pid &&
   a.started === b.started &&
   a.executable === b.executable &&
-  a.group === b.group;
+  a.group === b.group &&
+  a.session === b.session;
 
 export function stopGroups(
   saved: readonly JobProcess[],
@@ -108,58 +96,51 @@ export function stopGroups(
       sameProcess(p, current)
     );
   });
-  const groups = new Set(exact.filter((p) => p.group === p.pid && p.pid > 1).map((p) => p.pid));
+  // Other sessions cannot join this group. A worker that only leads a
+  // group within a shared session gets an individual signal instead.
+  const groups = new Set(
+    exact.filter((p) => p.group === p.pid && p.session === p.pid && p.pid > 1).map((p) => p.pid),
+  );
   for (const group of groups) signal(-group);
   for (const p of exact) if (!groups.has(p.group)) signal(p.pid);
 }
 
 async function inspect(
-  tokens: readonly string[],
+  owners: readonly JobOwner[],
   onlyPids?: readonly number[],
-  includeEnvironment = true,
+  metrics?: ScanMetrics,
 ) {
-  if (tokens.length === 0) return new Map<string, JobProcess[]>();
-  if (tokens.length > 256 || !tokens.every(validToken)) throw Error("Invalid job set");
-  const windows = windowsJobHost;
-  const raw = windows
-    ? await windowsJobs(tokens)
-    : await NodeUtil.promisify(NodeChildProcess.execFile)(
-        "/bin/ps",
-        [
-          includeEnvironment ? "eww" : "-ww",
-          ...(onlyPids ? ["-p", onlyPids.join(",")] : ["-U", String(process.getuid?.())]),
-          "-o",
-          "pid=,pgid=,lstart=,ucomm=,command=",
-        ],
-        { encoding: "utf8", timeout: 5000, maxBuffer: 32 * 1024 * 1024, env: { LC_ALL: "C" } },
-      ).then((r) => r.stdout);
-  return parseProcesses(raw, new Set(tokens), windows);
+  if (!owners.length) return new Map<string, JobProcess[]>();
+  if (
+    owners.length > 256 ||
+    owners.some((o) => !validToken(o.token) || !o.thread_id || o.thread_id.length > 512)
+  )
+    throw Error("Invalid job set");
+  if (!windowsJobHost) return posixJobs(owners, onlyPids, metrics);
+  const tokens = owners.map((o) => o.token);
+  return parseWindowsJobs(await windowsJobs(tokens), new Set(tokens));
+}
+
+function signalProcess(pid: number) {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
 }
 
 export const processHost = {
   inspect,
-  async stop(token: string, saved: readonly JobProcess[]) {
-    if (!validToken(token)) throw Error("Invalid job");
+  async stop(owner: JobOwner, saved: readonly JobProcess[], signal = signalProcess) {
+    if (!validToken(owner.token) || !saved.length) return;
     if (windowsJobHost) {
-      // The kernel checks membership on the job handle, never by numeric PID.
-      await windowsJobs([token], true);
+      await windowsJobs([owner.token], true);
       return;
     }
-    if (!saved.length) return;
-    // ps appends the environment to argv. Reject any candidate whose
-    // command line alone could have supplied our marker.
-    const pids = saved.map((p) => p.pid);
-    const argv = (await inspect([token], pids, false)).get(token) ?? [];
-    const ambiguous = new Set(argv.map((p) => p.pid));
-    const fresh = ((await inspect([token], pids)).get(token) ?? []).filter(
-      (p) => !ambiguous.has(p.pid),
+    const fresh = await inspect(
+      [owner],
+      saved.map((p) => p.pid),
     );
-    stopGroups(saved, fresh, (pid) => {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    });
+    stopGroups(saved, fresh.get(owner.token) ?? [], signal);
   },
 };

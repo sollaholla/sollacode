@@ -73,6 +73,7 @@ import {
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
 import { makeInitialReleaseRecord } from "../../vibe/VibeBoards.ts";
+import { processHost } from "../../vibe/processHost.ts";
 import { vibeDirectoryIdentity } from "../../vibe/vibeRepository.ts";
 import { isProviderRequestValidationFailure } from "../../orchestration/Layers/ProviderCommandReactor.logic.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -1092,6 +1093,68 @@ it.effect(
       NodeFS.rmSync(tempDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+const resumedJobs = makeProviderServiceLayer();
+resumedJobs.layer("Vibe resumed dispatch", (it) => {
+  it.effect("waits through repeat dispatches and requests one rerun after the old job exits", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = asThreadId("vibe-item:checks");
+      const cwd = NodePath.resolve("fixture");
+      const token = "5".repeat(32);
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+     VALUES('p','running',2,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+     VALUES('checks','p','Example','','working',1,${threadId},${cwd},4,'now','now')`;
+      yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started)
+     VALUES(${token},'prior',${threadId},'checks',${cwd},1)`;
+      const launch = vi.fn();
+      launch();
+      let alive = true;
+      const inspect = vi
+        .spyOn(processHost, "inspect")
+        .mockImplementation(
+          async () =>
+            new Map([
+              [
+                token,
+                alive ? [{ pid: 120, group: 120, started: "100", executable: "runner" }] : [],
+              ],
+            ]),
+        );
+      const send = resumedJobs.codex.sendTurn;
+      const normal = send.getMockImplementation();
+      assert.isDefined(normal);
+      send.mockImplementation((input, options) => {
+        if (input.input?.includes("Rerun interrupted checks")) launch();
+        return normal(input, options);
+      });
+      try {
+        yield* provider.startSession(threadId, {
+          threadId,
+          cwd,
+          providerInstanceId: codexInstanceId,
+          runtimeMode: "full-access",
+        });
+        const resume = () => provider.sendTurn({ threadId, input: "Continue the check." });
+        yield* resume();
+        yield* resume();
+        assert.include(send.mock.calls.at(-1)?.[0].input, "Wait for survivors");
+        assert.equal(launch.mock.calls.length, 1);
+        alive = false;
+        yield* resume();
+        assert.equal(launch.mock.calls.length, 2);
+        yield* resume();
+        assert.equal(launch.mock.calls.length, 2);
+        assert.equal((yield* sql`SELECT note_id FROM vibe_item_notes`).length, 1);
+      } finally {
+        inspect.mockRestore();
+        send.mockImplementation(normal);
+      }
+    }),
+  );
+});
 
 const mcpRouting = makeProviderServiceLayer();
 mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
