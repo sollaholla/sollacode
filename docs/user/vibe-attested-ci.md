@@ -1,26 +1,26 @@
 # Attested CI for Vibe reviews
 
-Attested CI is off by default. Use it for a suite that needs a licensed host or GPU. The CI host can run Windows independently of the Solla server. Vibe never runs the suite, opens a checkout artifact or contacts a key service. Reviewers can inspect signed results through their existing restricted MCP connection.
+Attested CI is off by default. A licensed Windows GPU runner can sign results for a Unix Solla server. Windows servers return **unsupported** before file access because Vibe cannot verify Windows ACLs.
 
 ## Owner setup
 
-Only an administrator acting for the project owner should edit the trust file. Keep the signing key on the independent attester, inaccessible to the build and test process. The attester must independently check out the full commit, control the suite, validate the result files, compute their SHA-256 hashes and confirm which criterion the suite proves. Never sign builder-provided results or let repository code select the key, criterion or suite.
+Keep signing keys isolated from builds and tests. The attester must check out the exact commit, control the suite, verify criterion coverage and hash actual results independently. Never sign builder reports.
 
-Use a dedicated system directory on the Solla server outside all repositories. The directory is `/private/etc/solla-vibe-ci` on macOS, `/etc/solla-vibe-ci` on other Unix systems and `C:\Windows\System32\solla-vibe-ci` on Windows. Keep the directory and files read-only to Solla and all agents. On Unix the system directory, its parent and files must belong to root with no group or other write permission. On Windows use the protected system directory with administrator-only write ACLs. Run agents without administrative privileges. Use regular files with no links and publish each complete file by atomic rename. Never give the receipt producer write access to trust settings.
+On the server use `/private/etc/solla-vibe-ci` (macOS) or `/etc/solla-vibe-ci` (other Unix), outside all repositories. Require root ownership and no group or other write access on the directory, parent and files. Run Solla and agents unprivileged. Publish regular files by atomic rename without links. Keep receipt producers out of trust settings.
 
-Use the lowercase SHA-256 hex digest of the UTF-8 Solla project ID as the filename prefix. For example, compute the prefix with `printf %s studio | shasum -a 256` for the fictional project ID `studio`. The owner manually adds a single vetted attester in `<prefix>.json` (maximum 1 KiB). Replace the placeholder with standard padded base64 of the 32 raw Ed25519 public key bytes verified out of band. No command, receipt or agent can enroll a key.
+Only the owner enrolls an attester. Manually create `<prefix>.json` (≤1 KiB) using the lowercase SHA-256 hex of the UTF-8 project ID as prefix. Replace the placeholder with padded base64 of the 32 raw Ed25519 public key bytes verified out of band.
 
 ```text
 {"enabled":true,"project":"studio","attester":"lab","publicKey":"REPLACE_WITH_OWNER_VERIFIED_PUBLIC_KEY"}
 ```
 
-Remove the file or change `enabled` to false to disable CI. Replace the public key manually to rotate it. Missing or invalid trust yields **unsupported**. Pending approvals and releases recheck current trust and receipts. Keep the bundle available and unchanged through release. Previously recorded evidence stays in review history.
+Delete the file or set `enabled` to false to revoke trust. Rotate keys manually. Approval and release recheck trust and receipts, so retain unchanged bundles through release. Revocation preserves history.
 
 ## Publishing a round
 
-Use the active review prompt's 24-character revision token and numbered criteria, and the review's full Git commit from item detail. A new round or changed brief needs new evidence. Projects without a reviewed commit cannot use this source.
+Use the review prompt’s 24-digit hex revision and criterion ID with the full Git commit from item detail. New rounds or brief edits require fresh evidence.
 
-The administrator publishes `<prefix>-<revision>.json` as an array of 1 to 32 envelopes, at most 48 KiB total and 8 KiB per envelope. Both files require compact UTF-8 JSON without BOM, escapes, extra whitespace or trailing newline. Use the field order shown. Each envelope is `{"payload":<object>,"signature":"<base64>"}`. Here is a fictional payload.
+Publish `<prefix>-<revision>.json` as an array of 1–32 envelopes (≤48 KiB total, ≤8 KiB each). Both files use compact UTF-8 JSON in the order shown without BOM, escapes, whitespace or trailing newline. Each envelope is `{"payload":<object>,"signature":"<base64>"}`. Example payload
 
 ```text
 {"attester":"lab","project":"studio","revision":"0123456789abcdef01234567","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","criterion":"C1","suite":"smoke","host":"gpu-1","tools":[{"name":"Unity","version":"6000.1"}],"started":"2026-12-13T11:00:00.000Z","ended":"2026-12-13T11:10:00.000Z","exit":0,"passed":6,"failed":0,"skipped":0,"artifacts":[{"name":"results.xml","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}
@@ -32,6 +32,6 @@ Use public aliases for the host and tool names. Identifiers and versions use 1 t
 
 ## Reviewing
 
-Call `vibe_ci_receipts` without arguments to list verified receipts and blockers. Pass `{"criterion":"C1"}` to inspect the envelope, digest and key fingerprint. Confirm the suite covers the criterion. In `vibe_submit_review`, use `source` of `attested-ci`, `status` of `passed`, and the exact returned envelope digest as `artifact`. Describe the suite in `steps` and the observed counts in `result`. The 64 KiB review limit includes the attached envelopes. Use independent reviewer evidence for other criteria and all graphics captures.
+List signed receipts and blockers with `vibe_ci_receipts`. Pass `{"criterion":"C1"}` to inspect. Confirm suite coverage. Submit `source` of `attested-ci`, `status` of `passed`, the envelope digest as `artifact`, suite in `steps` and counts in `result`. The 64 KiB review limit includes envelopes. Other criteria and graphics captures require reviewer evidence.
 
 The review card shows **Attested CI**, the criterion and the first 12 hex digits of the public key's SHA-256 fingerprint. Full envelopes and fingerprints are saved with the review and available through item detail.

@@ -76,6 +76,11 @@ const submission = { revision, checks: [check] };
 let trust: string | null;
 let bundle: string;
 let linked = false;
+let platform: NodeJS.Platform;
+let fileChecks = 0;
+vi.mock("@t3tools/shared/hostProcess", () => ({
+  HostProcessPlatform: { defaultValue: () => platform },
+}));
 let redirected = false;
 let invalidUtf8 = false;
 vi.mock("node:fs", async (importOriginal) => {
@@ -85,10 +90,12 @@ vi.mock("node:fs", async (importOriginal) => {
     fd === 2 && invalidUtf8 ? Buffer.from([0xff]) : Buffer.from(fd === 1 ? (trust ?? "") : bundle);
   return {
     ...fs,
-    lstatSync: (path: string) =>
-      path.endsWith(".json")
+    lstatSync: (path: string) => {
+      fileChecks++;
+      return path.endsWith(".json")
         ? { ...file, isFile: () => !linked }
-        : { isDirectory: () => true, uid: 0, mode: 0o755 },
+        : { isDirectory: () => true, uid: 0, mode: 0o755 };
+    },
     openSync: (path: string) => {
       const prefix = sha(item.projectId);
       if (!path.includes("solla-vibe-ci")) throw new Error("unexpected directory");
@@ -112,12 +119,27 @@ describe("attested CI", () => {
   beforeEach(() => {
     trust = JSON.stringify(config);
     bundle = JSON.stringify([receipt]);
+    platform = "linux";
+    fileChecks = 0;
     linked = false;
     redirected = false;
     invalidUtf8 = false;
     vi.spyOn(ci, "readCi").mockImplementation((context) => original(context, now));
   });
   afterEach(() => vi.restoreAllMocks());
+  it("refuses Windows before consulting any directory or file", () => {
+    platform = "win32";
+    expect(blockers()).toContain("unsupported");
+    expect(fileChecks).toBe(0);
+  });
+  it("bounds nesting before parsing even with quoted delimiters", () => {
+    let value = "0";
+    for (let i = 0; i < 8; i++) value = `{"a":"]","b":${value},"c":"["}`;
+    bundle = "[" + value + "]";
+    const parse = vi.spyOn(JSON, "parse");
+    expect(blockers()).toContain("malformed");
+    expect(parse).not.toHaveBeenCalledWith(bundle);
+  });
   it("rejects linked files, swapped descriptors and invalid UTF-8", () => {
     linked = true;
     expect(blockers()).toContain("unsupported");

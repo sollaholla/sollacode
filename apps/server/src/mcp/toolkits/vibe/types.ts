@@ -77,7 +77,7 @@ export const CiLookupResult = Schema.Struct({ detail: Schema.String });
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Include reviewer captures for graphics.",
+      "Required to pass. Use the current revision token and one independent check per criterion. For licensed CI use vibe_ci_receipts and source attested-ci. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))

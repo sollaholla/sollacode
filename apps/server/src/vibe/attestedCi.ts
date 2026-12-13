@@ -53,16 +53,11 @@ const unsupported = "unsupported: attested CI disabled or attester unconfigured"
 // The administrator publishes complete files by atomic rename.
 function readSystemFile(name: string, limit: number) {
   const platform = HostProcessPlatform.defaultValue();
-  const windows = platform === "win32";
-  const parent = windows
-    ? "C:\\Windows\\System32"
-    : platform === "darwin"
-      ? "/private/etc"
-      : "/etc";
+  const parent = platform === "darwin" ? "/private/etc" : "/etc";
   const root = NodePath.join(parent, "solla-vibe-ci");
   for (const path of [parent, root]) {
     const stat = NodeFS.lstatSync(path);
-    if (!stat.isDirectory() || (!windows && (stat.uid !== 0 || (stat.mode & 0o022) !== 0)))
+    if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022) !== 0)
       throw new Error(unsupported);
   }
   const path = NodePath.join(root, name);
@@ -70,8 +65,7 @@ function readSystemFile(name: string, limit: number) {
   if (!before.isFile() || before.nlink !== 1) throw new Error(unsupported);
   const fd = NodeFS.openSync(
     path,
-    NodeFS.constants.O_RDONLY |
-      (windows ? 0 : NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK),
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   );
   try {
     const stat = NodeFS.fstatSync(fd);
@@ -80,7 +74,8 @@ function readSystemFile(name: string, limit: number) {
       stat.dev !== before.dev ||
       stat.ino !== before.ino ||
       stat.nlink !== 1 ||
-      (!windows && (stat.uid !== 0 || (stat.mode & 0o022) !== 0))
+      stat.uid !== 0 ||
+      (stat.mode & 0o022) !== 0
     )
       throw new Error(unsupported);
     if (stat.size > limit) return null;
@@ -104,10 +99,14 @@ function readSystemFile(name: string, limit: number) {
 // Reject excessive nesting before JSON.parse or recursive serialization.
 function parse(text: string) {
   let depth = 0;
+  let quoted = false;
   for (const c of text) {
+    if (c === "\\") throw new Error("escapes are not supported");
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
     if (c === "{" || c === "[") depth++;
     if (c === "}" || c === "]") depth--;
-    if (depth < 0 || depth > 6 || c === "\\") throw new Error("malformed");
+    if (depth < 0 || depth > 6) throw new Error("malformed");
   }
   const value: unknown = JSON.parse(text);
   if (JSON.stringify(value) !== text) throw new Error("malformed");
@@ -135,6 +134,8 @@ function resultBlocker(payload: typeof Envelope.Type.payload, ageMs: number) {
 }
 
 export function readCi(context: Context, now = DateTime.nowUnsafe().epochMilliseconds): CiReport {
+  if (HostProcessPlatform.defaultValue() === "win32")
+    return { error: "unsupported: cannot verify Windows ACLs" };
   if (!context.commit) return { error: "unsupported: no reviewed Git commit" };
   if (!/^[a-f0-9]{24}$/u.test(context.revision)) return { error: "invalid CI review revision" };
   const projectHash = sha(context.project);
