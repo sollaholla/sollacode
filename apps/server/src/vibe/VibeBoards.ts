@@ -152,6 +152,7 @@ import {
   VibeStore,
   VIBE_PAUSE_COMMAND_PREFIX,
   type VibeActiveDeploySummary,
+  type VibeCarryCandidate,
   type VibeDeployAlertCandidate,
   type VibeItemRecord,
   type DeletedWorktree,
@@ -234,7 +235,7 @@ const isNonCodeDeployFailureCategory = (category: VibeDeployFailureCategory | un
   category === "configuration" || category === "authentication";
 
 // Keep refs exact in operational fields. The brief is displayed and becomes agent input.
-const displayDeployRef = (ref: string | null) =>
+export const displayDeployRef = (ref: string | null) =>
   ref === null
     ? null
     : redactSensitiveTextInline(ref)
@@ -318,11 +319,14 @@ export interface VibeBoardsShape {
     board: VibeStoredBoard,
     context: VibeProjectContext,
   ) => Effect.Effect<VibeBoard, VibeError>;
-  readonly recordRelease: (
+  readonly prepareRelease: (
     release: VibeReleaseRecord,
     context: VibeProjectContext,
     board: VibeStoredBoard,
-  ) => Effect.Effect<void, VibeError>;
+  ) => Effect.Effect<VibeReleaseRecord>;
+  readonly recordRelease: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
   readonly deployDirectoryIdentity: (root: string) => Effect.Effect<string | null>;
   readonly addNote: (input: {
     readonly item: VibeItemRecord;
@@ -453,6 +457,11 @@ export interface VibeBoardsShape {
   readonly acknowledgeDeployFailure: (
     input: VibeReleaseAcknowledgeDeployFailureInput,
   ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
+  readonly carryCandidates: (
+    release: VibeReleaseRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, VibeError>;
   /**
    * Scheduler helper: classifies a queued/crash-recovered deploy as `"superseded"` (newer
    * release in the same workspace/branch already deployed), `"deferred"` (strictly newer release
@@ -611,6 +620,54 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
     shell.latestTurn?.state === "running" ||
     (shell.pendingWork ?? null) !== null);
 
+/** Called under the board lock and a transaction. A late binding wins over Retry. */
+export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(function* (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  now: string,
+  manual: boolean,
+) {
+  if (
+    item.status !== "needs-you" ||
+    item.attention?.kind !== "dispatch-failed" ||
+    !item.activeReviewId
+  )
+    return null;
+  const review = Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
+  // Older schedulers closed the review as invalid on a failed start.
+  if (
+    !review ||
+    review.itemId !== item.itemId ||
+    review.round !== item.reviewRound ||
+    (review.status !== "paused" && review.status !== "invalid") ||
+    review.grades.length
+  )
+    return null;
+  const source = { threadId: review.reviewerThreadId, messageId: review.promptMessageId };
+  if ((yield* store.reviewInterruption(source)) === "stop-requested") return null;
+  const receipt = Option.getOrNull(yield* store.getPromptTurn(source));
+  const delivered = receipt && (receipt.turnId !== null || receipt.state === "completed");
+  if (
+    !manual &&
+    !delivered &&
+    (!receipt || receipt.state === "cancelled" || receipt.state === "blocked-authentication")
+  )
+    return null;
+  const replace = !delivered && receipt?.state === "cancelled";
+  yield* store.saveReview({
+    ...review,
+    status: "running",
+    completedAt: null,
+    ...(manual && !delivered ? { promptAttempts: 0 } : {}),
+    // Keep the cancelled message until the scheduler rechecks for a late
+    // start under the board lock. A null dispatch time requests a fresh send.
+    ...(replace ? { promptDispatchedAt: null } : {}),
+  });
+  const next: VibeItemRecord = { ...item, status: "reviewing", attention: null, updatedAt: now };
+  yield* store.saveItem(next);
+  return next;
+});
+
 const isBuilderDispatchFailure = (
   item: VibeItemRecord,
 ): item is VibeItemRecord & { workerThreadId: ThreadId; promptMessageId: MessageId } =>
@@ -684,6 +741,9 @@ export function toVibeReleaseHistoryEntry(
     !options.failureIds.has(record.releaseId)
       ? { deployFailureSuperseded: true }
       : {}),
+    ...(record.deployNotBefore ? { deployNotBefore: record.deployNotBefore } : {}),
+    ...(record.deployedCommit ? { deployedCommit: record.deployedCommit } : {}),
+    ...(record.carriedBy ? { carriedBy: record.carriedBy } : {}),
     pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
     releaseId: record.releaseId,
     projectId: record.projectId,
@@ -701,7 +761,14 @@ export function toVibeReleaseHistoryEntry(
     deployStatus: record.deployStatus === "approval-required" ? null : record.deployStatus,
     deployApprovalRequired: record.deployStatus === "approval-required",
     deployThreadId: record.deployThreadId ?? null,
-    deploySummary: record.deploySummary ?? null,
+    deploySummary: record.duplicateOf
+      ? [
+          `Superseded by release ${record.duplicateOf} with the same landed commits.`,
+          record.deploySummary,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : (record.deploySummary ?? null),
     deployError: record.deployError ?? null,
     deployStartedAt: record.deployStartedAt ?? null,
     deployCompletedAt: record.deployCompletedAt ?? null,
@@ -712,6 +779,7 @@ export function toVibeReleaseHistoryEntry(
     ...(options?.blockedByNewerDeploy !== undefined
       ? { blockedByNewerDeploy: options.blockedByNewerDeploy }
       : {}),
+    ...(record.duplicateOf ? { supersededByDeploy: true, blockedByNewerDeploy: false } : {}),
     ...(record.hasPreviousDeployAttempts ? { hasPreviousDeployAttempts: true } : {}),
     ...(record.latestArchivedDeployAttemptId === undefined
       ? {}
@@ -761,6 +829,7 @@ export function clearCancelledVibeDeploy(release: VibeReleaseRecord): VibeReleas
   return {
     ...release,
     deployExecution: null,
+    deployNotBefore: null,
     deployStatus: null,
     deployThreadId: preserveThread ? release.deployThreadId : null,
     deploySummary: preserveThread ? release.deploySummary : null,
@@ -1387,6 +1456,8 @@ export const make = Effect.gen(function* () {
         gitRepoPath: null,
         autoReleaseReview: true,
         deployMode: "manual",
+        deployQueuePolicy: "every",
+        autoDeploySettleMinutes: 0,
         deployWorkflowFiles: [],
         deployPrompt: null,
         deployModelSelection: null,
@@ -1406,6 +1477,8 @@ export const make = Effect.gen(function* () {
   const emptySettings: VibeWorkspaceSettings = {
     targetBranch: null,
     deployMode: "manual",
+    deployQueuePolicy: "every",
+    autoDeploySettleMinutes: 0,
     deployWorkflowFiles: [],
     deployPrompt: null,
     deployModelSelection: null,
@@ -1440,6 +1513,8 @@ export const make = Effect.gen(function* () {
       ? {
           ...emptySettings,
           deployMode: board.deployMode,
+          deployQueuePolicy: board.deployQueuePolicy,
+          autoDeploySettleMinutes: board.autoDeploySettleMinutes,
           deployWorkflowFiles: board.deployWorkflowFiles,
           deployPrompt: board.deployPrompt,
           deployModelSelection: board.deployModelSelection,
@@ -1503,12 +1578,14 @@ export const make = Effect.gen(function* () {
     return {
       identity,
       modelSelection,
+      deployQueuePolicy: settings.deployQueuePolicy,
+      autoDeploySettleMinutes: settings.autoDeploySettleMinutes,
       workflowFiles: settings.deployWorkflowFiles,
       customPrompt: settings.deployPrompt,
     };
   });
 
-  const recordRelease: VibeBoardsShape["recordRelease"] = (release, context, board) =>
+  const prepareRelease: VibeBoardsShape["prepareRelease"] = (release, context, board) =>
     Effect.gen(function* () {
       const workspaceIdentity = release.workspaceRoot
         ? yield* deployDirectoryIdentity(release.workspaceRoot)
@@ -1516,20 +1593,100 @@ export const make = Effect.gen(function* () {
       const approval = release.workspaceRoot
         ? yield* approveDeploy(board, context, release.workspaceRoot, "auto").pipe(Effect.result)
         : null;
-      yield* store
-        .insertRelease({
-          ...release,
-          workspaceIdentity,
-          deployExecution: approval?._tag === "Success" ? approval.success : null,
-          ...(approval?._tag === "Failure"
-            ? { deployStatus: "failed" as const, deployError: approval.failure.message }
-            : {}),
-        })
-        .pipe(Effect.mapError(storeFailure("recording the release")));
-      yield* store
-        .pruneOldReleases(release.projectId, VIBE_MAX_RELEASES_PER_PROJECT)
-        .pipe(Effect.ignoreCause({ log: false }));
+      return {
+        ...release,
+        workspaceIdentity,
+        deployExecution: approval?._tag === "Success" ? approval.success : null,
+        ...(approval?._tag === "Failure"
+          ? { deployStatus: "failed" as const, deployError: approval.failure.message }
+          : {}),
+      };
     });
+
+  // Call inside the same transaction as the move to merging. A release audit can
+  // return an item to its builder without closing its original batch.
+  const planRelease = Effect.fn("VibeBoards.planRelease")(function* (release: VibeReleaseRecord) {
+    const scope = vibeReleaseDeployScopeKey(release);
+    const pending = new Set(release.itemIds);
+    const reused = new Map<VibeItemId, VibeReleaseRecord>();
+    for (const entry of yield* store.listShippingReleases(release.projectId)) {
+      if (vibeReleaseDeployScopeKey(entry) !== scope) continue;
+      const finished = new Set(entry.memberOutcomes?.map((member) => member.itemId));
+      for (const id of entry.itemIds) {
+        if (finished.has(id) || !pending.delete(id)) continue;
+        reused.set(id, entry);
+      }
+      if (pending.size === 0) break;
+    }
+    return { pending, reused };
+  });
+
+  const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
+    release: VibeReleaseRecord,
+    plan?: Effect.Success<ReturnType<typeof planRelease>>,
+  ) {
+    const { pending, reused } = plan ?? (yield* planRelease(release));
+    const first = reused.values().next().value;
+    if (first && !pending.size) return first;
+    const next = {
+      ...release,
+      itemIds: [...pending],
+      itemTitles: release.itemTitles.filter((_, index) => pending.has(release.itemIds[index]!)),
+    };
+    yield* store.insertRelease(next);
+    yield* store
+      .pruneOldReleases(release.projectId, VIBE_MAX_RELEASES_PER_PROJECT)
+      .pipe(Effect.ignoreCause({ log: false }));
+    return next;
+  });
+
+  const promoteRelease = (
+    prepared: VibeReleaseRecord,
+    promotions: ReadonlyArray<VibeItemRecord>,
+    settings?: VibeWorkspaceSettings,
+  ) =>
+    store
+      .withTransaction(
+        Effect.gen(function* () {
+          const plan = yield* planRelease(prepared);
+          // A reused approval may include other items. Do not retag their release.
+          if (prepared.releaseVersion !== null) {
+            for (const entry of plan.reused.values()) {
+              if (entry.releaseVersion !== prepared.releaseVersion) return null;
+            }
+          }
+          const release = yield* recordRelease(prepared, plan);
+          if (settings && prepared.workspaceRoot) {
+            yield* store.saveWorkspaceSettings(
+              prepared.projectId,
+              prepared.workspaceRoot,
+              settings,
+            );
+          }
+          for (const promotion of promotions) {
+            yield* store.saveItem({
+              ...promotion,
+              acceptedReleaseId: prepared.autoApproved
+                ? null
+                : (plan.reused.get(promotion.itemId)?.releaseId ?? release.releaseId),
+            });
+          }
+          return release;
+        }),
+      )
+      .pipe(
+        Effect.mapError(storeFailure("approving release items")),
+        Effect.flatMap((release) =>
+          release
+            ? Effect.succeed(release)
+            : Effect.fail(
+                new VibeInvalidRequestError({
+                  detail:
+                    "The requested version conflicts with an open release. Omit the version to keep its original approval.",
+                }),
+              ),
+        ),
+      );
 
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
     Effect.gen(function* () {
@@ -1694,7 +1851,7 @@ export const make = Effect.gen(function* () {
   const loadDeployScopeState = (
     board: VibeStoredBoard,
     context: VibeProjectContext,
-    releases: ReadonlyArray<VibeReleaseRecord>,
+    releases: ReadonlyArray<Pick<VibeReleaseRecord, "workspaceRoot" | "baseBranch">>,
     options?: {
       readonly preloaded?: {
         readonly latestDeployed?: ReadonlyArray<VibeLatestDeployedRelease>;
@@ -1731,7 +1888,7 @@ export const make = Effect.gen(function* () {
         latestDeployedByScope,
         latestActiveByScope,
         resolveWorkspaceRoot,
-        findSuperseding: (release: VibeReleaseRecord) =>
+        findSuperseding: (release: VibeReleaseRecord | VibeCarryCandidate) =>
           findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
           findNewerActiveDeployFromMap(release, latestActiveByScope, scope),
@@ -1812,6 +1969,22 @@ export const make = Effect.gen(function* () {
         };
       });
     });
+
+  const carryCandidates: VibeBoardsShape["carryCandidates"] = Effect.fn(
+    "VibeBoards.carryCandidates",
+  )(function* (release, board, context) {
+    const candidates = yield* store
+      .listCarryCandidates(release.projectId, release.baseBranch)
+      .pipe(Effect.mapError(storeFailure("loading undeployed releases")));
+    const state = yield* loadDeployScopeState(board, context, [release, ...candidates]);
+    const key = vibeReleaseDeployScopeKey(release, state.scope);
+    return candidates.filter(
+      (candidate) =>
+        compareVibeReleaseOrder(release, candidate) > 0 &&
+        vibeReleaseDeployScopeKey(candidate, state.scope) === key &&
+        !state.findSuperseding(candidate),
+    );
+  });
 
   const queuedDeployOrder: VibeBoardsShape["queuedDeployOrder"] = (release, board, context) =>
     loadDeployScopeState(board, context, [release]).pipe(
@@ -2118,7 +2291,11 @@ export const make = Effect.gen(function* () {
       const rows = yield* store
         .listDeployAttempts(input, historyFetchLimit)
         .pipe(Effect.mapError(storeFailure("reading previous deploy attempts")));
-      const attempts = rows.slice(0, historyPageSize);
+      const attempts = rows
+        .slice(0, historyPageSize)
+        .map(({ deployedCommit, ...attempt }) =>
+          deployedCommit ? { ...attempt, deployedCommit } : attempt,
+        );
       return {
         attempts,
         nextBeforeAttemptId:
@@ -2325,6 +2502,8 @@ export const make = Effect.gen(function* () {
           }
         }
         if (
+          input.deployQueuePolicy !== undefined ||
+          input.autoDeploySettleMinutes !== undefined ||
           input.deployMode !== undefined ||
           nextDeployWorkflowFiles !== undefined ||
           nextDeployPrompt !== undefined ||
@@ -2345,6 +2524,12 @@ export const make = Effect.gen(function* () {
           settings.set(context.deployWorkspaceRoot, {
             ...(yield* getSettings(context.deployWorkspaceRoot)),
             ...(deployIdentity !== undefined ? { deployIdentity } : {}),
+            ...(input.deployQueuePolicy !== undefined
+              ? { deployQueuePolicy: input.deployQueuePolicy }
+              : {}),
+            ...(input.autoDeploySettleMinutes !== undefined
+              ? { autoDeploySettleMinutes: input.autoDeploySettleMinutes }
+              : {}),
             ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
             ...(nextDeployWorkflowFiles !== undefined
               ? { deployWorkflowFiles: nextDeployWorkflowFiles }
@@ -2434,9 +2619,9 @@ export const make = Effect.gen(function* () {
             createdAt: now,
             shippedAt: null,
           });
-          yield* recordRelease(releaseEntry, context, next);
-          for (const item of staged) {
-            const promoted: VibeItemRecord = {
+          const prepared = yield* prepareRelease(releaseEntry, context, next);
+          const promotions = staged.map(
+            (item): VibeItemRecord => ({
               ...item,
               status: "merging",
               releaseTargetBranch: effectiveBranch,
@@ -2451,10 +2636,10 @@ export const make = Effect.gen(function* () {
               releaseNudgedAt: null,
               releaseConflictFiles: [],
               updatedAt: now,
-            };
-            yield* store
-              .saveItem(promoted)
-              .pipe(Effect.mapError(storeFailure("promoting staged item")));
+            }),
+          );
+          yield* promoteRelease(prepared, promotions);
+          for (const promoted of promotions) {
             yield* addNote({
               item: promoted,
               kind: "system",
@@ -3401,9 +3586,19 @@ export const make = Effect.gen(function* () {
         : [];
       let autoDeployQueued = false;
       let resolvedItemVersion = item.releaseVersion;
+      // Older servers could leave several open approvals across a restart.
+      // The newest batch owns this member. Settle only its redundant memberships
+      // so other items in a partially landed batch can still ship.
+      const claimed = new Set<string>();
       for (const release of releases) {
+        const key = vibeReleaseDeployScopeKey(release, legacyScope);
+        const member: VibeReleaseMemberOutcome =
+          outcome.status === "landed" && claimed.has(key)
+            ? { itemId: item.itemId, status: "cancelled" }
+            : outcome;
+        claimed.add(key);
         const outcomes = new Map(release.memberOutcomes?.map((member) => [member.itemId, member]));
-        outcomes.set(item.itemId, outcome);
+        outcomes.set(item.itemId, member);
         for (const id of release.itemIds) {
           if (outcomes.has(id)) continue;
           const entry = items.get(id);
@@ -3435,10 +3630,10 @@ export const make = Effect.gen(function* () {
         }
         let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
         if (nextReleaseVersion !== null) {
-          if (outcome.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
+          if (member.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
             resolvedItemVersion = nextReleaseVersion;
           }
-        } else if (outcome.status === "landed" && item.releaseVersion !== null) {
+        } else if (member.status === "landed" && item.releaseVersion !== null) {
           const scope = legacyScope ?? {
             fallbackWorkspaceRoot: release.workspaceRoot,
             fallbackBranch: release.baseBranch,
@@ -3477,6 +3672,17 @@ export const make = Effect.gen(function* () {
           status,
           shippedAt: status === "shipped" ? now : null,
           deployStatus: nextDeployStatus,
+          deployNotBefore:
+            nextDeployStatus === "queued" &&
+            release.deployStatus !== "queued" &&
+            release.deployExecution?.deployQueuePolicy === "newest" &&
+            release.deployExecution.autoDeploySettleMinutes > 0
+              ? DateTime.formatIso(
+                  DateTime.makeUnsafe(
+                    Date.parse(now) + release.deployExecution.autoDeploySettleMinutes * 60_000,
+                  ),
+                )
+              : (release.deployNotBefore ?? null),
         });
       }
       if (outcome.status === "landed" && resolvedItemVersion !== item.releaseVersion) {
@@ -4003,6 +4209,25 @@ export const make = Effect.gen(function* () {
             detail: "Target local changes can only be stashed when retrying a blocked merge.",
           });
         }
+        if (
+          placement === "front" &&
+          item.attention.kind === "dispatch-failed" &&
+          item.activeReviewId
+        ) {
+          yield* requireActivation(item.projectId, itemId);
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
+          const resumed = yield* store
+            .withTransaction(resumeReviewerStart(store, item, now, true))
+            .pipe(Effect.mapError(storeFailure("retrying reviewer startup")));
+          if (resumed) {
+            yield* addNote({
+              item: resumed,
+              kind: "system",
+              text: "Resuming the same review round.",
+            });
+            return resumed;
+          }
+        }
         const retryCommitBlocked = vibeItemHasBlockedCheckoutCommit(item) && placement !== "end";
         const retryReview = item.attention.kind === "review-commit-blocked" && placement !== "end";
         const isReleaseAttention =
@@ -4471,37 +4696,38 @@ export const make = Effect.gen(function* () {
           ...(nextStatus === "done" ? { resumeNote: null } : {}),
           updatedAt: now,
         };
-        yield* (
-          next.status === "done"
-            ? store.withTransaction(
-                Effect.gen(function* () {
-                  yield* store.saveItem(next);
-                  yield* store.deleteDeployHoldsForItem(next.itemId);
-                }),
-              )
-            : store.saveItem(next)
-        ).pipe(Effect.mapError(storeFailure("accepting the item")));
-
-        if (shouldMergeNow) {
-          yield* recordRelease(
-            makeInitialReleaseRecord({
-              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-              projectId: item.projectId,
-              baseBranch: releaseTargetBranch,
-              workspaceRoot: repositoryRoot,
-              releaseVersion: null,
-              status: "shipping",
-              autoApproved: false,
-              itemIds: [item.itemId],
-              itemTitles: [item.title],
-              landedCommits: [],
-              createdAt: now,
-              shippedAt: null,
+        const prepared = shouldMergeNow
+          ? yield* prepareRelease(
+              makeInitialReleaseRecord({
+                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                projectId: item.projectId,
+                baseBranch: releaseTargetBranch,
+                workspaceRoot: repositoryRoot,
+                releaseVersion: null,
+                status: "shipping",
+                autoApproved: false,
+                itemIds: [item.itemId],
+                itemTitles: [item.title],
+                landedCommits: [],
+                createdAt: now,
+                shippedAt: null,
+              }),
+              context,
+              storedBoard,
+            )
+          : null;
+        const accepted = yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              const owner = prepared ? yield* recordRelease(prepared) : null;
+              // An override belongs to this item alone, even in an auto-approved batch.
+              const saved = { ...next, acceptedReleaseId: owner?.releaseId ?? null };
+              yield* store.saveItem(saved);
+              if (saved.status === "done") yield* store.deleteDeployHoldsForItem(saved.itemId);
+              return saved;
             }),
-            context,
-            storedBoard,
-          ).pipe(Effect.ignoreCause({ log: true }));
-        }
+          )
+          .pipe(Effect.mapError(storeFailure("accepting the item")));
 
         const gradeSummary =
           targetReview && lowest
@@ -4513,11 +4739,11 @@ export const make = Effect.gen(function* () {
             ? ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
-          item: next,
+          item: accepted,
           kind: "system",
           text: `${gradeSummary}${resetNote}${destinationNote}`,
         });
-        return next;
+        return accepted;
       }),
     ).pipe(
       Effect.tap((item) => finishChange(item.projectId)),
@@ -5664,6 +5890,8 @@ export const make = Effect.gen(function* () {
         releaseApproval: board.releaseApproval,
         autoReleaseReview: board.autoReleaseReview !== false,
         deployMode: board.deployMode ?? "manual",
+        deployQueuePolicy: board.deployQueuePolicy,
+        autoDeploySettleMinutes: board.autoDeploySettleMinutes,
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],
         deployPrompt: board.deployPrompt ?? null,
         deployModelSelection: board.deployModelSelection ?? null,
@@ -5735,15 +5963,6 @@ export const make = Effect.gen(function* () {
         }
         yield* requireActivation(input.projectId);
         const now = yield* nowIso;
-        if (input.targetBranch !== undefined && input.targetBranch !== board.targetBranch) {
-          const settings = yield* workspaceSettings(storedBoard, context, context.workspaceRoot);
-          yield* store
-            .saveWorkspaceSettings(input.projectId, context.workspaceRoot, {
-              ...settings,
-              targetBranch: input.targetBranch,
-            })
-            .pipe(Effect.mapError(storeFailure("saving target branch")));
-        }
         const releaseId = VibeReleaseId.make(NodeCrypto.randomUUID());
         const baseBranch =
           input.targetBranch ??
@@ -5751,6 +5970,13 @@ export const make = Effect.gen(function* () {
           targets[0]?.baseBranch ??
           context.detection.baseBranch;
         const requestedVersion = input.releaseVersion ?? null;
+        const updatedSettings =
+          input.targetBranch !== undefined && input.targetBranch !== board.targetBranch
+            ? {
+                ...(yield* workspaceSettings(storedBoard, context, context.workspaceRoot)),
+                targetBranch: input.targetBranch,
+              }
+            : undefined;
         const releaseEntry = makeInitialReleaseRecord({
           releaseId,
           projectId: input.projectId,
@@ -5765,9 +5991,9 @@ export const make = Effect.gen(function* () {
           createdAt: now,
           shippedAt: null,
         });
-        yield* recordRelease(releaseEntry, context, storedBoard);
-        for (const item of targets) {
-          const next: VibeItemRecord = {
+        const prepared = yield* prepareRelease(releaseEntry, context, storedBoard);
+        const promotions = targets.map(
+          (item): VibeItemRecord => ({
             ...item,
             status: "merging",
             releaseApprovedAt: now,
@@ -5783,8 +6009,10 @@ export const make = Effect.gen(function* () {
             releaseNudgedAt: null,
             releaseConflictFiles: [],
             updatedAt: now,
-          };
-          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("approving release item")));
+          }),
+        );
+        const recorded = yield* promoteRelease(prepared, promotions, updatedSettings);
+        for (const next of promotions) {
           yield* addNote({
             item: next,
             kind: "system",
@@ -5795,7 +6023,7 @@ export const make = Effect.gen(function* () {
           });
         }
         return {
-          releaseId,
+          releaseId: recorded.releaseId,
           shippedCount: NonNegativeInt.make(targets.length),
         } satisfies VibeReleaseShipResult;
       }),
@@ -6310,6 +6538,11 @@ export const make = Effect.gen(function* () {
               detail: "Wait for this release to finish shipping before deploying it.",
             });
           }
+          if (release.duplicateOf) {
+            return yield* new VibeInvalidRequestError({
+              detail: `This duplicate was superseded by release ${release.duplicateOf}.`,
+            });
+          }
           if (release.deployStatus === "queued" || release.deployStatus === "running") {
             return yield* new VibeInvalidRequestError({
               detail: "A deploy is already queued or running for this release.",
@@ -6416,6 +6649,8 @@ export const make = Effect.gen(function* () {
           workspaceRoot,
           workspaceIdentity: deployExecution.identity,
           deployExecution,
+          deployNotBefore: null,
+          deployedCommit: null,
           deployStatus: "queued",
           deployThreadId: null,
           deploySummary: null,
@@ -6872,11 +7107,44 @@ export const make = Effect.gen(function* () {
             }),
           )?.deployWorkspaceRoot ?? null)
         : null);
+    const holdOlder =
+      result.status === "failed" && release.deployExecution?.deployQueuePolicy === "newest";
+    const active = holdOlder
+      ? yield* store
+          .listProjectActiveDeploys(release.projectId)
+          .pipe(Effect.mapError(storeFailure("checking queued deploys")))
+      : [];
+    const failureScope =
+      active.length && board && Option.isSome(context)
+        ? (yield* resolveLegacyDeployScope(board, context.value, [release, ...active])).scope
+        : undefined;
     const retired = yield* store
       .withTransaction(
         Effect.gen(function* () {
           yield* store.saveRelease(updated);
+          for (const older of active) {
+            if (
+              older.deployStatus === "queued" &&
+              compareVibeReleaseOrder(release, older) > 0 &&
+              vibeReleaseDeployScopeKey(older, failureScope) ===
+                vibeReleaseDeployScopeKey(release, failureScope)
+            ) {
+              yield* store.holdQueuedDeploy(older.releaseId);
+            }
+          }
           if (result.status === "succeeded") {
+            if (updated.deployedCommit && updated.deployExecution?.deployQueuePolicy === "newest") {
+              const label = displayDeployRef(
+                (updated.releaseVersion ?? updated.releaseId).slice(0, 160),
+              );
+              for (const carried of updated.deployExecution.carriedReleases ?? []) {
+                yield* store.recordCarrier(
+                  updated.projectId,
+                  carried.releaseId,
+                  label ?? "newer release",
+                );
+              }
+            }
             const retiredItems = yield* reconcileSuccessfulDeploy(updated, now, successScope);
             // The release record retains the deployment and commit history. Only
             // reconsider the exact landed items, never a reopened or held checkout.
@@ -7091,6 +7359,7 @@ export const make = Effect.gen(function* () {
     git,
     projectContext,
     scopedBoard,
+    prepareRelease,
     recordRelease,
     deployDirectoryIdentity,
     itemRepositoryRoot,
@@ -7139,6 +7408,7 @@ export const make = Effect.gen(function* () {
     releaseHistoryStream,
     deployAttempts,
     acknowledgeDeployFailure,
+    carryCandidates,
     queuedDeployOrder,
     reportProgress,
     submitWork,

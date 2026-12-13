@@ -371,6 +371,41 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       }),
   );
 
+  it.effect.each([1, 1024])(
+    "closes the transport on a message over the length cap across %i-byte chunks",
+    (chunkSize) =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const notifications: Array<CodexProtocol.CodexAppServerIncomingNotification> = [];
+        const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          maxIncomingMessageLength: 64,
+          onNotification: (notification) =>
+            Effect.sync(() => {
+              notifications.push(notification);
+            }),
+          onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+        });
+        const response = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+        yield* Queue.take(output);
+
+        const small = '{"method":"x/small","params":{}}';
+        // No newline ever arrives: the cap must trip on the buffered fragment.
+        const bytes = encoder.encode(`${small}\n{"id":1,"result":{"pad":"${"x".repeat(200)}`);
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          yield* Queue.offer(input, bytes.subarray(offset, offset + chunkSize));
+        }
+
+        yield* Deferred.await(termination);
+        assert.deepEqual(notifications, [{ method: "x/small", params: {} }]);
+        const failed = yield* Fiber.join(response).pipe(
+          Effect.match({ onFailure: () => true, onSuccess: () => false }),
+        );
+        assert.isTrue(failed);
+      }),
+  );
+
   it.effect("reports a malformed fragmented final line before input stream termination", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();

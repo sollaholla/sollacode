@@ -1,6 +1,7 @@
 import {
   type ApprovalRequestId,
   EventId,
+  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   type ProviderEvent,
   type ProviderSession,
@@ -27,6 +28,7 @@ import type { CodexBackgroundTask } from "./CodexSubagentRouting.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import { registerCodexSessionHandlers } from "./codexSessionRuntime/serverHandlers.ts";
 import { createCodexSessionOperations } from "./codexSessionRuntime/sessionOperations.ts";
+import { REVIEWER_MAX_INCOMING_MESSAGE_LENGTH } from "./codexSessionRuntime/reviewerIsolation.ts";
 import {
   PROVIDER,
   type ApprovalCorrelation,
@@ -132,7 +134,7 @@ export const makeCodexSessionRuntime = (
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-          cwd: options.cwd,
+          cwd: options.codexCwd ?? options.cwd,
           env,
           extendEnv: false,
           forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
@@ -157,6 +159,11 @@ export const makeCodexSessionRuntime = (
     >(() => Effect.void);
     const clientContext = yield* CodexClient.layerChildProcess(child, {
       requestTimeout: CODEX_APP_SERVER_REQUEST_TIMEOUT,
+      // A review thread reads configuration a builder can influence; refuse to
+      // buffer an unbounded message from it.
+      ...(isVibeReviewThreadId(options.threadId)
+        ? { maxIncomingMessageLength: REVIEWER_MAX_INCOMING_MESSAGE_LENGTH }
+        : {}),
       onTermination: (error) =>
         Ref.get(terminationHandler).pipe(
           Effect.flatMap((handle) => handle(error)),
