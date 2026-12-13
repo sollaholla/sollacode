@@ -2808,3 +2808,38 @@ label:has(> select#reasoning-effort) select {
     animation: none;
   }
 }
+
+/* The board combines controls from several toolbars. Give their outer surfaces
+   one outline and leave state colors to the fill, label and badges. */
+@media (width < 48rem) {
+  [data-slot="vibe-project-header"]
+    :is(button, .vibe-projects-link, .vibe-project-status, [data-slot="host-vitals-chip"] > span) {
+    height: 1.75rem;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background-clip: padding-box;
+  }
+
+  [data-slot="vibe-project-header"] button:not(:focus-visible) {
+    box-shadow: none;
+  }
+
+  [data-slot="vibe-project-header"] button::before {
+    box-shadow: none;
+  }
+
+  [data-slot="vibe-project-header"]
+    :is(button, [data-slot="host-vitals-chip"], .vibe-project-status)
+    svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  /* Half of each 4px gap belongs to each adjacent 28px control. */
+  @media (pointer: coarse) {
+    [data-slot="vibe-project-header"] button::after {
+      min-width: 2rem;
+      min-height: 2rem;
+    }
+  }
+}

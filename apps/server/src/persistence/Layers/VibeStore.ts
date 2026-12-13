@@ -1016,9 +1016,16 @@ const makeVibeStore = Effect.gen(function* () {
     Result: ReleaseDbRow,
     execute: ({ projectId, limit }) => sql`
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
-      WHERE project_id = ${projectId}
+      WHERE release_id IN (
+        SELECT release_id FROM (
+          SELECT release_id FROM vibe_releases WHERE project_id = ${projectId}
+          ORDER BY created_at DESC, release_id DESC LIMIT ${limit}
+        )
+        UNION
+        SELECT release_id FROM vibe_releases WHERE project_id = ${projectId}
+          AND deploy_status IN ('queued', 'running')
+      )
       ORDER BY created_at DESC, release_id DESC
-      LIMIT ${limit}
     `,
   });
 
@@ -2788,10 +2795,10 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listActiveDeploys")),
       ),
-    listReleases: (projectId, limit) =>
+    listRecentAndActiveReleases: (projectId, limit) =>
       listReleaseRows({ projectId, limit: NonNegativeInt.make(limit) }).pipe(
         Effect.map((rows) => rows.map(toReleaseRecord)),
-        Effect.mapError(mapStoreError("VibeStore.listReleases")),
+        Effect.mapError(mapStoreError("VibeStore.listRecentAndActiveReleases")),
       ),
     listReleaseVersions: (projectId) =>
       listReleaseVersionRows(projectId).pipe(

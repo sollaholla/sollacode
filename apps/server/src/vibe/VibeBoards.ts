@@ -94,6 +94,7 @@ import {
 } from "@t3tools/contracts";
 import {
   buildLatestActiveDeployByScope,
+  isActiveDeploy,
   buildLatestDeployedByScope,
   compareVibeReleaseOrder,
   findNewerActiveDeployFromMap,
@@ -628,6 +629,29 @@ export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) 
     .getPromptTurn({ threadId: item.workerThreadId, messageId: item.promptMessageId })
     .pipe(Effect.map(Option.exists((turn) => turn.turnId !== null || turn.state !== "cancelled")));
 };
+
+const recentReleaseLimit = 20;
+
+function activeDeploySummaries(
+  releases: ReadonlyArray<VibeReleaseRecord>,
+): VibeActiveDeploySummary[] {
+  return releases.flatMap((release) =>
+    isActiveDeploy(release) ? [{ ...release, workspaceRoot: release.workspaceRoot ?? null }] : [],
+  );
+}
+
+function compactOverflowRelease(release: VibeReleaseHistoryEntry, index: number) {
+  return index < recentReleaseLimit
+    ? release
+    : {
+        ...release,
+        itemIds: [],
+        itemTitles: [],
+        landedCommits: [],
+        deploySummary: null,
+        deployError: null,
+      };
+}
 
 /** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export function toVibeReleaseHistoryEntry(
@@ -1783,7 +1807,6 @@ export const make = Effect.gen(function* () {
         notes,
         reviews,
         releases,
-        activeDeploys,
         pendingInterrupts,
         interruptStopUnconfirmed,
         unconfirmedInterruptThreadIds,
@@ -1800,10 +1823,9 @@ export const make = Effect.gen(function* () {
           )
           .pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReviews(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
-        store.listReleases(projectId, 20).pipe(Effect.mapError(storeFailure("reading the board"))),
         store
-          .listProjectActiveDeploys(projectId)
-          .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
+          .listRecentAndActiveReleases(projectId, recentReleaseLimit)
+          .pipe(Effect.mapError(storeFailure("reading the board"))),
         store
           .hasPendingInterrupts(projectId)
           .pipe(Effect.mapError(storeFailure("reading the board"))),
@@ -1817,6 +1839,7 @@ export const make = Effect.gen(function* () {
         store.listHeldReleases(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         currentFailureIds(storedBoard),
       ]);
+      const activeDeploys = activeDeploySummaries(releases);
       const activeDeployCount = NonNegativeInt.make(activeDeploys.length);
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
       const baseBranch =
@@ -1887,17 +1910,7 @@ export const make = Effect.gen(function* () {
             grades: dto.grades.map((grade) => ({ ...grade, findings: "" })),
           };
         }),
-        recentReleases: [
-          ...enrichedReleases.slice(0, releases.length),
-          ...enrichedReleases.slice(releases.length).map((release) => ({
-            ...release,
-            itemIds: [],
-            itemTitles: [],
-            landedCommits: [],
-            deploySummary: null,
-            deployError: null,
-          })),
-        ],
+        recentReleases: enrichedReleases.map(compactOverflowRelease),
         failedDeployCount: NonNegativeInt.make(failureIds.size),
         activeDeployCount,
         usesWorktrees,
@@ -5404,17 +5417,14 @@ export const make = Effect.gen(function* () {
         fresh: true,
       });
       const board = yield* scopedBoard(storedBoard, context);
-      const [items, reviews, recentReleases, focusedRelease, latestDeployed, activeDeploys] =
-        yield* Effect.all([
-          store.listItems(projectId),
-          store.listReviews(projectId),
-          store.listReleases(projectId, 20),
-          releaseId
-            ? store.getRelease(releaseId)
-            : Effect.succeed(Option.none<VibeReleaseRecord>()),
-          store.listLatestDeployedReleases(projectId),
-          store.listProjectActiveDeploys(projectId),
-        ]).pipe(Effect.mapError(storeFailure("reading release preview")));
+      const [items, reviews, recentReleases, focusedRelease, latestDeployed] = yield* Effect.all([
+        store.listItems(projectId),
+        store.listReviews(projectId),
+        store.listRecentAndActiveReleases(projectId, recentReleaseLimit),
+        releaseId ? store.getRelease(releaseId) : Effect.succeed(Option.none<VibeReleaseRecord>()),
+        store.listLatestDeployedReleases(projectId),
+      ]).pipe(Effect.mapError(storeFailure("reading release preview")));
+      const activeDeploys = activeDeploySummaries(recentReleases);
 
       const usesWorktrees = context.detection.kind === "worktree";
       const baseBranch =
@@ -5595,7 +5605,9 @@ export const make = Effect.gen(function* () {
         totalFiles: NonNegativeInt.make(uniqueFiles.size),
         totalAdditions: NonNegativeInt.make(totalAdditions),
         totalDeletions: NonNegativeInt.make(totalDeletions),
-        recentReleases: enrichedPreviewReleases.slice(0, recentReleases.length),
+        recentReleases: enrichedPreviewReleases
+          .slice(0, recentReleases.length)
+          .map(compactOverflowRelease),
         focusedRelease: focusedRecord
           ? focusedIndex >= 0
             ? (enrichedPreviewReleases[focusedIndex] ?? null)

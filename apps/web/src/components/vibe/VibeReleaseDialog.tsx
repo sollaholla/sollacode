@@ -31,6 +31,7 @@ import {
   findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
+  isActiveDeploy,
   hasVibeDeployConfig,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
@@ -1051,10 +1052,15 @@ export function VibeReleaseDialog({
   const availableBranches = preview?.availableBranches ?? [];
   const stagedItems = canRelease ? (preview?.stagedItems ?? []) : [];
   const shippingItems = preview?.shippingItems ?? [];
-  const recentReleases =
-    liveRecentReleases && liveRecentReleases.length > 0
-      ? liveRecentReleases
-      : (preview?.recentReleases ?? []);
+  const recentReleases = useMemo(() => {
+    const entries = liveRecentReleases ?? preview?.recentReleases ?? [];
+    const unique = new Map<VibeReleaseId, VibeReleaseHistoryEntry>();
+    for (const entry of entries) {
+      if (activeDeployTotal === 0 && isActiveDeploy(entry)) continue;
+      if (!unique.has(entry.releaseId) || isActiveDeploy(entry)) unique.set(entry.releaseId, entry);
+    }
+    return [...unique.values()];
+  }, [liveRecentReleases, preview?.recentReleases, activeDeployTotal]);
   const liveFocused = recentReleases.find((release) => release.releaseId === historyReleaseId);
   const savedFocused =
     preview?.focusedRelease?.releaseId === historyReleaseId ? preview?.focusedRelease : undefined;
@@ -1157,16 +1163,14 @@ export function VibeReleaseDialog({
   const canAutoDeploy =
     repository?.usesWorktrees === true &&
     sameVibeWorkspacePath(deployRoot, repository.repositoryRoot);
-  const activeDeployCount =
-    activeDeployTotal ??
-    recentReleases.filter(
-      (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-    ).length;
+  const activeDeployments = recentReleases.filter(isActiveDeploy);
+  const activeDeployCount = activeDeployTotal ?? activeDeployments.length;
+  const pastReleases = recentReleases.filter((entry) => !isActiveDeploy(entry));
   const recentFailures = recentReleases.filter(hasUnacknowledgedDeployFailure);
   const failedDeployCount = failedDeployTotal ?? recentFailures.length;
   // Board-wide totals, history pagination, and acknowledgment shipped together.
   const supportsHistoryPaging = failedDeployTotal !== undefined;
-  const deployHistory = recentReleases.filter(
+  const deployHistory = pastReleases.filter(
     (entry) =>
       (entry.status === "shipped" && !hasUnacknowledgedDeployFailure(entry)) ||
       entry.pendingAutoDeploy ||
@@ -1836,7 +1840,7 @@ export function VibeReleaseDialog({
               role="tablist"
               aria-label="Release sections"
               onKeyDown={handleTabKeyDown}
-              className="grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 md:inline-flex md:w-auto md:self-start"
+              className="grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 max-md:[&>button]:flex-wrap max-[440px]:[&>button>svg]:hidden max-[440px]:[&>button>span:first-of-type]:basis-full md:inline-flex md:w-auto md:self-start"
             >
               <button
                 ref={(el) => {
@@ -1990,6 +1994,12 @@ export function VibeReleaseDialog({
         >
           {tab === "deploy" ? (
             <div className="flex flex-col gap-4">
+              {activeDeployments.length > 0 ? (
+                <section aria-label="Active deployments" className="flex flex-col gap-2.5">
+                  <TabSectionHeading title="Active deployments" />
+                  {activeDeployments.map((entry) => renderRelease(entry))}
+                </section>
+              ) : null}
               {failedDeployCount > 0 ? (
                 <section aria-label="Deploy failures" className="flex flex-col gap-2.5">
                   <TabSectionHeading title="Deploy failures" tone="rose" />
@@ -2419,7 +2429,9 @@ export function VibeReleaseDialog({
                   }
                 />
                 {deployHistory.slice(0, 5).map((entry) => renderRelease(entry))}
-                {deployHistory.length === 0 && failedDeployCount === 0 ? (
+                {activeDeployCount === 0 &&
+                deployHistory.length === 0 &&
+                failedDeployCount === 0 ? (
                   <TabEmptyState
                     icon={<CloudUploadIcon className="size-4" aria-hidden="true" />}
                     title="No deployments yet"
@@ -2492,7 +2504,7 @@ export function VibeReleaseDialog({
                 />
               ) : recentReleases.length > 0 ? (
                 <div className="flex flex-col gap-2.5">
-                  {recentReleases.map((entry) => renderRelease(entry))}
+                  {[...activeDeployments, ...pastReleases].map((entry) => renderRelease(entry))}
                 </div>
               ) : (
                 <TabEmptyState

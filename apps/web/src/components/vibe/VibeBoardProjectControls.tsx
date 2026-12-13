@@ -23,7 +23,7 @@ import GitActionsControl from "../GitActionsControl";
 import { ProjectScriptsControlForProject } from "../ProjectScriptsControl";
 import { TerminalSessionIcon } from "../chat/TerminalSessionIcon";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
-import { ToolbarControl } from "../ui/toolbar-control";
+import { COMPACT_PROJECT_TRIGGER, ToolbarControl } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 /** Stable terminal session namespace for project scripts launched from a Vibe board. */
@@ -265,7 +265,7 @@ export const VibeBoardProjectControls = memo(function VibeBoardProjectControls({
                 aria-label={terminalDrawerOpen ? "Hide project terminal" : "Show project terminal"}
                 aria-pressed={terminalDrawerOpen}
                 className={cn(
-                  "max-md:h-7 max-md:w-7 max-md:min-h-7 max-md:min-w-7 max-md:rounded-[8px] max-sm:h-7 max-sm:w-7 max-sm:min-h-7 max-sm:min-w-7 pointer-coarse:max-md:min-h-7 pointer-coarse:max-md:min-w-7",
+                  COMPACT_PROJECT_TRIGGER,
                   terminalDrawerOpen && "border-primary/45 bg-primary/[0.08] text-foreground",
                 )}
                 onClick={onToggleTerminalDrawer}

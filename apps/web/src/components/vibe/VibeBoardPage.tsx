@@ -73,6 +73,7 @@ import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   hasUnacknowledgedDeployFailure,
+  isActiveDeploy,
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   latestAcceptableVibeReview,
@@ -269,7 +270,7 @@ const FRESH_CHAT_TRADEOFF =
 const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
 const MOBILE_SECONDARY_ACTION =
-  "h-6.5 shrink-0 gap-1 px-1 text-[11px] sm:h-6.5 md:hidden @min-[440px]/header-actions:px-2";
+  "h-7 shrink-0 gap-1 px-1 text-[11px] sm:h-7 md:hidden @min-[440px]/header-actions:px-2";
 const MOBILE_PRIMARY_ACTION =
   "h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2 @max-[350px]/header-actions:w-7 @max-[350px]/header-actions:px-0";
 const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
@@ -1947,6 +1948,8 @@ export function VibeBoardPage({
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileReleaseRef = useRef<HTMLButtonElement>(null);
+  const desktopReleaseRef = useRef<HTMLButtonElement>(null);
   const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
   const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
   const boardHeaderRef = useRef<HTMLElement>(null);
@@ -3373,11 +3376,7 @@ export function VibeBoardPage({
   }, [pendingSwapItem, slotsFull, snapshot?.items, swappableActiveItems.length]);
   const activeDeployCount = useMemo(
     () =>
-      snapshot?.activeDeployCount ??
-      snapshot?.recentReleases.filter(
-        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-      ).length ??
-      0,
+      snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
   );
   const displayStatus = useMemo(
@@ -3966,20 +3965,21 @@ export function VibeBoardPage({
         >
           {/* Top bar */}
           <header
+            data-slot="vibe-project-header"
             ref={boardHeaderRef}
             tabIndex={-1}
-            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
+            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
           >
             <div className="flex min-w-0 items-center justify-between gap-1 md:justify-start md:gap-1.5">
               <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
                 <SidebarTrigger
-                  className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
+                  className="size-7 shrink-0 sm:size-7 md:hidden"
                   aria-label="Toggle sidebar"
                 />
                 <Link
                   to={"/vibe" as never}
                   aria-label="Projects"
-                  className="relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+                  className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
                 >
                   <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
                   <span className="max-sm:hidden">Projects</span>
@@ -4029,11 +4029,13 @@ export function VibeBoardPage({
                       <Button
                         type="button"
                         size="xs"
-                        variant={isSchedulerEnabled ? "outline" : "default"}
+                        variant="outline"
                         aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                         className={cn(
                           MOBILE_PRIMARY_ACTION,
-                          isSchedulerEnabled && TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                          isSchedulerEnabled
+                            ? TOOLBAR_CONTROL_OUTLINE_SURFACE
+                            : "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
                         )}
                         onClick={() =>
                           void updateBoard({
@@ -4081,7 +4083,7 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 md:contents"
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-1 md:mr-auto md:shrink-0 md:gap-2">
+                <div className="flex shrink-0 items-center gap-1 md:mr-auto md:gap-2">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -4089,13 +4091,18 @@ export function VibeBoardPage({
                         ? () => openReleaseDialog("deploy")
                         : undefined
                     }
-                    className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
+                    className="vibe-project-status max-md:px-1.5 max-md:py-0"
                   />
-                  <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
+                  <HostVitalsChip
+                    environmentId={environmentId}
+                    compact
+                    popoverAlign="start"
+                    className="max-md:[&>*]:px-1!"
+                  />
                 </div>
 
-                {/* Wrap the actions together, including the shared Auto-tag trigger. */}
-                <div className="flex min-w-0 flex-wrap items-center gap-1 md:gap-1.5">
+                {/* Keep the action group intact when host vitals need their own line. */}
+                <div className="flex items-center gap-1 md:min-w-0 md:flex-wrap md:gap-1.5">
                   <Button
                     type="button"
                     size="xs"
@@ -4117,6 +4124,7 @@ export function VibeBoardPage({
                             ? "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200"
                             : TOOLBAR_CONTROL_OUTLINE_SURFACE,
                     )}
+                    ref={mobileReleaseRef}
                     onClick={() => openReleaseDialog()}
                   >
                     <RocketIcon
@@ -4133,6 +4141,34 @@ export function VibeBoardPage({
                     ) : readyToReleaseItems.length > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
                         {readyToReleaseItems.length}
+                      </span>
+                    ) : null}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                    className={cn(
+                      MOBILE_SECONDARY_ACTION,
+                      "min-w-7",
+                      dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
+                      modelsSettingsOpen || dirtyRoleCount > 0
+                        ? "border-primary/40 bg-primary/12 text-foreground"
+                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                    )}
+                    aria-label="Models and board settings"
+                    aria-expanded={modelsSettingsOpen}
+                    aria-controls="vibe-board-model-settings"
+                    onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                  >
+                    <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="tabular-nums @max-[370px]/header-actions:sr-only">
+                      {board.maxConcurrentAgents}× · {board.targetGrade}
+                    </span>
+                    {dirtyRoleCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {dirtyRoleCount}
                       </span>
                     ) : null}
                   </Button>
@@ -4162,33 +4198,6 @@ export function VibeBoardPage({
                       ) : null}
                     </Button>
                   ) : null}
-
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                    className={cn(
-                      MOBILE_SECONDARY_ACTION,
-                      dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
-                      modelsSettingsOpen || dirtyRoleCount > 0
-                        ? "border-primary/40 bg-primary/12 text-foreground"
-                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                    )}
-                    aria-label="Models and board settings"
-                    aria-expanded={modelsSettingsOpen}
-                    aria-controls="vibe-board-model-settings"
-                    onClick={() => setModelsSettingsOpen((prev) => !prev)}
-                  >
-                    <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
-                    <span className="tabular-nums">
-                      {board.maxConcurrentAgents}× · {board.targetGrade}
-                    </span>
-                    {dirtyRoleCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {dirtyRoleCount}
-                      </span>
-                    ) : null}
-                  </Button>
 
                   {/* Desktop inline concurrency & target grade selectors */}
                   <div className="hidden items-center gap-1 md:flex">
@@ -4287,18 +4296,22 @@ export function VibeBoardPage({
                             disabled={autoTaggingBoard || autoTagRunning}
                             aria-label={
                               autoTagRunning
-                                ? "Auto-apply tags is already running"
-                                : "Auto-apply tags to untagged items"
+                                ? "Auto-tag is already running"
+                                : "Auto-tag untagged items"
                             }
                             className={cn(
-                              "size-6.5 shrink-0 sm:size-6.5 md:size-7 md:rounded-[10px] [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                              "h-7 w-auto shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:w-auto sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:size-7 md:rounded-[10px] md:px-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
                               TOOLBAR_CONTROL_OUTLINE_SURFACE,
                             )}
                             onClick={() => void handleAutoTagBoard()}
                           />
                         }
                       >
-                        <SparklesIcon className="size-3 md:size-3.5" aria-hidden="true" />
+                        <SparklesIcon
+                          className="hidden size-3.5 @min-[440px]/header-actions:block md:block"
+                          aria-hidden="true"
+                        />
+                        <span className="md:hidden">Auto-tag</span>
                       </TooltipTrigger>
                       <TooltipPopup>
                         {autoTagRunning
@@ -4332,6 +4345,7 @@ export function VibeBoardPage({
                           : activeDeployCount > 0 &&
                             "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
                     )}
+                    ref={desktopReleaseRef}
                     onClick={() => openReleaseDialog()}
                   >
                     <RocketIcon className="size-3.5" />
@@ -6011,6 +6025,35 @@ export function VibeBoardPage({
                       </div>
                     }
                   >
+                    {activeDeployCount > 0 ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-2 text-xs text-sky-900 dark:text-sky-200">
+                        <span
+                          role="status"
+                          className="inline-flex items-center gap-1.5 font-medium"
+                        >
+                          <RocketIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          {activeDeployCount} active{" "}
+                          {activeDeployCount === 1 ? "deployment" : "deployments"}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={(event) => {
+                            const trigger = event.currentTarget;
+                            openReleaseDialog("deploy", () =>
+                              trigger.isConnected && trigger.offsetWidth
+                                ? trigger
+                                : mobileReleaseRef.current?.offsetWidth
+                                  ? mobileReleaseRef.current
+                                  : desktopReleaseRef.current,
+                            );
+                          }}
+                        >
+                          Open deployments
+                        </Button>
+                      </div>
+                    ) : null}
                     {columns.done.map((item) => (
                       <VibeItemCard
                         key={item.itemId}
