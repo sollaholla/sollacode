@@ -3556,7 +3556,8 @@ describe("VibeScheduler deploy failure recovery", () => {
       const scheduler = yield* VibeScheduler;
       yield* runMigrations({ toMigrationInclusive: 133 });
       const commit = "ef".repeat(20);
-      const outcomes = JSON.stringify([{ itemId: "feature", status: "landed", commit }]);
+      const commits = yield* encodeUnknownJson([commit]);
+      const outcomes = yield* encodeUnknownJson([{ itemId: "feature", status: "landed", commit }]);
       for (const [id, created, status] of [
         ["older", "12:00", "queued"],
         ["newer", "12:03", "running"],
@@ -3564,7 +3565,7 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
           deploy_status,item_ids_json,landed_commits_json,member_outcomes_json)
           VALUES (${id},${projectId},'/repo','main','shipped',${"2026-06-01T" + created + ":00.000Z"},'2026-06-01T12:06:00.000Z',
-          ${status},'["feature"]',${JSON.stringify([commit])},${outcomes})`;
+          ${status},'["feature"]',${commits},${outcomes})`;
       }
       yield* runMigrations();
       const activeIds = store
