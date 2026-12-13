@@ -5,6 +5,7 @@ import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessa
 import {
   isVibePromptMessageId,
   isVibeWorkerThreadId,
+  isVibeReviewThreadId,
   MessageId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -57,6 +58,10 @@ import type { TurnControlHandlers } from "./turnControlHandlers.ts";
 import type { RecoverySupervision } from "./recoverySupervision.ts";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+const isVibeWorkPrompt = (threadId: ThreadId, messageId: MessageId) =>
+  (isVibeWorkerThreadId(threadId) || isVibeReviewThreadId(threadId)) &&
+  isVibePromptMessageId(messageId);
 
 export function makeActiveTurnRecovery(
   ctx: ProviderCommandReactorContext,
@@ -229,8 +234,7 @@ export function makeActiveTurnRecovery(
       if (
         !manualProviderSwitchFailed &&
         input.attempt < DEFERRED_RETRY_MAX_ATTEMPTS &&
-        isVibeWorkerThreadId(input.context.threadId) &&
-        isVibePromptMessageId(input.context.messageId) &&
+        isVibeWorkPrompt(input.context.threadId, input.context.messageId) &&
         isLocalProviderControlPlaneTimeout(input.cause)
       ) {
         return yield* retryFailureWork(detail, input.attempt);
@@ -335,11 +339,11 @@ export function makeActiveTurnRecovery(
         ),
       ]);
       if (!thread) {
-        // A fresh builder's durable request can outlive a gap in its read model.
+        // A Vibe prompt's durable request can outlive a gap in its read model.
         // Keep the same obligation so a concurrent interrupt still cancels it.
-        if (isVibeWorkerThreadId(obligation.threadId) && isVibePromptMessageId(messageId)) {
+        if (isVibeWorkPrompt(obligation.threadId, messageId)) {
           return yield* retryFailureWork(
-            "builder chat has not been projected yet",
+            "Vibe chat has not been projected yet",
             obligation.attempt,
           );
         }

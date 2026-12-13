@@ -371,6 +371,43 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       }),
   );
 
+  it.effect.each(["config/read", "thread/resume"])(
+    "rejects an oversized %s frame before logging or decoding it",
+    (method) =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+        const stages: string[] = [];
+        const maxConfigReadLength = 512 * 1024;
+        const maxIncomingMessageLength = 32 * 1024 * 1024;
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          maxConfigReadLength,
+          maxIncomingMessageLength,
+          logIncoming: true,
+          logger: (event) =>
+            Effect.sync(() => {
+              stages.push(event.stage);
+            }),
+          onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+        });
+        const response = yield* transport
+          .request(method, {})
+          .pipe(Effect.result, Effect.forkScoped);
+        yield* Queue.take(output);
+        const limit = method === "config/read" ? maxConfigReadLength : maxIncomingMessageLength;
+        const chunk = encoder.encode("x".repeat(64 * 1024));
+        yield* Queue.offer(input, encoder.encode('{"id":1,"result":"'));
+        for (let offset = 0; offset < limit; offset += chunk.length)
+          yield* Queue.offer(input, chunk);
+        yield* Queue.offer(input, encoder.encode('"}\n'));
+        const failure = yield* Deferred.await(termination);
+        assert.strictEqual(failure._tag, "CodexAppServerProtocolParseError");
+        assert.deepEqual(stages, []);
+        assert.strictEqual((yield* Fiber.join(response))._tag, "Failure");
+      }),
+  );
+
   it.effect.each([1, 1024])(
     "closes the transport on a message over the length cap across %i-byte chunks",
     (chunkSize) =>

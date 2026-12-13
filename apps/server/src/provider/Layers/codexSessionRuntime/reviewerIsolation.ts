@@ -9,7 +9,6 @@ export const disabledReviewerFeatures = [
   "shell_tool",
   "js_repl",
   "code_mode",
-  "code_mode_host",
   "config_tools",
   "multi_agent",
   "multi_agent_v2",
@@ -35,6 +34,9 @@ export const disabledReviewerFeatures = [
   "in_app_local_automation",
   "remote_control",
   "goals",
+  "sleep_tool",
+  "view_image",
+  "image_generation",
 ] as const;
 
 const encodeEndpoint = Schema.encodeSync(Schema.fromJsonString(Schema.String));
@@ -42,16 +44,28 @@ const enabledReviewerTools = Schema.encodeSync(Schema.fromJsonString(Schema.Arra
   reviewerTools,
 );
 
-export function reviewerAppServerArgs(endpoint: string) {
+/**
+ * App-server settings for a review session. `modelCatalog` is the reviewer
+ * copy of the model catalog (see `writeReviewerModelCatalog`): the cached
+ * entries also add delegation, messaging and clock tools that no feature flag
+ * removes. The code-mode host stays on because code-mode-only models reach
+ * every tool, the review tools included, through its `exec` wrapper.
+ */
+export function reviewerAppServerArgs(endpoint: string, modelCatalog: string) {
   return [
-    "mcp_servers={}",
+    "model_catalog_json=" + encodeEndpoint(modelCatalog),
+    'cli_auth_credentials_store="ephemeral"',
     "mcp_servers.t3-code.url=" + encodeEndpoint(endpoint),
     'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
     "mcp_servers.t3-code.required=true",
     "mcp_servers.t3-code.enabled_tools=" + enabledReviewerTools,
-    "plugins={}",
     'web_search="disabled"',
+    // A background review never reaches the person.
+    "tools.experimental_request_user_input.enabled=false",
     "features.unified_exec=false",
+    // Code-mode-only models reach every tool, the review tools included,
+    // through this host; a user config that switched it off is overridden.
+    "features.code_mode_host=true",
     ...disabledReviewerFeatures.map((feature) => "features." + feature + "=false"),
   ].flatMap((setting) => ["-c", setting]);
 }
@@ -81,6 +95,10 @@ export function isReviewerToolApproval(payload: CodexSchema.McpServerElicitation
 
 /** Short, non-secret reasons shown when reviewer isolation cannot be proven. */
 export type ReviewerIsolationReason =
+  | "bound-account"
+  | "private-home"
+  | "thread-open"
+  | "initialization"
   | "invalid-server-config"
   | "project-config"
   | "reserved-server-name"
@@ -93,13 +111,21 @@ export type ReviewerIsolationReason =
   | "review-server-not-connected"
   | "review-tools-mismatch"
   | "incomplete-feature-list"
-  | "feature-not-disabled";
+  | "feature-not-disabled"
+  | "code-mode-host"
+  | "model-catalog";
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
 const MAX_REVIEWER_CONFIG_LAYERS = 32;
-/** Largest single app-server message a review session will buffer (32 Mi UTF-16 units). */
+// Transport caps in UTF-16 code units. Discovery is small even when the
+// resumed thread history needs a much larger frame.
+export const REVIEWER_DISCOVERY_LIMIT = 512 * 1024;
 export const REVIEWER_MAX_INCOMING_MESSAGE_LENGTH = 32 * 1024 * 1024;
 export const MAX_REVIEWER_MCP_STATUS_PAGES = 8;
+/** Every reviewer catalog entry carries this, so `model/list` proves the catalog is in use. */
+export const REVIEWER_CATALOG_DESCRIPTION = "Solla background review";
+/** Page size for `model/list`; the reviewer catalog never holds more models. */
+export const MAX_REVIEWER_MODELS = 128;
 // Codex `-c` and thread config paths split on dots and do not accept quoted
 // keys, so only names that are valid bare TOML keys can be disabled safely.
 const BARE_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -127,11 +153,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Names of the servers to switch off for a review thread, from a raw
- * `config/read` result. `-c mcp_servers={}` is merged into the user's table
- * rather than replacing it, so user, project and plugin servers stay
- * configured. `config/read` resolves the effective configuration without
- * starting any server.
+ * Inspect the private home before opening a thread. System configuration
+ * can still contribute servers. Stop at the first invalid or excess key.
  */
 export function reviewerUserServerNames(
   read: unknown,
@@ -159,17 +182,22 @@ export function reviewerUserServerNames(
     return Effect.fail(reviewerIsolationError("invalid-server-config"));
   }
   if (!isRecord(table)) return Effect.fail(reviewerIsolationError("invalid-server-config"));
-  const names = Object.keys(table);
-  if (names.length > MAX_REVIEWER_MCP_SERVERS + 1) {
-    return Effect.fail(reviewerIsolationError("too-many-servers"));
+  const others: string[] = [];
+  for (const name in table) {
+    if (!Object.hasOwn(table, name) || name === "t3-code") continue;
+    if (others.length >= MAX_REVIEWER_MCP_SERVERS)
+      return Effect.fail(reviewerIsolationError("too-many-servers"));
+    if (!BARE_SERVER_NAME.test(name))
+      return Effect.fail(reviewerIsolationError("unsupported-server-name"));
+    others.push(name);
   }
   const review = table["t3-code"];
-  if (!isRecord(review) || !Object.entries(review).every(isReviewServerField)) {
-    return Effect.fail(reviewerIsolationError("reserved-server-name"));
-  }
-  const others = names.filter((name) => name !== "t3-code");
-  if (!others.every((name) => BARE_SERVER_NAME.test(name))) {
-    return Effect.fail(reviewerIsolationError("unsupported-server-name"));
+  if (!isRecord(review)) return Effect.fail(reviewerIsolationError("reserved-server-name"));
+  let fields = 0;
+  for (const key in review) {
+    if (!Object.hasOwn(review, key)) continue;
+    if (++fields > 64 || !isReviewServerField([key, review[key]]))
+      return Effect.fail(reviewerIsolationError("reserved-server-name"));
   }
   return Effect.succeed(others);
 }
@@ -217,13 +245,25 @@ function reviewerInventoryProblem(
   features: CodexSchema.V2ExperimentalFeatureListResponse,
 ): ReviewerIsolationReason | null {
   if (!servers.complete) return "incomplete-server-list";
+  if (
+    servers.data.length > MAX_REVIEWER_MCP_SERVERS + 1 ||
+    new Set(servers.data.map((s) => s.name)).size !== servers.data.length
+  )
+    return "unexpected-server";
   const review = servers.data.filter((server) => server.name === "t3-code");
   if (review.length !== 1) return "unexpected-server";
   for (const server of servers.data) {
     if (server.pluginId != null) return "plugin-server";
+    // Codex always offers its MCP resource helpers; they must find nothing to read.
+    if (server.resources.length > 0 || server.resourceTemplates.length > 0)
+      return "unexpected-server";
     if (server.name === "t3-code") continue;
     // Any other server must be configured off and must expose nothing.
-    if (server.runtimeStatus !== "disabled" || Object.keys(server.tools).length > 0) {
+    if (
+      server.runtimeStatus !== "disabled" ||
+      server.serverInfo != null ||
+      Object.keys(server.tools).length > 0
+    ) {
       return "unexpected-server";
     }
   }
@@ -250,5 +290,27 @@ function reviewerInventoryProblem(
   ) {
     return "feature-not-disabled";
   }
+  if (states.get("code_mode_host")?.enabled !== true) return "code-mode-host";
   return null;
+}
+
+/**
+ * Fails unless a raw `model/list` result shows only reviewer catalog entries
+ * with delegation off, which proves the session did not fall back to the
+ * cached or remote catalog and its extra tools.
+ */
+export function checkReviewerModels(list: unknown): Effect.Effect<void, ReviewerIsolationError> {
+  const ok =
+    isRecord(list) &&
+    list["nextCursor"] == null &&
+    Array.isArray(list["data"]) &&
+    list["data"].length > 0 &&
+    list["data"].length <= MAX_REVIEWER_MODELS &&
+    list["data"].every(
+      (model) =>
+        isRecord(model) &&
+        model["description"] === REVIEWER_CATALOG_DESCRIPTION &&
+        (model["multiAgentVersion"] == null || model["multiAgentVersion"] === "disabled"),
+    );
+  return ok ? Effect.void : Effect.fail(reviewerIsolationError("model-catalog"));
 }

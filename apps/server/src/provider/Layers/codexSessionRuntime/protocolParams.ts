@@ -388,7 +388,7 @@ export const openCodexThread = <E = never>(input: {
             Effect.logWarning("codex thread fork failed; starting independent thread", {
               threadId: input.threadId,
               resumeThreadId,
-              cause: error,
+              ...(input.beforeOpen ? {} : { cause: error }),
             }).pipe(Effect.andThen(client.request("thread/start", startParams))),
         ),
       );
@@ -406,7 +406,7 @@ export const openCodexThread = <E = never>(input: {
           requestedRuntimeMode: input.runtimeMode,
           resumeThreadId,
           recoverable: true,
-          cause: error,
+          ...(input.beforeOpen ? {} : { cause: error }),
         }).pipe(Effect.andThen(client.request("thread/start", startParams))),
       ),
     );

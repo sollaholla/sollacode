@@ -28,9 +28,14 @@ import type { CodexBackgroundTask } from "./CodexSubagentRouting.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import { registerCodexSessionHandlers } from "./codexSessionRuntime/serverHandlers.ts";
 import { createCodexSessionOperations } from "./codexSessionRuntime/sessionOperations.ts";
-import { REVIEWER_MAX_INCOMING_MESSAGE_LENGTH } from "./codexSessionRuntime/reviewerIsolation.ts";
+import { prepareReviewerHome } from "./codexSessionRuntime/reviewerHome.ts";
+import {
+  REVIEWER_MAX_INCOMING_MESSAGE_LENGTH,
+  REVIEWER_DISCOVERY_LIMIT,
+} from "./codexSessionRuntime/reviewerIsolation.ts";
 import {
   PROVIDER,
+  type ReviewerIsolationError,
   type ApprovalCorrelation,
   type CodexServerNotification,
   type CodexSessionRuntimeOptions,
@@ -93,7 +98,7 @@ export const makeCodexSessionRuntime = (
   options: CodexSessionRuntimeOptions,
 ): Effect.Effect<
   CodexSessionRuntimeShape,
-  CodexErrors.CodexAppServerError,
+  CodexErrors.CodexAppServerError | ReviewerIsolationError,
   ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | Scope.Scope
 > =>
   Effect.gen(function* () {
@@ -118,6 +123,21 @@ export const makeCodexSessionRuntime = (
       // Inherited by the servers Codex starts, so they can be traced to this chat.
       [SOLLA_THREAD_ENV]: options.threadId,
     };
+    const review = isVibeReviewThreadId(options.threadId)
+      ? yield* prepareReviewerHome(options, env)
+      : undefined;
+    if (review) {
+      // Windows environment names are case insensitive.
+      for (const key of Object.keys(env)) {
+        if (
+          ["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY"].includes(
+            key.toUpperCase(),
+          )
+        )
+          delete env[key];
+      }
+      env.CODEX_HOME = review.home;
+    }
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
     const spawnCommand = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
       env,
@@ -161,8 +181,11 @@ export const makeCodexSessionRuntime = (
       requestTimeout: CODEX_APP_SERVER_REQUEST_TIMEOUT,
       // A review thread reads configuration a builder can influence; refuse to
       // buffer an unbounded message from it.
-      ...(isVibeReviewThreadId(options.threadId)
-        ? { maxIncomingMessageLength: REVIEWER_MAX_INCOMING_MESSAGE_LENGTH }
+      ...(review
+        ? {
+            maxIncomingMessageLength: REVIEWER_MAX_INCOMING_MESSAGE_LENGTH,
+            maxConfigReadLength: REVIEWER_DISCOVERY_LIMIT,
+          }
         : {}),
       onTermination: (error) =>
         Ref.get(terminationHandler).pipe(
@@ -252,6 +275,7 @@ export const makeCodexSessionRuntime = (
 
     const state: CodexSessionRuntimeState = {
       options,
+      reviewerLogin: review?.login,
       runtimeScope,
       child,
       client,

@@ -30,6 +30,8 @@ export interface CodexAppServerClientOptions {
   readonly requestTimeout?: Duration.Input;
   /** See {@link CodexProtocol.CodexAppServerPatchedProtocolOptions.maxIncomingMessageLength}. */
   readonly maxIncomingMessageLength?: number;
+  /** Tighter frame cap while a config/read is pending, before any JSON decoding. */
+  readonly maxConfigReadLength?: number;
   /**
    * Invoked once when the transport terminates — the input stream ended,
    * failed, or the reader defected. This is the only signal a session owner
@@ -242,6 +244,9 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     ...(options.logOutgoing !== undefined ? { logOutgoing: options.logOutgoing } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.requestTimeout !== undefined ? { requestTimeout: options.requestTimeout } : {}),
+    ...(options.maxConfigReadLength !== undefined
+      ? { maxConfigReadLength: options.maxConfigReadLength }
+      : {}),
     ...(options.maxIncomingMessageLength !== undefined
       ? { maxIncomingMessageLength: options.maxIncomingMessageLength }
       : {}),

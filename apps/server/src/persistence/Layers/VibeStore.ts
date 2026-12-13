@@ -154,6 +154,7 @@ const ReleaseDbRow = Schema.Struct({
   workspaceIdentity: NullableString,
   deployedCommit: Schema.NullOr(VibeDeployedCommit),
   deployNotBefore: Schema.NullOr(IsoDateTime),
+  duplicateOf: Schema.NullOr(VibeReleaseId),
   carriedBy: NullableString,
   deployExecution: Schema.NullOr(Schema.fromJsonString(VibeDeployExecution)),
   releaseId: VibeReleaseId,
@@ -188,6 +189,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   workspaceRoot: row.workspaceRoot,
   deployedCommit: row.deployedCommit,
   deployNotBefore: row.deployNotBefore,
+  ...(row.duplicateOf ? { duplicateOf: row.duplicateOf } : {}),
   carriedBy: row.carriedBy,
   deployExecution: row.deployExecution,
   workspaceIdentity: row.workspaceIdentity,
@@ -261,6 +263,7 @@ const ItemDbRow = Schema.Struct({
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
   mergedCommit: NullableString,
+  acceptedReleaseId: Schema.NullOr(VibeReleaseId),
   releaseApprovedAt: Schema.NullOr(IsoDateTime),
   releaseThreadId: Schema.NullOr(ThreadId),
   releaseDecision: Schema.NullOr(Schema.Literals(["approved", "changes-requested"])),
@@ -349,6 +352,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
           }
         : null,
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
+    ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
     releaseApprovedAt: row.releaseApprovedAt,
     releaseThreadId: row.releaseThreadId,
     releaseDecision: row.releaseDecision,
@@ -436,6 +440,7 @@ const ITEM_COLUMNS = `
   release_audit_json AS "releaseAudit",
   review_acknowledgment_json AS "reviewAcknowledgment",
   merged_commit AS "mergedCommit",
+  accepted_release_id AS "acceptedReleaseId",
   release_approved_at AS "releaseApprovedAt",
   release_thread_id AS "releaseThreadId",
   release_decision AS "releaseDecision",
@@ -509,6 +514,7 @@ const BOARD_COLUMNS = `
 `;
 
 const RELEASE_COLUMNS = `
+  duplicate_of AS "duplicateOf",
   workspace_root AS "workspaceRoot",
   deployed_commit AS "deployedCommit", deploy_not_before AS "deployNotBefore", carried_by AS "carriedBy",
   deploy_execution_json AS "deployExecution",
@@ -992,7 +998,7 @@ const makeVibeStore = Effect.gen(function* () {
       FROM vibe_releases
       WHERE project_id = ${projectId} AND status = 'shipped' AND ever_deployed = 0
         AND (NULLIF(TRIM(base_branch),'') IS ${baseBranch} OR workspace_root IS NULL)
-        AND carried_by IS NULL AND length(landed_commits_json) BETWEEN 3 AND 8192
+        AND duplicate_of IS NULL AND carried_by IS NULL AND length(landed_commits_json) BETWEEN 3 AND 8192
       ORDER BY shipped_at DESC, created_at DESC, release_id DESC LIMIT 100
     `,
   });
@@ -1048,6 +1054,7 @@ const makeVibeStore = Effect.gen(function* () {
     execute: (projectId) => sql`
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
       WHERE project_id = ${projectId} AND status = 'shipping'
+      ORDER BY created_at DESC, release_id DESC
     `,
   });
 
@@ -1199,6 +1206,7 @@ const makeVibeStore = Effect.gen(function* () {
         ? JSON.stringify(item.reviewAcknowledgment)
         : null,
       mergedCommit: item.mergedCommit,
+      acceptedReleaseId: item.releaseApprovedAt ? (item.acceptedReleaseId ?? null) : null,
       releaseApprovedAt: item.releaseApprovedAt ?? null,
       releaseThreadId: item.releaseThreadId ?? null,
       releaseDecision: item.releaseDecision ?? null,
@@ -1230,7 +1238,7 @@ const makeVibeStore = Effect.gen(function* () {
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
             release_audit_json, review_acknowledgment_json, merged_commit,
-            release_approved_at, release_thread_id, release_decision, release_summary,
+            accepted_release_id, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
@@ -1248,7 +1256,7 @@ const makeVibeStore = Effect.gen(function* () {
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
             ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
-            ${values.mergedCommit}, ${values.releaseApprovedAt},
+            ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
             ${values.releasePromptDispatchedAt}, ${values.releasePromptAttempts},
@@ -1296,6 +1304,7 @@ const makeVibeStore = Effect.gen(function* () {
             release_audit_json = ${values.releaseAudit},
             review_acknowledgment_json = ${values.reviewAcknowledgment},
             merged_commit = ${values.mergedCommit},
+            accepted_release_id = ${values.acceptedReleaseId},
             release_approved_at = ${values.releaseApprovedAt},
             release_thread_id = ${values.releaseThreadId},
             release_decision = ${values.releaseDecision},
@@ -1491,6 +1500,7 @@ const makeVibeStore = Effect.gen(function* () {
       JOIN vibe_boards AS boards ON boards.project_id = items.project_id
       JOIN projection_threads AS t ON t.thread_id = reviews.reviewer_thread_id
       WHERE reviews.status != 'running'
+        AND NOT (reviews.status = 'paused' AND items.active_review_id IS reviews.review_id)
         AND boards.reuse_chats = 0
         AND t.deleted_at IS NULL
         AND t.is_side_chat = 0
@@ -2666,10 +2676,10 @@ const makeVibeStore = Effect.gen(function* () {
     getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
-    reviewInterruption: ({ threadId, messageId }) =>
+    reviewInterruption: ({ threadId, messageId, beforeStart }) =>
       // A bound turn masks the delivery cancellation in getPromptTurn. Check both
       // records and order by event sequence, since client clocks can disagree.
-      sql<{ outcome: "stop-requested" | "unknown" | "recoverable" }>`
+      sql<{ outcome: "stop-requested" | "unknown" | "recoverable" | "unrecorded" }>`
         WITH source AS (
           SELECT MAX(sequence) AS seq
           FROM orchestration_events INDEXED BY idx_orch_events_turn_start_message
@@ -2688,16 +2698,17 @@ const makeVibeStore = Effect.gen(function* () {
           ) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND event_type = 'thread.turn-interrupt-requested' AND sequence > source.seq
+              AND event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested') AND sequence > source.seq
           ) THEN 'stop-requested'
-          -- Recovery supervision records this exact reason from turn state alone.
-          -- Other cancellations, including a missing reason, still block recovery.
-          WHEN source.seq IS NULL OR EXISTS (
+          WHEN source.seq IS NULL AND ${beforeStart ? 1 : 0} THEN 'unrecorded'
+          -- A bound interruption only resumes for the supervisor's exact reason.
+          -- Before binding, the caller separately checks the cancellation receipt.
+          WHEN source.seq IS NULL OR (${beforeStart ? 0 : 1} AND EXISTS (
             SELECT 1 FROM cancellation WHERE blocked_reason IS NOT 'turn was interrupted'
-          ) OR EXISTS (
+          )) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND event_type IN ('thread.session-stop-requested', 'thread.settled', 'thread.turn-start-requested')
+              AND event_type IN ('thread.settled', 'thread.turn-start-requested')
               AND sequence > source.seq
           ) THEN 'unknown'
           ELSE 'recoverable'
@@ -3026,10 +3037,17 @@ const makeVibeStore = Effect.gen(function* () {
         // Pruning an acknowledged replacement could expose an older, unacknowledged
         // failure again. Keep the latest attempt per target on boards with failures.
         for (const row of yield* deployAlertRows(projectId)) protectedIds.add(row.releaseId);
+        // Keep both ends of a supersession link. Deleting either release
+        // would also cascade to its archived deploy attempts.
         const rows = yield* sql<{ readonly releaseId: VibeReleaseId }>`
           SELECT release_id AS "releaseId"
           FROM vibe_releases
           WHERE project_id = ${projectId}
+            AND duplicate_of IS NULL
+            AND release_id NOT IN (
+              SELECT duplicate_of FROM vibe_releases
+              WHERE project_id = ${projectId} AND duplicate_of IS NOT NULL
+            )
             AND status = 'shipped'
             AND COALESCE(deploy_status, '') NOT IN ('queued', 'running')
             AND NOT (COALESCE(deploy_status, '') = 'approval-required' AND deploy_execution_json IS NOT NULL)

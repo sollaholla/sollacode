@@ -23,10 +23,11 @@ import {
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import {
   checkReviewerInventory,
+  checkReviewerModels,
+  REVIEWER_CATALOG_DESCRIPTION,
   disabledReviewerFeatures,
   isReviewerToolApproval,
   checkReviewerServerNamesUnchanged,
-  MAX_REVIEWER_MCP_SERVERS,
   reviewerMcpServerOverrides,
   reviewerUserServerNames,
 } from "./codexSessionRuntime/reviewerIsolation.ts";
@@ -1258,9 +1259,7 @@ it.effect("switches off every configured server except the review server by bare
       [
         {
           "t3-code": review,
-          ...Object.fromEntries(
-            Array.from({ length: MAX_REVIEWER_MCP_SERVERS + 1 }, (_, i) => [`s${i}`, {}]),
-          ),
+          ...Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`s${i}`, {}])),
         },
         "too-many-servers",
       ],
@@ -1337,9 +1336,9 @@ it.effect(
         ),
       } as const;
       const features: EffectCodexSchema.V2ExperimentalFeatureListResponse = {
-        data: [...disabledReviewerFeatures, "unified_exec"].map((name) => ({
+        data: [...disabledReviewerFeatures, "unified_exec", "code_mode_host"].map((name) => ({
           name,
-          enabled: name === "unified_exec",
+          enabled: name === "unified_exec" || name === "code_mode_host",
           defaultEnabled: true,
           stage: "stable",
         })),
@@ -1369,6 +1368,15 @@ it.effect(
         },
         { data: [server, { ...userServer, runtimeStatus: "starting" as const }] },
         { data: [server, server] },
+        {
+          data: [
+            server,
+            ...Array.from({ length: 2 }, () => ({
+              ...userServer,
+              runtimeStatus: "disabled" as const,
+            })),
+          ],
+        },
         { data: [{ ...server, pluginId: "plugin" }] },
         { data: [{ ...server, tools: {} }] },
         { data: [{ ...server, runtimeStatus: "failed" as const }] },
@@ -1382,18 +1390,7 @@ it.effect(
         },
       ])
         NodeAssert.equal((yield* check(servers))._tag, "Failure");
-      for (const name of [
-        "computer_use",
-        "multi_agent_v2",
-        "multi_agent",
-        "shell_tool",
-        "browser_use",
-        "js_repl",
-        "apps",
-        "plugins",
-        "hooks",
-        "code_mode",
-      ]) {
+      for (const name of disabledReviewerFeatures) {
         const missing = features.data.filter((feature) => feature.name !== name);
         NodeAssert.equal((yield* check(safe, { data: missing }))._tag, "Failure", name);
         const enabled = features.data.map((feature) =>
@@ -1402,6 +1399,23 @@ it.effect(
         NodeAssert.equal((yield* check(safe, { data: enabled }))._tag, "Failure", name);
       }
       NodeAssert.equal((yield* check(safe, { ...features, nextCursor: "more" }))._tag, "Failure");
+      // Without the code-mode host a code-mode model cannot reach the review tools.
+      const hostOff = yield* check(safe, {
+        data: features.data.map((feature) =>
+          feature.name === "code_mode_host" ? { ...feature, enabled: false } : feature,
+        ),
+      });
+      NodeAssert.equal(hostOff._tag, "Failure");
+      if (hostOff._tag === "Failure")
+        NodeAssert.match(hostOff.failure.message, /\(code-mode-host\)\.$/);
+      // Codex's MCP resource helpers must find nothing to read on any server.
+      const withResources: ReadonlyArray<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> =
+        [
+          { ...server, resources: [{ name: "example", uri: "example://one" }] },
+          { ...server, resourceTemplates: [{ name: "example", uriTemplate: "example://{id}" }] },
+        ];
+      for (const exposed of withResources)
+        NodeAssert.equal((yield* check({ data: [exposed] }))._tag, "Failure");
       NodeAssert.equal(
         (yield* check(safe, { data: [...features.data, ...features.data] }))._tag,
         "Failure",
@@ -1423,4 +1437,33 @@ it.effect(
       NodeAssert.match(instructions, /A denial is final/);
       NodeAssert.doesNotMatch(instructions, /preview_open/);
     }),
+);
+
+it.effect("accepts only reviewer catalog models with delegation off", () =>
+  Effect.gen(function* () {
+    const model = { id: "example-model", description: REVIEWER_CATALOG_DESCRIPTION };
+    const check = (list: unknown) => checkReviewerModels(list).pipe(Effect.result);
+    NodeAssert.equal((yield* check({ data: [model] }))._tag, "Success");
+    NodeAssert.equal(
+      (yield* check({ data: [{ ...model, multiAgentVersion: "disabled" }], nextCursor: null }))
+        ._tag,
+      "Success",
+    );
+    for (const list of [
+      undefined,
+      {},
+      { data: [] },
+      // The cached or remote catalog: the override did not apply.
+      { data: [{ ...model, description: "Example model" }] },
+      { data: [model, { id: "other-model" }] },
+      { data: [{ ...model, multiAgentVersion: "v2" }] },
+      { data: [model], nextCursor: "more" },
+      { data: Array.from({ length: 129 }, () => model) },
+    ]) {
+      const result = yield* check(list);
+      NodeAssert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        NodeAssert.match(result.failure.message, /\(model-catalog\)\.$/);
+    }
+  }),
 );

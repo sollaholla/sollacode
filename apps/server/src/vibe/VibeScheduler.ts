@@ -33,6 +33,7 @@ import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidenc
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
+  isReviewerIsolationFailure,
   isTerminalProviderRefusal,
   stripAgentStopToken,
 } from "@t3tools/shared/agentMode";
@@ -92,6 +93,7 @@ import {
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   nowIso,
+  resumeReviewerStart,
   startQueuedItem,
   storeFailure,
   VibeBoards,
@@ -256,9 +258,16 @@ export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerS
   "t3/vibe/VibeScheduler",
 ) {}
 
+type MissedStart = {
+  readonly kind: "not-started";
+  readonly cancelled: boolean;
+  readonly reason: string | null;
+  readonly cancelledAt: string | null;
+};
+
 type ChatObservation =
   | { readonly kind: "missing-thread" }
-  | { readonly kind: "not-started"; readonly cancelled: boolean; readonly reason: string | null }
+  | MissedStart
   | { readonly kind: "busy"; readonly authenticationRequired?: boolean }
   | {
       readonly kind: "settled";
@@ -308,8 +317,13 @@ function exhaustedReason(reason: string | null) {
 }
 
 function exhaustedBeforeStart(turn: VibePromptTurn | null) {
-  if (turn?.state !== "cancelled" || turn.turnId !== null) return false;
-  const reason = exhaustedReason(turn.blockedReason);
+  return (
+    turn?.state === "cancelled" && turn.turnId === null && retryableExhaustion(turn.blockedReason)
+  );
+}
+
+function retryableExhaustion(detail: string | null) {
+  const reason = exhaustedReason(detail);
   if (
     reason === null ||
     isProviderAuthenticationFailure(reason) ||
@@ -318,6 +332,26 @@ function exhaustedBeforeStart(turn: VibePromptTurn | null) {
     return false;
   const pause = classifyThreadPause(reason);
   return pause === "stopped" || pause === "provider-unavailable";
+}
+
+// Never put raw provider diagnostics (which may contain credentials) on the board.
+function reviewerStartProblem(reason: string | null): string | null {
+  const detail = exhaustedReason(reason) ?? reason ?? "";
+  const pause = classifyThreadPause(detail);
+  if (isReviewerIsolationFailure(detail))
+    return "The reviewer could not verify its restricted tools or sandbox. Check the provider configuration or switch reviewer models.";
+  if (isProviderAuthenticationFailure(detail) || pause === "signed-out")
+    return "The reviewer needs authentication. Sign in to the selected account.";
+  if (isUsageLockedError(detail))
+    return "The reviewer hit a usage or credit limit. Check the account limits or switch accounts.";
+  if (pause === "model-unavailable" || detail.startsWith("Provider switch failed"))
+    return "The reviewer model is unavailable. Select another model or account.";
+  if (detail.startsWith("Provider rejected the request as invalid"))
+    return "The provider rejected the review request. Check the model and attachments.";
+  if (isTerminalProviderRefusal(detail) || pause === "access-refused")
+    return "The provider refused the review. Check model access and permissions.";
+  if (detail.startsWith("Provider startup timed out") || retryableExhaustion(reason)) return null;
+  return "Reviewer delivery was cancelled before a turn started. Check the reviewer chat.";
 }
 
 const sameBuilderAttempt = (current: VibeItemRecord, item: VibeItemRecord) =>
@@ -942,7 +976,7 @@ export const make = Effect.gen(function* () {
 
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
-  const reconcileCancelledBuilder = Effect.fn("VibeScheduler.reconcileCancelledBuilder")(function* (
+  const reconcileCancelledStart = Effect.fn("VibeScheduler.reconcileCancelledStart")(function* (
     chat: OrchestrationThreadShell,
     messageId: MessageId,
     cancelledAt: string,
@@ -986,6 +1020,7 @@ export const make = Effect.gen(function* () {
       // Observe the guarded session write before offering Retry.
       return false;
     }
+    if (threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX)) return true;
     // Projection gaps and interrupts bypass normal provider failure reporting.
     if (session?.status !== "error" || reason === "thread.turn-interrupt-requested") {
       const id = `vibe-start-cancelled:${messageId}`;
@@ -1039,11 +1074,12 @@ export const make = Effect.gen(function* () {
         if (
           turn?.state === "cancelled" &&
           turn.deliveryUpdatedAt &&
-          input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)
+          (input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) ||
+            input.threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX))
         ) {
           if (
             now - Date.parse(turn.deliveryUpdatedAt) < VIBE_SETTLE_STABLE_MS ||
-            !(yield* reconcileCancelledBuilder(
+            !(yield* reconcileCancelledStart(
               chat,
               input.messageId,
               turn.deliveryUpdatedAt,
@@ -1061,6 +1097,7 @@ export const make = Effect.gen(function* () {
         return {
           kind: "not-started",
           cancelled: turn?.state === "cancelled",
+          cancelledAt: turn?.deliveryUpdatedAt ?? null,
           reason: turn?.blockedReason ?? null,
         };
       }
@@ -1175,6 +1212,33 @@ export const make = Effect.gen(function* () {
       return vibeWorkerResumePrompt({ item: brief, note: item.resumeNote, openFindings });
     });
 
+  // A diff, provider lookup or restart can outlast the original delivery.
+  // Check again under the board lock before either replacing or pausing it.
+  const stillUnstarted = Effect.fn("VibeScheduler.stillUnstarted")(function* (
+    review: VibeReviewRecord,
+    observed: MissedStart,
+  ) {
+    const threadId = review.reviewerThreadId;
+    const shell = Option.getOrNull(yield* getShell(threadId));
+    if (
+      !shell ||
+      vibeThreadHasActiveTurn(shell) ||
+      shell.hasPendingApprovals ||
+      shell.hasPendingUserInput ||
+      (yield* providerBusy(threadId))
+    )
+      return false;
+    const receipt = Option.getOrNull(
+      yield* store.getPromptTurn({ threadId, messageId: review.promptMessageId }),
+    );
+    return observed.cancelled
+      ? receipt?.state === "cancelled" &&
+          receipt.turnId === null &&
+          receipt.deliveryUpdatedAt === observed.cancelledAt &&
+          receipt.blockedReason === observed.reason
+      : receipt === null;
+  });
+
   const dispatchTurn = (input: {
     readonly commandId: string;
     readonly threadId: ThreadId;
@@ -1186,7 +1250,8 @@ export const make = Effect.gen(function* () {
       readonly review: VibeReviewRecord;
     } & (
       | { readonly kind: "resume"; readonly turnId: TurnId; readonly interrupted: boolean }
-      | { readonly kind: "nudge" | "retry" | "switch" }
+      | { readonly kind: "initial" | "nudge" | "switch" }
+      | { readonly kind: "retry"; readonly observed: MissedStart }
     );
     readonly expectedActiveTurnId?: TurnId;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
@@ -1244,15 +1309,28 @@ export const make = Effect.gen(function* () {
             current?.status !== "running" ||
             current.reviewerThreadId !== input.threadId ||
             current.grades.length > 0 ||
-            current.promptMessageId !== review.promptMessageId
+            current.promptMessageId !== review.promptMessageId ||
+            current.promptAttempts !== review.promptAttempts ||
+            current.promptDispatchedAt !== review.promptDispatchedAt
           )
             return;
+          if (followUp.kind === "retry" && !(yield* stillUnstarted(current, followUp.observed)))
+            return;
           const interruption = yield* store.reviewInterruption({
+            beforeStart: followUp.kind === "retry",
             threadId: input.threadId,
             messageId: current.promptMessageId,
           });
           if (interruption === "stop-requested") return;
-          if (followUp.kind === "resume") {
+          if (followUp.kind === "retry") {
+            if (
+              current.promptAttempts >= VIBE_MAX_PROMPT_RETRIES ||
+              (current.promptDispatchedAt !== null &&
+                (interruption === "unknown" ||
+                  (followUp.observed.cancelled && interruption === "unrecorded")))
+            )
+              return;
+          } else if (followUp.kind === "resume") {
             const shell = Option.getOrNull(yield* getShell(input.threadId));
             if (
               interruption !== "recoverable" ||
@@ -1265,11 +1343,16 @@ export const make = Effect.gen(function* () {
               shell.latestTurn.state !== (followUp.interrupted ? "interrupted" : "incomplete")
             )
               return;
+          }
+          if (followUp.kind === "retry" || followUp.kind === "resume") {
             yield* store.saveReview({
               ...current,
               promptMessageId: input.messageId,
               promptDispatchedAt: createdAt,
-              promptAttempts: current.promptAttempts + 1,
+              promptAttempts:
+                followUp.kind === "retry" && current.promptDispatchedAt === null
+                  ? 0
+                  : current.promptAttempts + 1,
             });
             settleSeen.delete(input.threadId);
           } else if (followUp.kind === "nudge") {
@@ -1331,15 +1414,14 @@ export const make = Effect.gen(function* () {
         lastSyncedModel.delete(input.threadId);
         return false;
       }
-      // A settings prompt cannot replace a builder brief still owned by the
+      // A settings prompt cannot replace a brief still owned by the
       // delivery queue, or revive an interrupt before the board observes it.
-      if (
-        input.roleLabel === "builder" &&
-        input.item.promptMessageId &&
-        !input.shell.session?.activeTurnId
-      ) {
+      const pendingMessage =
+        input.review?.promptMessageId ??
+        (input.roleLabel === "builder" ? input.item.promptMessageId : null);
+      if (pendingMessage && !input.shell.session?.activeTurnId) {
         const receipt = yield* store
-          .getPromptTurn({ threadId: input.threadId, messageId: input.item.promptMessageId })
+          .getPromptTurn({ threadId: input.threadId, messageId: pendingMessage })
           .pipe(Effect.result);
         if (
           receipt._tag === "Failure" ||
@@ -3109,6 +3191,7 @@ export const make = Effect.gen(function* () {
         }
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
+          release?: VibeReleaseRecord,
         ) =>
           boards
             .withLock(
@@ -3137,6 +3220,7 @@ export const make = Effect.gen(function* () {
                     });
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
+                  if (release) yield* boards.recordRelease({ ...release, createdAt: now });
                   yield* store.saveItem(nextItem);
                   if (nextItem.status === "done") {
                     yield* store.deleteDeployHoldsForItem(nextItem.itemId);
@@ -3183,48 +3267,49 @@ export const make = Effect.gen(function* () {
               : null,
           );
 
-        const saved = yield* finalizePassedReview((latest, now) => ({
-          ...latest,
-          status: shouldMergeNow ? "merging" : "ready-to-release",
-          reviewAcknowledgment: null,
-          activeReviewId: null,
-          releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
-          releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
-          releaseThreadId: null,
-          releaseDecision: null,
-          releasePromptMessageId: null,
-          releasePromptDispatchedAt: null,
-          releasePromptAttempts: 0,
-          releaseWorkspaceFingerprint: null,
-          releaseAudit: null,
-          releaseNudgedAt: null,
-          releaseConflictFiles: [],
-          updatedAt: now,
-        }));
+        const prepared =
+          autoRelease && !alreadyApproved && !item.mergePriority
+            ? yield* boards.prepareRelease(
+                makeInitialReleaseRecord({
+                  releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                  projectId: item.projectId,
+                  baseBranch: effectiveTargetBranch,
+                  workspaceRoot: repositoryRoot,
+                  releaseVersion: null,
+                  status: "shipping",
+                  autoApproved: true,
+                  itemIds: [item.itemId],
+                  itemTitles: [item.title],
+                  landedCommits: [],
+                  createdAt: yield* nowIso,
+                  shippedAt: null,
+                }),
+                context,
+                board,
+              )
+            : undefined;
+        const saved = yield* finalizePassedReview(
+          (latest, now) => ({
+            ...latest,
+            status: shouldMergeNow ? "merging" : "ready-to-release",
+            reviewAcknowledgment: null,
+            activeReviewId: null,
+            releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
+            releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
+            releaseThreadId: null,
+            releaseDecision: null,
+            releasePromptMessageId: null,
+            releasePromptDispatchedAt: null,
+            releasePromptAttempts: 0,
+            releaseWorkspaceFingerprint: null,
+            releaseAudit: null,
+            releaseNudgedAt: null,
+            releaseConflictFiles: [],
+            updatedAt: now,
+          }),
+          prepared,
+        );
         if (saved === null) return;
-        if (autoRelease && !alreadyApproved && !item.mergePriority) {
-          const now = saved.updatedAt;
-          yield* boards
-            .recordRelease(
-              makeInitialReleaseRecord({
-                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-                projectId: item.projectId,
-                baseBranch: effectiveTargetBranch,
-                workspaceRoot: repositoryRoot,
-                releaseVersion: null,
-                status: "shipping",
-                autoApproved: true,
-                itemIds: [item.itemId],
-                itemTitles: [item.title],
-                landedCommits: [],
-                createdAt: now,
-                shippedAt: null,
-              }),
-              context,
-              board,
-            )
-            .pipe(Effect.ignoreCause({ log: true }));
-        }
         yield* boards.changed(item.projectId);
         yield* note(
           item,
@@ -3460,6 +3545,66 @@ export const make = Effect.gen(function* () {
     return [yield* reviewerBrief(...args), yield* reviewerDiff(args[0], args[1])].join("\n\n");
   });
 
+  const pauseReviewerStart = Effect.fn("VibeScheduler.pauseReviewerStart")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    observed: MissedStart | null,
+    reason: string,
+  ) {
+    const message = reason + " Then choose Retry now.";
+    const saved = yield* boards
+      .withLock(
+        Effect.gen(function* () {
+          if (observed && !(yield* stillUnstarted(review, observed))) return null;
+          return yield* store.withTransaction(
+            Effect.gen(function* () {
+              const current = Option.getOrNull(yield* store.getItem(item.itemId));
+              const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
+              if (
+                current?.status !== "reviewing" ||
+                current.activeReviewId !== review.reviewId ||
+                latest?.status !== "running" ||
+                latest.grades.length ||
+                latest.promptMessageId !== review.promptMessageId ||
+                latest.promptAttempts !== review.promptAttempts
+              )
+                return null;
+              const source = {
+                threadId: review.reviewerThreadId,
+                messageId: review.promptMessageId,
+              };
+              if ((yield* store.reviewInterruption(source)) === "stop-requested") return null;
+              const receipt = Option.getOrNull(yield* store.getPromptTurn(source));
+              if (
+                observed === null
+                  ? receipt?.state !== "blocked-authentication"
+                  : observed.cancelled
+                    ? receipt?.state !== "cancelled" ||
+                      receipt.deliveryUpdatedAt !== observed.cancelledAt
+                    : receipt !== null
+              )
+                return null;
+              const now = yield* nowIso;
+              yield* store.saveReview({ ...latest, status: "paused" });
+              const next: VibeItemRecord = {
+                ...current,
+                status: "needs-you",
+                attention: { kind: "dispatch-failed", message, at: now },
+                updatedAt: now,
+              };
+              yield* store.saveItem(next);
+              return next;
+            }),
+          );
+        }),
+      )
+      .pipe(Effect.mapError(storeFailure("pausing reviewer startup")));
+    if (saved) {
+      yield* note(saved, message);
+      yield* boards.changed(item.projectId);
+    }
+  });
+
   const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const reviewOption =
@@ -3467,7 +3612,7 @@ export const make = Effect.gen(function* () {
           ? Option.none<VibeReviewRecord>()
           : yield* store
               .getReview(VibeReviewId.make(item.activeReviewId))
-              .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+              .pipe(Effect.mapError(storeFailure("reading the active review")));
       if (
         Option.isSome(reviewOption) &&
         (reviewOption.value.status === "passed" ||
@@ -3497,7 +3642,18 @@ export const make = Effect.gen(function* () {
       const shell = yield* getShell(review.reviewerThreadId);
       const reviewerModel = board.reviewerModelSelection ?? (yield* resolveModel(board, context));
 
-      if (review.promptDispatchedAt === null) {
+      // Retry now keeps the previous message ID until the replacement is
+      // ready. If delivery caught up meanwhile, observe it like any other turn.
+      const previous =
+        review.promptDispatchedAt === null
+          ? Option.getOrNull(
+              yield* store.getPromptTurn({
+                threadId: review.reviewerThreadId,
+                messageId: review.promptMessageId,
+              }),
+            )
+          : null;
+      if (review.promptDispatchedAt === null && !previous) {
         if (Option.isNone(shell)) {
           const workerShell = item.workerThreadId
             ? yield* getShell(item.workerThreadId)
@@ -3606,6 +3762,7 @@ export const make = Effect.gen(function* () {
         );
         yield* dispatchTurn({
           commandId: `vibe-review-turn:${review.reviewId}`,
+          reviewerFollowUp: { kind: "initial", review: saved },
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
           text: reviewerPromptText + "\n\n" + evidencePrompt(item, review),
@@ -3667,6 +3824,13 @@ export const make = Effect.gen(function* () {
       });
       switch (observed.kind) {
         case "busy":
+          if (observed.authenticationRequired)
+            yield* pauseReviewerStart(
+              item,
+              review,
+              null,
+              "The reviewer is waiting for authentication. Sign in to the selected provider account.",
+            );
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
@@ -3682,35 +3846,59 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "not-started": {
-          if (observed.cancelled || review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
-            yield* closeReview(review, "invalid");
-            yield* needsYou(
+          if (review.grades.length || Option.isNone(shell)) return;
+          const threadId = review.reviewerThreadId;
+          const startup = yield* store.reviewInterruption({
+            threadId,
+            messageId: review.promptMessageId,
+            beforeStart: true,
+          });
+          if (startup === "stop-requested") return;
+          const problem =
+            (observed.cancelled ? reviewerStartProblem(observed.reason) : null) ??
+            (startup === "unknown" || (observed.cancelled && startup === "unrecorded")
+              ? "Vibe could not verify the original reviewer request. Check the reviewer chat."
+              : null);
+          const manual = review.promptDispatchedAt === null;
+          if (!manual && (problem || review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES)) {
+            yield* pauseReviewerStart(
               item,
-              "dispatch-failed",
-              "The reviewer could not start. Check its chat for provider errors, then retry the item.",
+              review,
+              observed,
+              problem ??
+                "Reviewer startup retries were exhausted. Check provider availability or change the reviewer model.",
             );
             return;
           }
           const attempt = review.promptAttempts + 1;
-          const saved = yield* patchReview(review, (current, now) => ({
-            ...current,
-            promptAttempts: attempt,
-            promptDispatchedAt: now,
-          }));
-          if (saved === null) return;
-          const isWarmReusedReviewer = Option.isSome(shell) && shell.value.latestTurn !== null;
+          const warm = shell.value.latestTurn !== null;
           const retryText =
-            saved.nudgedAt !== null
+            review.nudgedAt !== null
               ? vibeReviewerNudgePrompt()
-              : yield* buildReviewerPromptText(item, review, board, context, isWarmReusedReviewer);
-          yield* dispatchTurn({
-            commandId: `vibe-review-turn:${review.reviewId}:${saved.nudgedAt ? "nudge" : "prompt"}:retry:${attempt}`,
-            threadId: review.reviewerThreadId,
-            messageId: saved.promptMessageId,
-            reviewerFollowUp: { kind: "retry", review: saved },
+              : yield* buildReviewerPromptText(item, review, board, context, warm);
+          // Cancelled obligations are keyed by message ID. Only an unowned
+          // dispatch can safely reuse its original idempotency key.
+          const messageId = observed.cancelled
+            ? MessageId.make(
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-retry:${review.reviewId}:${randomSuffix()}`,
+              )
+            : review.promptMessageId;
+          const sent = yield* dispatchTurn({
+            commandId: `vibe-review-turn:${messageId}:retry:${attempt}:${review.promptDispatchedAt ?? "manual"}`,
+            threadId,
+            messageId,
+            reviewerFollowUp: { kind: "retry", review, observed },
             text: retryText + "\n\n" + evidencePrompt(item, review),
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
-          }).pipe(Effect.ignoreCause({ log: true }));
+            ...(!warm && !review.nudgedAt && item.attachments?.length
+              ? { attachments: item.attachments }
+              : {}),
+          }).pipe(Effect.orElseSucceed(() => false));
+          if (sent && !manual)
+            yield* note(
+              item,
+              `Retrying reviewer startup for round ${review.round} (attempt ${attempt} of ${VIBE_MAX_PROMPT_RETRIES}).`,
+            );
           return;
         }
         case "settled": {
@@ -3988,9 +4176,10 @@ export const make = Effect.gen(function* () {
             .listShippingReleases(item.projectId)
             .pipe(Effect.mapError(storeFailure("checking release approval")))).some(
             (release) =>
-              !release.autoApproved &&
-              release.createdAt === item.releaseApprovedAt &&
-              release.itemIds.includes(item.itemId),
+              release.itemIds.includes(item.itemId) &&
+              (item.acceptedReleaseId
+                ? release.releaseId === item.acceptedReleaseId
+                : !release.autoApproved && release.createdAt === item.releaseApprovedAt),
           );
         if (!explicitOverride) {
           const blockers = releaseBlockers(item, latest);
@@ -5220,6 +5409,27 @@ export const make = Effect.gen(function* () {
       const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
         if (item.attention?.kind === "low-disk") continue;
+        if (item.attention?.kind === "dispatch-failed" && item.activeReviewId) {
+          const resumed = yield* boards.withLock(
+            store.withTransaction(
+              Effect.gen(function* () {
+                const current = Option.getOrNull(yield* store.getItem(item.itemId));
+                if (
+                  !current ||
+                  current.attention?.at !== item.attention?.at ||
+                  current.activeReviewId !== item.activeReviewId
+                )
+                  return null;
+                return yield* resumeReviewerStart(store, current, yield* nowIso, false);
+              }),
+            ),
+          );
+          if (resumed) {
+            yield* boards.changed(item.projectId);
+            yield* note(resumed, "Reconnected to the existing reviewer delivery.");
+          }
+          continue;
+        }
         if (item.workerThreadId === null) continue;
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;

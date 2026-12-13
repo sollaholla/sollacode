@@ -61,6 +61,7 @@ export const VibeReleaseAudit = Schema.Struct({
 
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
+  acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeReviewId: Schema.NullOr(Schema.String),
   reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),
@@ -150,6 +151,7 @@ export const VibeStoredDeployStatus = Schema.Union([
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
+  duplicateOf: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   deployStatus: Schema.NullOr(VibeStoredDeployStatus),
   workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),
@@ -623,9 +625,14 @@ export interface VibeStoreShape {
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
   /** Check durable stop intent relative to this prompt, even in a reused chat. */
   readonly reviewInterruption: (input: {
+    /** Startup recovery checks the exact unbound cancellation separately. */
+    readonly beforeStart?: boolean;
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
-  }) => Effect.Effect<"stop-requested" | "unknown" | "recoverable", ProjectionRepositoryError>;
+  }) => Effect.Effect<
+    "stop-requested" | "unknown" | "recoverable" | "unrecorded",
+    ProjectionRepositoryError
+  >;
   /** A numbered builder prompt was accepted in this chat, including a steer. */
   readonly hasDeliveredBuilderPrompt: (
     threadId: ThreadId,

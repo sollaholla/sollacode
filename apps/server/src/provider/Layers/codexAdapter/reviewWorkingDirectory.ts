@@ -46,6 +46,25 @@ export function prepareReviewWorkingDirectory(
   checkout: string,
   uid: number = currentUid(),
 ): string | undefined {
+  try {
+    const real = preparePrivateDirectory(directory, uid);
+    if (real === undefined || NodeFS.readdirSync(real).length > 0) return undefined;
+    if (isSameOrInside(real, NodeFS.realpathSync.native(checkout))) return undefined;
+    return real;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Creates or reuses a directory only this user can reach and returns its real
+ * path: a real directory (not a link or junction) owned by this user with no
+ * group or other access. Undefined when that cannot be proven.
+ */
+export function preparePrivateDirectory(
+  directory: string,
+  uid: number = currentUid(),
+): string | undefined {
   // POSIX temp roots can be shared, so ownership must be provable there.
   // Windows has no uid; its per-user %TEMP% is protected by profile ACLs.
   const windows = NodePath.sep === "\\";
@@ -65,10 +84,7 @@ export function prepareReviewWorkingDirectory(
         if ((NodeFS.lstatSync(directory).mode & 0o077) !== 0) return undefined;
       }
     }
-    if (NodeFS.readdirSync(directory).length > 0) return undefined;
-    const real = NodeFS.realpathSync.native(directory);
-    if (isSameOrInside(real, NodeFS.realpathSync.native(checkout))) return undefined;
-    return real;
+    return NodeFS.realpathSync.native(directory);
   } catch {
     return undefined;
   }
