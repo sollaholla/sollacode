@@ -195,6 +195,7 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
 const makeLayer = (
   world: World,
   options: {
+    readonly databasePath?: string;
     readonly worktreesDir?: string;
     readonly realGit?: boolean;
     readonly beforeStatus?: Effect.Effect<void>;
@@ -351,7 +352,10 @@ const makeLayer = (
       };
     }),
   );
-  const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
+  const database = options.databasePath
+    ? NodeSqliteClient.layer({ filename: options.databasePath })
+    : NodeSqliteClient.layerMemory();
+  const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(database));
   const hostLayer = Layer.mergeAll(
     projections,
     Layer.mock(ProviderService)({
@@ -3128,6 +3132,141 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
     );
   }
+
+  it.effect(
+    "reopens SQLite with a manual override only for the accepted automatic batch member",
+    () => {
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "batch-restart-")),
+      );
+      const world = newWorld();
+      world.workspaceRoot = NodePath.join(scratch, "repo");
+      makeRepository(world.workspaceRoot);
+      const layer = () =>
+        makeLayer(world, { realGit: true, databasePath: NodePath.join(scratch, "board.sqlite") });
+      const releaseId = VibeReleaseId.make("automatic-batch");
+      return Effect.gen(function* () {
+        const [acceptedId, siblingId] = yield* Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: 2,
+            autoReleaseReview: false,
+            releaseApproval: "auto",
+          });
+          const first = yield* startItem(world, "First member");
+          const second = yield* startItem(world, "Second member");
+          assert.ok(first.worktreePath);
+          NodeFS.writeFileSync(NodePath.join(first.worktreePath, "accepted.txt"), "approved\n");
+          const now = DateTime.formatIso(yield* DateTime.now);
+          // Reproduce an open automatic batch with a returned member and a
+          // sibling whose review is unavailable. Neither has a passing review.
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              projectId,
+              releaseId,
+              workspaceRoot: world.workspaceRoot,
+              baseBranch: "main",
+              releaseVersion: null,
+              status: "shipping",
+              autoApproved: true,
+              itemIds: [first.itemId, second.itemId],
+              itemTitles: [first.title, second.title],
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            }),
+          );
+          yield* store.saveItem({
+            ...second,
+            status: "merging",
+            releaseApprovedAt: now,
+            releaseTargetBranch: "main",
+          });
+          yield* TestClock.adjust(1000);
+          yield* boards.acceptItem({ itemId: first.itemId, shipImmediately: true });
+          return [first.itemId, second.itemId] as const;
+        }).pipe(Effect.provide(layer()));
+        // The previous connection and both services have been disposed.
+        yield* Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          assert.strictEqual((yield* getItem(acceptedId)).acceptedReleaseId, releaseId);
+          assert.isUndefined((yield* getItem(siblingId)).acceptedReleaseId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const accepted = yield* getItem(acceptedId);
+          const sibling = yield* getItem(siblingId);
+          assert.strictEqual(accepted.status, "done");
+          assert.ok(accepted.mergedCommit);
+          assert.strictEqual(
+            accepted.mergedCommit,
+            runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim(),
+          );
+          assert.strictEqual(sibling.status, "needs-you");
+          assert.strictEqual(sibling.attention?.kind, "merge-blocked");
+          assert.include(sibling.attention?.message, "No passing review");
+          const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+          assert.lengthOf(rows, 1);
+          assert.isTrue(rows[0]?.autoApproved);
+          assert.strictEqual(rows[0]?.status, "shipping");
+          assert.strictEqual(rows[0]?.deployStatus, null);
+          assert.deepStrictEqual(rows[0]?.memberOutcomes, [
+            { itemId: acceptedId, status: "landed", commit: accepted.mergedCommit },
+          ]);
+        }).pipe(Effect.provide(layer()));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect("a running twin failing after migration never wakes the older queued install", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* VibeStore;
+      const boards = yield* VibeBoards;
+      const scheduler = yield* VibeScheduler;
+      yield* runMigrations({ toMigrationInclusive: 133 });
+      const commit = "ef".repeat(20);
+      const outcomes = JSON.stringify([{ itemId: "feature", status: "landed", commit }]);
+      for (const [id, created, status] of [
+        ["older", "12:00", "queued"],
+        ["newer", "12:03", "running"],
+      ] as const) {
+        yield* sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
+          deploy_status,item_ids_json,landed_commits_json,member_outcomes_json)
+          VALUES (${id},${projectId},'/repo','main','shipped',${"2026-06-01T" + created + ":00.000Z"},'2026-06-01T12:06:00.000Z',
+          ${status},'["feature"]',${JSON.stringify([commit])},${outcomes})`;
+      }
+      yield* runMigrations();
+      const activeIds = store
+        .listActiveDeploys()
+        .pipe(Effect.map((rows) => rows.map((row) => row.releaseId)));
+      assert.deepStrictEqual(yield* activeIds, ["newer"]);
+      yield* sql`UPDATE vibe_releases SET deploy_status='failed',deploy_error='Install failed' WHERE release_id='newer'`;
+      yield* scheduler.drain;
+      assert.deepStrictEqual(yield* activeIds, []);
+      const older = VibeReleaseId.make("older");
+      assert.include(
+        (yield* Effect.flip(boards.deployRelease({ releaseId: older }))).message,
+        "superseded by release newer",
+      );
+      assert.lengthOf(turnStarts(world), 0);
+      const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+      assert.deepStrictEqual(
+        rows.map((row) => [row.releaseId, row.deployStatus, row.landedCommits]),
+        [
+          [VibeReleaseId.make("newer"), "failed", [commit]],
+          [older, null, [commit]],
+        ],
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 
   it.effect("recovers duplicate pending approvals once without reviving a disarmed deploy", () =>
     deployRecoveryFixture((world) =>

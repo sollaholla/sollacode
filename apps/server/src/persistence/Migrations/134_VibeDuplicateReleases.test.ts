@@ -46,7 +46,14 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         yield* insert("different-project", "queued", ids, commits, "/repo", "main", "other");
         yield* insert("different-sha", "queued", ids, [sha, other.slice(0, 39) + "c"]);
         yield* insert("malformed", "queued");
-        yield* sql`UPDATE vibe_releases SET landed_commits_json = '[' WHERE release_id='malformed'`;
+        // Both rows would otherwise match the valid twin. The padded array
+        // remains valid JSON, so only the byte limit can exclude it.
+        yield* sql`UPDATE vibe_releases SET landed_commits_json = '[bad]' WHERE release_id='malformed'`;
+        yield* insert("oversize", "queued");
+        yield* sql`UPDATE vibe_releases SET landed_commits_json = ${JSON.stringify(commits).padEnd(65537)}
+          WHERE release_id='oversize'`;
+        const excluded = sql`SELECT * FROM vibe_releases WHERE release_id IN ('malformed','oversize') ORDER BY release_id`;
+        const before = yield* excluded;
         yield* insert("twin", "failed", ["second", "first"], [other, sha]);
         yield* sql`INSERT INTO vibe_deploy_attempts (release_id,deploy_status,deployed_commit) VALUES ('older','failed',${other})`;
         // Spread a single-item twin across many pages, including legacy rows
@@ -61,6 +68,11 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
             json_array(printf('work-%d',CASE WHEN n=4096 THEN 1 ELSE n END)),json_array(${sha})
           FROM numbers`;
         yield* runMigrations({ toMigrationInclusive: 134 });
+        assert.lengthOf(before, 2);
+        assert.deepStrictEqual(
+          (yield* excluded).map((row) => ({ ...row })),
+          before.map((row) => ({ ...row, duplicate_of: null })),
+        );
         const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
         assert.strictEqual(older.deployStatus, null);
         assert.strictEqual(older.duplicateOf, "twin");
@@ -82,10 +94,10 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         assert.isNull(first.deployStatus);
         assert.strictEqual(first.duplicateOf, "batch-04096");
         const rows = yield* sql`SELECT * FROM vibe_releases WHERE project_id <> 'large'`;
-        assert.lengthOf(rows, 11);
+        assert.lengthOf(rows, 12);
         assert.lengthOf(
           rows.filter((row) => row.deploy_status === "queued"),
-          7,
+          8,
         );
         assert.lengthOf(
           rows.filter((row) => row.deploy_status === "running"),
