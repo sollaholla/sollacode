@@ -2356,6 +2356,7 @@ describe("Vibe repository selection", () => {
           [131, "VibeWorktreeRetention"],
           [132, "VibeReviewEvidence"],
           [133, "VibeDeployQueuePolicy"],
+          [134, "VibeDuplicateReleases"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -3008,7 +3009,7 @@ describe("VibeScheduler deploy failure recovery", () => {
     const item = yield* getItem(itemId);
     const now = DateTime.formatIso(yield* DateTime.now);
     const releaseId = VibeReleaseId.make(`batch-${version}`);
-    yield* boards.recordRelease(
+    const prepared = yield* boards.prepareRelease(
       makeInitialReleaseRecord({
         releaseId,
         projectId,
@@ -3026,9 +3027,147 @@ describe("VibeScheduler deploy failure recovery", () => {
       context,
       board,
     );
+    yield* boards.store.withTransaction(boards.recordRelease(prepared));
     yield* boards.recordReleaseMember(item, { itemId, status: "landed", commit }, now);
     return releaseId;
   });
+  for (const order of [
+    "accept then ship",
+    "ship then accept",
+    "ship then stage and reship",
+  ] as const) {
+    it.effect(`${order} keeps one release and one deploy across retries`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* boards.updateBoard({
+            projectId,
+            releaseApproval: "manual",
+            autoReleaseReview: true,
+            deployMode: "auto",
+          });
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "feature\n");
+          if (order === "accept then ship") {
+            const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+            assert.strictEqual(accepted.status, "ready-to-release");
+            // Simulate interruption after the release insert but before the promotion commits.
+            yield* sql`CREATE TRIGGER stop_promotion BEFORE UPDATE ON vibe_items WHEN NEW.status = 'merging'
+              BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
+            yield* Effect.flip(boards.shipRelease({ projectId }));
+            yield* sql`DROP TRIGGER stop_promotion`;
+            assert.lengthOf(yield* store.listShippingReleases(projectId), 0);
+            assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+          } else {
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, review, passingGrades);
+          }
+          const shipped = yield* boards.shipRelease({ projectId, releaseVersion: "v1.2.3" });
+          yield* Effect.flip(boards.shipRelease({ projectId }));
+          yield* scheduler.drain;
+          if (order !== "accept then ship") {
+            const auditing = yield* getItem(item.itemId);
+            assert.ok(auditing.releaseThreadId);
+            yield* boards.submitReleaseDecision({
+              threadId: auditing.releaseThreadId,
+              verdict: "request_changes",
+              summary: "Revise the feature.",
+            });
+            yield* TestClock.adjust(1000);
+            yield* boards.acceptItem({
+              itemId: item.itemId,
+              shipImmediately: order === "ship then accept",
+            });
+            if (order === "ship then stage and reship") {
+              const retried = yield* boards.shipRelease({ projectId });
+              assert.strictEqual(retried.releaseId, shipped.releaseId);
+            }
+            const accepted = yield* getItem(item.itemId);
+            assert.strictEqual(accepted.acceptedReleaseId, shipped.releaseId);
+            assert.strictEqual(accepted.releaseApprovedAt, DateTime.formatIso(yield* DateTime.now));
+            yield* scheduler.drain;
+          }
+          const pending = yield* store.listShippingReleases(projectId);
+          assert.deepStrictEqual(
+            pending.map((row) => row.releaseId),
+            [shipped.releaseId],
+          );
+          const ready = yield* getItem(item.itemId);
+          assert.ok(ready.releaseThreadId);
+          yield* boards.submitReleaseDecision({
+            threadId: ready.releaseThreadId,
+            verdict: "approve",
+            summary: "Verified.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const landed = yield* getItem(item.itemId);
+          assert.strictEqual(landed.status, "done");
+          const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+          assert.lengthOf(rows, 1);
+          assert.strictEqual(rows[0]?.releaseId, shipped.releaseId);
+          assert.strictEqual(rows[0]?.releaseVersion, "v1.2.3");
+          assert.ok(landed.mergedCommit);
+          assert.deepStrictEqual(rows[0]?.landedCommits, [landed.mergedCommit]);
+          assert.strictEqual(rows[0]?.deployStatus, "running");
+          assert.lengthOf(
+            turnStarts(world).filter((turn) => isVibeDeployThreadId(turn.threadId)),
+            1,
+          );
+        }),
+      ),
+    );
+  }
+
+  it.effect("recovers duplicate pending approvals once without reviving a disarmed deploy", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, deployMode: "auto" });
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "sample.txt"), "one\n");
+        yield* boards.acceptItem({ itemId: item.itemId, shipImmediately: true });
+        const [older] = yield* store.listShippingReleases(projectId);
+        assert.ok(older?.deployExecution);
+        yield* TestClock.adjust(1000);
+        const newest = {
+          ...older,
+          releaseId: VibeReleaseId.make("newer"),
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+          deployExecution: null,
+        };
+        yield* store.insertRelease(newest);
+        const { release: replay } = yield* store.withTransaction(
+          boards.recordRelease({ ...older, releaseId: VibeReleaseId.make("retry") }),
+        );
+        assert.strictEqual(replay.releaseId, newest.releaseId);
+        assert.isNull(replay.deployExecution);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+        assert.lengthOf(rows, 2);
+        assert.deepStrictEqual(
+          rows.map((row) => row.status),
+          ["shipped", "cancelled"],
+        );
+        assert.deepStrictEqual(
+          rows.flatMap((row) => row.landedCommits),
+          [done.mergedCommit],
+        );
+        assert.isTrue(rows.every((row) => row.deployStatus === null));
+      }),
+    ),
+  );
+
   for (const policy of ["every", "newest"] as const) {
     it.effect(`${policy} handles an older queued deploy after failure`, () =>
       deployRecoveryFixture((world) =>

@@ -61,6 +61,7 @@ export const VibeReleaseAudit = Schema.Struct({
 
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
+  acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeReviewId: Schema.NullOr(Schema.String),
   reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),
@@ -150,6 +151,7 @@ export const VibeStoredDeployStatus = Schema.Union([
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
+  duplicateOf: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
   deployStatus: Schema.NullOr(VibeStoredDeployStatus),
   workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),

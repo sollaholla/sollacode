@@ -71,6 +71,8 @@ Items continue through unlimited review rounds until every graded discipline mee
 
 Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree items enter the Release workflow automatically (switch a board to **Manual release** anytime to hold passed items on their worktrees until you approve and ship them). Under **Auto-merge**, if the target branch has not moved since the exact commit that just passed review on the same base branch, Vibe fast-forwards directly without running an extra Release Agent audit pass (and leaves the release-history version badge unset). Whenever the target branch has moved, the item targets a different branch, or you ship a release manually, the full Release Agent audit still runs. Unless you supply an explicit **Version** override, Vibe gives the Release Agent the latest shipped release version on that repository and branch and enforces monotonic version advancement so consecutive releases do not reuse an already-shipped version label.
 
+If the Release Agent sends an item back for changes, approving it again for the same repository and branch reuses its open release. Cancelling the automatic deploy stays in effect. Release History keeps older duplicate entries and their attempts. A queued duplicate shows which newer release superseded it, even if that newer deploy fails.
+
 ## Active deployments
 
 The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled.

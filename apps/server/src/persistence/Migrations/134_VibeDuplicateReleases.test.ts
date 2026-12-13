@@ -1,0 +1,86 @@
+import { assert, it } from "@effect/vitest";
+import { VibeReleaseId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { toVibeReleaseHistoryEntry } from "../../vibe/VibeBoards.ts";
+import { VibeStoreLive } from "../Layers/VibeStore.ts";
+import { runMigrations } from "../Migrations.ts";
+import * as NodeSqliteClient from "../NodeSqliteClient.ts";
+import { VibeStore } from "../Services/VibeStore.ts";
+
+it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))(
+  "134_VibeDuplicateReleases",
+  (it) => {
+    it.effect("disarms only exact queued twins and preserves provenance and prior attempts", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* VibeStore;
+        yield* runMigrations({ toMigrationInclusive: 133 });
+        const now = "2026-12-01T00:00:00.000Z";
+        const sha = "a".repeat(40);
+        const other = "b".repeat(40);
+        const ids = ["first", "second"];
+        const commits = [sha, other];
+        const insert = (
+          id: string,
+          status: string,
+          items = ids,
+          landed = commits,
+          root = "/repo",
+          branch = "main",
+          project = "project",
+        ) =>
+          sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
+          deploy_status,item_ids_json,landed_commits_json,member_outcomes_json,deploy_summary,deployed_commit)
+          VALUES (${id},${project},${root},${branch},'shipped',${id === "twin" ? now : "2026-11-30T23:00:00.000Z"},${now},
+          ${status},${JSON.stringify(items)},${JSON.stringify(landed)},${JSON.stringify(items.map((itemId, index) => ({ itemId, status: "landed", commit: landed[index] })))},'Prior summary',${sha})`;
+        yield* insert("older", "queued");
+        yield* insert("running", "running");
+        yield* insert("failed", "failed");
+        yield* insert("different-items", "queued", ["first", "third"]);
+        yield* insert("different-pairs", "queued", ids, [other, sha]);
+        yield* insert("different-branch", "queued", ids, commits, "/repo", "other");
+        yield* insert("different-root", "queued", ids, commits, "/other");
+        yield* insert("different-project", "queued", ids, commits, "/repo", "main", "other");
+        yield* insert("different-sha", "queued", ids, [sha, other.slice(0, 39) + "c"]);
+        yield* insert("malformed", "queued");
+        yield* sql`UPDATE vibe_releases SET landed_commits_json = '[' WHERE release_id='malformed'`;
+        yield* insert("twin", "failed", ["second", "first"], [other, sha]);
+        yield* sql`INSERT INTO vibe_deploy_attempts (release_id,deploy_status,deployed_commit) VALUES ('older','failed',${other})`;
+        yield* runMigrations({ toMigrationInclusive: 134 });
+        const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
+        assert.strictEqual(older.deployStatus, null);
+        assert.strictEqual(older.duplicateOf, "twin");
+        assert.strictEqual(older.deploySummary, "Prior summary");
+        assert.strictEqual(older.deployedCommit, sha);
+        assert.deepStrictEqual(older.landedCommits, commits);
+        const history = toVibeReleaseHistoryEntry(older);
+        assert.isTrue(history.supersededByDeploy);
+        assert.isFalse(history.blockedByNewerDeploy);
+        assert.include(history.deploySummary, "Superseded by release twin");
+        assert.isTrue(history.hasPreviousDeployAttempts);
+        const rows = yield* sql`SELECT * FROM vibe_releases`;
+        assert.lengthOf(rows, 11);
+        assert.lengthOf(
+          rows.filter((row) => row.deploy_status === "queued"),
+          7,
+        );
+        assert.lengthOf(
+          rows.filter((row) => row.deploy_status === "running"),
+          1,
+        );
+        assert.lengthOf(
+          rows.filter((row) => row.deploy_status === "failed"),
+          2,
+        );
+        assert.isTrue(rows.every((row) => row.ever_deployed === 0));
+        const attempts = yield* sql`SELECT * FROM vibe_deploy_attempts`;
+        assert.lengthOf(attempts, 1);
+        assert.strictEqual(attempts[0]?.deploy_status, "failed");
+        assert.strictEqual(attempts[0]?.deployed_commit, other);
+      }),
+    );
+  },
+);

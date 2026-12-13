@@ -3109,6 +3109,7 @@ export const make = Effect.gen(function* () {
         }
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
+          release?: VibeReleaseRecord,
         ) =>
           boards
             .withLock(
@@ -3137,6 +3138,7 @@ export const make = Effect.gen(function* () {
                     });
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
+                  if (release) yield* boards.recordRelease({ ...release, createdAt: now });
                   yield* store.saveItem(nextItem);
                   if (nextItem.status === "done") {
                     yield* store.deleteDeployHoldsForItem(nextItem.itemId);
@@ -3183,48 +3185,49 @@ export const make = Effect.gen(function* () {
               : null,
           );
 
-        const saved = yield* finalizePassedReview((latest, now) => ({
-          ...latest,
-          status: shouldMergeNow ? "merging" : "ready-to-release",
-          reviewAcknowledgment: null,
-          activeReviewId: null,
-          releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
-          releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
-          releaseThreadId: null,
-          releaseDecision: null,
-          releasePromptMessageId: null,
-          releasePromptDispatchedAt: null,
-          releasePromptAttempts: 0,
-          releaseWorkspaceFingerprint: null,
-          releaseAudit: null,
-          releaseNudgedAt: null,
-          releaseConflictFiles: [],
-          updatedAt: now,
-        }));
+        const prepared =
+          autoRelease && !alreadyApproved && !item.mergePriority
+            ? yield* boards.prepareRelease(
+                makeInitialReleaseRecord({
+                  releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                  projectId: item.projectId,
+                  baseBranch: effectiveTargetBranch,
+                  workspaceRoot: repositoryRoot,
+                  releaseVersion: null,
+                  status: "shipping",
+                  autoApproved: true,
+                  itemIds: [item.itemId],
+                  itemTitles: [item.title],
+                  landedCommits: [],
+                  createdAt: yield* nowIso,
+                  shippedAt: null,
+                }),
+                context,
+                board,
+              )
+            : undefined;
+        const saved = yield* finalizePassedReview(
+          (latest, now) => ({
+            ...latest,
+            status: shouldMergeNow ? "merging" : "ready-to-release",
+            reviewAcknowledgment: null,
+            activeReviewId: null,
+            releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
+            releaseTargetBranch: shouldMergeNow ? effectiveTargetBranch : null,
+            releaseThreadId: null,
+            releaseDecision: null,
+            releasePromptMessageId: null,
+            releasePromptDispatchedAt: null,
+            releasePromptAttempts: 0,
+            releaseWorkspaceFingerprint: null,
+            releaseAudit: null,
+            releaseNudgedAt: null,
+            releaseConflictFiles: [],
+            updatedAt: now,
+          }),
+          prepared,
+        );
         if (saved === null) return;
-        if (autoRelease && !alreadyApproved && !item.mergePriority) {
-          const now = saved.updatedAt;
-          yield* boards
-            .recordRelease(
-              makeInitialReleaseRecord({
-                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-                projectId: item.projectId,
-                baseBranch: effectiveTargetBranch,
-                workspaceRoot: repositoryRoot,
-                releaseVersion: null,
-                status: "shipping",
-                autoApproved: true,
-                itemIds: [item.itemId],
-                itemTitles: [item.title],
-                landedCommits: [],
-                createdAt: now,
-                shippedAt: null,
-              }),
-              context,
-              board,
-            )
-            .pipe(Effect.ignoreCause({ log: true }));
-        }
         yield* boards.changed(item.projectId);
         yield* note(
           item,
@@ -3988,9 +3991,10 @@ export const make = Effect.gen(function* () {
             .listShippingReleases(item.projectId)
             .pipe(Effect.mapError(storeFailure("checking release approval")))).some(
             (release) =>
-              !release.autoApproved &&
-              release.createdAt === item.releaseApprovedAt &&
-              release.itemIds.includes(item.itemId),
+              release.itemIds.includes(item.itemId) &&
+              (item.acceptedReleaseId
+                ? release.releaseId === item.acceptedReleaseId
+                : !release.autoApproved && release.createdAt === item.releaseApprovedAt),
           );
         if (!explicitOverride) {
           const blockers = releaseBlockers(item, latest);
