@@ -265,6 +265,8 @@ it.skipIf(!binaryPath)(
       await expect(turn(undefined, undefined, home)).rejects.toThrow(/project-config/);
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(calls).toEqual([grade, grade, grade]);
+      // Codex leaves nothing in the review directory, so later reviews still start.
+      expect(await NodeFSP.readdir(reviewCwd)).toEqual([]);
       expect(surfaces).toHaveLength(6);
       for (const tools of surfaces) {
         expect(tools.toSorted()).toEqual(
