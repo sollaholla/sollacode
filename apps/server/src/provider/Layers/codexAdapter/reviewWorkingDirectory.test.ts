@@ -73,6 +73,28 @@ describe("prepareReviewWorkingDirectory", () => {
     );
   });
 
+  it.skipIf(!posixModes)("refuses when the current user cannot be identified", () => {
+    const base = root();
+    const checkout = NodePath.join(base, "checkout");
+    NodeFS.mkdirSync(checkout);
+    NodeAssert.equal(
+      prepareReviewWorkingDirectory(NodePath.join(base, "review"), checkout, -1),
+      undefined,
+    );
+  });
+
+  it.skipIf(!posixModes)("refuses a directory owned by another user", () => {
+    const base = root();
+    const checkout = NodePath.join(base, "checkout");
+    NodeFS.mkdirSync(checkout);
+    const review = NodePath.join(base, "review");
+    NodeFS.mkdirSync(review, { mode: 0o700 });
+    NodeAssert.equal(
+      prepareReviewWorkingDirectory(review, checkout, NodeOS.userInfo().uid + 1),
+      undefined,
+    );
+  });
+
   it.skipIf(!posixModes)("tightens a group- or world-accessible directory", () => {
     const base = root();
     const checkout = NodePath.join(base, "checkout");

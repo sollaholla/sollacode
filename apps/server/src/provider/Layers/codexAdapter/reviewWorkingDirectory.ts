@@ -44,7 +44,12 @@ export function isSameOrInside(child: string, parent: string): boolean {
 export function prepareReviewWorkingDirectory(
   directory: string,
   checkout: string,
+  uid: number = currentUid(),
 ): string | undefined {
+  // POSIX temp roots can be shared, so ownership must be provable there.
+  // Windows has no uid; its per-user %TEMP% is protected by profile ACLs.
+  const windows = NodePath.sep === "\\";
+  if (!windows && uid < 0) return undefined;
   try {
     try {
       NodeFS.mkdirSync(directory, { mode: 0o700 });
@@ -53,8 +58,7 @@ export function prepareReviewWorkingDirectory(
     }
     const stat = NodeFS.lstatSync(directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return undefined;
-    const uid = currentUid();
-    if (uid >= 0) {
+    if (!windows) {
       if (stat.uid !== uid) return undefined;
       if ((stat.mode & 0o077) !== 0) {
         NodeFS.chmodSync(directory, 0o700);

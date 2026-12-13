@@ -105,7 +105,7 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,
             operation: "startSession",
-            issue: "Background review requires an empty Codex working directory.",
+            issue: "Background review requires a private, empty Codex working directory.",
           });
         }
         const runtimeInput: CodexSessionRuntimeOptions = {
