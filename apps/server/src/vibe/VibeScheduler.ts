@@ -52,8 +52,16 @@ import * as Stream from "effect/Stream";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { ServerConfig } from "../config.ts";
-import { makeWorktreeBudget, withWorktreeDisk, worktreeDiskDirectory } from "./vibeStorage.ts";
+import {
+  builderDiskPause,
+  destinationFreeBytes,
+  makeWorktreeBudget,
+  withWorktreeDisk,
+  worktreeDiskDirectory,
+} from "./vibeStorage.ts";
 import type {
   VibeItemRecord,
   VibeReleaseRecord,
@@ -286,6 +294,7 @@ export const make = Effect.gen(function* () {
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
+  const providers = yield* Effect.serviceOption(ProviderService);
   const store = boards.store;
   const started = yield* Ref.make(false);
   const minWorktreeFreeDiskBytes = () =>
@@ -2058,8 +2067,32 @@ export const make = Effect.gen(function* () {
       }
     });
 
+  const checkBuilderDisk = Effect.fn("Vibe.checkBuilderDisk")(function* (
+    directory: string,
+    running: boolean,
+  ) {
+    const reserve = minWorktreeFreeDiskBytes();
+    if (!reserve) return null;
+    return builderDiskPause(yield* destinationFreeBytes(directory), reserve, running);
+  });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      // Fresh Git checkouts have a separate admission check under the disk semaphore.
+      if (
+        item.worktreePath ||
+        item.workspaceKind === "folder" ||
+        context.detection.kind === "folder"
+      ) {
+        const pause = yield* checkBuilderDisk(
+          workingDirectory(item, context),
+          item.promptDispatchedAt !== null,
+        );
+        if (pause) {
+          yield* boards.pauseBuilderForDisk(item, pause);
+          return;
+        }
+      }
       if (item.workerThreadId === null) {
         yield* setUpWorker(item, board, context);
         return;
@@ -4465,38 +4498,46 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           !item.deployRecovery?.manual &&
-          vibeCanActivate(gate, item.itemId),
+          // Ordinary cards can return to the queue behind an exclusive blocker.
+          // Dequeue still checks the gate before creating a checkout or starting a chat.
+          (vibeCanActivate(gate, item.itemId) ||
+            (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;
       // 0. Automatically re-queue items paused for low disk once sufficient space returns.
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
         const { workspaceRoot, detection } = context.value;
-        if (detection.kind === "worktree") {
-          const checked = new Map<string, string | null>();
-          for (const item of lowDiskWaiting) {
+        const checked = new Map<string, string | null>();
+        for (const item of lowDiskWaiting) {
+          if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
+            if (yield* checkBuilderDisk(workingDirectory(item, context.value), false)) continue;
+          } else {
             const branch = vibeItemTargetBranch(item, board.targetBranch) ?? detection.baseBranch;
             if (!checked.has(branch))
               checked.set(branch, yield* withWorktreeDisk(checkSpace(workspaceRoot, branch)));
             if (checked.get(branch) !== null) continue;
-            const saved = yield* patchItem(item, (latest, now) =>
-              latest.status === "needs-you" && latest.attention?.kind === "low-disk"
-                ? {
-                    ...latest,
-                    status: "queued",
-                    attention: null,
-                    updatedAt: now,
-                  }
-                : null,
-            );
-            if (saved !== null) {
-              yield* note(saved, "Disk headroom recovered — re-queued automatically.");
-            }
+          }
+          const saved = yield* patchItem(item, (latest, now) =>
+            latest.status === "needs-you" &&
+            latest.attention?.kind === "low-disk" &&
+            latest.updatedAt === item.updatedAt
+              ? {
+                  ...latest,
+                  status: "queued",
+                  attention: null,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            yield* note(saved, "Disk headroom recovered. Re-queued automatically.");
           }
         }
       }
       const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
+        if (item.attention?.kind === "low-disk") continue;
         if (item.workerThreadId === null) continue;
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
@@ -5145,6 +5186,16 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      if (Option.isSome(serverConfig) && Option.isSome(providers)) {
+        const monitor = makeWorktreePressureCheck(
+          serverConfig.value.worktreesDir,
+          providers.value,
+          projections,
+        );
+        yield* Effect.forkScoped(
+          monitor.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
+        );
+      }
       yield* Effect.forkScoped(
         Effect.forever(boards.takeWake.pipe(Effect.andThen(drainBoardWork))),
       );

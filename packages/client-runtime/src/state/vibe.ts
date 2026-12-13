@@ -87,6 +87,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeClearDone,
       scheduler: mutationScheduler,
     }),
+    setWorktreeRetention: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:set-worktree-retention",
+      tag: WS_METHODS.vibeSetWorktreeRetention,
+      scheduler: mutationScheduler,
+    }),
     cleanupStorage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:storage-cleanup",
       tag: WS_METHODS.vibeCleanupStorage,

@@ -275,6 +275,7 @@ export const WS_METHODS = {
   vibeItemImages: "vibe.item.images",
   vibeItemDetail: "vibe.item.detail",
   vibeClearDone: "vibe.board.clearDone",
+  vibeSetWorktreeRetention: "vibe.storage.setRetention",
   vibeCleanupStorage: "vibe.storage.cleanup",
   vibeAutoIntake: "vibe.autoIntake",
   vibeAutoTag: "vibe.autoTag",

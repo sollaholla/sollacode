@@ -2,6 +2,9 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import { NonNegativeInt, type VibeStorageCleanupResult } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { walkFolder } from "../project/ProjectFolderUsage.ts";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -42,6 +45,17 @@ export const destinationFreeBytes = (directory: string) =>
     const free = stats.bavail * stats.bsize;
     return Number.isFinite(free) && free >= 0 && stats.bsize > 0 ? free : null;
   }).pipe(Effect.orElseSucceed(() => null));
+
+// Leave room to finish writes and avoid restarting a large build as soon as it stops.
+export function builderDiskPause(free: number | null, reserve: number, running: boolean) {
+  if (reserve === 0) return null;
+  if (free === null)
+    return running
+      ? null
+      : "Paused because Vibe cannot measure builder disk space. Vibe will retry automatically.";
+  if (free >= (running ? reserve * 0.6 : reserve)) return null;
+  return `Paused with ${formatGiB(free)} free. Vibe will retry automatically at ${formatGiB(reserve)} free. The workspace is preserved.`;
+}
 
 export function makeWorktreeBudget(
   git: Pick<VibeGitRunner, "run">,
@@ -103,3 +117,47 @@ export function makeWorktreeBudget(
     return `Paused because ${latest === null ? "free space is unknown" : `only ${formatGiB(latest)} is free`} on the worktree volume. Free up space for ${formatGiB(required)} including the checkout, working buffer and reserve. ${resume}`;
   });
 }
+
+// Keep potentially expensive walks out of the checkout semaphore. All clients
+// share two workers and a single deadline per inspection.
+const walkers = Semaphore.makeUnsafe(2);
+type UsageRow = NonNullable<VibeStorageCleanupResult["usage"]>[number];
+export const measureWorktrees = Effect.fn("Vibe.measureWorktrees")(function* (
+  directory: string,
+  rows: ReadonlyArray<Omit<UsageRow, "bytes">>,
+) {
+  const platform = yield* HostProcessPlatform;
+  const free = yield* destinationFreeBytes(directory);
+  const entries = rows.slice(0, 128);
+  const measured = new Map<string, number>();
+  yield* Effect.forEach(
+    entries,
+    ({ worktreePath }) =>
+      walkFolder({
+        root: worktreePath,
+        skip: [],
+        known: [],
+        measure: platform === "win32" ? "apparent" : "allocated",
+      }).pipe(
+        Effect.tap(({ bytes, unreadable }) =>
+          Effect.sync(() => {
+            if (!unreadable && Number.isSafeInteger(bytes) && bytes >= 0)
+              measured.set(worktreePath, bytes);
+          }),
+        ),
+        Effect.ignore,
+        Semaphore.withPermits(walkers, 1),
+      ),
+    { concurrency: 2, discard: true },
+  ).pipe(Effect.timeoutOrElse({ duration: "15 seconds", orElse: () => Effect.void }));
+  return {
+    freeBytes: free === null ? null : NonNegativeInt.make(free),
+    usageTruncated: rows.length > entries.length,
+    usage: entries
+      .map((entry): UsageRow => {
+        const bytes = measured.get(entry.worktreePath);
+        return { ...entry, bytes: bytes === undefined ? null : NonNegativeInt.make(bytes) };
+      })
+      .sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1)),
+  };
+});

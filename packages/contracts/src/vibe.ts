@@ -234,6 +234,7 @@ const VibeRepositoryFields = {
 };
 
 export const VibeBoard = Schema.Struct({
+  keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   projectId: ProjectId,
   status: VibeBoardStatus,
   maxConcurrentAgents: NonNegativeInt,
@@ -321,6 +322,7 @@ export const VibeDeployRecovery = Schema.Struct({
 export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
 
 export const VibeItem = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   itemId: VibeItemId,
   projectId: ProjectId,
@@ -706,6 +708,7 @@ export const VibeItemAcceptInput = Schema.Struct({
 export type VibeItemAcceptInput = typeof VibeItemAcceptInput.Type;
 
 export const VibeBoardUpdateInput = Schema.Struct({
+  keepWorktreeDefault: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   projectId: ProjectId,
   status: Schema.optional(VibeBoardStatus),
   maxConcurrentAgents: Schema.optional(
@@ -751,6 +754,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
 
 export const VibeItemCreateInput = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
   projectId: ProjectId,
   title: VibeItemTitle,
   description: VibeItemDescription,
@@ -784,6 +788,7 @@ export const VibeItemUpdateInput = Schema.Struct({
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 
 export const VibeAutoIntakeInput = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
   projectId: ProjectId,
   prompt: VibeItemDescription,
   /** Optional model/account override chosen in the Auto intake dialog; remembered per project. */
@@ -893,6 +898,8 @@ export const VibeKeptWorktreeReason = Schema.Literals([
 export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
 
 export const VibeKeptWorktreeDetail = Schema.Struct({
+  keepWorktree: Schema.optionalKey(Schema.Boolean),
+  deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString),
   /** Present only when the checkout still matches a recorded item deletion. */
   deletedItemId: Schema.optionalKey(VibeItemId),
   /** False for incomplete metadata or an unsafe checkout. */
@@ -916,7 +923,18 @@ export const VibeKeptWorktreeDetail = Schema.Struct({
 });
 export type VibeKeptWorktreeDetail = typeof VibeKeptWorktreeDetail.Type;
 
+export const VibeWorktreeRetentionInput = Schema.Struct({
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  keep: Schema.Boolean,
+  deletedCheckoutId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+});
+export type VibeWorktreeRetentionInput = typeof VibeWorktreeRetentionInput.Type;
+
 export const VibeCleanupStorageInput = Schema.Struct({
+  measureUsage: Schema.optionalKey(Schema.Boolean),
+  /** Narrow a clean removal to this inspected path. Never authorizes a discard. */
+  onlyCleanPath: Schema.optionalKey(TrimmedNonEmptyString),
   projectId: ProjectId,
   /** When true, inspects kept worktrees without mutating disk or database state. */
   dryRun: Schema.optionalKey(Schema.Boolean),
@@ -938,6 +956,18 @@ export const VibeCleanupStorageInput = Schema.Struct({
 export type VibeCleanupStorageInput = typeof VibeCleanupStorageInput.Type;
 
 export const VibeStorageCleanupResult = Schema.Struct({
+  usage: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        worktreePath: Schema.String,
+        title: Schema.NullOr(Schema.String),
+        bytes: Schema.NullOr(NonNegativeInt),
+        state: Schema.Literals(["protected", "clean", "review", "unverified"]),
+      }),
+    ),
+  ),
+  usageTruncated: Schema.optionalKey(Schema.Boolean),
+  freeBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   removedWorktrees: NonNegativeInt,
   removedBranches: NonNegativeInt,
   keptWorktrees: NonNegativeInt,

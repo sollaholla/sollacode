@@ -21,6 +21,7 @@ import {
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
+  type VibeWorktreeRetentionInput,
   type VibeItemStatus,
   type VibeReleaseId,
   type VibeWorkspaceKind,
@@ -85,6 +86,7 @@ export const VibeItemRecord = Schema.Struct({
 export type VibeItemRecord = typeof VibeItemRecord.Type;
 
 export interface DeletedWorktree {
+  readonly keepWorktree?: boolean;
   readonly projectId: ProjectId;
   readonly itemId: VibeItemId;
   readonly repositoryRoot: string;
@@ -416,6 +418,9 @@ export interface VibeStoreShape {
   readonly listDoneItemsWithWorktrees: (
     projectOrPage: ProjectId | { readonly after: string; readonly limit: number },
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly setWorktreeRetention: (
+    input: VibeWorktreeRetentionInput,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly rememberDeletedWorktree: (
     record: DeletedWorktree,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
@@ -504,7 +509,10 @@ export interface VibeStoreShape {
     itemIds: ReadonlyArray<VibeItemId>,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 
-  readonly insertNote: (note: VibeNote) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly insertNote: (
+    note: VibeNote,
+    options?: { readonly detailOnly: boolean },
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Keeps the item's newest `keep` notes and deletes the rest. */
   readonly pruneNotes: (
     itemId: VibeItemId,

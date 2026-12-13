@@ -53,6 +53,7 @@ import {
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
   type VibeCleanupStorageInput,
+  type VibeWorktreeRetentionInput,
   type VibeClearDoneInput,
   type VibeClearDoneResult,
   type VibeDeployAttemptsInput,
@@ -188,7 +189,8 @@ import {
   resolveVibeDirectory,
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
-import { withWorktreeDisk } from "./vibeStorage.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { measureWorktrees, withWorktreeDisk } from "./vibeStorage.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
   vibeAutoIntakePrompt,
@@ -300,6 +302,10 @@ export interface VibeBoardsShape {
     },
     VibeError
   >;
+  readonly pauseBuilderForDisk: (
+    item: VibeItemRecord,
+    message: string,
+  ) => Effect.Effect<void, VibeError>;
   readonly reconcilePendingInterrupts: Effect.Effect<void>;
   readonly ensureBoard: (projectId: ProjectId) => Effect.Effect<VibeStoredBoard, VibeError>;
   readonly scopedBoard: (
@@ -328,7 +334,7 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
   readonly createItem: (
     input: VibeItemCreateInput,
-    options?: { readonly enforceAllowedTags?: boolean },
+    options?: { readonly enforceAllowedTags?: boolean; readonly intakeThreadId?: ThreadId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly updateItem: (
     input: VibeItemUpdateInput,
@@ -383,6 +389,9 @@ export interface VibeBoardsShape {
   readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
   readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
   readonly retireDoneWorktrees: (item?: VibeItemRecord) => Effect.Effect<ReadonlyArray<string>>;
+  readonly setWorktreeRetention: (
+    input: VibeWorktreeRetentionInput,
+  ) => Effect.Effect<void, VibeError>;
   readonly cleanupStorage: (
     input: ProjectId | VibeCleanupStorageInput,
   ) => Effect.Effect<VibeStorageCleanupResult, VibeError>;
@@ -537,6 +546,7 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     branch: record.branch,
     baseBranch: record.baseBranch,
     worktreePath: record.worktreePath,
+    keepWorktree: record.keepWorktree === true,
     reviewRound: record.reviewRound,
     reviewRoundLimit: record.reviewRoundLimit,
     reviewInvalidatedThroughRound: record.reviewInvalidatedThroughRound ?? null,
@@ -797,6 +807,17 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
+  const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
+  const defaultRetention = (board: VibeStoredBoard) =>
+    board.keepWorktreeDefault != null
+      ? Effect.succeed(board.keepWorktreeDefault)
+      : Option.isSome(retentionSettings)
+        ? retentionSettings.value.getSettings.pipe(
+            Effect.map((value) => value.keepVibeWorktrees),
+            Effect.orElseSucceed(() => true),
+          )
+        : Effect.succeed(false);
+
   const git = makeVibeGitRunner(yield* GitVcsDriver);
   const lock = yield* Semaphore.make(1);
   const changes = yield* PubSub.unbounded<ProjectId>();
@@ -1026,7 +1047,16 @@ export const make = Effect.gen(function* () {
       return null;
     const checkoutId = yield* checkoutIdAt(worktreePath);
     return checkoutId
-      ? { itemId, projectId, repositoryRoot, branch, worktreePath, baseBranch, checkoutId }
+      ? {
+          itemId,
+          projectId,
+          repositoryRoot,
+          branch,
+          worktreePath,
+          baseBranch,
+          checkoutId,
+          keepWorktree: item.keepWorktree === true,
+        }
       : null;
   });
 
@@ -1054,8 +1084,9 @@ export const make = Effect.gen(function* () {
           (yield* store.isCurrentDeletion(item))
         );
       }
-      if (!checkDone) return true;
       const latest = yield* store.getItem(item.itemId);
+      if (Option.isSome(latest) && latest.value.keepWorktree) return false;
+      if (!checkDone) return true;
       return (
         Option.isSome(latest) &&
         latest.value.status === "done" &&
@@ -1096,6 +1127,8 @@ export const make = Effect.gen(function* () {
         const state = yield* checkDeletion(item, false);
         if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
       }
+      if (item.keepWorktree)
+        return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
       const input = {
         root,
         worktree,
@@ -1127,11 +1160,31 @@ export const make = Effect.gen(function* () {
                 latest.value.worktreePath !== item.worktreePath
               )
                 return;
-              yield* store.saveItem({
-                ...latest.value,
-                worktreePath: null,
-                updatedAt: yield* nowIso,
-              });
+              const done = latest.value;
+              const updatedAt = yield* nowIso;
+              yield* store.withTransaction(
+                Effect.gen(function* () {
+                  yield* store.saveItem({ ...done, worktreePath: null, updatedAt });
+                  yield* writeNote(
+                    {
+                      item: done,
+                      kind: "system",
+                      text: [
+                        options.discardTokens
+                          ? "Discarded worktree after confirmation."
+                          : "Removed clean worktree.",
+                        `Branch ${branch} (${result.branchDeleted ? "removed" : "kept"}), target ${baseBranch}.`,
+                        done.mergedCommit ? `Merged commit ${done.mergedCommit}.` : "",
+                        done.releaseVersion ? `Release ${done.releaseVersion}.` : "",
+                        `Previous path: ${worktree}`,
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
+                    },
+                    { detailOnly: true },
+                  );
+                }),
+              );
             }),
           ).pipe(Effect.ignoreCause({ log: false }));
         }
@@ -1272,6 +1325,7 @@ export const make = Effect.gen(function* () {
         deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
+        keepWorktreeDefault: null,
         tagStyles: {},
         allowedTags: null,
         createdAt: now,
@@ -1449,17 +1503,23 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const writeNote = ({ item, kind, text }: Parameters<VibeBoardsShape["addNote"]>[0]) =>
+  const writeNote = (
+    { item, kind, text }: Parameters<VibeBoardsShape["addNote"]>[0],
+    options?: { readonly detailOnly: boolean },
+  ) =>
     Effect.gen(function* () {
       const body = clip(text, VIBE_NOTE_MAX_LENGTH);
       if (body.length === 0) return;
-      yield* store.insertNote({
-        noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
-        itemId: item.itemId,
-        kind,
-        text: body,
-        createdAt: yield* nowIso,
-      });
+      yield* store.insertNote(
+        {
+          noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+          itemId: item.itemId,
+          kind,
+          text: body,
+          createdAt: yield* nowIso,
+        },
+        options,
+      );
       yield* store.pruneNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
     });
 
@@ -2184,6 +2244,9 @@ export const make = Effect.gen(function* () {
             : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
+          ...(input.keepWorktreeDefault !== undefined
+            ? { keepWorktreeDefault: input.keepWorktreeDefault }
+            : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           ...(nextAllowedTags !== undefined ? { allowedTags: nextAllowedTags } : {}),
           updatedAt: now,
@@ -2525,6 +2588,7 @@ export const make = Effect.gen(function* () {
   const newQueuedItem = (
     input: Pick<
       VibeItemRecord,
+      | "keepWorktree"
       | "itemId"
       | "projectId"
       | "title"
@@ -2618,8 +2682,20 @@ export const make = Effect.gen(function* () {
               )
             : [];
         const attachments = [...uploadedAttachments, ...referencedAttachments];
+        // Freeze the intake choice on its own thread. A newer submission can
+        // change the project's default before the routing agent files its cards.
+        const intake = options?.intakeThreadId;
+        const fromIntake = intake?.startsWith(`${VIBE_INTAKE_THREAD_ID_PREFIX}${input.projectId}:`)
+          ? intake.endsWith(":keep")
+            ? true
+            : intake.endsWith(":clean")
+              ? false
+              : undefined
+          : undefined;
+        const keepWorktree = input.keepWorktree ?? fromIntake ?? (yield* defaultRetention(board));
         const item = newQueuedItem({
           itemId,
+          keepWorktree,
           projectId: input.projectId,
           title: input.title,
           description: input.description.trim(),
@@ -2633,10 +2709,23 @@ export const make = Effect.gen(function* () {
           createdAt: now,
           updatedAt: now,
         });
-        yield* store.insertItem(item).pipe(
-          Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
-          Effect.mapError(storeFailure("adding the item")),
-        );
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.insertItem(item);
+              if (input.keepWorktree !== undefined) {
+                yield* store.saveBoard({
+                  ...board,
+                  keepWorktreeDefault: input.keepWorktree,
+                  updatedAt: now,
+                });
+              }
+            }),
+          )
+          .pipe(
+            Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
+            Effect.mapError(storeFailure("adding the item")),
+          );
         return item;
       }),
     ).pipe(
@@ -4494,7 +4583,7 @@ export const make = Effect.gen(function* () {
         scanned++;
         const obsolete = "obsolete" in result && result.obsolete;
         if (result.worktreeRemoved || obsolete) touched.add(record.projectId);
-        if (!obsolete) attempted++;
+        if (!obsolete && !record.keepWorktree) attempted++;
         if (attempted >= deletedBudget) break;
       }
       const more = scanned < page.length || page.length === budget * 2;
@@ -4509,7 +4598,39 @@ export const make = Effect.gen(function* () {
       return [];
     });
 
-  const cleanupStorage: VibeBoardsShape["cleanupStorage"] = (input) =>
+  const setWorktreeRetention: VibeBoardsShape["setWorktreeRetention"] = (input) =>
+    Effect.gen(function* () {
+      const updated = yield* withLock(store.setWorktreeRetention(input)).pipe(
+        Effect.mapError(storeFailure("saving the worktree preference")),
+      );
+      if (!updated)
+        return yield* new VibeInvalidRequestError({
+          detail: "This worktree is no longer available. Refresh storage and try again.",
+        });
+      if (!input.keep) {
+        if (input.deletedCheckoutId) {
+          const records = yield* store
+            .listDeletedWorktrees(input.projectId)
+            .pipe(Effect.mapError(storeFailure("reading deleted worktrees")));
+          const record = records.find(
+            (r) => r.itemId === input.itemId && r.checkoutId === input.deletedCheckoutId,
+          );
+          if (record) yield* cleanUpItemWorktreeBestEffort(record);
+        } else {
+          const current = yield* requireItem(input.itemId);
+          if (current.status === "done" && current.worktreePath) {
+            const holds = yield* store
+              .listDeployHolds(input.projectId)
+              .pipe(Effect.mapError(storeFailure("checking deploy holds")));
+            if (!holds.some((hold) => hold.itemId === input.itemId))
+              yield* cleanUpItemWorktreeBestEffort(current, { clearItemRecord: true });
+          }
+        }
+      }
+      yield* changed(input.projectId);
+    }).pipe(withWorktreeDisk);
+
+  const cleanupWorktrees: VibeBoardsShape["cleanupStorage"] = (input) =>
     Effect.gen(function* () {
       const normalized = typeof input === "string" ? { projectId: input } : input;
       const { projectId } = normalized;
@@ -4551,6 +4672,10 @@ export const make = Effect.gen(function* () {
       const deletedRecords = store
         .listDeletedWorktrees(projectId)
         .pipe(Effect.mapError(storeFailure("reading deleted worktrees")));
+      // Git can canonicalize a symlink in the project's repository path.
+      const cleanupRoots = yield* buildWorktreePathMatcher(
+        new Set(Option.isSome(contextOpt) ? [contextOpt.value.workspaceRoot] : []),
+      );
       const currentDeleted = Effect.gen(function* () {
         const records = yield* deletedRecords;
         if (!records.length) return [];
@@ -4562,7 +4687,7 @@ export const make = Effect.gen(function* () {
           if (
             Option.isNone(contextOpt) ||
             contextOpt.value.detection.kind !== "worktree" ||
-            !sameVibeWorkspacePath(contextOpt.value.workspaceRoot, record.repositoryRoot) ||
+            !(yield* cleanupRoots.matches(record.repositoryRoot)) ||
             !managedCheckout(record) ||
             ownership.protectedBranches.has(record.branch) ||
             [...ownership.protectedItemIdPrefixes].some((prefix) =>
@@ -4617,12 +4742,14 @@ export const make = Effect.gen(function* () {
               return null;
           }
           const removableCleanly = !!(
+            !item.keepWorktree &&
             verified &&
             inspection?.removableCleanly &&
             (deleted || item.mergedCommit)
           );
           return {
-            ...(deleted ? { deletedItemId: item.itemId } : {}),
+            ...(deleted ? { deletedItemId: item.itemId, deletedCheckoutId: item.checkoutId } : {}),
+            keepWorktree: !!item.keepWorktree,
             itemId: deleted ? null : item.itemId,
             title: deleted ? null : item.title,
             worktreePath: item.worktreePath,
@@ -4630,11 +4757,15 @@ export const make = Effect.gen(function* () {
             mergedCommit: deleted ? null : item.mergedCommit,
             reason: inspection?.reason ?? (removableCleanly ? null : ("remove-failed" as const)),
             detail:
-              !inspection || (inspection.removableCleanly && !removableCleanly)
-                ? "Could not verify worktree ownership and release."
-                : inspection.detail,
-            discardable: !!(verified && inspection?.discard),
-            ...(verified && inspection?.discard ? { discardToken: inspection.discard.token } : {}),
+              item.keepWorktree && inspection?.removableCleanly
+                ? "Kept by request. Turn off Keep worktree to allow automatic cleanup."
+                : !inspection || (inspection.removableCleanly && !removableCleanly)
+                  ? "Could not verify worktree ownership and release."
+                  : inspection.detail,
+            discardable: !!(!item.keepWorktree && verified && inspection?.discard),
+            ...(!item.keepWorktree && verified && inspection?.discard
+              ? { discardToken: inspection.discard.token }
+              : {}),
             removableCleanly,
             ...(inspection?.ignoredFileCount
               ? { ignoredFileCount: NonNegativeInt.make(inspection.ignoredFileCount) }
@@ -4682,15 +4813,17 @@ export const make = Effect.gen(function* () {
                   .listDoneBranchOwners(projectId)
                   .pipe(Effect.mapError(storeFailure("reading retained branches")))
               : [];
-            const root = contextOpt.value.workspaceRoot;
             for (const detail of orphanDetails) {
-              const matches = owners.filter(
-                (owner) =>
+              const matches = [];
+              for (const candidate of owners) {
+                if (
                   detail.branch &&
-                  owner.branch === detail.branch &&
-                  owner.repositoryRoot &&
-                  sameVibeWorkspacePath(owner.repositoryRoot, root),
-              );
+                  candidate.branch === detail.branch &&
+                  candidate.repositoryRoot &&
+                  (yield* cleanupRoots.matches(candidate.repositoryRoot))
+                )
+                  matches.push(candidate);
+              }
               const owner = matches.length === 1 ? matches[0] : null;
               details.push(
                 owner
@@ -4730,7 +4863,17 @@ export const make = Effect.gen(function* () {
 
       const discardTokens = new Set(normalized.discardTokens ?? []);
       const force = forceRemoveIds.size > 0 || forceRemovePaths.size > 0 || discardTokens.size > 0;
+      if (force && normalized.onlyCleanPath !== undefined) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Clean removal cannot be combined with discard.",
+        });
+      }
       for (const item of [...doneWithWorktrees, ...(yield* currentDeleted)]) {
+        if (
+          normalized.onlyCleanPath !== undefined &&
+          item.worktreePath !== normalized.onlyCleanPath
+        )
+          continue;
         if (
           item.worktreePath === null ||
           deployHoldItemIds.has(item.itemId) ||
@@ -4775,6 +4918,51 @@ export const make = Effect.gen(function* () {
       };
     }).pipe(withWorktreeDisk);
 
+  const cleanupStorage: VibeBoardsShape["cleanupStorage"] = (input) =>
+    Effect.gen(function* () {
+      const result = yield* cleanupWorktrees(input);
+      if (typeof input === "string" || !input.measureUsage || Option.isNone(serverConfig))
+        return result;
+      const projectId = input.projectId;
+      const active = yield* store
+        .listProjectItemsByStatus(projectId, [
+          "working",
+          "reviewing",
+          "merging",
+          "ready-to-release",
+          "queued",
+          "needs-you",
+        ])
+        .pipe(Effect.mapError(storeFailure("listing protected worktrees")));
+      const done = yield* store
+        .listDoneItemsWithWorktrees(projectId)
+        .pipe(Effect.mapError(storeFailure("listing retained worktrees")));
+      const rows = new Map<
+        string,
+        Omit<NonNullable<VibeStorageCleanupResult["usage"]>[number], "bytes">
+      >();
+      for (const detail of result.keptDetails ?? []) {
+        rows.set(detail.worktreePath, {
+          worktreePath: detail.worktreePath,
+          title: detail.title,
+          state: detail.removableCleanly ? "clean" : detail.discardable ? "review" : "unverified",
+        });
+      }
+      for (const item of [...done, ...active]) {
+        if (!item.worktreePath || !managedCheckout(item)) continue;
+        if (item.status === "done" && rows.has(item.worktreePath)) continue;
+        rows.set(item.worktreePath, {
+          worktreePath: item.worktreePath,
+          title: item.title,
+          state: "protected",
+        });
+      }
+      return {
+        ...result,
+        ...(yield* measureWorktrees(serverConfig.value.worktreesDir, [...rows.values()])),
+      };
+    });
+
   const autoIntake: VibeBoardsShape["autoIntake"] = (input) =>
     Effect.gen(function* () {
       const prompt = input.prompt.trim();
@@ -4814,8 +5002,9 @@ export const make = Effect.gen(function* () {
       );
       recordIntakeAttachments(attachments);
 
+      const keep = input.keepWorktree ?? (yield* defaultRetention(board));
       const threadId = ThreadId.make(
-        `${VIBE_INTAKE_THREAD_ID_PREFIX}${input.projectId}:${intakeId}`,
+        `${VIBE_INTAKE_THREAD_ID_PREFIX}${input.projectId}:${intakeId}:${keep ? "keep" : "clean"}`,
       );
       const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? "";
       const title = clip(firstLine.length > 0 ? `Auto: ${firstLine}` : "Auto: Media request", 80);
@@ -4877,6 +5066,9 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+      if (input.keepWorktree !== undefined) {
+        yield* updateBoard({ projectId: input.projectId, keepWorktreeDefault: input.keepWorktree });
+      }
       return { threadId };
     });
 
@@ -5703,6 +5895,7 @@ export const make = Effect.gen(function* () {
       readonly only?: VibeItemId;
       readonly resumeNote: string;
       readonly activity: string;
+      readonly lowDisk?: boolean;
     },
   ) {
     const items = yield* store.listItems(projectId);
@@ -5729,7 +5922,10 @@ export const make = Effect.gen(function* () {
         ...CLEARED_REVIEW_FIELDS,
         ...CLEARED_PROMPT_FIELDS,
         ...CLEARED_ADVISOR_FIELDS,
-        status: "queued",
+        status: options.lowDisk ? "needs-you" : "queued",
+        attention: options.lowDisk
+          ? { kind: "low-disk", message: options.activity, at: now }
+          : item.attention,
         position: firstPosition + index,
         resumeNote: options.resumeNote,
         updatedAt: now,
@@ -5747,6 +5943,33 @@ export const make = Effect.gen(function* () {
     }
     return { count: active.length, firstPosition };
   });
+
+  const pauseBuilderForDisk: VibeBoardsShape["pauseBuilderForDisk"] = (item, message) =>
+    withLock(
+      store
+        .withTransaction(
+          Effect.gen(function* () {
+            // A submission or manual stop may have landed during the volume probe.
+            const latest = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (
+              latest?.status !== "working" ||
+              latest.updatedAt !== item.updatedAt ||
+              latest.workerThreadId !== item.workerThreadId ||
+              latest.promptMessageId !== item.promptMessageId
+            )
+              return false;
+            yield* pauseActiveItems(item.projectId, yield* nowIso, {
+              only: item.itemId,
+              lowDisk: true,
+              activity: message,
+              resumeNote:
+                "Disk space recovered. Inspect the existing changes and continue from where you stopped.",
+            });
+            return true;
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("pausing builder for low disk space"))),
+    ).pipe(Effect.flatMap((saved) => (saved ? finishChange(item.projectId) : Effect.void)));
 
   const submitReleaseDecision: VibeBoardsShape["submitReleaseDecision"] = (input) =>
     withLock(
@@ -6231,6 +6454,7 @@ export const make = Effect.gen(function* () {
     ].join("\n\n");
     const item = newQueuedItem({
       itemId,
+      keepWorktree: prior?.keepWorktree ?? (yield* defaultRetention(board)),
       projectId: release.projectId,
       title: clip(
         overflow ? "Investigate failed deployments" : `Resolve failed deploy for ${releaseLabel}`,
@@ -6539,7 +6763,28 @@ export const make = Effect.gen(function* () {
           yield* store.saveRelease(updated);
           if (result.status === "succeeded") {
             const retiredItems = yield* reconcileSuccessfulDeploy(updated, now, successScope);
-            return retiredItems.map((item) => ({ item, clearItemRecord: true }));
+            // The release record retains the deployment and commit history. Only
+            // reconsider the exact landed items, never a reopened or held checkout.
+            const retired = new Map(retiredItems.map((item) => [item.itemId, item]));
+            if (updated.status === "shipped" && updated.memberOutcomes?.length) {
+              const landed = new Map(
+                updated.memberOutcomes.flatMap((member) =>
+                  member.status === "landed" ? [[member.itemId, member.commit] as const] : [],
+                ),
+              );
+              const held = new Set(
+                (yield* store.listDeployHolds(updated.projectId)).map((hold) => hold.itemId),
+              );
+              for (const item of yield* store.listDoneItemsWithWorktrees(updated.projectId)) {
+                if (
+                  !held.has(item.itemId) &&
+                  item.mergedCommit &&
+                  landed.get(item.itemId) === item.mergedCommit
+                )
+                  retired.set(item.itemId, item);
+              }
+            }
+            return [...retired.values()].map((item) => ({ item, clearItemRecord: true }));
           }
           if (board === null || Option.isNone(context)) return [];
           const isStandaloneWorkspaceDeploy =
@@ -6737,6 +6982,7 @@ export const make = Effect.gen(function* () {
     ensureBoard,
     activationGate,
     reconcilePendingInterrupts,
+    pauseBuilderForDisk,
     addNote,
     snapshot,
     overview,
@@ -6760,6 +7006,7 @@ export const make = Effect.gen(function* () {
     clearDone,
     retireDoneWorktrees,
     cleanupStorage,
+    setWorktreeRetention,
     clearThreadWorktreePath,
     withInFlightWorktree,
     autoIntake,

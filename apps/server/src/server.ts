@@ -474,7 +474,14 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
 const VibeLayerLive = VibeSchedulerLive.pipe(
   Layer.provideMerge(VibeBoardsLive),
   Layer.provideMerge(VibePersistenceLive),
-  Layer.provide(Layer.mergeAll(OrchestrationLayerLive, GitVcsDriver.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      OrchestrationLayerLive,
+      GitVcsDriver.layer,
+      ProviderLayerLive,
+      ServerSettingsLayerLive,
+    ),
+  ),
 );
 
 const WorkspaceEntriesLayerLive = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));

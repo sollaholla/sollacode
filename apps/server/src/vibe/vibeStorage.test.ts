@@ -6,7 +6,12 @@ import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { destinationFreeBytes, makeWorktreeBudget, withWorktreeDisk } from "./vibeStorage.ts";
+import {
+  builderDiskPause,
+  destinationFreeBytes,
+  makeWorktreeBudget,
+  withWorktreeDisk,
+} from "./vibeStorage.ts";
 
 const MiB = 1024 ** 2;
 const request = { root: "repo", branch: "main", directory: "bucket", reserve: 100 * MiB };
@@ -81,3 +86,13 @@ it.effect(
       }
     }),
 );
+
+it("keeps builders stopped until the full reserve recovers", () => {
+  expect(builderDiskPause(12, 20, true)).toBeNull();
+  expect(builderDiskPause(11, 20, true)).toContain("preserved");
+  expect(builderDiskPause(19, 20, false)).toContain("retry automatically");
+  expect(builderDiskPause(20, 20, false)).toBeNull();
+  expect(builderDiskPause(null, 20, true)).toBeNull();
+  expect(builderDiskPause(null, 20, false)).toContain("cannot measure");
+  expect(builderDiskPause(0, 0, false)).toBeNull();
+});

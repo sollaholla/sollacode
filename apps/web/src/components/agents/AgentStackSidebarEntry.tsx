@@ -410,7 +410,7 @@ function AgentSidebarRow(props: {
         data-testid="agent-sidebar-entry"
         className={cn(
           // A hopping character rises past this short row; the name truncates on its own.
-          "min-w-0 flex-1 overflow-visible bg-transparent hover:bg-transparent data-active:bg-transparent select-none [-webkit-touch-callout:none]",
+          "min-w-0 flex-1 overflow-visible bg-transparent! select-none [-webkit-touch-callout:none]",
           usesTouch && "touch-pan-y",
           !swipe.state.dragging && swipe.state.offset === 0 && "transition-transform duration-200",
         )}

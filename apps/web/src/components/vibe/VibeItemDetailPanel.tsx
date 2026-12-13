@@ -95,6 +95,7 @@ import {
 } from "../chat/ExpandedImagePreview";
 import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
+import { KeepWorktreeSwitch } from "./WorktreeStorage";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -630,6 +631,8 @@ export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
   item,
+  onKeepWorktreeChange,
+  savingRetention,
   activationHold,
   releaseApproval = "auto",
   targetBranch,
@@ -655,6 +658,8 @@ export function VibeItemDetailPanel({
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
+  readonly onKeepWorktreeChange?: ((keep: boolean) => void) | undefined;
+  readonly savingRetention?: boolean;
   readonly activationHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
@@ -1955,6 +1960,18 @@ export function VibeItemDetailPanel({
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
+          {onKeepWorktreeChange && item.keepWorktree !== undefined ? (
+            <KeepWorktreeSwitch
+              checked={item.keepWorktree}
+              disabled={!!savingRetention || saving || decisionBusy}
+              onChange={onKeepWorktreeChange}
+            >
+              {item.status === "done" && item.keepWorktree
+                ? "Turning this off cleans up the checkout immediately if safe."
+                : "Save this checkout after completion or deletion."}
+            </KeepWorktreeSwitch>
+          ) : null}
+
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
           {hasItemActions || hasChatLinks || hasGitMetadata ? (
             <div className="flex min-w-0 flex-col gap-2.5">
@@ -2835,13 +2852,15 @@ export function VibeItemDetailPanel({
           <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
             {confirmDelete ? (
               <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-destructive">Delete this item?</span>
+                <span className="font-medium text-destructive">
+                  {item.keepWorktree ? "Delete item and keep its worktree?" : "Delete this item?"}
+                </span>
                 <div className="flex gap-2">
                   <Button
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={saving || decisionBusy}
+                    disabled={saving || decisionBusy || savingRetention}
                     onClick={() => setConfirmDelete(false)}
                   >
                     Cancel
@@ -2850,7 +2869,7 @@ export function VibeItemDetailPanel({
                     type="button"
                     size="xs"
                     variant="destructive"
-                    disabled={saving || decisionBusy}
+                    disabled={saving || decisionBusy || savingRetention}
                     onClick={() => void handleDelete()}
                   >
                     Delete
@@ -2862,7 +2881,7 @@ export function VibeItemDetailPanel({
                 type="button"
                 size="xs"
                 variant="ghost"
-                disabled={saving || decisionBusy}
+                disabled={saving || decisionBusy || savingRetention}
                 className="text-muted-foreground hover:text-destructive"
                 onClick={() => setConfirmDelete(true)}
               >

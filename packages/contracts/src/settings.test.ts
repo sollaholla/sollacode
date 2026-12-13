@@ -102,6 +102,10 @@ describe("ServerSettings idle Claude chats", () => {
 });
 
 describe("ServerSettings attachment retention", () => {
+  it("defaults to releasing finished worktrees and supports opting in to retention", () => {
+    expect(decodeServerSettings({}).keepVibeWorktrees).toBe(false);
+    expect(decodeServerSettingsPatch({ keepVibeWorktrees: true }).keepVibeWorktrees).toBe(true);
+  });
   it("defaults disposable storage cleanup on and supports disabling it", () => {
     expect(decodeServerSettings({}).automaticStorageCleanupEnabled).toBe(true);
     expect(

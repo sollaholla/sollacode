@@ -188,6 +188,7 @@ export const ServerSettings = Schema.Struct({
    * of asserting automatically. Off by default.
    */
   passkeyApprovalRequired: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  keepVibeWorktrees: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   automaticStorageCleanupEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -377,6 +378,7 @@ export const ServerSettingsPatch = Schema.Struct({
   shareConnectedComputers: Schema.optionalKey(Schema.Boolean),
   remoteElevationApproval: Schema.optionalKey(Schema.Boolean),
   passkeyApprovalRequired: Schema.optionalKey(Schema.Boolean),
+  keepVibeWorktrees: Schema.optionalKey(Schema.Boolean),
   automaticStorageCleanupEnabled: Schema.optionalKey(Schema.Boolean),
   attachmentRetentionHours: Schema.optionalKey(AttachmentRetentionHours),
   autoCompactionThresholdPercentage: Schema.optionalKey(AutoCompactionThresholdPercentage),

@@ -1,3 +1,4 @@
+import { builderStorageGuidance } from "./worktreePressure.ts";
 import { isVibeWorkerThreadId, type VibeDisciplineGrade, type VibeGrade } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
@@ -34,6 +35,7 @@ export interface VibeItemBrief {
 }
 
 const TOOLS_FOR_WORKER = [
+  builderStorageGuidance,
   "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
   "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
 ];

@@ -12,6 +12,7 @@ import {
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
   VibeCleanupStorageInput,
+  VibeWorktreeRetentionInput,
   VibeClearDoneInput,
   VibeClearDoneResult,
   VibeDeployAttemptsInput,
@@ -156,6 +157,12 @@ export const WsVibeItemDetailRpc = Rpc.make(WS_METHODS.vibeItemDetail, {
 export const WsVibeClearDoneRpc = Rpc.make(WS_METHODS.vibeClearDone, {
   payload: VibeClearDoneInput,
   success: VibeClearDoneResult,
+  error: VibeRpcError,
+});
+
+export const WsVibeSetWorktreeRetentionRpc = Rpc.make(WS_METHODS.vibeSetWorktreeRetention, {
+  payload: VibeWorktreeRetentionInput,
+  success: Schema.Void,
   error: VibeRpcError,
 });
 

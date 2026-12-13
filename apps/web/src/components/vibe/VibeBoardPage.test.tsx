@@ -119,6 +119,7 @@ const fixture = vi.hoisted(() => ({
       _tag: "Success" as const,
     }),
   ),
+  setWorktreeRetention: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   moveItem: vi.fn(
@@ -422,6 +423,7 @@ vi.mock("../../state/vibe", () => ({
     board: () => fixture.boardAtom,
     releasePreview: () => fixture.boardAtom,
     updateBoard: { _tag: "updateBoard" },
+    setWorktreeRetention: { _tag: "setWorktreeRetention" },
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
     renameTag: { _tag: "renameTag" },
@@ -445,6 +447,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "interruptTurn") return fixture.interruptTurn;
+    if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
@@ -574,6 +577,7 @@ function makeSnapshot(overrides: {
       deployPrompt: null,
       deployModelSelection: null,
       autoDequeue: overrides.autoDequeue ?? true,
+      keepWorktreeDefault: null,
       reuseChats: overrides.reuseChats ?? true,
       tagStyles: {},
       createdAt: "2026-12-10T10:00:00.000Z",
@@ -3130,6 +3134,66 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  defineTest(
+    "remembers worktree retention across creation modes and can restore the settings default",
+    async () => {
+      if (inBrowser) {
+        const { page } = await import("vite-plus/test/browser");
+        await page.viewport(1280, 860);
+        await import("../../index.css");
+      }
+      const base = makeSnapshot({ usesWorktrees: true });
+      fixture.boardResult = AsyncResult.success({
+        ...base,
+        board: { ...base.board, keepWorktreeDefault: true },
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const clickButton = async (label: string) => {
+        const button = Array.from(document.querySelectorAll("button")).find(
+          (el) => el.textContent?.trim() === label,
+        );
+        expect(button, label).toBeTruthy();
+        await act(async () => button!.click());
+      };
+      const toggle = () =>
+        document.querySelector<HTMLElement>('[role="switch"][aria-label="Keep worktree"]')!;
+      try {
+        await render();
+        await clickButton("New item");
+        expect(toggle().getAttribute("aria-checked")).toBe("true");
+        await clickButton("Use Settings default");
+        expect(fixture.updateBoard).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, keepWorktreeDefault: null },
+        });
+        fixture.boardResult = AsyncResult.success(base);
+        await render();
+        expect(toggle().getAttribute("aria-checked")).toBe("false");
+        await act(async () => toggle().click());
+        await clickButton("Manual");
+        expect(toggle().getAttribute("aria-checked")).toBe("true");
+        const input = document.querySelector<HTMLInputElement>("#vibe-new-title")!;
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+            input,
+            "Check layout",
+          );
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await clickButton("Add to queue");
+        expect(fixture.createItem).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: expect.objectContaining({ projectId: PROJECT_ID, keepWorktree: true }),
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("prefers Builder model over Advisor model for Auto intake and omits Max review rounds controls", async () => {
     const builderSelection: ModelSelection = {
       instanceId: ProviderInstanceId.make("codex"),
@@ -3139,7 +3203,7 @@ describe("VibeBoardPage", () => {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-advisor-heavy",
     };
-    const baseSnapshot = makeSnapshot({ items: [] });
+    const baseSnapshot = makeSnapshot({ items: [], usesWorktrees: true });
     fixture.boardResult = AsyncResult.success({
       ...baseSnapshot,
       board: {
@@ -3176,6 +3240,9 @@ describe("VibeBoardPage", () => {
       await act(async () => {
         newRequestButton!.click();
       });
+      await act(async () =>
+        document.querySelector<HTMLElement>('[role="switch"][aria-label="Keep worktree"]')!.click(),
+      );
       const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
       expect(autoTextarea).toBeTruthy();
       await act(async () => {
@@ -3196,6 +3263,7 @@ describe("VibeBoardPage", () => {
       const sentPayload = fixture.autoIntake.mock.calls[0]?.[0] as {
         readonly input?: { readonly modelSelection?: ModelSelection };
       };
+      expect(sentPayload?.input).toMatchObject({ keepWorktree: true });
       expect(sentPayload?.input?.modelSelection?.model).toBe("gpt-builder");
     } finally {
       await unmount();
@@ -3810,6 +3878,21 @@ describe("VibeBoardPage", () => {
             removedBranches: 0,
             keptWorktrees: 0,
             cleanRemovableCount: 2,
+            usage: [
+              {
+                worktreePath: "/work/tree",
+                title: "Current work",
+                bytes: 3 * 1024 ** 3,
+                state: "protected",
+              },
+              {
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
+                title: "Landed storage feature",
+                bytes: 1024 ** 3,
+                state: "clean",
+              },
+            ],
+            freeBytes: 12 * 1024 ** 3,
             notes: [],
             keptDetails: [
               {
@@ -3886,17 +3969,19 @@ describe("VibeBoardPage", () => {
       // Opening the dialog runs a read-only dryRun inspection first.
       expect(fixture.cleanupStorage).toHaveBeenCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, dryRun: true },
+        input: { projectId: PROJECT_ID, dryRun: true, measureUsage: true },
       });
 
       const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Done cleanup & archive"),
+        el.textContent?.includes("Storage & archive"),
       );
       expect(dialog).toBeDefined();
       const cleanupPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
       expect(cleanupPanel).not.toBeNull();
-      expect(cleanupPanel!.textContent).toContain(
-        "never touches active merges, deployments, queued or in-progress worktrees",
+      expect(cleanupPanel!.textContent).toContain("3.00 GB");
+      expect(cleanupPanel!.textContent).toContain("12.0 GB");
+      expect(dialog!.textContent).toContain(
+        "Active work, deployments and Release History stay protected.",
       );
       expect(
         cleanupPanel!.querySelector('section[aria-label="Kept worktrees on disk"]'),
@@ -3904,6 +3989,18 @@ describe("VibeBoardPage", () => {
       expect(
         cleanupPanel!.querySelector('section[aria-label="Finished Done archive"]'),
       ).not.toBeNull();
+
+      const perWorktree = cleanupPanel!.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Worktree disk usage"] summary button',
+      );
+      expect(perWorktree).toHaveLength(2);
+      await act(async () => {
+        perWorktree[0]!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, onlyCleanPath: shippedItem.worktreePath },
+      });
 
       const removeCleanBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
         (btn) => btn.textContent?.includes("Remove 2 clean worktrees"),
@@ -4125,7 +4222,7 @@ describe("VibeBoardPage", () => {
       });
 
       const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Done cleanup & archive"),
+        el.textContent?.includes("Storage & archive"),
       );
       expect(dialog).toBeDefined();
       // Active merge, active deploy, and deploy-held item are explicitly called out as protected.
@@ -4144,9 +4241,7 @@ describe("VibeBoardPage", () => {
           btn.textContent?.includes("clean worktree"),
         ),
       ).toBe(false);
-      expect(dialog!.textContent).toContain(
-        "No worktrees are ready for automatic removal. 2 worktrees were kept for review.",
-      );
+      expect(dialog!.textContent).toContain("Expand a row to see why it’s kept.");
       expect(dialog!.textContent).toContain("Shipped feature A");
       expect(dialog!.textContent).toContain("dist/app.js");
       expect(dialog!.textContent).toContain("scratch.log");
@@ -4260,7 +4355,7 @@ describe("VibeBoardPage", () => {
       expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
 
       const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Done cleanup & archive"),
+        el.textContent?.includes("Storage & archive"),
       );
       expect(dialog).toBeDefined();
       expect(dialog!.textContent).toContain("Orphaned");
@@ -4368,9 +4463,39 @@ describe("VibeBoardPage", () => {
           keptWorktrees: 2,
           cleanRemovableCount: 0,
           notes: [],
+          freeBytes: 28600000000,
+          usage: [
+            {
+              worktreePath:
+                "/Users/me/worktrees/acme/vibe-fix-animation-timing-in-the-navigation-preview-12345678",
+              title: null,
+              state: "unverified",
+              bytes: 19200000000,
+            },
+            {
+              worktreePath: "/work/current",
+              title:
+                "Improve navigation performance on smaller screens without changing the desktop layout",
+              state: "protected",
+              bytes: 14100000000,
+            },
+            {
+              worktreePath: "/work/second",
+              title: "Speed up image loading",
+              state: "protected",
+              bytes: 3890000000,
+            },
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+              title: "Shipped feature with dirty build output",
+              state: "review",
+              bytes: 502000000,
+            },
+          ],
           keptDetails: [
             {
               itemId: "item-done-vis",
+              keepWorktree: false,
               title: "Shipped feature with dirty build output",
               worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
               branch: "vibe/done-vis",
@@ -4388,16 +4513,17 @@ describe("VibeBoardPage", () => {
             {
               itemId: null,
               title: null,
-              worktreePath: "/Users/me/worktrees/acme/vibe-orphan-vis-12345678",
-              branch: "vibe/orphan-vis-12345678",
+              worktreePath:
+                "/Users/me/worktrees/acme/vibe-fix-animation-timing-in-the-navigation-preview-12345678",
+              branch: "vibe/fix-animation-timing-in-the-navigation-preview-12345678",
               mergedCommit: null,
               reason: "uncommitted-changes",
-              ignoredFileCount: 142,
+              ignoredFileCount: 17032,
               detail:
-                "Local files or directories (142 ignored). Ignored paths may include build output or private settings.",
+                "Local files or directories (17032 ignored). Ignored paths may include build output or private settings.",
               removableCleanly: false,
               dirtyFiles: ["build/a.js", "build/b.js", "build/c.js", "build/d.js", "build/e.js"],
-              dirtyFileCount: 142,
+              dirtyFileCount: 17032,
             },
           ],
         },
@@ -4539,7 +4665,7 @@ describe("VibeBoardPage", () => {
           await act(async () => cleanupBtn!.click());
           const cleanupDialog = Array.from(
             document.querySelectorAll<HTMLElement>('[role="dialog"]'),
-          ).find((el) => el.textContent?.includes("Done cleanup & archive"));
+          ).find((el) => el.textContent?.includes("Storage & archive"));
           expect(cleanupDialog).toBeDefined();
           assertPaddedDialogAlignment(cleanupDialog!, width, [
             ":scope > div",
@@ -4547,9 +4673,31 @@ describe("VibeBoardPage", () => {
             'section[aria-label="Finished Done archive"]',
           ]);
           expect(cleanupDialog!.textContent).toContain("Owner unknown");
-          expect(cleanupDialog!.textContent).toContain("Ignored files only");
+          const rows = cleanupDialog!.querySelectorAll("details");
+          expect(rows).toHaveLength(4);
+          expect(rows[0]!.textContent).toContain("Owner unknown");
+          expect(rows[0]!.textContent).toContain("17,032 ignored files");
+          expect(rows[0]!.open).toBe(false);
+          expect(rows[0]!.querySelector("summary")!.textContent).not.toContain("build/a.js");
+          await act(async () => rows[0]!.querySelector("summary")!.click());
+          expect(rows[0]!.open).toBe(true);
+          expect(rows[0]!.textContent).toContain("build/a.js");
+          expect(rows[0]!.textContent).not.toContain("Discard worktree");
+          await act(async () => rows[0]!.querySelector("summary")!.click());
+          expect(rows[1]!.textContent).toContain("Protected");
+          expect(rows[1]!.textContent).not.toContain("Discard");
+          await act(async () => rows[3]!.querySelector("summary")!.click());
+          expect(rows[3]!.open).toBe(true);
+          const keep = rows[3]!.querySelector<HTMLElement>(
+            '[role="switch"][aria-label="Keep worktree"]',
+          )!;
+          await act(async () => keep.click());
+          expect(fixture.setWorktreeRetention).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: { projectId: PROJECT_ID, itemId: "item-done-vis", keep: true },
+          });
           expect(cleanupDialog!.textContent).not.toContain("Orphaned");
-          expect(cleanupDialog!.textContent).toContain("+138 more");
+          expect(cleanupDialog!.textContent).toContain("+17,028 more");
           const discardBtn = Array.from(
             cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
           ).find((btn) => btn.textContent?.trim() === "Discard worktree");
@@ -4560,6 +4708,9 @@ describe("VibeBoardPage", () => {
           expect(cleanupDialog!.textContent).toContain(
             "unmerged commits and local files, including ignored files",
           );
+          cleanupDialog!
+            .querySelector<HTMLElement>('[role="alert"]')!
+            .scrollIntoView({ block: "center" });
           const alert = cleanupDialog!.querySelector<HTMLElement>('[role="alert"]')!;
           expect(alert.scrollWidth).toBeLessThanOrEqual(alert.clientWidth + 1);
           const confirmDiscardRect = cleanupDialog!.getBoundingClientRect();
@@ -4726,7 +4877,7 @@ describe("VibeBoardPage", () => {
       });
 
       const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Done cleanup & archive"),
+        el.textContent?.includes("Storage & archive"),
       );
       expect(dialog).toBeDefined();
       // Active and setup-failed items must NEVER appear as Orphaned or offer Discard worktree.
@@ -4739,7 +4890,9 @@ describe("VibeBoardPage", () => {
         "The owning item was deleted. Its worktree remains on disk.",
       );
       expect(dialog!.textContent).toContain("Owner unknown");
-      const unknown = dialog!.querySelector('[role="group"][aria-label="vibe-unknown"]');
+      const unknown = Array.from(dialog!.querySelectorAll("details")).find((row) =>
+        row.textContent?.includes("/worktrees/acme/vibe-unknown"),
+      );
       expect(unknown?.textContent).toContain("Copy path");
       expect(unknown?.textContent).not.toContain("Discard");
       expect(dialog!.textContent).not.toContain("Discard all");

@@ -57,6 +57,7 @@ import {
   type VibeItemPriority,
   type VibeItemType,
   type VibeKeptWorktreeDetail,
+  type VibeStorageCleanupResult,
   type VibeNote,
   type VibeReview,
   type VibeReleaseId,
@@ -64,6 +65,7 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./WorktreeStorage";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
@@ -99,7 +101,6 @@ import {
   ChevronUpIcon,
   CloudUploadIcon,
   CompassIcon,
-  CopyIcon,
   ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
@@ -280,6 +281,8 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
 const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
 const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
 const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
+
+type StorageUsage = Pick<VibeStorageCleanupResult, "usage" | "freeBytes" | "usageTruncated">;
 
 function parseStoredModelSelection(raw: unknown): ModelSelection | null {
   if (!raw || typeof raw !== "object") return null;
@@ -1758,16 +1761,23 @@ export function VibeBoardPage({
   });
   const clearDone = useAtomCommand(vibeEnvironment.clearDone, { reportFailure: false });
   const cleanupStorage = useAtomCommand(vibeEnvironment.cleanupStorage, { reportFailure: false });
+  const saveRetention = useAtomCommand(vibeEnvironment.setWorktreeRetention, {
+    reportFailure: false,
+  });
+  const [savingRetention, setSavingRetention] = useState(false);
   const [clearingInterruptHold, setClearingInterruptHold] = useState(false);
   const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
   const [clearingDone, setClearingDone] = useState(false);
   const [cleaningStorage, setCleaningStorage] = useState(false);
   const [inspectingStorage, setInspectingStorage] = useState(false);
-  const [storageInspection, setStorageInspection] = useState<{
-    readonly cleanRemovableCount: number;
-    readonly keptWorktrees: number;
-    readonly keptDetails: ReadonlyArray<VibeKeptWorktreeDetail>;
-  } | null>(null);
+  const [storageInspection, setStorageInspection] = useState<
+    | (StorageUsage & {
+        readonly cleanRemovableCount: number;
+        readonly keptWorktrees: number;
+        readonly keptDetails: ReadonlyArray<VibeKeptWorktreeDetail>;
+      })
+    | null
+  >(null);
   const [storageInspectionError, setStorageInspectionError] = useState<string | null>(null);
   const [confirmDiscardWorktree, setConfirmDiscardWorktree] = useState<string | null>(null);
   const [discardingWorktree, setDiscardingWorktree] = useState(false);
@@ -1959,7 +1969,8 @@ export function VibeBoardPage({
     [deployHoldItemIds, snapshot?.items],
   );
   const keptWorktreeCount = snapshot?.keptWorktreeCount ?? 0;
-  const hasCleanupActions = clearableDoneCount > 0 || keptWorktreeCount > 0;
+  const hasCleanupActions =
+    snapshot?.usesWorktrees || clearableDoneCount > 0 || keptWorktreeCount > 0;
   snapshotItemsRef.current = snapshot?.items ?? [];
   keptWorktreeCountRef.current = keptWorktreeCount;
   usesWorktreesRef.current = snapshot?.usesWorktrees === true;
@@ -1994,7 +2005,7 @@ export function VibeBoardPage({
     try {
       const result = await cleanupStorage({
         environmentId,
-        input: { projectId, dryRun: true },
+        input: { projectId, dryRun: true, measureUsage: true },
       });
       if (seq !== storageInspectSeqRef.current) return;
       if (result._tag === "Failure") {
@@ -2010,6 +2021,7 @@ export function VibeBoardPage({
         result.value.cleanRemovableCount ??
         keptDetails.filter((entry) => entry.removableCleanly).length;
       setStorageInspection({
+        ...result.value,
         cleanRemovableCount,
         keptWorktrees: result.value.keptWorktrees,
         keptDetails,
@@ -2083,13 +2095,13 @@ export function VibeBoardPage({
     }
   }
 
-  async function handleCleanupStorage() {
-    if (cleaningStorage) return;
+  async function handleCleanupStorage(onlyCleanPath?: string) {
+    if (cleaningStorage || discardingWorktree || inspectingStorage) return;
     setCleaningStorage(true);
     try {
       const result = await cleanupStorage({
         environmentId,
-        input: { projectId },
+        input: { projectId, ...(onlyCleanPath ? { onlyCleanPath } : {}) },
       });
       if (result._tag === "Failure") {
         toastManager.add({
@@ -2109,10 +2121,12 @@ export function VibeBoardPage({
         result.value.cleanRemovableCount ??
         keptDetails.filter((entry) => entry.removableCleanly).length;
       setStorageInspection({
+        ...result.value,
         cleanRemovableCount,
         keptWorktrees,
         keptDetails,
       });
+      if (storageInspection?.usage) void inspectStorage();
       toastManager.add({
         type: "success",
         title:
@@ -2166,10 +2180,12 @@ export function VibeBoardPage({
         result.value.cleanRemovableCount ??
         keptDetails.filter((entry) => entry.removableCleanly).length;
       setStorageInspection({
+        ...result.value,
         cleanRemovableCount,
         keptWorktrees,
         keptDetails,
       });
+      if (storageInspection?.usage) void inspectStorage();
       toastManager.add({
         type: "success",
         title:
@@ -2283,6 +2299,14 @@ export function VibeBoardPage({
 
   // New item dialog state ("auto" quick triage vs "manual" structured card)
   const [createOpen, setCreateOpen] = useState(false);
+  const [keepChoice, setKeepChoice] = useState<boolean>();
+  useEffect(() => {
+    if (!createOpen) setKeepChoice(undefined);
+  }, [createOpen]);
+  const projectKeep = snapshot?.board.keepWorktreeDefault;
+  const canChooseRetention = snapshot?.usesWorktrees && projectKeep !== undefined;
+  const keepInput =
+    canChooseRetention && keepChoice !== undefined ? { keepWorktree: keepChoice } : {};
   const [createMode, setCreateMode] = useState<"auto" | "manual">("auto");
   const [autoPrompt, setAutoPrompt] = useState("");
   const [rememberedAutoModel, setRememberedAutoModel] = useState<ModelSelection | null>(() =>
@@ -3196,6 +3220,42 @@ export function VibeBoardPage({
     void addNewItemFiles(files);
   }
 
+  async function changeRetention(itemId: VibeItemId, keep: boolean, deletedCheckoutId?: string) {
+    if (savingRetention) return;
+    setSavingRetention(true);
+    setConfirmDiscardWorktree(null);
+    try {
+      const result = await saveRetention({
+        environmentId,
+        input: { projectId, itemId, keep, ...(deletedCheckoutId ? { deletedCheckoutId } : {}) },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Could not change worktree retention",
+          description: "Refresh the board and try again.",
+        });
+      }
+      if (cleanupDialogOpen) await inspectStorage();
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
+  async function resetRetentionDefault() {
+    setSavingRetention(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, keepWorktreeDefault: null },
+      });
+      if (result._tag === "Failure") setCreateError("Could not reset the project default.");
+      else setKeepChoice(undefined);
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
   async function handleAutoIntake() {
     const trimmed = autoPrompt.trim();
     if ((trimmed.length === 0 && newAttachments.length === 0) || creatingRef.current) return;
@@ -3208,6 +3268,7 @@ export function VibeBoardPage({
         environmentId,
         input: {
           projectId,
+          ...keepInput,
           prompt: trimmed,
           modelSelection: effectiveAutoIntakeSelection,
           ...(newAttachments.length > 0
@@ -3258,6 +3319,7 @@ export function VibeBoardPage({
         environmentId,
         input: {
           projectId,
+          ...keepInput,
           title: trimmed,
           description: newDescription,
           ...(newItemType !== null ? { itemType: newItemType } : {}),
@@ -6011,7 +6073,9 @@ export function VibeBoardPage({
                                     aria-label={
                                       keptWorktreeCount > 0
                                         ? `Clean up Done archive and ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
-                                        : "Clean up Done archive"
+                                        : clearableDoneCount
+                                          ? "Clean up Done archive"
+                                          : "Worktree storage"
                                     }
                                     className={cn(
                                       "inline-flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
@@ -6030,12 +6094,14 @@ export function VibeBoardPage({
                                 ) : (
                                   <Trash2Icon className="size-2.5 shrink-0" aria-hidden="true" />
                                 )}
-                                Clean up
+                                {keptWorktreeCount === 0 && clearableDoneCount === 0
+                                  ? "Storage"
+                                  : "Clean up"}
                               </TooltipTrigger>
                               <TooltipPopup>
                                 {keptWorktreeCount > 0
                                   ? `Inspect ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} or clear finished Done items safely.`
-                                  : "Clear finished Done items safely without affecting active merges or deploys."}
+                                  : "Inspect worktree sizes and manage finished Done items."}
                               </TooltipPopup>
                             </Tooltip>
                           ) : null}
@@ -6110,6 +6176,12 @@ export function VibeBoardPage({
           environmentId={environmentId}
           workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
+          savingRetention={savingRetention}
+          onKeepWorktreeChange={
+            selectedItem.worktreePath || (snapshot?.usesWorktrees && selectedItem.status !== "done")
+              ? (keep) => void changeRetention(selectedItem.itemId, keep)
+              : undefined
+          }
           activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
@@ -6232,11 +6304,11 @@ export function VibeBoardPage({
       </Dialog>
 
       <Dialog open={cleanupDialogOpen} onOpenChange={setCleanupDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="sm:max-w-2xl">
           {(() => {
             const inspectedDetails = storageInspection?.keptDetails ?? [];
             const isInitialInspecting = inspectingStorage && storageInspection === null;
-            const cleanRemovableCount = storageInspection?.cleanRemovableCount ?? 0;
+
             const protectedBoardItems = (snapshot?.items ?? []).filter(
               (item) => item.status !== "done" || deployHoldItemIds.has(item.itemId),
             );
@@ -6269,9 +6341,26 @@ export function VibeBoardPage({
                 return false;
               });
             };
-            const dirtyKeptDetails = inspectedDetails.filter(
-              (entry) => !entry.removableCleanly && !isOwnedByProtectedBoardItem(entry),
+            const protectedPaths = new Set(
+              inspectedDetails
+                .filter(isOwnedByProtectedBoardItem)
+                .map((entry) => entry.worktreePath),
             );
+            for (const item of protectedBoardItems)
+              if (item.worktreePath) protectedPaths.add(item.worktreePath);
+            const rows = storageRows(storageInspection?.usage, inspectedDetails, protectedPaths);
+            const cleanRemovableCount = storageInspection?.usage
+              ? rows.filter((row) => row.state === "clean").length
+              : (storageInspection?.cleanRemovableCount ?? 0);
+            const dirtyKeptDetails = rows.flatMap((row) =>
+              row.detail && !row.detail.removableCleanly ? [row.detail] : [],
+            );
+            const busy =
+              savingRetention ||
+              inspectingStorage ||
+              cleaningStorage ||
+              discardingWorktree ||
+              clearingDone;
             const canDiscardEntry = (entry: VibeKeptWorktreeDetail) =>
               entry.discardable === true &&
               !!entry.discardToken &&
@@ -6318,262 +6407,201 @@ export function VibeBoardPage({
                 ? `${attentionItems.length} ${attentionItems.length === 1 ? "item" : "items"} needing attention`
                 : null,
             ].filter((entry): entry is string => entry !== null);
-            const reasonBadgeLabel = (reason: VibeKeptWorktreeDetail["reason"]) => {
-              switch (reason) {
-                case "uncommitted-changes":
-                  return "Uncommitted changes";
-                case "unmerged-commits":
-                  return "Unmerged commits";
-                case "unregistered":
-                  return "Unregistered";
-                case "remove-failed":
-                  return "Needs inspection";
-                default:
-                  return "Kept";
-              }
-            };
             return (
               <>
                 <DialogHeader>
-                  <DialogTitle className="pr-8 text-base">Done cleanup &amp; archive</DialogTitle>
-                  <DialogDescription className="text-xs leading-relaxed">
-                    Manage leftover worktree directories on disk and clear finished Done cards from
-                    this board.
-                  </DialogDescription>
-                </DialogHeader>
-
-                <DialogPanel className="flex flex-col gap-3.5">
-                  <div className="flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2.5 text-xs leading-relaxed">
+                  <DialogTitle className="pr-8 text-base">Storage &amp; archive</DialogTitle>
+                  <DialogDescription className="flex items-start gap-1.5 text-xs leading-relaxed">
                     <ShieldCheckIcon
-                      className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
                       aria-hidden="true"
                     />
-                    <div className="min-w-0 space-y-1">
-                      <p className="font-medium text-emerald-900 dark:text-emerald-200">
-                        Safe while the board is active — never touches active merges, deployments,
-                        queued or in-progress worktrees, deploy-recovery holds, or Release History.
-                      </p>
-                      {protectedSignals.length > 0 ? (
-                        <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90">
-                          Currently protected: {protectedSignals.join(" · ")}.
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {snapshot?.usesWorktrees || keptWorktreeCount > 0 ? (
-                    <section
-                      aria-label="Kept worktrees on disk"
-                      className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/20 p-3"
-                    >
+                    Active work, deployments and Release History stay protected.
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogPanel className="space-y-4">
+                  {protectedSignals.length ? (
+                    <p className="text-xs text-muted-foreground">{protectedSignals.join(" · ")}</p>
+                  ) : null}
+                  {storageInspection?.usage && rows.length ? (
+                    <StorageSummary
+                      rows={rows}
+                      freeBytes={storageInspection.freeBytes}
+                      truncated={!!storageInspection.usageTruncated}
+                    />
+                  ) : null}
+                  {snapshot?.usesWorktrees || keptWorktreeCount > 0 || rows.length ? (
+                    <section aria-label="Kept worktrees on disk" className="min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="text-xs font-semibold text-foreground">
-                            Worktree storage
+                        <div className="min-w-36 flex-1">
+                          <h3 className="text-sm font-semibold">
+                            Worktrees{" "}
+                            {rows.length ? (
+                              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                {rows.length}
+                              </span>
+                            ) : null}
                           </h3>
-                          <p className="text-[11px] text-muted-foreground">
-                            {isInitialInspecting
-                              ? "Checking kept worktrees on disk…"
-                              : storageInspectionError
-                                ? storageInspectionError
-                                : cleanRemovableCount > 0
-                                  ? `${cleanRemovableCount} clean ${cleanRemovableCount === 1 ? "worktree is" : "worktrees are"} ready to remove safely.`
-                                  : dirtyKeptDetails.length > 0
-                                    ? `No worktrees are ready for automatic removal. ${dirtyKeptDetails.length} ${dirtyKeptDetails.length === 1 ? "worktree was" : "worktrees were"} kept for review.`
-                                    : keptWorktreeCount > 0
-                                      ? `${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} on disk.`
-                                      : "All finished worktrees are clean."}
+                          <p role="status" className="text-xs text-muted-foreground">
+                            {inspectingStorage ? (
+                              "Checking worktrees…"
+                            ) : storageInspectionError ? (
+                              <RedactedInlineText text={storageInspectionError} />
+                            ) : cleanRemovableCount > 0 ? (
+                              "Shared files can reduce the space recovered."
+                            ) : rows.length ? (
+                              "Expand a row to see why it’s kept."
+                            ) : keptWorktreeCount > 0 ? (
+                              "Remaining worktrees are protected."
+                            ) : (
+                              "No managed worktrees found."
+                            )}
                           </p>
                         </div>
-                        {storageInspectionError ? (
+                        <div className="flex items-center gap-1.5">
                           <Button
-                            type="button"
                             size="xs"
-                            variant="outline"
-                            disabled={inspectingStorage}
-                            onClick={() => void inspectStorage()}
-                          >
-                            Retry check
-                          </Button>
-                        ) : !isInitialInspecting && cleanRemovableCount > 0 ? (
-                          <Button
+                            variant="ghost"
                             type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={cleaningStorage || discardingWorktree}
-                            onClick={() => void handleCleanupStorage()}
+                            disabled={busy}
+                            onClick={() => {
+                              setConfirmDiscardWorktree(null);
+                              void inspectStorage();
+                            }}
                           >
-                            {cleaningStorage
-                              ? "Removing…"
-                              : `Remove ${cleanRemovableCount} clean ${cleanRemovableCount === 1 ? "worktree" : "worktrees"}`}
+                            <RotateCcwIcon className="size-3" aria-hidden="true" />
+                            {storageInspectionError ? "Retry check" : "Refresh"}
                           </Button>
-                        ) : null}
+                          {!storageInspectionError && cleanRemovableCount > 0 ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleCleanupStorage()}
+                            >
+                              {cleaningStorage
+                                ? "Removing…"
+                                : `Remove ${cleanRemovableCount} clean ${cleanRemovableCount === 1 ? "worktree" : "worktrees"}`}
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
-
-                      {!isInitialInspecting && dirtyKeptDetails.length > 0 ? (
-                        <div className="flex flex-col gap-2">
-                          <div className="flex max-h-56 flex-col gap-2 overflow-y-auto pr-0.5">
-                            {dirtyKeptDetails.map((entry) => {
-                              const entryItemId = entry.itemId;
-                              const entryKey = entryItemId ?? entry.worktreePath;
-                              const entryLabel =
-                                entry.title ??
-                                entry.worktreePath.split(/[\\/]/u).at(-1) ??
-                                entry.worktreePath;
-                              const isDeployHeld =
-                                entryItemId !== null && deployHoldItemIds.has(entryItemId);
-                              const canDiscard = canDiscardEntry(entry);
+                      {!isInitialInspecting && rows.length > 0 ? (
+                        <div className="space-y-2">
+                          <div
+                            aria-label="Worktree disk usage"
+                            role="region"
+                            className="divide-y divide-foreground/10 border-y border-foreground/10"
+                          >
+                            {rows.map((row) => {
+                              const entry = row.detail;
+                              const entryItemId = entry?.itemId;
+                              const ownerId =
+                                entryItemId ??
+                                (entry?.deletedCheckoutId ? entry.deletedItemId : undefined);
+                              const canDiscard = entry && canDiscardEntry(entry);
                               const confirmingThis =
                                 canDiscard && confirmDiscardWorktree === entry.discardToken;
                               return (
-                                <div
-                                  key={entryKey}
-                                  role="group"
-                                  aria-label={entryLabel}
-                                  className="flex flex-col gap-1.5 rounded-lg border border-amber-500/30 bg-background/80 p-2.5 text-xs"
+                                <WorktreeRow
+                                  key={row.worktreePath}
+                                  row={row}
+                                  busy={busy}
+                                  onCopy={(path) => void handleCopyWorktreePath(path)}
+                                  onRemove={
+                                    storageInspection?.usage
+                                      ? (path) => void handleCleanupStorage(path)
+                                      : undefined
+                                  }
+                                  onCollapse={() => {
+                                    if (confirmingThis) setConfirmDiscardWorktree(null);
+                                  }}
                                 >
-                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                    <span className="min-w-0 truncate font-medium text-foreground">
-                                      <RedactedInlineText text={entryLabel} />
-                                    </span>
-                                    <div className="flex max-w-full flex-wrap items-center gap-1">
-                                      {entry.mergedCommit ? (
-                                        <span className="rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                                          Shipped
-                                        </span>
-                                      ) : entryItemId === null ? (
-                                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                                          {entry.deletedItemId ? "Orphaned" : "Owner unknown"}
-                                        </span>
-                                      ) : null}
-                                      <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
-                                        {entry.reason !== "unmerged-commits" &&
-                                        entry.ignoredFileCount &&
-                                        entry.ignoredFileCount === entry.dirtyFileCount
-                                          ? "Ignored files only"
-                                          : reasonBadgeLabel(entry.reason)}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  {entryItemId === null ? (
-                                    <p className="text-[11px] leading-snug text-muted-foreground">
-                                      {entry.deletedItemId
-                                        ? "The owning item was deleted. Its worktree remains on disk."
-                                        : "No verified ownership record. This directory is excluded from cleanup."}
-                                    </p>
+                                  {ownerId && entry?.keepWorktree !== undefined ? (
+                                    <KeepWorktreeSwitch
+                                      checked={entry.keepWorktree}
+                                      disabled={busy}
+                                      onChange={(keep) =>
+                                        void changeRetention(ownerId, keep, entry.deletedCheckoutId)
+                                      }
+                                    >
+                                      {entry.keepWorktree
+                                        ? "Turning this off cleans up the checkout immediately if safe."
+                                        : "Exclude this checkout from cleanup."}
+                                    </KeepWorktreeSwitch>
                                   ) : null}
-                                  <p className="text-[11px] leading-snug text-muted-foreground">
-                                    {entry.detail}
-                                  </p>
-                                  {entry.branch ? (
-                                    <p className="truncate font-mono text-[10px] text-muted-foreground">
-                                      <RedactedInlineText text={entry.branch} />
-                                    </p>
-                                  ) : null}
-                                  {entry.dirtyFiles && entry.dirtyFiles.length > 0 ? (
-                                    <div className="flex flex-wrap gap-1">
-                                      {entry.dirtyFiles.slice(0, 4).map((file) => (
-                                        <span
-                                          key={file}
-                                          className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                                        >
-                                          <RedactedInlineText text={file} />
-                                        </span>
-                                      ))}
-                                      {(() => {
-                                        const totalDirtyCount = Math.max(
-                                          entry.dirtyFileCount ?? 0,
-                                          entry.dirtyFiles.length,
-                                        );
-                                        const remainingDirtyCount =
-                                          totalDirtyCount - Math.min(4, entry.dirtyFiles.length);
-                                        return remainingDirtyCount > 0 ? (
-                                          <span className="px-1 py-0.5 text-[10px] text-muted-foreground">
-                                            +{remainingDirtyCount.toLocaleString()} more
+                                  {entry && !entry.removableCleanly ? (
+                                    <>
+                                      {confirmingThis ? (
+                                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
+                                          <span role="alert" className="min-w-0 text-destructive">
+                                            {discardPromptText(entry)}
                                           </span>
-                                        ) : null;
-                                      })()}
-                                    </div>
+                                          <div className="flex shrink-0 items-center gap-1.5">
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="ghost"
+                                              disabled={busy}
+                                              onClick={() => setConfirmDiscardWorktree(null)}
+                                            >
+                                              Cancel
+                                            </Button>
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="destructive"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                void handleDiscardKeptWorktrees([entry])
+                                              }
+                                            >
+                                              {discardingWorktree
+                                                ? "Discarding…"
+                                                : "Confirm discard"}
+                                            </Button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                          {entryItemId ? (
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="outline"
+                                              className="h-6 px-2 text-[11px]"
+                                              onClick={() => {
+                                                setCleanupDialogOpen(false);
+                                                openItem(entryItemId);
+                                              }}
+                                            >
+                                              Open item
+                                            </Button>
+                                          ) : null}
+                                          {canDiscard ? (
+                                            <Button
+                                              type="button"
+                                              size="xs"
+                                              variant="ghost"
+                                              className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                setConfirmDiscardWorktree(
+                                                  entry.discardToken ?? null,
+                                                )
+                                              }
+                                            >
+                                              Discard worktree
+                                            </Button>
+                                          ) : null}
+                                        </div>
+                                      )}
+                                    </>
                                   ) : null}
-                                  {confirmingThis ? (
-                                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
-                                      <span role="alert" className="min-w-0 text-destructive">
-                                        {discardPromptText(entry)}
-                                      </span>
-                                      <div className="flex shrink-0 items-center gap-1.5">
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="ghost"
-                                          disabled={discardingWorktree}
-                                          onClick={() => setConfirmDiscardWorktree(null)}
-                                        >
-                                          Cancel
-                                        </Button>
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="destructive"
-                                          disabled={discardingWorktree}
-                                          onClick={() => void handleDiscardKeptWorktrees([entry])}
-                                        >
-                                          {discardingWorktree ? "Discarding…" : "Confirm discard"}
-                                        </Button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                                      {entryItemId ? (
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="outline"
-                                          className="h-6 px-2 text-[11px]"
-                                          onClick={() => {
-                                            setCleanupDialogOpen(false);
-                                            openItem(entryItemId);
-                                          }}
-                                        >
-                                          Open item
-                                        </Button>
-                                      ) : null}
-                                      <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="ghost"
-                                        className="h-6 px-2 text-[11px]"
-                                        onClick={() =>
-                                          void handleCopyWorktreePath(entry.worktreePath)
-                                        }
-                                      >
-                                        <CopyIcon className="size-3" aria-hidden="true" />
-                                        Copy path
-                                      </Button>
-                                      {canDiscard ? (
-                                        <Button
-                                          type="button"
-                                          size="xs"
-                                          variant="ghost"
-                                          className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                          disabled={discardingWorktree}
-                                          onClick={() =>
-                                            setConfirmDiscardWorktree(entry.discardToken ?? null)
-                                          }
-                                        >
-                                          Discard worktree
-                                        </Button>
-                                      ) : isDeployHeld ? (
-                                        <span className="text-[10px] text-muted-foreground">
-                                          Protected by active deploy hold
-                                        </span>
-                                      ) : null}
-                                    </div>
-                                  )}
-                                </div>
+                                </WorktreeRow>
                               );
                             })}
                           </div>
-
                           {shippedEntries.length > 1 ? (
                             confirmDiscardWorktree === shippedKey ? (
                               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
@@ -6612,7 +6640,7 @@ export function VibeBoardPage({
                                   size="xs"
                                   variant="outline"
                                   className="h-6 border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                                  disabled={discardingWorktree}
+                                  disabled={busy}
                                   onClick={() => setConfirmDiscardWorktree(shippedKey)}
                                 >
                                   Discard all {shippedEntries.length} shipped worktrees…
@@ -6659,7 +6687,7 @@ export function VibeBoardPage({
                                   size="xs"
                                   variant="outline"
                                   className="h-6 border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10"
-                                  disabled={discardingWorktree}
+                                  disabled={busy}
                                   onClick={() => setConfirmDiscardWorktree(orphanedKey)}
                                 >
                                   Discard all {orphanedEntries.length} orphaned worktrees…
@@ -6675,16 +6703,16 @@ export function VibeBoardPage({
                   {clearableDoneCount > 0 || heldDoneCount > 0 ? (
                     <section
                       aria-label="Finished Done archive"
-                      className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-muted/20 p-3"
+                      className="rounded-xl bg-muted/30 p-3 ring-1 ring-inset ring-foreground/10"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 space-y-1">
                           <h3 className="text-xs font-semibold text-foreground">
-                            Finished Done archive ({clearableDoneCount})
+                            Finished cards ({clearableDoneCount})
                           </h3>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
                             {clearableDoneCount > 0
-                              ? `Removes ${clearableDoneCount} finished ${clearableDoneCount === 1 ? "item" : "items"} from the board, removes unreferenced attachments and clean worktrees, and archives idle chats. Merged Git commits and Release History stay intact.`
+                              ? "Clearing cards archives idle chats and removes unused attachments and clean worktrees."
                               : "No finished items are currently clearable."}
                           </p>
                           {heldDoneCount > 0 ? (
@@ -6695,17 +6723,16 @@ export function VibeBoardPage({
                           ) : null}
                           {dirtyKeptDetails.length > 0 ? (
                             <p className="text-[11px] text-muted-foreground">
-                              Worktrees with local files or unmerged commits are never deleted by
-                              clearing Done items.
+                              Local changes and unmerged commits stay on disk.
                             </p>
                           ) : null}
                         </div>
                         {clearableDoneCount > 0 ? (
                           <Button
                             type="button"
-                            variant="destructive"
+                            variant="outline"
                             size="xs"
-                            disabled={clearingDone}
+                            disabled={busy}
                             onClick={() => void handleClearDone()}
                           >
                             {clearingDone ? "Clearing…" : `Clear ${clearableDoneCount} done`}
@@ -7138,6 +7165,32 @@ export function VibeBoardPage({
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
+            {canChooseRetention ? (
+              <KeepWorktreeSwitch
+                checked={
+                  keepChoice ?? projectKeep ?? environmentSettings.keepVibeWorktrees ?? false
+                }
+                disabled={creating || savingRetention}
+                onChange={setKeepChoice}
+              >
+                Keep after completion or deletion.{" "}
+                {keepChoice !== undefined
+                  ? "This project will remember your choice."
+                  : projectKeep != null
+                    ? "Using this project’s last choice."
+                    : "Following Settings."}
+                {projectKeep != null ? (
+                  <button
+                    type="button"
+                    disabled={creating || savingRetention}
+                    onClick={() => void resetRetentionDefault()}
+                    className="ml-1 font-medium text-foreground underline underline-offset-2"
+                  >
+                    Use Settings default
+                  </button>
+                ) : null}
+              </KeepWorktreeSwitch>
+            ) : null}
             {createError ? (
               <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs leading-snug text-destructive">
                 <VibeCollapsibleText text={createError} expandLabel="Show full error" />

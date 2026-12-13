@@ -108,6 +108,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeClearDone, thenWake(boards.clearDone(input)), {
           "rpc.aggregate": "vibe-board",
         }),
+      [WS_METHODS.vibeSetWorktreeRetention]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeSetWorktreeRetention, boards.setWorktreeRetention(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeCleanupStorage]: (input) =>
         observeRpcEffect(WS_METHODS.vibeCleanupStorage, boards.cleanupStorage(input), {
           "rpc.aggregate": "vibe-board",

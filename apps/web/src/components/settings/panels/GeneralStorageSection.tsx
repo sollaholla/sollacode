@@ -140,6 +140,18 @@ export function GeneralStorageSection() {
         />
 
         <SettingsRow
+          title="Keep Vibe worktrees by default"
+          description="Keep checkouts after completion or deletion. Projects remember your last choice in New item. Existing items stay unchanged."
+          control={
+            <Switch
+              checked={settings.keepVibeWorktrees}
+              onCheckedChange={(checked) => updateSettings({ keepVibeWorktrees: checked })}
+              aria-label="Keep Vibe worktrees by default"
+            />
+          }
+        />
+
+        <SettingsRow
           title="Automatic storage cleanup"
           description="Clear inactive desktop browser caches and obsolete update files on this computer. Keeps cookies, logins, site data, chats, and projects."
           control={

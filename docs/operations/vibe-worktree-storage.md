@@ -1,8 +1,20 @@
 # Vibe worktree storage check
 
-The server serializes checkout admission, Git worktree creation and retirement across boards. This limit applies within one server process. Independent servers, external builds and worker commands can write concurrently. The reserve is a preflight check, not a filesystem quota.
+The server serializes checkout admission, Git worktree creation and retirement across boards. This limit applies within one server process. Independent servers, external builds and worker commands can write concurrently. These checks cannot enforce a filesystem quota.
 
 The default reserve is 5 GiB. Set `T3CODE_VIBE_MIN_FREE_DISK_BYTES` in the server environment to override it. Zero disables the space check. Vibe adds 256 MiB of working space and estimates the checkout from Git object sizes rounded to 4 KiB blocks. Each submodule gets a 1 GiB allowance. If Git cannot supply a bounded listing, Vibe allows 1 GiB for the checkout estimate. Large filters, submodules or generated files can exceed these allowances.
+
+Each scheduler pass probes existing builder workspaces, including folder projects. Once a prompt has been dispatched, crossing below 60% of the reserve (3 GiB by default) puts the item in low-disk attention and queues durable provider interrupts in the same transaction. A failed probe blocks new starts and retries but leaves running builders alone. Recovery waits for the full reserve, a running board and settled interrupts. Review, merge, deploy and independent subprocesses can still consume space. Ignored files may contain private settings or unique work and are preserved.
+
+The background monitor probes the managed volume every 45 seconds. Below 20 GiB it samples dedicated worktrees on that volume. A 512 MiB increase for the same provider, chat and running turn qualifies for a live cleanup request. The monitor rechecks ownership and capacity before delivery. It uses the provider's exact live turn with no queued fallback. It skips shared checkouts, plans, approvals, side chats and non-builder Vibe roles. Sampling stops after a request for that turn while pressure persists. A failed or unsupported steer cannot launch a new turn.
+
+On-demand size checks share two worker slots with the monitor. Each batch covers up to 128 rows and has a 15 second deadline outside the checkout lock. Measurements count allocated bytes on Unix and apparent bytes on Windows. Unfinished or unreadable totals are unknown. These estimates can include shared blocks.
+
+The current advisor ID is cleared when advice ends. To identify an earlier advisor, cleanup checks its side-chat flag, parent worker, project, exact checkout and item-specific advisor ID. A starting or running session or an active turn still blocks removal. Card deletion records those helper IDs alongside review IDs as JSON arrays so later cleanup can check them individually.
+
+## Retention checks
+
+Create a card with **Keep worktree** enabled. Verify that a second card in the same project inherits the choice. Complete and then delete the first card. Confirm that the checkout remains through a maintenance pass and that its Storage row still offers the switch. Disable it and check that only a verified clean checkout is removed. Repeat with a local edit to check that it stays. A project reset must restore the environment default without changing existing cards.
 
 ## Repeated checkout measurement, 2026-12-12
 

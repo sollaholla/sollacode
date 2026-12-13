@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  DEFAULT_SERVER_SETTINGS,
   isVibeDeployThreadId,
   NonNegativeInt,
   ProjectId,
@@ -39,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ServerSettingsService } from "../serverSettings.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -1643,6 +1645,7 @@ describe("Vibe repository selection", () => {
           [128, "VibeReviewAcceptCutoff"],
           [129, "VibeDeployAttemptOrder"],
           [130, "VibeDeletedWorktrees"],
+          [131, "VibeWorktreeRetention"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -5118,6 +5121,28 @@ describe("VibeScheduler in a git project", () => {
         // Even with maxConcurrentAgents=2, scheduler holds B queued while merge blocker A runs.
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(b.itemId)).status, "queued");
+
+        // A recovered disk should clear stale attention even while the release
+        // has exclusive use of the board. No new builder should start.
+        const store = yield* VibeStore;
+        const waiting = yield* boards.createItem({
+          projectId,
+          title: "Waiting for disk",
+          description: "",
+        });
+        const record = Option.getOrThrow(yield* store.getItem(waiting.itemId));
+        yield* store.saveItem({
+          ...record,
+          status: "needs-you",
+          attention: { kind: "low-disk", at: record.updatedAt, message: "Not enough space" },
+        });
+        yield* scheduler.drain;
+        const recovered = yield* getItem(waiting.itemId);
+        assert.strictEqual(recovered.status, "queued");
+        assert.isNull(recovered.attention);
+        assert.isNull(recovered.worktreePath);
+        assert.isNull(recovered.workerThreadId);
+        assert.strictEqual((yield* getItem(a.itemId)).status, "working");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -6389,6 +6414,31 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
+    "inherits the environment worktree setting until a project choice and restores it on reset",
+    () => {
+      const world = newWorld();
+      const settings = Layer.mock(ServerSettingsService)({
+        getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, keepVibeWorktrees: true }),
+      });
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const request = { projectId, title: "New card", description: "Test retention" };
+        const first = yield* boards.createItem(request);
+        assert.isTrue(first.keepWorktree);
+        assert.isNull((yield* boards.snapshot(projectId)).board.keepWorktreeDefault);
+        const second = yield* boards.createItem({ ...request, keepWorktree: false });
+        assert.isFalse(second.keepWorktree);
+        assert.isFalse((yield* boards.createItem(request)).keepWorktree);
+        yield* boards.setWorktreeRetention({ projectId, itemId: second.itemId, keep: true });
+        assert.isFalse((yield* boards.snapshot(projectId)).board.keepWorktreeDefault);
+        yield* boards.updateBoard({ projectId, keepWorktreeDefault: null });
+        assert.isTrue((yield* boards.createItem(request)).keepWorktree);
+        assert.isTrue((yield* getItem(first.itemId)).keepWorktree);
+      }).pipe(Effect.provide(makeLayer(world).pipe(Layer.provide(settings))));
+    },
+  );
+
+  it.effect(
     "auto-intake launches a triage chat with uploaded media and resolves attachmentIds on item create",
     () => {
       const world = newWorld();
@@ -6406,6 +6456,7 @@ describe("VibeBoards", () => {
         const result = yield* boards.autoIntake({
           projectId,
           prompt: "Button flickers on mobile after pasting a screenshot.",
+          keepWorktree: true,
           attachments: [upload],
         });
         assert.isTrue(result.threadId.startsWith("vibe-intake:"));
@@ -6418,16 +6469,23 @@ describe("VibeBoards", () => {
         const persistedId = intakeTurn.message.attachments[0]!.id;
         assert.include(intakeTurn.message.text, persistedId);
 
+        assert.isTrue((yield* boards.snapshot(projectId)).board.keepWorktreeDefault);
+        yield* boards.updateBoard({ projectId, keepWorktreeDefault: false });
         // Simulate the triage agent creating a tagged Vibe item referencing that attachmentId.
-        const created = yield* boards.createItem({
-          projectId,
-          title: "Fix mobile button flicker",
-          description: "Reported via Auto intake.",
-          itemType: "bug",
-          priority: "high",
-          tags: ["mobile" as VibeTag],
-          attachmentIds: [persistedId],
-        });
+        const created = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix mobile button flicker",
+            description: "Reported via Auto intake.",
+            itemType: "bug",
+            priority: "high",
+            tags: ["mobile" as VibeTag],
+            attachmentIds: [persistedId],
+          },
+          { intakeThreadId: result.threadId, enforceAllowedTags: true },
+        );
+        assert.isTrue(created.keepWorktree);
+        assert.isFalse((yield* boards.snapshot(projectId)).board.keepWorktreeDefault);
         assert.strictEqual(created.itemType, "bug");
         assert.strictEqual(created.priority, "high");
         assert.deepStrictEqual(created.tags, ["mobile"]);
@@ -6891,6 +6949,10 @@ describe("VibeBoards", () => {
 
         // Ship a release in manual deploy mode -> lands cleanly, does NOT auto-launch Deploy Agent.
         const item = yield* startItem(world, "Ship feature for manual deploy");
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nlocal-cache/\n");
+        const cache = NodePath.join(item.worktreePath!, "local-cache");
+        NodeFS.mkdirSync(cache);
+        NodeFS.writeFileSync(NodePath.join(cache, "result"), "keep until the owner finishes");
         NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "one\ntwo\n");
         const review = yield* handInAndOpenReview(world, item.itemId);
         yield* gradeAndSettle(world, review, passingGrades);
@@ -6939,6 +7001,9 @@ describe("VibeBoards", () => {
         assert.include(deployTurn.message.text, "v1.4.0");
         assert.include(deployTurn.message.text, "present_ship_it");
 
+        // The owner clears the ignored output after merge. Deployment retries retirement.
+        assert.isTrue(NodeFS.existsSync(cache));
+        NodeFS.rmSync(cache, { recursive: true });
         // Deploy Agent reports success via MCP tool.
         yield* boards.submitDeployResult({
           threadId: runningRelease.deployThreadId,
@@ -6950,6 +7015,7 @@ describe("VibeBoards", () => {
           (entry) => entry.releaseId === shipped.releaseId,
         );
         assert.strictEqual(deployed?.deployStatus, "succeeded");
+        assert.isFalse(NodeFS.existsSync(item.worktreePath!));
         assert.strictEqual(
           deployed?.deploySummary,
           "Deployed v1.4.0 to production and passed smoke tests.",
@@ -8650,6 +8716,33 @@ describe("VibeBoards", () => {
         assert.strictEqual(resumedDisk.status, "working");
         assert.ok(resumedDisk.worktreePath);
 
+        const usage = yield* boards.cleanupStorage({ projectId, dryRun: true, measureUsage: true });
+        const activeUsage = usage.usage?.find(
+          (row) => row.worktreePath === resumedDisk.worktreePath,
+        );
+        assert.strictEqual(activeUsage?.state, "protected");
+        assert.isAbove(activeUsage?.bytes ?? 0, 0);
+
+        // A running builder can exhaust the volume long after checkout.
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
+        yield* scheduler.drain;
+        const stopped = yield* getItem(diskItem.itemId);
+        assert.strictEqual(stopped.attention?.kind, "low-disk");
+        assert.strictEqual(stopped.worktreePath, resumedDisk.worktreePath);
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.turn.interrupt" && cmd.threadId === resumedDisk.workerThreadId,
+          ),
+        );
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "needs-you");
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+        yield* scheduler.drain;
+        const recovered = yield* getItem(diskItem.itemId);
+        assert.strictEqual(recovered.status, "working");
+        assert.strictEqual(recovered.worktreePath, resumedDisk.worktreePath);
+
         // 3. Delete an unmerged item -> removes clean worktree & branch, archives idle worker thread.
         const abandonedWorktree = resumedDisk.worktreePath!;
         const abandonedBranch = resumedDisk.branch!;
@@ -9415,6 +9508,8 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const finished = {
           ...Option.getOrThrow(yield* store.getItem(tracked.itemId)),
           status: "done" as const,
+          workerThreadId: ThreadId.make(`vibe-item:${tracked.itemId}`),
+          advisorThreadId: null,
           workspaceKind: "worktree" as const,
           repositoryRoot: repo,
           branch: "vibe/recorded",
@@ -9433,6 +9528,34 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isTrue(NodeFS.existsSync(path));
         yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id='nested'`;
 
+        // Advice clears the current advisor ID. Only the worker's idle advisors
+        // can be released, even if the ID looks right for another side chat.
+        const advisor = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${tracked.itemId}`);
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at,is_side_chat,side_chat_parent_thread_id)
+           VALUES (${advisor},${projectId},'Advisor',${path},${finished.completedAt},${finished.completedAt},1,'another-worker')`;
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(path));
+        yield* sql`UPDATE projection_threads SET side_chat_parent_thread_id=${finished.workerThreadId} WHERE thread_id=${advisor}`;
+        yield* sql`INSERT INTO projection_thread_sessions(thread_id,status,updated_at)
+           VALUES (${advisor},'running',${finished.completedAt})`;
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(path));
+        yield* sql`UPDATE projection_thread_sessions SET status='interrupted',active_turn_id='pending' WHERE thread_id=${advisor}`;
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(path));
+        yield* sql`UPDATE projection_thread_sessions SET active_turn_id=NULL WHERE thread_id=${advisor}`;
+        assert.isFalse((yield* store.listActiveThreadWorktreePaths()).has(path));
+
+        yield* boards.setWorktreeRetention({ projectId, itemId: tracked.itemId, keep: true });
+        yield* scheduler.runStorageMaintenance;
+        const pinned = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [tracked.itemId],
+        });
+        const detail = pinned.keptDetails?.find((entry) => entry.itemId === tracked.itemId);
+        assert.isTrue(detail?.keepWorktree);
+        assert.isFalse(detail?.removableCleanly);
+        assert.isFalse(detail?.discardable);
+        assert.isTrue(NodeFS.existsSync(path));
+
         // A crashed staging operation can leave the only copy of the original
         // index in the linked checkout's private admin directory.
         const admin = git(path, "rev-parse", "--absolute-git-dir");
@@ -9440,6 +9563,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const backup = NodePath.join(recovery, "original-index");
         const original = NodeFS.readFileSync(NodePath.join(admin, "index"));
         NodeFS.writeFileSync(backup, original);
+        yield* boards.setWorktreeRetention({ projectId, itemId: tracked.itemId, keep: false });
         assert.strictEqual(git(path, "status", "--porcelain"), "");
         yield* scheduler.runStorageMaintenance;
         assert.deepStrictEqual(NodeFS.readFileSync(backup), original);
@@ -9455,6 +9579,20 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(path));
         assert.isTrue(NodeFS.existsSync(orphan));
+        const notes = yield* store.listItemNotes(tracked.itemId, 20);
+        const commit = git(repo, "rev-parse", "main");
+        assert.isTrue(
+          notes.some(
+            (note) =>
+              note.text.includes("Removed clean worktree") &&
+              note.text.includes(commit) &&
+              note.text.includes(path),
+          ),
+        );
+        // The finished item no longer owns this path. A new checkout here
+        // must not inherit its advisor exemption.
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(path));
+        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id=${advisor}`;
         // A retained Done card with only a branch is useful attribution, never
         // authorization to remove a recreated checkout.
         git(repo, "worktree", "add", "-b", "vibe/recorded", path, "main");
@@ -9471,6 +9609,47 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         git(repo, "worktree", "remove", path);
         yield* boards.deleteItem(tracked.itemId);
         git(repo, "worktree", "remove", orphan);
+
+        const saved = yield* boards.createItem({
+          projectId,
+          title: "Keep for inspection",
+          description: "Finished",
+          keepWorktree: true,
+        });
+        const inherited = yield* boards.createItem({
+          projectId,
+          title: "Next card",
+          description: "Next",
+        });
+        assert.isTrue((yield* getItem(inherited.itemId)).keepWorktree);
+        yield* boards.deleteItem(inherited.itemId);
+        const savedPath = NodePath.join(bucketDir, "vibe-saved");
+        git(repo, "worktree", "add", "-b", "vibe/saved", savedPath, "main");
+        // A worker holding an old snapshot cannot overwrite the preference.
+        yield* store.saveItem({
+          ...finished,
+          itemId: saved.itemId,
+          workerThreadId: ThreadId.make(`vibe-item:${saved.itemId}`),
+          branch: "vibe/saved",
+          worktreePath: savedPath,
+          mergedCommit: commit,
+        });
+        yield* boards.deleteItem(saved.itemId);
+        yield* scheduler.runStorageMaintenance;
+        const kept = (yield* boards.cleanupStorage({ projectId })).keptDetails?.find(
+          (entry) => entry.deletedItemId === saved.itemId,
+        );
+        assert.isTrue(kept?.keepWorktree);
+        assert.isTrue(NodeFS.existsSync(savedPath));
+        assert.isDefined(kept?.deletedCheckoutId);
+        yield* boards.setWorktreeRetention({
+          projectId,
+          itemId: saved.itemId,
+          deletedCheckoutId: kept!.deletedCheckoutId!,
+          keep: false,
+        });
+        assert.isFalse(NodeFS.existsSync(savedPath));
+        yield* boards.updateBoard({ projectId, keepWorktreeDefault: null });
 
         // Ignored build output is local data. Deleting the card must preserve
         // ownership for retries while protecting a nested chat and Git locks.
@@ -9489,6 +9668,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* store.saveItem({
           ...finished,
           itemId: retry.itemId,
+          workerThreadId: ThreadId.make(`vibe-item:${retry.itemId}`),
           branch: "vibe/retry",
           worktreePath: retryPath,
           mergedCommit: git(repo, "rev-parse", "main"),
@@ -9499,7 +9679,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual(ignored?.ignoredFileCount, 2);
         assert.strictEqual(ignored?.dirtyFileCount, 2);
         assert.include(ignored?.detail ?? "", "2 ignored");
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at,is_side_chat,side_chat_parent_thread_id)
+           VALUES (${`${VIBE_ADVISOR_THREAD_ID_PREFIX}${retry.itemId}:round-2:abc`},${projectId},'Retry advisor',${retryPath},${finished.completedAt},${finished.completedAt},1,${`vibe-item:${retry.itemId}`})`;
         yield* boards.deleteItem(retry.itemId);
+        assert.isFalse((yield* store.listActiveThreadWorktreePaths()).has(retryPath));
         yield* scheduler.runStorageMaintenance;
         assert.strictEqual(
           NodeFS.readFileSync(NodePath.join(retryPath, "out/cache"), "utf8"),
@@ -9521,6 +9704,11 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const ready = yield* boards.cleanupStorage({ projectId, dryRun: true });
         assert.strictEqual(ready.cleanRemovableCount, 1);
         assert.strictEqual(ready.keptDetails?.[0]?.deletedItemId, retry.itemId);
+        const skipped = yield* boards.cleanupStorage({ projectId, onlyCleanPath: orphan });
+        assert.strictEqual(skipped.removedWorktrees, 0);
+        assert.isTrue(NodeFS.existsSync(retryPath));
+        const removed = yield* boards.cleanupStorage({ projectId, onlyCleanPath: retryPath });
+        assert.strictEqual(removed.removedWorktrees, 1);
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(retryPath));
         assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);

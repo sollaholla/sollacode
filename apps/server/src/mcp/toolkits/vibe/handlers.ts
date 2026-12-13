@@ -341,7 +341,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.tags != null ? { tags: input.tags } : {}),
             ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
           },
-          { enforceAllowedTags: true },
+          { enforceAllowedTags: true, intakeThreadId: threadId },
         )
         .pipe(Effect.mapError(mapErr));
       return {
