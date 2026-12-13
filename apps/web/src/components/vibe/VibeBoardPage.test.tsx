@@ -3975,6 +3975,12 @@ describe("VibeBoardPage", () => {
             cleanRemovableCount: 2,
             usage: [
               {
+                worktreePath: "/work/empty",
+                title: "Empty checkout",
+                bytes: 0,
+                state: "protected",
+              },
+              {
                 worktreePath: "/work/tree",
                 title: "Current work",
                 bytes: 3 * 1024 ** 3,
@@ -4073,8 +4079,17 @@ describe("VibeBoardPage", () => {
       expect(dialog).toBeDefined();
       const cleanupPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
       expect(cleanupPanel).not.toBeNull();
-      expect(cleanupPanel!.textContent).toContain("3.00 GB");
-      expect(cleanupPanel!.textContent).toContain("12.0 GB");
+      expect(Array.from(cleanupPanel!.querySelectorAll("dl dd"), (el) => el.textContent)).toEqual([
+        "4.00 GB",
+        "",
+        "12.0 GB",
+      ]);
+      const summaries = Array.from(
+        cleanupPanel!.querySelectorAll('[aria-label="Worktree disk usage"] summary'),
+        (el) => el.textContent,
+      );
+      expect(summaries).toContain("Empty checkoutProtected0 B");
+      expect(summaries).toContain("Current workProtected3.00 GB");
       expect(dialog!.textContent).toContain(
         "Active work, deployments and Release History stay protected.",
       );
@@ -4547,7 +4562,7 @@ describe("VibeBoardPage", () => {
   defineTest.runIf(inBrowser)(
     "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
     async () => {
-      const { page } = await import("vite-plus/test/browser");
+      const { page, userEvent } = await import("vite-plus/test/browser");
       await import("../../index.css");
 
       fixture.cleanupStorage.mockImplementation(async () => ({
@@ -4560,6 +4575,12 @@ describe("VibeBoardPage", () => {
           notes: [],
           freeBytes: 28600000000,
           usage: [
+            {
+              worktreePath: "/work/pending",
+              title: "Pending scan",
+              bytes: null,
+              state: "protected",
+            },
             {
               worktreePath:
                 "/Users/me/worktrees/acme/vibe-fix-animation-timing-in-the-navigation-preview-12345678",
@@ -4769,7 +4790,16 @@ describe("VibeBoardPage", () => {
           ]);
           expect(cleanupDialog!.textContent).toContain("Owner unknown");
           const rows = cleanupDialog!.querySelectorAll("details");
-          expect(rows).toHaveLength(4);
+          expect(rows).toHaveLength(5);
+          const pending = rows[4]!;
+          const summary = pending.querySelector("summary")!;
+          expect(summary.textContent).toBe("Pending scanProtected");
+          summary.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
+          expect(pending.open).toBe(true);
+          expect(pending.textContent).toContain("Copy path");
+          await act(async () => userEvent.keyboard("{Enter}"));
+          expect(pending.open).toBe(false);
           expect(rows[0]!.textContent).toContain("Owner unknown");
           expect(rows[0]!.textContent).toContain("17,032 ignored files");
           expect(rows[0]!.open).toBe(false);
