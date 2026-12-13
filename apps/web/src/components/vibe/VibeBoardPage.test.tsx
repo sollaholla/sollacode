@@ -5840,6 +5840,65 @@ describe("VibeBoardPage", () => {
     },
   );
 
+  defineTest.runIf(inBrowser)("clears both reviewer warnings when Round 2 resumes", async () => {
+    const { page } = await import("vite-plus/test/browser");
+    await import("../../index.css");
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const originalDark = document.documentElement.classList.contains("dark");
+    try {
+      for (const width of [390, 1280]) {
+        await page.viewport(width, 820);
+        document.documentElement.classList.toggle("dark", width === 390);
+        for (const message of [
+          "The reviewer hit a usage or credit limit. Check the account limits or switch accounts. Then choose Retry now.",
+          "The reviewer is waiting for authentication. Sign in to the selected provider account. Then choose Retry now.",
+          "Reviewer startup retries were exhausted. Check provider availability or change the reviewer model. Then choose Retry now.",
+        ] as const) {
+          for (const paused of [true, false]) {
+            const item: VibeItem = {
+              ...makeItem("round-two", paused ? "needs-you" : "reviewing"),
+              title: "Verify saved preferences",
+              reviewRound: 2,
+              attention: paused
+                ? { kind: "dispatch-failed", message, at: "2026-12-13T12:00:00.000Z" }
+                : null,
+            };
+            fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [item] }));
+            await render();
+            if (width < 768) {
+              const tab = Array.from(
+                container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+              ).find(
+                (btn) =>
+                  btn.firstElementChild?.textContent === (paused ? "Needs you" : "In review"),
+              );
+              expect(tab).toBeDefined();
+              await act(async () => tab!.click());
+            }
+            const banner = container.querySelector('[role="status"][aria-label="Board attention"]');
+            const card = container.querySelector<HTMLButtonElement>("#vibe-item-card-round-two");
+            expect(card?.textContent).toContain(item.title);
+            expect(card?.getBoundingClientRect().width).toBeGreaterThan(0);
+            if (paused) {
+              expect(banner?.textContent).toContain(message);
+              expect(card?.textContent).toContain(message);
+            } else {
+              expect(banner).toBeNull();
+              expect(container.textContent).not.toContain(message);
+            }
+          }
+        }
+      }
+    } finally {
+      document.documentElement.classList.toggle("dark", originalDark);
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("consolidates queue-hold, attention, and ready-to-release banners in one severity-ordered region below model settings", async () => {
     const priorityBlocker: VibeItem = {
       ...makeItem("blocker-1", "working"),

@@ -670,6 +670,9 @@ describe("interrupted reviewer", () => {
     threadId: ThreadId,
     version: number,
     messageId?: MessageId,
+    stopType:
+      | "thread.turn-interrupt-requested"
+      | "thread.session-stop-requested" = "thread.turn-interrupt-requested",
   ) {
     const sql = yield* SqlClient.SqlClient;
     const now = DateTime.formatIso(yield* DateTime.now);
@@ -678,7 +681,7 @@ describe("interrupted reviewer", () => {
         (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
          command_id, actor_kind, payload_json, metadata_json)
       VALUES (${"event-" + version}, 'thread', ${threadId}, ${version},
-        ${messageId ? "thread.turn-start-requested" : "thread.turn-interrupt-requested"},
+        ${messageId ? "thread.turn-start-requested" : stopType},
         ${now}, ${"command-" + version}, 'client', ${yield* encodeUnknownJson({ threadId, messageId })}, '{}')
     `;
   });
@@ -835,6 +838,7 @@ describe("interrupted reviewer", () => {
 
   for (const signal of [
     "stop",
+    "session stop",
     "live provider",
     "isolation",
     "quota",
@@ -860,6 +864,8 @@ describe("interrupted reviewer", () => {
                 : undefined,
         );
         if (signal === "stop") yield* recordEvent(threadId, 3);
+        if (signal === "session stop")
+          yield* recordEvent(threadId, 3, undefined, "thread.session-stop-requested");
         if (signal === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("other"));
         if (signal === "live provider") world.liveBuilder = threadId;
         if (signal === "late") {
@@ -882,7 +888,7 @@ describe("interrupted reviewer", () => {
           assert.strictEqual(item.status, "needs-you");
           assert.strictEqual(
             item.attention?.kind,
-            signal === "stop" ? "stopped" : "dispatch-failed",
+            signal === "stop" || signal === "session stop" ? "stopped" : "dispatch-failed",
           );
           assert.notInclude(item.attention?.message ?? "", "private diagnostic");
           if (signal === "isolation") {
