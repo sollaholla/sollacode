@@ -2746,6 +2746,7 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     review: VibeReviewRecord,
     detail: string,
+    action: "retest" | "human" = "retest",
   ) {
     const saved = yield* boards
       .withLock(
@@ -2758,7 +2759,11 @@ export const make = Effect.gen(function* () {
             yield* store.saveReview({ ...review, status: "invalid", completedAt: now });
             const next: VibeItemRecord = {
               ...current,
-              status: "working",
+              status: action === "human" ? "needs-you" : "working",
+              attention:
+                action === "human"
+                  ? { kind: "review-not-submitted", message: detail, at: now }
+                  : null,
               reviewAcknowledgment: null,
               activeReviewId: null,
               submittedAt: now,
@@ -2806,6 +2811,15 @@ export const make = Effect.gen(function* () {
           vibeReviewPasses(review.grades, review.targetGrade));
       const lowest = lowestVibeGrade(review.grades) ?? "no grade";
       if (passed) {
+        if (item.workspaceKind !== "worktree" && !review.workspaceFingerprint) {
+          yield* invalidateVerdict(
+            item,
+            review,
+            "No verifiable checkout snapshot. Inspect the folder and choose Accept explicitly, or initialize Git and retry for independent verification.",
+            "human",
+          );
+          return;
+        }
         const blockers = reviewBlockers(item, review);
         if (blockers.length) {
           yield* invalidateVerdict(

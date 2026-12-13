@@ -1,6 +1,11 @@
 import { VibeReviewId, type VibeReviewEvidence } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { reviewBlockers, reviewRevision, reviewCriteria } from "./reviewEvidence.ts";
+import {
+  releaseBlockers,
+  reviewBlockers,
+  reviewRevision,
+  reviewCriteria,
+} from "./reviewEvidence.ts";
 
 const item = {
   title: "Improve 2D and 3D art",
@@ -138,4 +143,55 @@ describe("review evidence", () => {
   });
   it("accepts independent full coverage at the requested bar", () =>
     expect(blockers(complete)).toEqual([]));
+});
+
+it("requires nested and repeated acceptance sections at submission and release", () => {
+  const brief = {
+    title: "Delivery",
+    description:
+      "# Acceptance\n## Mobile\n- Verify Resume\n## Server\n- Verify Stop\n# Notes\nContext\n# Acceptance criteria\n- Verify Retry",
+  };
+  expect(reviewCriteria(brief).map((c) => c.text)).toEqual([
+    "Mobile / Verify Resume",
+    "Server / Verify Stop",
+    "Verify Retry",
+  ]);
+  const review = {
+    ...round,
+    status: "passed" as const,
+    evidence: { revision: reviewRevision(brief, round), checks: checks.slice(0, 1) },
+  };
+  for (const validate of [reviewBlockers, releaseBlockers]) {
+    expect(validate(brief, review).join(" ")).toContain("Verify Stop");
+    expect(
+      validate(brief, {
+        ...review,
+        evidence: {
+          ...review.evidence,
+          checks: reviewCriteria(brief).map(({ id }) => ({ ...checks[0]!, criterion: id })),
+        },
+      }),
+    ).toEqual([]);
+    for (const description of [
+      "# Acceptance\n## Mobile",
+      "# Acceptance\n- Resume\n## Server\n# Notes",
+      "# Acceptance\n- [ ]",
+      "#Acceptance: missing content",
+      "# Acceptance\n" + "- Check\n".repeat(257),
+      "## Acceptance\n- Resume\n## Acceptance",
+    ]) {
+      expect(validate({ ...brief, description }, review).join(" ")).toContain("Clarify");
+    }
+  }
+});
+
+it("blocks legacy passing reviews without a snapshot from automatic release", () => {
+  const folder = { ...round, workspaceFingerprint: null, reviewedCommit: null };
+  expect(
+    releaseBlockers(item, {
+      ...folder,
+      status: "passed",
+      evidence: { ...complete, revision: reviewRevision(item, folder) },
+    }).join(" "),
+  ).toContain("No verifiable revision");
 });

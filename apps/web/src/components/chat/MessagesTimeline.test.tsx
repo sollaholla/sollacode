@@ -1,13 +1,11 @@
-import { deriveWorkLogEntries } from "../../session-logic";
 import {
-  CheckpointRef,
-  EnvironmentId,
-  EventId,
-  MessageId,
-  ThreadId,
-  TurnId,
-} from "@t3tools/contracts";
-import { createRef, type ReactNode, type Ref } from "react";
+  buildProps,
+  buildUserTimelineEntry,
+  MESSAGE_CREATED_AT,
+} from "./MessagesTimeline.fixtures";
+import { deriveWorkLogEntries } from "../../session-logic";
+import { CheckpointRef, EventId, MessageId, ThreadId, TurnId } from "@t3tools/contracts";
+import { type ReactNode, type Ref } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import type { LegendListRef } from "@legendapp/list/react";
@@ -210,64 +208,10 @@ beforeAll(async () => {
   ({ MessagesTimeline } = await import("./MessagesTimeline"));
 }, 30_000);
 
-const ACTIVE_THREAD_ENVIRONMENT_ID = EnvironmentId.make("environment-local");
-const MESSAGE_CREATED_AT = "2026-03-17T19:12:28.000Z";
-
-function buildProps() {
-  return {
-    isWorking: false,
-    activeTurnInProgress: false,
-    activeTurnStartedAt: null,
-    listRef: createRef<LegendListRef | null>(),
-    latestTurn: null,
-    runningTurnId: null,
-    turnDiffSummaryByAssistantMessageId: new Map(),
-    routeThreadKey: "environment-local:thread-1",
-    onOpenTurnDiff: () => {},
-    revertTurnCountByUserMessageId: new Map(),
-    onRevertUserMessage: () => {},
-    isRevertingCheckpoint: false,
-    onImageExpand: () => {},
-    activeThreadEnvironmentId: ACTIVE_THREAD_ENVIRONMENT_ID,
-    markdownCwd: undefined,
-    resolvedTheme: "light" as const,
-    diffThemeName: "pierre-light",
-    timestampFormat: "locale" as const,
-    workspaceRoot: undefined,
-    onIsAtEndChange: () => {},
-    onManualNavigation: () => {},
-    onScrollStateChange: () => {},
-    onCompactAndContinue: () => {},
-    isCompactAndContinueBusy: false,
-    resumableAssistantMessageId: null,
-    resumableRuntimeErrorActivityId: null,
-    onResumeIncompleteTurn: () => {},
-    isResumeIncompleteTurnBusy: false,
-    isResumeIncompleteTurnDisabled: false,
-  };
-}
-
 function buildLongUserMessageText(tail = "deep hidden detail only after expand") {
   return Array.from({ length: 9 }, (_, index) =>
     index === 8 ? tail : `Line ${index + 1}: ${"verbose prompt content ".repeat(8).trim()}`,
   ).join("\n");
-}
-
-function buildUserTimelineEntry(text: string) {
-  return {
-    id: "entry-1",
-    kind: "message" as const,
-    createdAt: MESSAGE_CREATED_AT,
-    message: {
-      id: MessageId.make("message-1"),
-      role: "user" as const,
-      text,
-      turnId: null,
-      createdAt: MESSAGE_CREATED_AT,
-      updatedAt: MESSAGE_CREATED_AT,
-      streaming: false,
-    },
-  };
 }
 
 describe("MessagesTimeline", () => {

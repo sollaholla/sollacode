@@ -95,6 +95,7 @@ export type VibeTagStyle = typeof VibeTagStyle.Type;
 
 export const VibeTagStylesMap = Schema.Record(Schema.String, VibeTagStyle);
 export type VibeTagStylesMap = typeof VibeTagStylesMap.Type;
+export const VIBE_MAX_REVIEW_CHECKS = 256;
 export const VIBE_REVIEW_SUMMARY_MAX_LENGTH = 4_000;
 export const VIBE_MAX_REVIEW_DISCIPLINES = 8;
 /** Items one board holds, done ones included; keeps the board snapshot bounded. */
@@ -423,7 +424,7 @@ export const VibeReviewEvidence = Schema.Struct({
       result: EvidenceText,
       artifact: EvidenceText,
     }),
-  ).check(Schema.isMaxLength(256)),
+  ).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
   graphics: Schema.optionalKey(
     Schema.Struct({
       inventory: EvidenceLabels,

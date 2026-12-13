@@ -1,5 +1,10 @@
 import * as NodeCrypto from "node:crypto";
-import type { VibeItem, VibeReview, VibeReviewEvidence } from "@t3tools/contracts";
+import {
+  VIBE_MAX_REVIEW_CHECKS,
+  type VibeItem,
+  type VibeReview,
+  type VibeReviewEvidence,
+} from "@t3tools/contracts";
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
 
@@ -14,19 +19,44 @@ type Round = Pick<
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
 export function reviewCriteria(item: Brief) {
-  const lines = item.description.split(/\r?\n/u);
-  const start = lines.findIndex((line) =>
-    /^\s*#*\s*acceptance(?: criteria)?\s*:?\s*$/iu.test(line),
-  );
-  const criteria: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*#/u.test(line)) {
-      if (start >= 0 && /^\s*#{1,2}\s/u.test(line)) break;
+  const all: string[] = [];
+  const selected: string[] = [];
+  const path: { depth: number; label: string }[] = [];
+  let acceptanceDepth = 0;
+  // An empty section or leaf cannot safely be replaced by the title or a sibling.
+  let awaitingContent = false;
+  for (const raw of item.description.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
+    const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
+    const acceptance = /^acceptance(?: criteria)?\s*:?$/iu.test(label);
+    if (heading && !acceptance && /^acceptance(?: criteria)?\s*:/iu.test(label)) return [];
+    if (heading || acceptance) {
+      const depth = heading?.[1]?.length ?? 1;
+      if (awaitingContent && depth <= (path.at(-1)?.depth ?? acceptanceDepth)) return [];
+      while (path.length && path[path.length - 1]!.depth >= depth) path.pop();
+      if (depth <= acceptanceDepth) acceptanceDepth = 0;
+      if (acceptance && !acceptanceDepth) acceptanceDepth = depth;
+      if (acceptanceDepth) {
+        if (depth > acceptanceDepth) path.push({ depth, label });
+        awaitingContent = true;
+      }
       continue;
     }
-    const text = line.replace(/^\s*(?:[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, "").trim();
-    if (text) criteria.push(text);
+    const text = line.replace(/^(?:[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, "").trim();
+    if (acceptanceDepth) {
+      if (!text || /^([-*+]|\d+[.)])$/u.test(text)) return [];
+      // Bound expansion of long headings across many short checklist entries.
+      if (selected.length >= VIBE_MAX_REVIEW_CHECKS) return [];
+      selected.push([...path.map((section) => section.label), text].join(" / "));
+      awaitingContent = false;
+    }
+    if (text) all.push(text);
   }
+  if (awaitingContent) return [];
+  const criteria = selected.length ? selected : all;
+  if (criteria.length > VIBE_MAX_REVIEW_CHECKS) return [];
   return (criteria.length ? criteria : [item.title]).map((text, i) => ({ id: `C${i + 1}`, text }));
 }
 
@@ -46,7 +76,12 @@ export function reviewRevision(item: Brief, review: Round) {
     .slice(0, 24);
 }
 
-export function releaseBlockers(item: Brief, review: VibeReviewRecord | null) {
+export function releaseBlockers(
+  item: Brief,
+  review: (Submission & Pick<VibeReviewRecord, "status">) | null,
+) {
+  if (review && !review.workspaceFingerprint && !review.reviewedCommit)
+    return ["No verifiable revision. Inspect the folder and accept manually."];
   return review?.status === "passed"
     ? reviewBlockers(item, review)
     : ["No passing review for this revision"];
@@ -75,6 +110,10 @@ export function evidencePrompt(item: Brief, review: Round) {
 export function reviewBlockers(item: Brief, review: Submission): string[] {
   const evidence = review.evidence;
   const criteria = reviewCriteria(item);
+  if (!criteria.length)
+    return [
+      `Clarify empty or unparsed acceptance criteria and limit the brief to ${VIBE_MAX_REVIEW_CHECKS} checks before review`,
+    ];
   if (!evidence || evidence.revision !== reviewRevision(item, review)) {
     return [
       `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,

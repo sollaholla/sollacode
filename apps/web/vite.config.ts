@@ -89,6 +89,9 @@ const unitTestProject = {
 } satisfies TestProjectInlineConfiguration;
 
 const vibeGeometryTestProject = {
+  define: {
+    "import.meta.env.VIBE_CODEX_TRACE": JSON.stringify(process.env.VIBE_CODEX_TRACE ?? ""),
+  },
   extends: true,
   test: {
     name: "vibe-geometry",
@@ -97,6 +100,7 @@ const vibeGeometryTestProject = {
       "src/components/ui/dialogGeometry.browser.tsx",
       "src/components/settings/settingsGeometry.browser.tsx",
       "src/components/chat/ModelPickerContent.browser.tsx",
+      ...(process.env.VIBE_CODEX_TRACE ? ["src/components/chat/VibeResume.browser.tsx"] : []),
     ],
     browser: {
       enabled: true,

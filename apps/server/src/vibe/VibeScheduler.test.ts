@@ -723,10 +723,10 @@ describe("VibeScheduler in a folder project", () => {
     });
   }
 
-  it.effect("runs an item from the queue through an independent review to done", () => {
+  it.effect("requires explicit acceptance when a folder has no verifiable snapshot", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      yield* setUp;
+      const boards = yield* setUp;
       const item = yield* startItem(world);
 
       const created = world.commands.find((command) => command.type === "thread.create");
@@ -749,13 +749,17 @@ describe("VibeScheduler in a folder project", () => {
       assert.include(reviewerPrompt.message.text, "Built and verified.");
       assert.include(reviewerPrompt.message.text, "vibe_submit_review");
 
+      assert.isNull(review.workspaceFingerprint);
+      assert.isNull(review.reviewedCommit);
       yield* gradeAndSettle(world, review, passingGrades);
-      const done = yield* getItem(item.itemId);
-      assert.strictEqual(done.status, "done");
-      assert.ok(done.completedAt);
+      const paused = yield* getItem(item.itemId);
+      assert.strictEqual(paused.status, "needs-you");
+      assert.include(paused.attention?.message ?? "", "No verifiable");
+      assert.isNull(paused.completedAt);
       const store = yield* VibeStore;
       const closed = yield* store.getReview(review.reviewId);
-      assert.strictEqual(Option.getOrThrow(closed).status, "passed");
+      assert.strictEqual(Option.getOrThrow(closed).status, "invalid");
+      assert.strictEqual((yield* boards.acceptItem({ itemId: item.itemId })).status, "done");
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -5875,8 +5879,7 @@ describe("VibeScheduler in a git project", () => {
   it.effect(
     "reuseChats=true (default) reuses 1 Reviewer & 1 Advisor side chat per ticket and settles once on Done",
     () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
+      const exercise = Effect.fnUntraced(function* (world: World) {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
         const store = yield* VibeStore;
@@ -5919,6 +5922,7 @@ describe("VibeScheduler in a git project", () => {
           false,
         );
 
+        NodeFS.writeFileSync(NodePath.join(withAdvisor.worktreePath!, "app.txt"), "updated");
         // Builder submits Round 1 -> Reviewer side chat created under Builder
         const working1 = yield* getItem(created.itemId);
         yield* boards.submitWork({ threadId: workerId, summary: "First pass" });
@@ -6030,13 +6034,15 @@ describe("VibeScheduler in a git project", () => {
         });
         yield* drainSettled;
 
+        yield* scheduler.drain;
         assert.strictEqual((yield* getItem(created.itemId)).status, "done");
         const settleThreadIds = world.commands
           .filter((cmd) => cmd.type === "thread.settle")
           .map((cmd) => cmd.threadId);
         // Single automatic settle: only the main Builder chat is settled once the item is Done.
         assert.deepStrictEqual(settleThreadIds, [workerId]);
-      }).pipe(Effect.provide(makeLayer(world)));
+      });
+      return withReviewerEditRepo(exercise);
     },
   );
 
