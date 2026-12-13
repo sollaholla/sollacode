@@ -132,8 +132,14 @@ const makeShell = (
     hasActionableProposedPlan: false,
   }) as OrchestrationThreadShell;
 
-const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
+const runGit = (
+  cwd: string,
+  args: ReadonlyArray<string>,
+  env?: NodeJS.ProcessEnv,
+  input?: string,
+) => {
   const result = NodeChildProcess.spawnSync("git", args, {
+    input,
     cwd,
     encoding: "utf8",
     env: { ...process.env, ...env },
@@ -165,7 +171,7 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
         if (beforeStatus && input.args[0] === "status" && input.args.includes("--ignored=matching"))
           yield* beforeStatus;
         if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
-        const result = runGit(input.cwd, input.args, input.env);
+        const result = runGit(input.cwd, input.args, input.env, input.stdin);
         if (input.consumeStdout) {
           input.consumeStdout(Buffer.from(result.stdout));
           result.stdout = "";
@@ -10595,7 +10601,9 @@ describe("VibeBoards", () => {
     "cleans up attachments, worktrees, dead fields, compacted done snapshots, clearDone, low-disk guard, release rotation, and storage maintenance",
     () => {
       const world = newWorld();
-      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-a-plus-"));
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-a-plus-")),
+      );
       const repo = NodePath.join(scratch, "repo");
       const stateDir = NodePath.join(scratch, "state");
       const attachmentsDir = NodePath.join(stateDir, "attachments");
@@ -10628,6 +10636,7 @@ describe("VibeBoards", () => {
         dataUrl: tinyPng,
       });
 
+      const previousPolicy = process.env.T3CODE_VIBE_STORAGE;
       const prevMinDisk = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
       const prevMaxRelTurns = process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS;
 
@@ -10702,6 +10711,31 @@ describe("VibeBoards", () => {
           releaseApproval: "auto",
           autoReleaseReview: true,
         });
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
+        const budgetItem = yield* boards.createItem({
+          projectId,
+          title: "Owner budget",
+          description: "Wait for space",
+        });
+        yield* scheduler.drain;
+        const blocked = yield* getItem(budgetItem.itemId);
+        assert.strictEqual(blocked.attention?.kind, "low-disk");
+        assert.include(blocked.attention!.message, "GiB including the checkout");
+        assert.strictEqual(blocked.worktreePath, null);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(budgetItem.itemId)).updatedAt, blocked.updatedAt);
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
+        yield* boards.retryItem(budgetItem.itemId, "front");
+        yield* scheduler.drain;
+        const admitted = yield* getItem(budgetItem.itemId);
+        assert.ok(admitted.worktreePath);
+        assert.strictEqual(admitted.status, "working");
+        delete process.env.T3CODE_VIBE_STORAGE;
+        yield* boards.moveItem({ itemId: budgetItem.itemId, beforeItemId: null });
+        yield* boards.deleteItem(budgetItem.itemId);
+        yield* boards.updateBoard({ projectId, status: "running", autoDequeue: true });
         process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
         const diskItem = yield* boards.createItem({
           projectId,
@@ -10837,6 +10871,57 @@ describe("VibeBoards", () => {
         });
         yield* scheduler.drain;
 
+        // Exercise a post-merge maintenance pass with a real linked checkout.
+        const landed = Option.getOrThrow(yield* store.getItem(item2.itemId));
+        assert.strictEqual(landed.status, "done");
+        const path = item2.worktreePath!;
+        const branch = item2.branch!;
+        git(repo, "config", "extensions.worktreeConfig", "true");
+        git(repo, "worktree", "add", "-B", branch, path, "main");
+        const asset = NodePath.join(path, "app.txt");
+        const retained = { ...landed, worktreePath: path, branch, keepWorktree: true };
+        yield* store.saveItem(retained);
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: {
+            reserveBytes: 1,
+            sparse: { repository: repo, thresholdBytes: 1, drop: ["app.txt"] },
+          },
+        });
+        const keepNotes = yield* boards.retireDoneWorktrees({
+          done: retained,
+          autoDeployQueued: false,
+        });
+        assert.include(keepNotes.join(" "), "Keep worktree");
+        assert.isTrue(NodeFS.existsSync(asset));
+        const eligible = { ...retained, keepWorktree: false };
+        yield* store.saveItem({ ...eligible, status: "working" });
+        const activeNotes = yield* boards.retireDoneWorktrees({
+          done: eligible,
+          autoDeployQueued: false,
+        });
+        assert.include(activeNotes.join(" "), "Active");
+        assert.isTrue(NodeFS.existsSync(asset));
+        yield* store.saveItem(eligible);
+        const notes = yield* boards.retireDoneWorktrees({
+          done: eligible,
+          autoDeployQueued: false,
+        });
+        assert.include(notes.join(" "), "Retained sparse");
+        assert.isFalse(NodeFS.existsSync(asset));
+        delete process.env.T3CODE_VIBE_STORAGE;
+        yield* store.saveItem({
+          ...eligible,
+          status: "queued",
+          workerThreadId: null,
+          promptMessageId: null,
+          completedAt: null,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual(NodeFS.readFileSync(asset, "utf8"), "base\nfirst\nsecond\n");
+        assert.strictEqual((yield* getItem(item2.itemId)).status, "working");
+        yield* boards.moveItem({ itemId: item2.itemId, beforeItemId: null });
+        yield* store.saveItem(eligible);
+
         // 5. clearDone clears finished items cleanly.
         const cleared = yield* boards.clearDone({ projectId });
         assert.strictEqual(cleared.deletedCount, 2);
@@ -10901,6 +10986,8 @@ describe("VibeBoards", () => {
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
+            if (previousPolicy === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previousPolicy;
             if (prevMinDisk === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
             else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = prevMinDisk;
             if (prevMaxRelTurns === undefined)

@@ -72,6 +72,12 @@ import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEng
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import {
+  storagePolicy,
+  minWorktreeFreeDiskBytes,
+  parsePositiveIntEnv,
+} from "./vibeStoragePolicy.ts";
+import { manageSparse, journalPath } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import {
   builderDiskPause,
@@ -113,6 +119,7 @@ import {
   fastForwardTargetToWorktree,
   resolveVibeDeployCommit,
   headCommit,
+  localBranchHead,
   isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
@@ -144,8 +151,7 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
-/** Minimum free disk headroom required before creating a new Vibe git worktree (5 GiB). */
-export const VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES = 5 * 1024 * 1024 * 1024;
+export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 /** Periodic background maintenance interval for retrying worktree cleanup and archiving old settled Vibe threads. */
@@ -156,14 +162,6 @@ const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 const VIBE_DONE_THREAD_AUTO_ARCHIVE_MS = 7 * 24 * 60 * 60 * 1_000;
 /** Maximum entries kept in long-lived scheduler memory caches to prevent unbounded growth. */
 const MAX_SCHEDULER_CACHE_ENTRIES = 500;
-
-const parsePositiveIntEnv = (raw: string | undefined, fallback: number): number => {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (!/^\d+$/u.test(trimmed)) return fallback;
-  const value = Number(trimmed);
-  return Number.isSafeInteger(value) ? value : fallback;
-};
 
 const addBounded = (set: Set<string>, value: string, max = MAX_SCHEDULER_CACHE_ENTRIES): void => {
   if (set.has(value)) return;
@@ -391,22 +389,75 @@ export const make = Effect.gen(function* () {
   const store = boards.store;
   const started = yield* Ref.make(false);
   const drainLock = yield* Semaphore.make(1);
-  const minWorktreeFreeDiskBytes = () =>
-    parsePositiveIntEnv(
-      process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES,
-      VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES,
-    );
+
   let nextPressureCleanup = 0;
   const budget = makeWorktreeBudget(boards.git);
-  const checkSpace = (root: string, branch: string) =>
-    budget({
+  const checkSpace = (root: string, branch: string, project: string) => {
+    const policy = storagePolicy(project);
+    if (policy === "invalid")
+      return Effect.succeed("Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.");
+    return budget({
       root,
       branch,
-      reserve: minWorktreeFreeDiskBytes(),
+      strict: !!policy,
+      reserve: Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
       directory: Option.isSome(serverConfig)
         ? worktreeDiskDirectory(serverConfig.value.worktreesDir, root)
         : root,
     });
+  };
+  const restoreSparse = Effect.fn("Vibe.restoreSparse")(function* (
+    item: VibeItemRecord,
+    action: "probe" | "restore",
+  ) {
+    const { repositoryRoot: root, worktreePath: path, branch, baseBranch: base } = item;
+    if (
+      !root ||
+      !path ||
+      !branch ||
+      !base ||
+      Option.isNone(serverConfig) ||
+      !serverConfig.value.stateDir
+    )
+      return null;
+    const { stateDir, worktreesDir } = serverConfig.value;
+    if (!(yield* pathExistsOnDisk(journalPath(stateDir, item.itemId, path)))) return null;
+    const policy = storagePolicy(item.projectId);
+    if (policy === "invalid") return { kind: "blocked", message: "Invalid owner storage policy." };
+    const confirm = store.getItem(item.itemId).pipe(
+      Effect.map(
+        (latest) =>
+          Option.isSome(latest) &&
+          latest.value.updatedAt === item.updatedAt &&
+          latest.value.worktreePath === path &&
+          latest.value.status === item.status,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    const outcome = yield* withWorktreeDisk(
+      boards.withLock(
+        manageSparse(
+          boards.git,
+          {
+            root,
+            path,
+            branch,
+            base,
+            merged: item.mergedCommit,
+            stateDir,
+            worktreesDir,
+            itemId: item.itemId,
+          },
+          policy,
+          Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
+          action,
+          "",
+          confirm,
+        ),
+      ),
+    );
+    return outcome.kind === "full" ? null : outcome;
+  });
   const maxReleaseThreadTurns = () =>
     Math.max(
       1,
@@ -1645,7 +1696,20 @@ export const make = Effect.gen(function* () {
             .withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
-                const pause = yield* checkSpace(context.workspaceRoot, effectiveBaseBranch);
+                const startCommit = storagePolicy(item.projectId)
+                  ? yield* localBranchHead(
+                      boards.git,
+                      context.workspaceRoot,
+                      effectiveBaseBranch,
+                    ).pipe(Effect.orElseSucceed(() => null))
+                  : undefined;
+                if (startCommit === null)
+                  return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
+                const pause = yield* checkSpace(
+                  context.workspaceRoot,
+                  startCommit ?? effectiveBaseBranch,
+                  item.projectId,
+                );
                 if (pause !== null) return { kind: "paused" as const, detail: pause };
                 const latestItem = yield* store
                   .getItem(item.itemId)
@@ -1661,6 +1725,7 @@ export const make = Effect.gen(function* () {
                   .createWorktree({
                     cwd: context.workspaceRoot,
                     baseBranch: effectiveBaseBranch,
+                    ...(startCommit ? { startCommit } : {}),
                     branch,
                   })
                   .pipe(Effect.result);
@@ -2578,7 +2643,10 @@ export const make = Effect.gen(function* () {
       .withInFlightWorktree(
         { worktreePath: path, branch },
         Effect.gen(function* () {
-          const pause = yield* checkSpace(root, item.baseBranch ?? branch);
+          const tip = storagePolicy(item.projectId)
+            ? yield* localBranchHead(boards.git, root, branch)
+            : null;
+          const pause = yield* checkSpace(root, tip ?? item.baseBranch ?? branch, item.projectId);
           if (pause) {
             yield* boards.pauseBuilderForDisk(saved, pause);
             return null;
@@ -5258,6 +5326,13 @@ export const make = Effect.gen(function* () {
       const { context, board } = state;
       const repositoryRoot = yield* boards.itemRepositoryRoot(record, context);
       const item = { ...record, repositoryRoot };
+      const paused = yield* restoreSparse(item, "restore");
+      if (paused)
+        return yield* needsYou(
+          item,
+          paused.kind === "low-disk" ? "low-disk" : "setup-failed",
+          paused.message,
+        );
       switch (item.status) {
         case "working":
           return yield* stepWorking(item, board, context);
@@ -5383,10 +5458,31 @@ export const make = Effect.gen(function* () {
         for (const item of lowDiskWaiting) {
           if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
             if (yield* checkBuilderDisk(workingDirectory(item, context.value), false)) continue;
+            if (yield* restoreSparse(item, "probe")) continue;
+            if (
+              item.worktreePath &&
+              item.branch &&
+              storagePolicy(item.projectId) &&
+              !(yield* pathExistsOnDisk(item.worktreePath))
+            ) {
+              const root = item.repositoryRoot ?? workspaceRoot;
+              const tip = yield* localBranchHead(boards.git, root, item.branch).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (
+                yield* withWorktreeDisk(
+                  checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId),
+                )
+              )
+                continue;
+            }
           } else {
             const branch = vibeItemTargetBranch(item, board.targetBranch) ?? detection.baseBranch;
             if (!checked.has(branch))
-              checked.set(branch, yield* withWorktreeDisk(checkSpace(workspaceRoot, branch)));
+              checked.set(
+                branch,
+                yield* withWorktreeDisk(checkSpace(workspaceRoot, branch, item.projectId)),
+              );
             if (checked.get(branch) !== null) continue;
           }
           const saved = yield* patchItem(item, (latest, now) =>

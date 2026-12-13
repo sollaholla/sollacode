@@ -1,0 +1,549 @@
+// @effect-diagnostics nodeBuiltinImport:off - Check the physical checkout and journal outside Git.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import * as Effect from "effect/Effect";
+import type { VibeGitRunner } from "./vibeGit.ts";
+import { isValidVibeBranchName } from "./vibeGit.ts";
+import { literalPath, type StoragePolicy } from "./vibeStoragePolicy.ts";
+import { destinationFreeBytes } from "./vibeStorage.ts";
+
+const limit = 16 * 1024 ** 2;
+const maxEntries = 200_000;
+const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+type Target = {
+  worktreesDir: string;
+  stateDir: string;
+  itemId: string;
+  root: string;
+  path: string;
+  branch: string;
+  base: string;
+  merged: string | null;
+};
+
+export function pathKey(path: string) {
+  const local = path.replace(/^\\\\\?\\(?=[a-z]:\\)/iu, "");
+  return /^[a-z]:[\\/]/iu.test(local)
+    ? NodePath.win32.normalize(local).toLowerCase()
+    : NodePath.normalize(local);
+}
+
+export function managedPath(root: string, path: string) {
+  if (/(?:^|[\\/])\.{1,2}(?:[\\/]|$)/u.test(path)) return false;
+  const win = /^[a-z]:\\/iu.test(pathKey(root));
+  const api = win ? NodePath.win32 : NodePath.posix;
+  const rel = api.relative(pathKey(root), pathKey(path));
+  return (
+    api.isAbsolute(pathKey(root)) &&
+    api.isAbsolute(pathKey(path)) &&
+    !api.isAbsolute(rel) &&
+    rel.split(api.sep).length === 2 &&
+    !rel.startsWith(".." + api.sep) &&
+    (!win || !/[:. ](?:\\|$)|:/u.test(rel))
+  );
+}
+
+// lstat exposes junctions, but not every Windows reparse tag.
+export async function rejectReparse(paths: string[]) {
+  if (NodePath.sep !== "\\" || !paths.length) return;
+  await new Promise<void>((resolve, reject) => {
+    const child = NodeChildProcess.execFile(
+      NodePath.join(
+        process.env.SystemRoot ?? "C:\\Windows",
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+      ),
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference='Stop'; foreach($p in ([Console]::In.ReadToEnd() | ConvertFrom-Json)){if(([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint)){exit 1}}",
+      ],
+      { timeout: 15000, maxBuffer: 4096, windowsHide: true },
+      (error) => (error ? reject(error) : resolve()),
+    );
+    child.stdin?.on("error", reject);
+    child.stdin?.end(
+      JSON.stringify(paths).replace(/[^\x20-\x7e]/gu, (c) =>
+        c
+          .split("")
+          .map((x) => "\\u" + x.charCodeAt(0).toString(16).padStart(4, "0"))
+          .join(""),
+      ),
+    );
+  });
+}
+
+async function identity(t: Target) {
+  if (!managedPath(t.worktreesDir, t.path)) throw new Error("outside managed worktrees");
+  const paths = [t.worktreesDir, NodePath.dirname(t.path), t.path, NodePath.join(t.path, ".git")];
+  const stats = await Promise.all(paths.map((p) => NodeFSP.lstat(p, { bigint: true })));
+  if (
+    stats.some((s, i) =>
+      i === 3 ? !s.isFile() || s.size > 32768n || s.nlink !== 1n : !s.isDirectory(),
+    ) ||
+    pathKey(await NodeFSP.realpath(t.path)) !== pathKey(t.path) ||
+    pathKey(await NodeFSP.realpath(t.worktreesDir)) !== pathKey(t.worktreesDir)
+  )
+    throw new Error("linked checkout");
+  await rejectReparse(paths);
+  return stats.map((s) => String(s.dev) + ":" + s.ino).join("/") + ":" + stats[3]!.ctimeNs;
+}
+
+export function journalPath(stateDir: string, itemId: string, path: string) {
+  return NodePath.join(
+    stateDir,
+    "vibe-sparse-" +
+      NodeCrypto.createHash("sha256")
+        .update(itemId)
+        .update("\0")
+        .update(pathKey(path))
+        .digest("hex") +
+      ".json",
+  );
+}
+interface Journal {
+  phase: "applying" | "retained" | "restoring";
+  itemId: string;
+  identity: string;
+  head: string;
+  files: string[];
+  bytes: number;
+}
+export async function readJournal(file: string): Promise<Journal | null> {
+  const stat = await NodeFSP.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!stat) return null;
+  if (!stat.isFile() || stat.size > limit) throw new Error("invalid journal");
+  const record: Journal = JSON.parse(await NodeFSP.readFile(file, "utf8"));
+  if (
+    !["applying", "retained", "restoring"].includes(record.phase) ||
+    typeof record.itemId !== "string" ||
+    record.itemId.length > 256 ||
+    typeof record.identity !== "string" ||
+    typeof record.head !== "string" ||
+    !oid.test(record.head) ||
+    !Number.isSafeInteger(record.bytes) ||
+    record.bytes < 0 ||
+    !Array.isArray(record.files) ||
+    record.files.length > maxEntries ||
+    !record.files.every(literalPath)
+  )
+    throw new Error("invalid journal");
+  return record;
+}
+// Look at bounded headers only. Recover interrupted Done items ahead of the
+// normal cleanup cursor, even after the owner has removed the policy.
+export async function pendingSparseItems(stateDir: string) {
+  const pending: string[] = [];
+  let seen = 0;
+  for await (const entry of await NodeFSP.opendir(stateDir)) {
+    if (++seen > 4096 || pending.length >= 8) break;
+    if (!entry.isFile() || !/^vibe-sparse-[0-9a-f]{64}\.json$/u.test(entry.name)) continue;
+    const path = NodePath.join(stateDir, entry.name);
+    const handle = await NodeFSP.open(path, "r");
+    try {
+      const header = Buffer.alloc(32);
+      await handle.read(header, 0, header.length, 0);
+      if (header.toString().startsWith('{"phase":"retained"')) continue;
+    } finally {
+      await handle.close();
+    }
+    const journal = await readJournal(path).catch(() => null);
+    if (journal && journal.phase !== "retained") pending.push(journal.itemId);
+  }
+  return pending;
+}
+async function writeJournal(file: string, record: Journal) {
+  const data = JSON.stringify({
+    phase: record.phase,
+    itemId: record.itemId,
+    identity: record.identity,
+    head: record.head,
+    bytes: record.bytes,
+    files: record.files,
+  });
+  if (Buffer.byteLength(data) > limit) throw new Error("journal too large");
+  const tmp = file + "." + NodeCrypto.randomUUID();
+  const handle = await NodeFSP.open(tmp, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await NodeFSP.rename(tmp, file);
+  } catch (error) {
+    await NodeFSP.unlink(tmp).catch(() => undefined);
+    throw error;
+  }
+}
+
+const run = Effect.fn("Vibe.sparseGit")(function* (
+  git: VibeGitRunner,
+  cwd: string,
+  args: string[],
+  stdin?: string,
+) {
+  const result = yield* git.run(
+    cwd,
+    [
+      "--no-replace-objects",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.ignoreCase=false",
+      "-c",
+      "core.hooksPath=" + (NodePath.sep === "\\" ? "NUL" : "/dev/null"),
+      ...args,
+    ],
+    {
+      timeoutMs: 60000,
+      maxOutputBytes: limit,
+      env: { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
+      ...(stdin ? { stdin } : {}),
+    },
+  );
+  if (result.exitCode !== 0 || result.stdoutTruncated || result.stdout.includes("\ufffd"))
+    return yield* Effect.fail("Git refused " + args[0]);
+  return result.stdout;
+});
+
+const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
+  git: VibeGitRunner,
+  t: Target,
+  restore: boolean,
+  interrupted?: ReadonlySet<string>,
+) {
+  const id = yield* Effect.tryPromise(() => identity(t)).pipe(
+    Effect.mapError(() => "Linked, junctioned or unreadable worktree."),
+  );
+  const common = (yield* run(git, t.root, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ])).trim();
+  const admin = (yield* run(git, t.path, ["rev-parse", "--absolute-git-dir"])).trim();
+  if (
+    !common ||
+    pathKey(
+      (yield* run(git, t.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim(),
+    ) !== pathKey(common) ||
+    pathKey(NodePath.dirname(admin)) !== pathKey(NodePath.join(common, "worktrees")) ||
+    pathKey((yield* run(git, t.path, ["rev-parse", "--show-toplevel"])).trim()) !==
+      pathKey(t.path) ||
+    (yield* run(git, t.path, ["symbolic-ref", "HEAD"])).trim() !== "refs/heads/" + t.branch
+  )
+    return yield* Effect.fail("Unverified checkout or branch.");
+  yield* Effect.tryPromise(async () => {
+    const back = NodePath.join(admin, "gitdir");
+    const existing = [admin, NodePath.dirname(admin), back, NodePath.join(admin, "commondir")];
+    for (const p of existing) if ((await NodeFSP.lstat(p)).isSymbolicLink()) throw new Error();
+    if (
+      !(await NodeFSP.stat(back)).isFile() ||
+      (await NodeFSP.stat(back)).size > 32768 ||
+      pathKey((await NodeFSP.readFile(back, "utf8")).trim()) !==
+        pathKey(NodePath.join(t.path, ".git"))
+    )
+      throw new Error();
+    for (const name of ["locked", "index", "config.worktree", "info", "info/sparse-checkout"]) {
+      const p = NodePath.join(admin, name);
+      const s = await NodeFSP.lstat(p).catch((e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+      });
+      if (!s) continue;
+      if (name === "locked" || (name === "info" ? !s.isDirectory() : !s.isFile() || s.nlink !== 1))
+        throw new Error();
+      existing.push(p);
+    }
+    await rejectReparse(existing);
+  }).pipe(Effect.mapError(() => "Pinned, linked or unverified Git metadata."));
+  if (
+    (yield* run(git, t.root, ["config", "--local", "--bool", "extensions.worktreeConfig"]).pipe(
+      Effect.orElseSucceed(() => ""),
+    )).trim() !== "true"
+  )
+    return yield* Effect.fail("Owner must enable extensions.worktreeConfig first.");
+  const head = (yield* run(git, t.path, ["rev-parse", "HEAD"])).trim();
+  if (!oid.test(head)) return yield* Effect.fail("Unknown HEAD.");
+  if (!restore) {
+    const target = "refs/heads/" + t.base;
+    for (const sha of new Set([t.merged, head])) {
+      if (
+        !sha ||
+        !oid.test(sha) ||
+        !(yield* run(git, t.root, ["merge-base", "--is-ancestor", sha, target]).pipe(
+          Effect.isSuccess,
+        ))
+      )
+        return yield* Effect.fail("Unmerged commit.");
+    }
+  }
+  const changes = yield* run(git, t.path, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "-uno",
+    "--ignore-submodules=none",
+  ]);
+  if (
+    changes &&
+    (!interrupted ||
+      changes
+        .split("\0")
+        .some((row) => row && (!row.startsWith(" D ") || !interrupted.has(row.slice(3)))))
+  )
+    return yield* Effect.fail("Dirty tracked files.");
+  return { identity: id, head };
+});
+
+const skipped = Effect.fn("Vibe.skipped")(function* (git: VibeGitRunner, path: string) {
+  const rows = (yield* run(git, path, ["ls-files", "-v", "-z"])).split("\0");
+  if (rows.length > maxEntries + 1 || rows.pop() !== "")
+    return yield* Effect.fail("Index too large.");
+  const files = new Set<string>();
+  for (const row of rows) {
+    if (row.startsWith("S ")) files.add(row.slice(2));
+    else if (!row.startsWith("H "))
+      return yield* Effect.fail("Hidden or conflicted index entries.");
+  }
+  return files;
+});
+
+async function checkFiles(t: Target, files: string[], mode: "present" | "absent" | "recover") {
+  const dirs = new Set<string>();
+  const missing: string[] = [];
+  for (let i = 0; i < files.length; i += 32) {
+    await Promise.all(
+      files.slice(i, i + 32).map(async (file) => {
+        const path = NodePath.join(t.path, file);
+        for (let dir = NodePath.dirname(path); dir !== t.path; dir = NodePath.dirname(dir)) {
+          if (dirs.has(dir)) break;
+          if (dir === NodePath.dirname(dir) || dirs.size >= maxEntries) throw new Error();
+          dirs.add(dir);
+        }
+        const s = await NodeFSP.lstat(path).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "ENOENT") throw e;
+        });
+        if (!s) missing.push(file);
+        if (s ? !s.isFile() || mode === "absent" : mode === "present") throw new Error();
+      }),
+    );
+  }
+  const existing: string[] = [];
+  for (const dir of dirs) {
+    const s = await NodeFSP.lstat(dir).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+    });
+    if (s && !s.isDirectory()) throw new Error();
+    if (s) existing.push(dir);
+  }
+  await rejectReparse(
+    existing.concat(mode === "present" ? files.map((f) => NodePath.join(t.path, f)) : []),
+  );
+  return missing;
+}
+
+function plan(tree: string, policy: NonNullable<StoragePolicy["sparse"]>, evidence: string) {
+  if (evidence.length > 2 ** 20) throw new Error();
+  const references = new Set(
+    evidence
+      .replace(/%([0-9a-f]{2})/giu, (_, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      )
+      .toLowerCase()
+      .split(/[^a-z0-9_.-]+/u)
+      .map((part) => part.replace(/\.+$/u, "")),
+  );
+  const rows = tree.split("\0");
+  if (rows.pop() !== "" || rows.length > maxEntries) throw new Error();
+  let size = 0,
+    bytes = 0;
+  const files: string[] = [];
+  const includes: string[] = [];
+  const patterns = ["/*"];
+  const dirs = new Set<string>();
+  for (const row of rows) {
+    const match = /^100(?:644|755) blob [0-9a-f]+ +(\d+)\t(.+)$/u.exec(row);
+    if (!match || !match[2] || match[2].length > 4096) throw new Error();
+    const file = match[2];
+    const length = Number(match[1]);
+    size += length;
+    if (!Number.isSafeInteger(size)) throw new Error();
+    const drop = policy.drop.find((prefix) => file === prefix || file.startsWith(prefix + "/"));
+    if (!drop) continue;
+    if (!literalPath(file)) throw new Error();
+    dirs.add("!/" + drop + (drop === file ? "" : "/**"));
+    // Evidence may be a relative path, Markdown link or an absolute Windows path.
+    // Keep every match on the basename, including duplicates in other directories.
+    const name = NodePath.posix.basename(file).toLowerCase();
+    if (references.has(name.split(" ").at(-1)!)) includes.push("/" + file);
+    else {
+      files.push(file);
+      bytes += Math.max(1, Math.ceil(length / 4096)) * 4096;
+    }
+  }
+  if (includes.length > 512) throw new Error();
+  return { files, bytes, size, patterns: [...patterns, ...dirs, ...includes].join("\n") + "\n" };
+}
+
+type Result = { kind: "blocked" | "low-disk" | "retained" | "full" | "small"; message: string };
+const result = (kind: Result["kind"], message: string): Result => ({ kind, message });
+
+export const manageSparse = Effect.fn("Vibe.manageSparse")(
+  function* (
+    git: VibeGitRunner,
+    t: Target,
+    policy: StoragePolicy | null,
+    reserve: number,
+    action: "retain" | "restore" | "probe",
+    evidence: string,
+    confirm: Effect.Effect<boolean>,
+  ) {
+    const file = journalPath(t.stateDir, t.itemId, t.path);
+    const journal = yield* Effect.tryPromise(() => readJournal(file));
+    if (!journal && (action !== "retain" || !policy?.sparse)) return result("full", "");
+    if (!managedPath(t.worktreesDir, t.path) || pathKey(t.path) === pathKey(t.root))
+      return result("blocked", "Outside managed worktrees.");
+    if (
+      !t.branch.startsWith("vibe/") ||
+      !isValidVibeBranchName(t.branch) ||
+      !isValidVibeBranchName(t.base)
+    )
+      return result("blocked", "Invalid branch.");
+    if (journal) {
+      if (journal.itemId !== t.itemId) return result("blocked", "Journal belongs to another item.");
+      if (action === "retain" && journal.phase === "retained")
+        return result("retained", "Already sparse.");
+      const needed = journal.bytes + reserve + 256 * 1024 ** 2;
+      const free = yield* destinationFreeBytes(t.path);
+      if (free === null || free < needed)
+        return result(
+          "low-disk",
+          "Restore needs " +
+            needed +
+            " bytes including reserve. Free space and Retry. Vibe will retry automatically.",
+        );
+      if (action === "probe") return result("full", "");
+      const recovery = journal.phase !== "retained";
+      const verified = yield* verify(git, t, true, recovery ? new Set(journal.files) : undefined);
+      if (verified.identity !== journal.identity || verified.head !== journal.head)
+        return result("blocked", "Checkout changed since retention.");
+      const flags = yield* skipped(git, t.path);
+      const allowed = new Set(journal.files);
+      if ([...flags].some((path) => !allowed.has(path)))
+        return result("blocked", "Unexpected sparse entries.");
+      yield* Effect.tryPromise(() => checkFiles(t, journal.files, recovery ? "recover" : "absent"));
+      if (!(yield* confirm)) return result("blocked", "Worktree ownership changed.");
+      if (((yield* destinationFreeBytes(t.path)) ?? 0) < needed)
+        return result(
+          "low-disk",
+          "Restore needs " + needed + " bytes including reserve. Free space and Retry.",
+        );
+      yield* Effect.tryPromise(() => writeJournal(file, { ...journal, phase: "restoring" }));
+      yield* run(git, t.path, ["sparse-checkout", "disable"]);
+      if (
+        (yield* skipped(git, t.path)).size ||
+        (yield* run(git, t.path, [
+          "config",
+          "--bool",
+          "--default=false",
+          "core.sparseCheckout",
+        ])).trim() !== "false"
+      )
+        return result("blocked", "Checkout remains sparse.");
+      // Git may have unlinked files before committing the skip-worktree bits.
+      if (recovery) {
+        const missing = yield* Effect.tryPromise(() => checkFiles(t, journal.files, "recover"));
+        if (missing.length)
+          yield* run(
+            git,
+            t.path,
+            [
+              "--literal-pathspecs",
+              "restore",
+              "--worktree",
+              "--pathspec-from-file=-",
+              "--pathspec-file-nul",
+            ],
+            missing.join("\0") + "\0",
+          );
+      }
+      yield* Effect.tryPromise(() => checkFiles(t, journal.files, "present"));
+      yield* verify(git, t, true);
+      yield* Effect.tryPromise(() => NodeFSP.unlink(file));
+      return result("full", "Restored full checkout.");
+    }
+    const sparse = policy?.sparse;
+    if (!sparse || pathKey(t.root) !== pathKey(sparse.repository))
+      return result("blocked", "Repository does not match owner policy.");
+    const before = yield* verify(git, t, false);
+    if (
+      (yield* skipped(git, t.path)).size ||
+      (yield* run(git, t.path, [
+        "config",
+        "--bool",
+        "--default=false",
+        "core.sparseCheckout",
+      ])).trim() !== "false"
+    )
+      return result("blocked", "Existing sparse checkout.");
+    const tree = yield* run(git, t.path, ["ls-tree", "-rlz", before.head]);
+    const selection = yield* Effect.try(() => plan(tree, sparse, evidence)).pipe(
+      Effect.mapError(() => "Unsupported paths, evidence or tree size."),
+    );
+    if (selection.size < sparse.thresholdBytes) return result("small", "");
+    if (!selection.files.length) return result("blocked", "No eligible tracked paths.");
+    yield* Effect.tryPromise(() => checkFiles(t, selection.files, "present"));
+    const latest = yield* verify(git, t, false);
+    if (
+      before.identity !== latest.identity ||
+      before.head !== latest.head ||
+      (yield* skipped(git, t.path)).size ||
+      !(yield* confirm)
+    )
+      return result("blocked", "Worktree ownership changed.");
+    const record: Journal = {
+      phase: "applying",
+      itemId: t.itemId,
+      ...before,
+      files: selection.files,
+      bytes: selection.bytes,
+    };
+    yield* Effect.tryPromise(() => writeJournal(file, record));
+    yield* run(
+      git,
+      t.path,
+      ["sparse-checkout", "set", "--no-cone", "--no-sparse-index", "--stdin"],
+      selection.patterns,
+    );
+    const flags = yield* skipped(git, t.path);
+    if (flags.size !== selection.files.length || selection.files.some((path) => !flags.has(path)))
+      return result("blocked", "Sparse verification failed. Recovery pending.");
+    yield* Effect.tryPromise(() => checkFiles(t, selection.files, "absent"));
+    yield* Effect.tryPromise(() => writeJournal(file, { ...record, phase: "retained" }));
+    return result(
+      "retained",
+      "Retained sparse checkout. Dropped " +
+        selection.files.length +
+        " tracked files (" +
+        selection.bytes +
+        " estimated bytes).",
+    );
+  },
+  Effect.catch((error) =>
+    Effect.succeed(
+      result(
+        "blocked",
+        typeof error === "string" ? error : "Cannot verify sparse worktree or recovery record.",
+      ),
+    ),
+  ),
+);

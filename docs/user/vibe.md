@@ -126,3 +126,26 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 - **Local files**. Git reports tracked edits, untracked paths and ignored paths separately. **Ignored files only** counts Git entries, which can represent whole directories. On a shipped Done card, Vibe can automatically remove a checkout containing only verified TypeScript incremental state or ESLint caches. It checks the recorded merge, cache paths and contents, ownership, locks and open files. It inspects at most 24 cache files per checkout, each up to 16 MiB. Missing verification tools, dependency trees, arbitrary build folders, settings, links or a single unknown file keep the whole checkout. Expand the row for details. A retained checkout is reconsidered on later passes. Explicitly discarding a verified worktree permanently removes its local files and can lose unmerged commits. Vibe checks each confirmation against the checkout, branch tip, merge status and Git status listing. If any of these change, Vibe skips that worktree and shows refreshed details for a new confirmation.
 - **Done cleanup & archive**: Use the single **Clean up** button in the **Done** column to inspect and manage both leftover worktrees and finished Done items from one place. Opening **Clean up** inspects kept worktrees read-only: clean worktrees can be removed safely in one click, while worktrees kept due to uncommitted or unmerged changes explain _why_ they were kept (including sample modified/untracked files) with actions to open the item, copy its path, or explicitly discard finished worktrees after confirmation. From the same dialog (or `vibe_board` `clear_done`), you can clear finished Done items to reclaim board capacity (500-item limit), remove unreferenced attachments and clean worktrees, and archive idle chats. Cleanup never touches active merges, deployments, queued or in-progress worktrees, deploy-held items, Git commits, or Release History.
 - **Chat & history retention**: Settled Vibe helper chats (`Auto intake`, `Auto-tag`) auto-archive after 24 hours and finished item chats auto-archive after 7 days (after preserving summaries on the item card). Shared Release Agent chats rotate cleanly every 40 audits so history stays bounded without losing prompt-cache reuse, and finished Vibe chats can also be cleaned up in **Settings → Storage → Delete old chats**.
+
+### Optional owner storage policy
+
+Leave `T3CODE_VIBE_STORAGE` unset for the usual emergency reserve and cleanup. To opt in, set this JSON in the Solla server's launch environment outside the repository and restart the server. Replace the example key with the project's ID and use its absolute repository path. Board edits, item text, repository files and agent submissions cannot set these values.
+
+```json
+{
+  "demo-project": {
+    "reserveBytes": 15032385536,
+    "sparse": {
+      "repository": "D:\\Studio\\Game",
+      "thresholdBytes": 10737418240,
+      "drop": ["Assets/Source", "Art/Textures"]
+    }
+  }
+}
+```
+
+This example reserves 14 GiB after checkout and a 256 MiB buffer. The host emergency minimum still applies if higher. Vibe sizes the tracked Git objects and rounds each file up to a 4 KiB allocation. This estimate excludes future builds and filter expansion such as Git LFS downloads. Allow extra headroom for those. A missing estimate, submodule or truncated listing blocks creation. Check the reason under **Needs you** and choose **Retry** after correcting it. Running boards recheck disk space automatically.
+
+Omit `sparse` for the budget alone. For sparse retention, first enable Git's `extensions.worktreeConfig` in the repository yourself, following your repository's configuration conventions. Vibe leaves shared Git configuration alone. The example makes merged Done checkouts of at least 10 GiB eligible. Supply up to 64 literal, slash-separated tracked file or directory names relative to the repository. Globs and traversal are rejected. Use **Keep worktree** to exempt a checkout. Locked, active, dirty, unmerged, linked and deploy-held checkouts stay untouched.
+
+Vibe leaves local files and referenced evidence in place. It records the dropped paths, commit and operation state in a `vibe-sparse-*.json` journal under the server state directory. Keep these journals when changing policy. Maintenance checks for interrupted work on startup. Before resuming a retained checkout Vibe checks free space, disables sparse checkout and verifies the restored files. If a checkout has changed or a lock prevents recovery, inspect the checkout before retrying. Removing the policy prevents new sparse operations and still allows restoration on reuse.

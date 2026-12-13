@@ -96,3 +96,32 @@ it("keeps builders stopped until the full reserve recovers", () => {
   expect(builderDiskPause(null, 20, false)).toContain("cannot measure");
   expect(builderDiskPause(0, 0, false)).toBeNull();
 });
+
+it.effect("preserves the default allowance but refuses an incomplete owner estimate", () =>
+  Effect.gen(function* () {
+    const check = makeWorktreeBudget(
+      {
+        run: (_cwd, args) =>
+          Effect.succeed({
+            exitCode: 0,
+            stdout: args[0] === "rev-parse" ? "1".repeat(40) : "2",
+            stdoutTruncated: args[0] === "ls-tree",
+            stderr: "",
+          }),
+      },
+      () => Effect.succeed(2048 * MiB),
+    );
+    expect(yield* check(request)).toBeNull();
+    expect(yield* check({ ...request, strict: true })).toContain("Cannot safely estimate");
+  }),
+);
+
+it.effect("counts tracked bytes above the owner reserve before admitting a checkout", () =>
+  Effect.gen(function* () {
+    let available = request.reserve + 264 * MiB - 1;
+    const check = makeWorktreeBudget(git, () => Effect.succeed(available));
+    expect(yield* check({ ...request, strict: true })).toContain("including the checkout");
+    available++;
+    expect(yield* check({ ...request, strict: true })).toBeNull();
+  }),
+);

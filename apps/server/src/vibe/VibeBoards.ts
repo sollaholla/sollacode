@@ -202,6 +202,8 @@ import {
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
+import { manageSparse, journalPath, readJournal, pendingSparseItems } from "./vibeSparse.ts";
 import { measureWorktrees, withWorktreeDisk } from "./vibeStorage.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
@@ -1245,7 +1247,11 @@ export const make = Effect.gen(function* () {
 
   const cleanUpItemWorktreeBestEffort = (
     item: CleanupCandidate,
-    options?: { readonly clearItemRecord?: boolean; readonly discardTokens?: ReadonlySet<string> },
+    options?: {
+      readonly clearItemRecord?: boolean;
+      readonly discardTokens?: ReadonlySet<string>;
+      readonly recoverOnly?: boolean;
+    },
   ) =>
     Effect.gen(function* () {
       const { repositoryRoot: root, worktreePath: worktree, branch, baseBranch } = item;
@@ -1272,6 +1278,68 @@ export const make = Effect.gen(function* () {
       }
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
+      if (
+        !options?.discardTokens &&
+        "status" in item &&
+        item.status === "done" &&
+        Option.isSome(serverConfig) &&
+        serverConfig.value.stateDir
+      ) {
+        const { stateDir, worktreesDir } = serverConfig.value;
+        const policy = storagePolicy(item.projectId);
+        if (policy === "invalid") return { ...kept, notes: ["Invalid owner storage policy."] };
+        const journal = yield* Effect.tryPromise(() =>
+          readJournal(journalPath(stateDir, item.itemId, worktree)),
+        ).pipe(Effect.orElseSucceed(() => "invalid" as const));
+        if (journal === "invalid")
+          return { ...kept, notes: ["Unreadable sparse recovery journal."] };
+        if (options?.recoverOnly && !journal) return kept;
+        if (journal || policy?.sparse) {
+          if (journal?.phase === "retained") return { ...kept, notes: ["Already sparse."] };
+          const check = Effect.gen(function* () {
+            if (!(yield* stillInactive(item, true))) return false;
+            const holds = yield* store.listDeployHolds(item.projectId);
+            return !holds.some((hold) => hold.itemId === item.itemId);
+          }).pipe(Effect.orElseSucceed(() => false));
+          const outcome = yield* withLock(
+            Effect.gen(function* () {
+              if (!(yield* check))
+                return { kind: "blocked", message: "Active, kept or deploy-held worktree." };
+              if (!journal && item.reviewRound > 64)
+                return { kind: "blocked", message: "Too many reviews to verify evidence." };
+              const reviews = journal ? [] : yield* store.listItemReviews(item.itemId);
+              const notes = yield* store.listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
+              const evidence = JSON.stringify([
+                item.submittedSummary,
+                item.releaseSummary,
+                notes.map((n) => n.text),
+                reviews.map((r) => [r.evidence, r.summary, r.grades]),
+              ]);
+              return yield* manageSparse(
+                git,
+                {
+                  stateDir,
+                  worktreesDir,
+                  itemId: item.itemId,
+                  root,
+                  path: worktree,
+                  branch,
+                  base: baseBranch,
+                  merged: item.mergedCommit,
+                },
+                policy,
+                Math.max(policy?.reserveBytes ?? 0, minWorktreeFreeDiskBytes()),
+                "retain",
+                evidence,
+                check,
+              );
+            }),
+          ).pipe(
+            Effect.orElseSucceed(() => ({ kind: "blocked", message: "Cannot verify evidence." })),
+          );
+          if (outcome.kind !== "small") return { ...kept, notes: [outcome.message] };
+        }
+      }
       const input = {
         root,
         worktree,
@@ -4872,6 +4940,7 @@ export const make = Effect.gen(function* () {
 
   // Retry only recorded candidates. Never sweep unmatched directories in the background.
   let doneCursor = "";
+  let recoveryChecked = false;
   let deletedCursor = 0;
   const retireDoneWorktrees: VibeBoardsShape["retireDoneWorktrees"] = (landed) =>
     Effect.gen(function* () {
@@ -4899,6 +4968,23 @@ export const make = Effect.gen(function* () {
         return result.notes;
       }
 
+      if (!recoveryChecked && Option.isSome(serverConfig) && serverConfig.value.stateDir) {
+        recoveryChecked = true;
+        const pending = yield* Effect.tryPromise(() =>
+          pendingSparseItems(serverConfig.value.stateDir),
+        ).pipe(Effect.orElseSucceed(() => []));
+        for (const id of pending) {
+          const found = yield* store
+            .getItem(VibeItemId.make(id))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>()));
+          if (Option.isSome(found) && found.value.status === "done" && found.value.worktreePath) {
+            const item = found.value;
+            yield* withWorktreeDisk(
+              cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true, recoverOnly: true }),
+            );
+          }
+        }
+      }
       // Look past up to eight stale records without spending Git slots on
       // them. Keyset paging also works when successful removals shrink the list.
       const budget = 8;

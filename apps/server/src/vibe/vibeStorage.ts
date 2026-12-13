@@ -63,24 +63,34 @@ export function makeWorktreeBudget(
 ) {
   // Cache immutable trees only. No walks of existing checkouts or dependencies.
   const sizes = new Map<string, number>();
-  const estimate = Effect.fn("Vibe.estimateCheckout")(function* (root: string, branch: string) {
-    const rev = yield* git.run(root, [
-      "rev-parse",
-      "--verify",
-      "--end-of-options",
-      `${branch}^{tree}`,
-    ]);
+  const estimate = Effect.fn("Vibe.estimateCheckout")(function* (
+    root: string,
+    branch: string,
+    strict: boolean,
+  ) {
+    const options = strict
+      ? { timeoutMs: 30000, env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } }
+      : undefined;
+    const rev = yield* git.run(
+      root,
+      ["rev-parse", "--verify", "--end-of-options", `${branch}^{tree}`],
+      options,
+    );
     const tree = rev.stdout.trim();
     if (rev.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree)) return null;
-    const cached = sizes.get(tree);
+    const key = strict ? "strict:" + tree : tree;
+    const cached = sizes.get(key);
     if (cached !== undefined) return cached;
     const listing = yield* git.run(root, ["ls-tree", "-r", "--format=%(objectsize)", tree], {
+      ...options,
       maxOutputBytes: 8 * 1024 ** 2,
     });
     if (listing.exitCode !== 0 || listing.stdoutTruncated) return null;
     let bytes = 0;
+    let count = 0;
     for (const size of listing.stdout.trimEnd().split("\n")) {
       if (size === "") continue;
+      if (strict && (++count > 500000 || !/^\d+$/u.test(size))) return null;
       if (size === "-") {
         bytes += GiB;
         continue;
@@ -88,9 +98,10 @@ export function makeWorktreeBudget(
       const length = Number(size);
       if (!Number.isSafeInteger(length) || length < 0) return null;
       bytes += Math.max(1, Math.ceil(length / 4096)) * 4096;
+      if (strict && !Number.isSafeInteger(bytes)) return null;
     }
     if (sizes.size >= 64) sizes.clear();
-    sizes.set(tree, bytes);
+    sizes.set(key, bytes);
     return bytes;
   });
 
@@ -99,6 +110,7 @@ export function makeWorktreeBudget(
     directory: string;
     branch: string;
     reserve: number;
+    strict?: boolean;
   }) {
     if (input.reserve === 0) return null;
     const resume = "Vibe will retry automatically when space is available.";
@@ -106,10 +118,14 @@ export function makeWorktreeBudget(
     if (free === null)
       return `Paused because Vibe cannot measure free space on the worktree volume. Check its mount and permissions. ${resume}`;
     const buffer = GiB / 4;
-    if (free < input.reserve + buffer) {
+    if (!input.strict && free < input.reserve + buffer) {
       return `Paused with ${formatGiB(free)} free. Vibe needs ${formatGiB(input.reserve)} in reserve plus checkout space and a 256 MiB working buffer. ${resume}`;
     }
-    const bytes = yield* estimate(input.root, input.branch).pipe(Effect.orElseSucceed(() => null));
+    const bytes = yield* estimate(input.root, input.branch, !!input.strict).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (input.strict && bytes === null)
+      return "Cannot safely estimate checkout size. Check Git objects, submodules and tree size, then Retry.";
     // Older Git versions and oversized listings get a conservative allowance.
     const required = input.reserve + buffer + (bytes ?? GiB);
     const latest = yield* readFree(input.directory);
