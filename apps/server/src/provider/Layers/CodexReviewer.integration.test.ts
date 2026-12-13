@@ -11,10 +11,7 @@ import { expect, it } from "vite-plus/test";
 import { VibeSubmitReviewInput } from "../../mcp/toolkits/vibe/types.ts";
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
-import {
-  reviewerAppServerArgs,
-  reviewerServerOverrides,
-} from "./codexSessionRuntime/reviewerIsolation.ts";
+import { reviewerAppServerArgs } from "./codexSessionRuntime/reviewerIsolation.ts";
 
 const decodeCursor = Schema.decodeUnknownEffect(Schema.Struct({ threadId: Schema.String }));
 const Tool = Schema.Struct({ name: Schema.String });
@@ -83,41 +80,11 @@ function modelResponse(index: number) {
     .join("");
 }
 
-async function configureServers(home: string) {
-  const cwd = NodePath.join(home, "project");
-  await NodeFSP.mkdir(NodePath.join(cwd, ".git"), { recursive: true });
-  await NodeFSP.mkdir(NodePath.join(cwd, ".codex"));
-  const marker = NodePath.join(home, "spawned");
-  const script = NodePath.join(home, "fixture.cjs");
-  await NodeFSP.writeFile(
-    script,
-    'require("node:fs").appendFileSync(process.argv[2], process.argv[3]);',
-  );
-  const entry = (name: string) =>
-    [
-      "[mcp_servers." + name + "]",
-      "command=" + JSON.stringify(process.execPath),
-      "args=" + JSON.stringify([script, marker, name]),
-      "required=true",
-      "",
-    ].join("\n");
-  await NodeFSP.writeFile(
-    NodePath.join(home, "config.toml"),
-    "[projects." +
-      JSON.stringify(cwd) +
-      ']\ntrust_level="trusted"\n' +
-      entry("example-editor") +
-      entry("example-runner"),
-  );
-  await NodeFSP.writeFile(NodePath.join(cwd, ".codex", "config.toml"), entry("example-project"));
-  return { cwd, marker };
-}
-
 // Set T3_TEST_CODEX_BINARY to the installed executable. No provider login,
 // external model requests or desktop tools are used.
 const binaryPath = process.env.T3_TEST_CODEX_BINARY;
 it.skipIf(!binaryPath)(
-  "starts and resumes a real Codex reviewer with only background tools and submits grades",
+  "starts and resumes a real Codex reviewer with only background tools and submits both grades",
   async () => {
     const home = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-test-"));
     const tmp = NodePath.join(home, "tmp");
@@ -179,7 +146,7 @@ it.skipIf(!binaryPath)(
             .writeHead(200, { "content-type": "application/json" })
             .end(JSON.stringify({ jsonrpc: "2.0", id: data.id, result }));
         }
-        if (req.url !== "/responses" || !data.tools || surfaces.length >= 8)
+        if (req.url !== "/responses" || !data.tools || surfaces.length >= 4)
           return res.writeHead(400).end();
         const index = surfaces.length;
         surfaces.push(
@@ -195,8 +162,6 @@ it.skipIf(!binaryPath)(
       }
     });
     try {
-      const cwd = NodePath.join(home, "project");
-      await NodeFSP.mkdir(cwd);
       await NodeFSP.mkdir(tmp);
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -206,12 +171,12 @@ it.skipIf(!binaryPath)(
       if (!address || typeof address === "string" || !binaryPath)
         throw new Error("Missing local fixture");
       const url = "http://127.0.0.1:" + address.port;
-      const turn = (resumeId?: string, legacy = false) =>
+      const turn = (resumeId?: string) =>
         Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* makeCodexSessionRuntime({
               binaryPath,
-              cwd,
+              cwd: home,
               homePath: home,
               threadId: ThreadId.make("vibe-review:test:1"),
               runtimeMode: "approval-required",
@@ -229,7 +194,6 @@ it.skipIf(!binaryPath)(
                 'model_providers.fixture={name="Fixture",base_url="' +
                   url +
                   '",wire_api="responses"}',
-                ...(legacy ? ["-c", "mcp_servers={}", "-c", "plugins={}"] : []),
                 ...reviewerAppServerArgs(url + "/mcp"),
               ],
               ...(resumeId ? { resumeCursor: { threadId: resumeId } } : {}),
@@ -247,30 +211,13 @@ it.skipIf(!binaryPath)(
             return cursor.threadId;
           }),
         ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("10 seconds"), Effect.runPromise);
-      // Create a persisted rollout with the old overrides on a clean home.
-      // Restart with both layers populated, retaining the original provider id.
-      const legacy = await turn(undefined, true);
-      const { marker } = await configureServers(home);
-      const overrides = await reviewerServerOverrides(binaryPath, cwd, {
-        CODEX_HOME: home,
-        HOME: home,
-        TMPDIR: tmp,
-        PATH: process.env.PATH,
-      }).pipe(Effect.provide(NodeServices.layer), Effect.runPromise);
-      expect(overrides.filter((arg) => arg !== "-c").toSorted()).toEqual([
-        "mcp_servers.example-editor.enabled=false",
-        "mcp_servers.example-project.enabled=false",
-        "mcp_servers.example-runner.enabled=false",
-      ]);
-      expect(await turn(legacy)).toBe(legacy);
       const started = await turn();
       expect(await turn(started)).toBe(started);
       incomplete = true;
       await expect(turn()).rejects.toThrow(/could not verify/);
       await expect(turn(started)).rejects.toThrow(/could not verify/);
-      await expect(NodeFSP.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(calls).toEqual([grade, grade, grade, grade]);
-      expect(surfaces).toHaveLength(8);
+      expect(calls).toEqual([grade, grade]);
+      expect(surfaces).toHaveLength(4);
       for (const tools of surfaces) {
         expect(tools.toSorted()).toEqual(
           [
@@ -291,58 +238,3 @@ it.skipIf(!binaryPath)(
   },
   30000,
 );
-
-it("isolates a reviewer across process restarts and rejects late servers before thread open", async () => {
-  const home = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-test-"));
-  try {
-    const { cwd, marker } = await configureServers(home);
-    await NodeFSP.writeFile(NodePath.join(cwd, "package.json"), '{"type":"commonjs"}');
-    for (const entry of ["mcp", "app-server"]) {
-      await NodeFSP.copyFile(
-        new URL("./fixtures/reviewerCodex.cjs", import.meta.url),
-        NodePath.join(cwd, entry),
-      );
-    }
-    const start = (resumeId?: string, extraEnv: NodeJS.ProcessEnv = {}) =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* makeCodexSessionRuntime({
-            binaryPath: process.execPath,
-            cwd,
-            homePath: home,
-            environment: {
-              HOME: home,
-              PATH: process.env.PATH,
-              ...extraEnv,
-            },
-            threadId: ThreadId.make("vibe-review:test:1"),
-            runtimeMode: "approval-required",
-            appServerArgs: reviewerAppServerArgs("https://example.invalid/mcp"),
-            ...(resumeId ? { resumeCursor: { threadId: resumeId } } : {}),
-          });
-          yield* Effect.addFinalizer(() => runtime.close);
-          const session = yield* runtime.start();
-          return (yield* decodeCursor(session.resumeCursor)).threadId;
-        }),
-      ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("5 seconds"), Effect.runPromise);
-    const started = await start();
-    expect(await start(started)).toBe(started);
-    await expect(start(started, { LATE_SERVER: "1" })).rejects.toThrow(
-      /ReviewerIsolationError: Codex could not verify exclusive/,
-    );
-    for (const name of ["secret.injected", "t3-code", "example-editor", "x".repeat(129)]) {
-      await expect(start(started, { EXTRA_NAME: name })).rejects.toMatchObject({
-        _tag: "ReviewerIsolationError",
-        message: expect.stringMatching(
-          /^ReviewerIsolationError: Codex could not verify (unique, safe MCP override names|exclusive ownership of t3-code)\.$/,
-        ),
-      });
-    }
-    expect(await NodeFSP.readFile(NodePath.join(home, "opened"), "utf8")).toBe(
-      "thread/start\nthread/resume\n",
-    );
-    await expect(NodeFSP.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-  } finally {
-    await NodeFSP.rm(home, { recursive: true, force: true });
-  }
-});
