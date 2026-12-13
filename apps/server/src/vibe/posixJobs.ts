@@ -134,25 +134,54 @@ async function darwin(
   }
 }
 
-const maxEnvironment = 1024 * 1024;
-export function environmentOwner(data: Buffer, owners: ReadonlyMap<string, JobOwner>) {
-  if (data.length > maxEnvironment || data.at(-1) !== 0) return;
+// Linux allows several MiB across exec arguments and environment. Bound total
+// work even for a remapped procfs environment, but keep just one entry prefix
+// between reads. Continue to EOF to reject late duplicates and truncation.
+const maxEnvironment = 8 * 1024 * 1024;
+const markerKey = Buffer.from("SOLLA_JOB=");
+const threadKey = Buffer.from("SOLLA_THREAD_ID=");
+export async function environmentOwner(
+  file: Pick<NodeFSP.FileHandle, "read">,
+  owners: ReadonlyMap<string, JobOwner>,
+  chunk: Buffer,
+  metrics: ScanMetrics,
+) {
+  const prefix = Buffer.allocUnsafe(threadKey.length + 512);
+  let length = 0;
   let marker: string | undefined;
-  let thread: string | undefined;
-  for (let at = 0; at < data.length; ) {
-    const end = data.indexOf(0, at);
-    const key = data.toString("utf8", at, Math.min(end, at + 16));
-    if (key.startsWith("SOLLA_JOB=")) {
-      if (marker !== undefined || end - at !== 74) return;
-      marker = data.toString("utf8", at + 10, end);
-    } else if (key === "SOLLA_THREAD_ID=") {
-      if (thread !== undefined || end - at > 528) return;
-      thread = data.toString("utf8", at + 16, end);
+  let thread: Buffer | undefined;
+  let remaining = maxEnvironment + 1;
+  while (remaining > 0) {
+    const { bytesRead } = await file.read(chunk, 0, Math.min(chunk.length, remaining), null);
+    if (!bytesRead) {
+      const owner = marker && owners.get(marker);
+      return !length && owner && thread?.equals(Buffer.from(owner.thread_id)) ? owner : undefined;
     }
-    at = end + 1;
+    metrics.bytes += bytesRead;
+    remaining -= bytesRead;
+    const data = chunk.subarray(0, bytesRead);
+    for (let at = 0; at < bytesRead; ) {
+      const end = data.indexOf(0, at);
+      const until = end < 0 ? bytesRead : end;
+      if (length < prefix.length) data.copy(prefix, length, at, until);
+      length += until - at;
+      if (end < 0) break;
+      if (length >= markerKey.length && prefix.subarray(0, markerKey.length).equals(markerKey)) {
+        if (marker !== undefined || length !== markerKey.length + 64) return;
+        marker = prefix.toString("latin1", markerKey.length, length);
+        if (!owners.has(marker)) return;
+      } else if (
+        length >= threadKey.length &&
+        prefix.subarray(0, threadKey.length).equals(threadKey)
+      ) {
+        if (thread || length > prefix.length) return;
+        thread = Buffer.from(prefix.subarray(threadKey.length, length));
+      }
+      length = 0;
+      at = end + 1;
+    }
   }
-  const owner = owners.get(marker ?? "");
-  return owner && owner.thread_id === thread ? owner : undefined;
+  metrics.skipped++;
 }
 
 async function linux(
@@ -190,7 +219,7 @@ async function linux(
     .trim();
   if (!/^[a-f0-9-]{36}$/u.test(boot)) throw Error("Missing Linux boot identity");
   const worker = async () => {
-    const env = Buffer.allocUnsafe(maxEnvironment + 1);
+    const env = Buffer.allocUnsafe(64 * 1024);
     const stat = Buffer.allocUnsafe(4096);
     for (let pid = candidates.pop(); pid !== undefined; pid = candidates.pop()) {
       if (pid <= 1 || pid === process.pid) continue;
@@ -210,12 +239,13 @@ async function linux(
         if ((await NodeFSP.stat(root)).uid !== uid) continue;
         const before = await identity();
         if (!before) continue;
-        const data = await read(root + "/environ", env);
-        if (data.length > maxEnvironment) {
-          metrics.skipped++;
-          continue;
+        const file = await NodeFSP.open(root + "/environ", "r");
+        let owner;
+        try {
+          owner = await environmentOwner(file, owners, env, metrics);
+        } finally {
+          await file.close();
         }
-        const owner = environmentOwner(data, owners);
         if (!owner) continue;
         const executable = await NodeFSP.readlink(root + "/exe");
         const after = await identity();

@@ -118,7 +118,12 @@ async function inspect(
     throw Error("Invalid job set");
   if (!windowsJobHost) return posixJobs(owners, onlyPids, metrics);
   const tokens = owners.map((o) => o.token);
-  return parseWindowsJobs(await windowsJobs(tokens), new Set(tokens));
+  const listing = await windowsJobs(tokens);
+  if (metrics) {
+    metrics.scans++;
+    metrics.bytes += Buffer.byteLength(listing);
+  }
+  return parseWindowsJobs(listing, new Set(tokens));
 }
 
 function signalProcess(pid: number) {
@@ -134,7 +139,7 @@ export const processHost = {
   async stop(owner: JobOwner, saved: readonly JobProcess[], signal = signalProcess) {
     if (!validToken(owner.token) || !saved.length) return;
     if (windowsJobHost) {
-      await windowsJobs([owner.token], true);
+      await windowsJobs([owner.token], saved[0]);
       return;
     }
     const fresh = await inspect(

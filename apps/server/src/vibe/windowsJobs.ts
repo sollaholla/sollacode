@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import type { JobProcess } from "./processHost.ts";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";
 
 const system = NodePath.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
@@ -18,7 +19,13 @@ using System;
 using System.Runtime.InteropServices;
 public static class VibeJob {
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-  public static extern IntPtr CreateJobObject(IntPtr attrs,string name);
+  static extern IntPtr CreateJobObject(IntPtr attrs,string name);
+  public static IntPtr Create(string name) {
+    IntPtr job = CreateJobObject(IntPtr.Zero, name);
+    if (job == IntPtr.Zero || Marshal.GetLastWin32Error() == 183)
+      throw new InvalidOperationException("Cannot create private job");
+    return job;
+  }
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern IntPtr OpenJobObject(uint access,bool inherit,string name);
   public static IntPtr Open(string name, bool stop) {
@@ -79,13 +86,13 @@ export function windowsJobCommand(
     command: powershell,
     shell: false,
     args: args(String.raw`
-$job = [VibeJob]::CreateJobObject([IntPtr]::Zero, "Local\SollaVibe-$env:SOLLA_JOB")
+$job = [VibeJob]::Create("Local\SollaVibe-$env:SOLLA_JOB")
 if ($job -eq [IntPtr]::Zero -or ![VibeJob]::AssignProcessToJobObject($job,[Diagnostics.Process]::GetCurrentProcess().Handle)) { throw 'Cannot join job' }
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.UseShellExecute = $false
 $info.FileName = $env:SOLLA_JOB_FILE
 $info.Arguments = [string]$env:SOLLA_JOB_ARGS
-Remove-Item Env:SOLLA_JOB_FILE, Env:SOLLA_JOB_ARGS -ErrorAction SilentlyContinue
+Remove-Item Env:SOLLA_JOB, Env:SOLLA_JOB_FILE, Env:SOLLA_JOB_ARGS -ErrorAction SilentlyContinue
 $child = [Diagnostics.Process]::Start($info)
 $child.WaitForExit()
 exit $child.ExitCode
@@ -93,7 +100,8 @@ exit $child.ExitCode
   };
 }
 
-export async function windowsJobs(tokens: readonly string[], stop = false) {
+export async function windowsJobs(tokens: readonly string[], witness?: JobProcess) {
+  if (witness && tokens.length !== 1) throw Error("Expected a single job to stop");
   const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
     powershell,
     args(String.raw`
@@ -101,11 +109,11 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
   $job = [VibeJob]::Open("Local\SollaVibe-$token", ($env:SOLLA_STOP -eq 'yes'))
   if ($job -eq [IntPtr]::Zero) { continue }
   try {
-    if ($env:SOLLA_STOP -eq 'yes') {
-      if (![VibeJob]::TerminateJobObject($job,1)) { throw 'Cannot stop job' }
-      continue
-    }
+    # Verify a saved process on the same handle we terminate. If it exited
+    # during the scan, the pending stop will retry with a fresh snapshot.
+    $stop = $env:SOLLA_STOP -eq 'yes'
     foreach ($id in [VibeJob]::Members($job)) {
+      if ($stop -and [string]$id -cne $env:SOLLA_PID) { continue }
       try {
         $p = [Diagnostics.Process]::GetProcessById($id)
         $member = $false
@@ -113,6 +121,12 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
         if ($member) {
           $name = $p.MainModule.FileName
           $start = $p.StartTime.ToFileTimeUtc()
+          if ($stop) {
+            if ([string]$start -ceq $env:SOLLA_STARTED -and [string]::Equals($name,$env:SOLLA_EXE,[StringComparison]::Ordinal)) {
+              if (![VibeJob]::TerminateJobObject($job,1)) { throw 'Cannot stop job' }
+            }
+            break
+          }
           [Console]::WriteLine("$token $id $start $name")
         }
       } catch [ArgumentException] { continue }
@@ -127,7 +141,14 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
       timeout: 15000,
       maxBuffer: 2 * 1024 * 1024,
       encoding: "utf8",
-      env: { ...process.env, SOLLA_JOBS: tokens.join(","), SOLLA_STOP: stop ? "yes" : "no" },
+      env: {
+        ...process.env,
+        SOLLA_JOBS: tokens.join(","),
+        SOLLA_STOP: witness ? "yes" : "no",
+        SOLLA_PID: String(witness?.pid ?? ""),
+        SOLLA_STARTED: witness?.started ?? "",
+        SOLLA_EXE: witness?.executable ?? "",
+      },
     },
   );
   return stdout;

@@ -71,45 +71,58 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       Effect.gen(function* () {
         const { sql, start, live } = yield* fixture;
         const calls: number[] = [];
+        const bytes: number[] = [];
         const registry = makeProcessRegistry(sql, "first", {
           inspect: async (owners) => {
-            calls.push(owners.length);
-            return live;
+            const result = new Map(owners.map(({ token }) => [token, live.get(token) ?? []]));
+            calls.push(result.size);
+            bytes.push(Buffer.byteLength(JSON.stringify([...result.values()])));
+            return result;
           },
           stop: async (owner) => {
             live.delete(owner.token);
           },
         });
         const idle = performance.now();
-        yield* registry.sweep;
-        yield* registry.sweep;
+        for (let i = 0; i < 2; i++) {
+          yield* registry.sweep;
+          yield* TestClock.adjust("2 seconds");
+        }
         assert.deepEqual(calls, []);
         console.info(
           "registry idle",
           JSON.stringify({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
         );
-        yield* start("vibe-item:a", 110);
-        yield* start("vibe-item:b", 111);
+        const a = yield* start("vibe-item:a", 110);
+        const b = yield* start("vibe-item:b", 111);
         const began = performance.now();
-        yield* registry.sweep;
+        // Sample at 0s. Pause between the 12s and 14s ticks, before the
+        // next scheduled sample at 16s. Only the paused owner is due.
         for (let i = 0; i < 7; i++) {
-          yield* TestClock.adjust("2 seconds");
           yield* registry.sweep;
+          yield* TestClock.adjust("2 seconds");
         }
         assert.deepEqual(calls, [2]);
+        assert.isTrue(live.has(a));
+        const stopStart = performance.now();
+        yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
+        yield* registry.sweep;
+        assert.deepEqual(calls, [2, 1]);
+        assert.deepEqual([...live.keys()], [b]);
         console.info(
           "registry fake clock",
           JSON.stringify({
             ticks: 8,
-            scans: calls.length,
             sessions: calls[0],
-            bytes: Buffer.byteLength(JSON.stringify([...live.values()])),
+            scheduledScans: calls.length - 1,
+            scheduledBytes: bytes[0],
+            stopSessions: calls[1],
+            stopBytes: bytes[1],
+            survivors: live.size,
+            stopMs: performance.now() - stopStart,
             ms: performance.now() - began,
           }),
         );
-        yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
-        yield* registry.sweep;
-        assert.deepEqual(calls, [2, 1]);
         yield* TestClock.adjust("2 seconds");
         yield* registry.sweep;
         assert.deepEqual(calls, [2, 1, 2]);
@@ -275,22 +288,53 @@ it("revalidates the exact process before signaling a detached POSIX group", () =
   stopGroups([shared], [shared], (pid) => sent.push(pid));
   assert.deepEqual(sent, [-120, 120]);
 });
-it("parses only known job members, never a command name", () => {
-  const token = "a".repeat(32);
-  const owner = { token, thread_id: "vibe-item:a" };
+it("streams exact Linux environment entries across reads, including late duplicates", async () => {
+  const owner = { token: "a".repeat(32), thread_id: "vibe-item:a" };
   const marker = jobMarker(owner);
   const owners = new Map([[marker, owner]]);
-  const data = (entry: string) => Buffer.from("SOLLA_THREAD_ID=vibe-item:a\0" + entry + "\0");
-  const oversized = Buffer.concat([data("SOLLA_JOB=" + marker), Buffer.alloc(1024 * 1024)]);
-  for (let i = 0; i < 2; i++) {
-    assert.isUndefined(environmentOwner(oversized, owners));
-    assert.equal(environmentOwner(data("SOLLA_JOB=" + marker), owners), owner);
+  const jobEntry = "SOLLA_JOB=" + marker + "\0";
+  const thread = "SOLLA_THREAD_ID=vibe-item:a\0";
+  const large = Array.from(
+    { length: 11 },
+    (_, i) => "VALUE" + i + "=" + "x".repeat(100 * 1024) + "\0",
+  ).join("");
+  const dir = await NodeFSP.mkdtemp(NodePath.resolve(".vibe-env-"));
+  const path = NodePath.join(dir, "environ");
+  const metrics = { scans: 0, bytes: 0, skipped: 0 };
+  const scan = async (value: string, size = 65536) => {
+    await NodeFSP.writeFile(path, value);
+    const file = await NodeFSP.open(path, "r");
+    try {
+      return await environmentOwner(file, owners, Buffer.allocUnsafe(size), metrics);
+    } finally {
+      await file.close();
+    }
+  };
+  try {
+    assert.equal(await scan(jobEntry + thread, 1), owner);
+    assert.equal(await scan(large + thread + jobEntry), owner);
+    assert.equal(await scan(thread + jobEntry + large), owner);
+    assert.isUndefined(await scan(thread + jobEntry + large + jobEntry));
+    assert.isUndefined(await scan(thread + jobEntry + large + thread));
+    assert.isUndefined(await scan(thread + jobEntry + "truncated"));
+    assert.isUndefined(await scan(thread + "NOTE=example " + jobEntry));
+    const before = metrics.bytes;
+    assert.isUndefined(await scan(thread + jobEntry + large.repeat(8)));
+    assert.equal(metrics.bytes - before, 8 * 1024 * 1024 + 1);
+    assert.equal(metrics.skipped, 1);
+    assert.equal(await scan(large + jobEntry + thread), owner);
+    console.info(
+      "Linux environment stream",
+      JSON.stringify({ fixtureBytes: large.length, ...metrics }),
+    );
+  } finally {
+    await NodeFSP.unlink(path);
+    await NodeFSP.rmdir(dir);
   }
-  assert.isUndefined(environmentOwner(data("NOTE=example SOLLA_JOB=" + marker), owners));
-  assert.isUndefined(
-    environmentOwner(data("SOLLA_JOB=" + marker + "\0SOLLA_JOB=" + marker), owners),
-  );
-  assert.isUndefined(environmentOwner(data("SOLLA_JOB=" + marker + "\0SOLLA_THREAD_ID=b"), owners));
+});
+
+it("parses only known Windows job members, never a command name", () => {
+  const token = "a".repeat(32);
   assert.throws(() => parseWindowsJobs(token + " 1 110 app", new Set([token])));
   const executable = String.raw`C:\Example Tools\runner.exe`;
   assert.deepEqual(
@@ -406,7 +450,7 @@ it.skipIf(windowsJobHost)(
       children.push(start({ SOLLA_THREAD_ID: b.thread_id, SOLLA_JOB: jobMarker(b) }));
       children.push(start({ NOTE: "example SOLLA_JOB=" + tag }));
       // Each entry fits Linux's per-string limit. The two unrelated
-      // environments together exceed the per-record budget of 1 MiB.
+      // environments together exceed 1 MiB.
       const large = Object.fromEntries(
         Array.from({ length: 5 }, (_, i) => ["LARGE" + i, "x".repeat(110000)]),
       );
