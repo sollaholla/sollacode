@@ -73,6 +73,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import {
@@ -173,6 +174,7 @@ import {
   makeInitialReleaseRecord,
   type VibeBoardsShape,
 } from "./vibe/VibeBoards.ts";
+import { VibeScheduler, VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
 import { ThreadWorkObligationRepository } from "./persistence/Services/ThreadWorkObligations.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
@@ -3002,6 +3004,137 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  const makeVibeContext = (
+    projectId: ProjectId,
+    workspaceRoot: string,
+    createdAt: string,
+    onCommand?: (command: OrchestrationCommand) => void,
+  ) => {
+    const host = Layer.mergeAll(
+      Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
+        getThreadShellById: (id) =>
+          Effect.succeed(Option.some(makeDefaultOrchestrationThreadShell({ id, projectId }))),
+        getProjectShellById: (id) =>
+          Effect.succeed(
+            id === projectId
+              ? Option.some({
+                  id: projectId,
+                  title: "Release test",
+                  workspaceRoot,
+                  defaultModelSelection,
+                  scripts: [],
+                  createdAt,
+                  updatedAt: createdAt,
+                })
+              : Option.none(),
+          ),
+      }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({
+        execute: () =>
+          Effect.succeed({
+            exitCode: ChildProcessSpawner.ExitCode(1),
+            stdout: "",
+            stderr: "No git repository",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          }),
+      }),
+      Layer.mock(OrchestrationEngine.OrchestrationEngineService)({
+        dispatch: (command) =>
+          Effect.sync(() => {
+            onCommand?.(command);
+            return { sequence: 0 };
+          }),
+      }),
+      VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+    );
+    return Layer.build(
+      VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(host)),
+    );
+  };
+
+  it.effect("reconnects Vibe board, detail and warnings after offline builder recovery", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "vibe-reconnect-" }),
+      );
+      const at = "2026-01-01T00:00:00.000Z";
+      const projectId = defaultProjectId;
+      const starts: OrchestrationCommand[] = [];
+      const context = yield* makeVibeContext(projectId, root, at, (command) => {
+        if (command.type === "thread.turn.start") starts.push(command);
+      });
+      const boards = Context.get(context, VibeBoards);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      const seed = Effect.fn("seedWarning")(function* (title: string) {
+        const { itemId } = yield* boards.createItem({ projectId, title, description: "" });
+        const item = Option.getOrThrow(yield* boards.store.getItem(itemId));
+        const threadId = ThreadId.make(`vibe-item:${itemId}:worker`);
+        const messageId = MessageId.make(`vibe:${itemId}:1`);
+        yield* boards.store.saveItem({
+          ...item,
+          status: "needs-you",
+          workerThreadId: threadId,
+          promptSeq: 1,
+          promptMessageId: messageId,
+          promptDispatchedAt: at,
+          promptText: title,
+          attention: { kind: "dispatch-failed", message: "Startup failed.", at },
+        });
+        yield* sql`INSERT INTO thread_work_obligations
+          (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id, created_at, updated_at)
+          VALUES (${itemId}, ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery', 'cancelled', 'codex', ${at}, ${at})`;
+        return { itemId, threadId, messageId };
+      });
+      const late = yield* seed("Late success");
+      const failed = yield* seed("Still cancelled");
+      yield* buildAppUnderTest({ vibeBoards: boards });
+      const url = yield* getWsServerUrl("/ws");
+      // Each scope owns its socket and subscriptions. No connection is open during recovery.
+      const connect = () =>
+        Effect.scoped(
+          withWsRpcClient(url, (client) =>
+            Effect.gen(function* () {
+              const { snapshot } = Option.getOrThrow(
+                yield* Stream.runHead(client[WS_METHODS.vibeBoardSubscribe]({ projectId })),
+              );
+              const { overview } = Option.getOrThrow(
+                yield* Stream.runHead(client[WS_METHODS.vibeOverviewSubscribe]({})),
+              );
+              const warnings =
+                overview.boards.find((board) => board.projectId === projectId)?.attentionItems ??
+                [];
+              const details = yield* Effect.forEach([late, failed], ({ itemId }) =>
+                client[WS_METHODS.vibeItemDetail]({ itemId }),
+              );
+              return details.map(({ item }) => {
+                const card = snapshot.items.find((entry) => entry.itemId === item.itemId);
+                assert.equal(card?.status, item.status);
+                assert.deepEqual(card?.attention, item.attention);
+                const warning = warnings.find((entry) => entry.itemId === item.itemId);
+                assert.equal(warning?.kind, item.attention?.kind);
+                assert.equal(warning?.message, item.attention?.message);
+                assert.equal(warning?.at, item.attention?.at);
+                return [item.status, item.attention?.kind ?? null] as const;
+              });
+            }),
+          ),
+        );
+      let cached = yield* connect();
+      const terminal = ["needs-you", "dispatch-failed"] as const;
+      assert.deepEqual(cached, [terminal, terminal]);
+      yield* sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+        VALUES (${late.threadId}, 'late-turn', ${late.messageId}, 'completed', ${at}, '[]')`;
+      yield* Context.get(context, VibeScheduler).drain;
+      assert.deepEqual(cached, [terminal, terminal]);
+      cached = yield* connect();
+      assert.deepEqual(cached, [["working", null], terminal]);
+      assert.lengthOf(starts, 0);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect(
     "streams acknowledgment, retry and replacement of an older deploy failure to two WebSocket clients",
     () =>
@@ -3013,41 +3146,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         const projectId = ProjectId.make("project-release-history");
         const releaseId = VibeReleaseId.make("legacy-failed-release");
         const createdAt = "2026-01-01T00:00:00.000Z";
-        const context = yield* Layer.build(
-          VibeBoardsLive.pipe(
-            Layer.provide(VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
-            Layer.provide(
-              Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
-                getProjectShellById: (id) =>
-                  Effect.succeed(
-                    id === projectId
-                      ? Option.some({
-                          id: projectId,
-                          title: "Release test",
-                          workspaceRoot,
-                          defaultModelSelection,
-                          scripts: [],
-                          createdAt,
-                          updatedAt: createdAt,
-                        })
-                      : Option.none(),
-                  ),
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(GitVcsDriver.GitVcsDriver)({
-                execute: () =>
-                  Effect.succeed({
-                    exitCode: ChildProcessSpawner.ExitCode(1),
-                    stdout: "",
-                    stderr: "No git repository",
-                    stdoutTruncated: false,
-                    stderrTruncated: false,
-                  }),
-              }),
-            ),
-          ),
-        );
+        const context = yield* makeVibeContext(projectId, workspaceRoot, createdAt);
         const boards = Context.get(context, VibeBoards);
         yield* boards.updateBoard({ projectId, deployPrompt: "Verify the shipped release." });
         const release = makeInitialReleaseRecord({

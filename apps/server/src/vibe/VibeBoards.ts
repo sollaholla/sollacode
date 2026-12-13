@@ -583,7 +583,6 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
   };
 }
 
-/** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
   shell.archivedAt === null &&
   (shell.session?.status === "running" ||
@@ -592,6 +591,22 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
     shell.latestTurn?.state === "running" ||
     (shell.pendingWork ?? null) !== null);
 
+/** A startup warning can outlive its delivery. Reuse only this builder prompt's receipt. */
+export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) => {
+  if (
+    item.attention?.kind !== "dispatch-failed" ||
+    item.activeReviewId !== null ||
+    item.releaseThreadId !== null ||
+    item.workerThreadId === null ||
+    item.promptMessageId === null
+  )
+    return Effect.succeed(false);
+  return store
+    .getPromptTurn({ threadId: item.workerThreadId, messageId: item.promptMessageId })
+    .pipe(Effect.map(Option.exists((turn) => turn.turnId !== null || turn.state !== "cancelled")));
+};
+
+/** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export function toVibeReleaseHistoryEntry(
   record: VibeReleaseRecord,
   options?: {
@@ -3906,6 +3921,31 @@ export const make = Effect.gen(function* () {
                   : "Retrying the release audit and merge."),
           });
           return next;
+        }
+        // Retry and scheduler reconciliation both run under the board lock.
+        // Dropping a live message ID here would let pickup send a second prompt.
+        if (
+          yield* hasBuilderDelivery(store, item).pipe(
+            Effect.mapError(storeFailure("checking builder delivery")),
+          )
+        ) {
+          yield* requireActivation(item.projectId, itemId);
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
+          const resumed: VibeItemRecord = {
+            ...item,
+            status: "working",
+            attention: null,
+            updatedAt: now,
+          };
+          yield* store
+            .saveItem(resumed)
+            .pipe(Effect.mapError(storeFailure("resuming the builder")));
+          yield* addNote({
+            item: resumed,
+            kind: "system",
+            text: "Kept the existing builder prompt after confirming delivery.",
+          });
+          return resumed;
         }
         const bounds = yield* store
           .queuePositionBounds(item.projectId)

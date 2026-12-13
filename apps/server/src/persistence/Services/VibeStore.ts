@@ -596,6 +596,7 @@ export interface VibeStoreShape {
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
   /** The newest finished assistant message in the thread at or after `since`. */
   readonly latestAssistantMessage: (input: {
+    readonly turnId?: TurnId;
     readonly threadId: ThreadId;
     readonly since: string;
   }) => Effect.Effect<Option.Option<VibeAssistantMessage>, ProjectionRepositoryError>;

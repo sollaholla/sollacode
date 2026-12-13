@@ -1680,15 +1680,20 @@ const makeVibeStore = Effect.gen(function* () {
   });
 
   const latestAssistantRow = SqlSchema.findOneOption({
-    Request: Schema.Struct({ threadId: ThreadId, since: Schema.String }),
+    Request: Schema.Struct({
+      threadId: ThreadId,
+      since: Schema.String,
+      turnId: Schema.optionalKey(TurnId),
+    }),
     Result: Schema.Struct({ text: Schema.String, createdAt: IsoDateTime }),
-    execute: ({ threadId, since }) => sql`
+    execute: ({ threadId, since, turnId }) => sql`
       SELECT text, created_at AS "createdAt"
       FROM projection_thread_messages
       WHERE thread_id = ${threadId}
         AND role = 'assistant'
         AND is_streaming = 0
         AND created_at >= ${since}
+        ${turnId === undefined ? sql`` : sql`AND turn_id = ${turnId}`}
       ORDER BY created_at DESC, message_id DESC
       LIMIT 1
     `,

@@ -62,6 +62,7 @@ import type {
 } from "../persistence/Services/VibeStore.ts";
 import {
   clearCancelledVibeDeploy,
+  hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   nowIso,
@@ -231,6 +232,7 @@ type ChatObservation =
       readonly kind: "settled";
       readonly state: string;
       readonly settledForMs: number;
+      readonly completedBuilderTurnId?: TurnId;
       readonly shell: OrchestrationThreadShell;
     };
 
@@ -910,7 +912,18 @@ export const make = Effect.gen(function* () {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
       }
-      const key = `${latest.turnId}:${latest.state}`;
+      // A later message can change the chat's status and last reply while
+      // the board is offline. Keep a completed builder's own hand-in.
+      const completedBuilderTurnId =
+        input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
+        turn.state === "completed" &&
+        turn.turnId !== latest.turnId
+          ? turn.turnId
+          : null;
+      const key =
+        completedBuilderTurnId !== null
+          ? `${completedBuilderTurnId}:completed`
+          : `${latest.turnId}:${latest.state}`;
       const seen = settleSeen.get(input.threadId);
       if (!seen || seen.key !== key) {
         settleSeen.set(input.threadId, { key, since: now });
@@ -918,7 +931,8 @@ export const make = Effect.gen(function* () {
       }
       return {
         kind: "settled",
-        state: latest.state,
+        ...(completedBuilderTurnId !== null ? { completedBuilderTurnId } : {}),
+        state: completedBuilderTurnId !== null ? "completed" : latest.state,
         settledForMs: now - seen.since,
         shell: chat,
       };
@@ -2345,6 +2359,9 @@ export const make = Effect.gen(function* () {
             .latestAssistantMessage({
               threadId: item.workerThreadId,
               since: item.promptDispatchedAt ?? item.createdAt,
+              ...(observed.completedBuilderTurnId
+                ? { turnId: observed.completedBuilderTurnId }
+                : {}),
             })
             .pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isSome(last) && emittedAgentStop(last.value.text)) {
@@ -4466,34 +4483,11 @@ export const make = Effect.gen(function* () {
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
 
-        // An older scheduler could raise dispatch-failed before the provider
-        // started. The matching turn may already have finished while offline.
-        const builderDispatch =
-          item.attention?.kind === "dispatch-failed" &&
-          item.activeReviewId === null &&
-          item.releaseThreadId === null &&
-          item.promptMessageId !== null;
+        const builderDispatch = item.attention?.kind === "dispatch-failed";
         const active = vibeThreadHasActiveTurn(shell.value);
-        const lateTurn =
-          builderDispatch && item.promptMessageId !== null
-            ? Option.getOrNull(
-                yield* store
-                  .getPromptTurn({
-                    threadId: item.workerThreadId,
-                    messageId: item.promptMessageId,
-                  })
-                  .pipe(Effect.orElseSucceed(() => Option.none())),
-              )
-            : null;
-        // A different message can run in the same chat without replacing
-        // the failed prompt. Only its own receipt proves a late start.
-        const resumed =
-          item.attention?.kind === "dispatch-failed"
-            ? lateTurn !== null &&
-              (lateTurn.turnId !== null
-                ? lateTurn.turnId === shell.value.latestTurn?.turnId
-                : ["pending", "claimed", "executing", "sleeping"].includes(lateTurn.state))
-            : active;
+        const resumed = builderDispatch
+          ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
+          : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&

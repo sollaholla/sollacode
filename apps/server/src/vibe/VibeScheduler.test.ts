@@ -1051,33 +1051,97 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("clears a persisted startup warning when the late builder finished offline", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      const boards = yield* setUp;
-      const item = yield* startItem(world);
-      const { workerThreadId: threadId, promptMessageId: messageId } = item;
-      assert.ok(threadId && messageId);
-      const store = yield* VibeStore;
-      const scheduler = yield* VibeScheduler;
-      const at = DateTime.formatIso(yield* DateTime.now);
-      yield* store.saveItem({
-        ...item,
-        status: "needs-you",
-        attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
-      });
-      yield* settleTurn(world, { threadId, messageId: "unrelated", state: "completed" });
-      yield* scheduler.drain;
-      assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
-      yield* settleTurn(world, { threadId, messageId, state: "completed" });
-      yield* scheduler.drain;
-      const recovered = yield* getItem(item.itemId);
-      assert.strictEqual(recovered.status, "working");
-      assert.isNull(recovered.attention);
-      assert.lengthOf((yield* boards.overview).boards[0]?.attentionItems ?? [], 0);
-      assert.lengthOf(turnStarts(world), 1);
-    }).pipe(Effect.provide(makeLayer(world)));
-  });
+  for (const delivery of ["sleeping", "bound"] as const) {
+    it.effect(`manual Retry keeps the original ${delivery} builder delivery`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const { workerThreadId: threadId, promptMessageId: messageId } = item;
+        assert.ok(threadId && messageId);
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* boards.store.saveItem({
+          ...item,
+          status: "needs-you",
+          attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
+        });
+        if (delivery === "sleeping") {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             next_attempt_at, created_at, updated_at)
+            VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+              'sleeping', 'codex', ${at}, ${at}, ${at})`;
+        } else {
+          yield* settleTurn(world, { threadId, messageId, state: "completed" });
+        }
+        yield* boards.retryItem(item.itemId, delivery === "sleeping" ? "front" : "end");
+        yield* drainSettled;
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.isNull(resumed.attention);
+        assert.strictEqual(resumed.promptMessageId, messageId);
+        assert.strictEqual(resumed.promptDispatchedAt, item.promptDispatchedAt);
+        assert.lengthOf(turnStarts(world), 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
+  for (const matchingFirst of [false, true]) {
+    it.effect(
+      `clears a startup warning when the late builder finished ${matchingFirst ? "before" : "after"} another message`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          const { workerThreadId: threadId, promptMessageId: messageId } = item;
+          assert.ok(threadId && messageId);
+          const scheduler = yield* VibeScheduler;
+          const at = DateTime.formatIso(yield* DateTime.now);
+          yield* boards.store.saveItem({
+            ...item,
+            status: "needs-you",
+            attention: { kind: "dispatch-failed", at, message: "Startup stalled." },
+          });
+          const success = settleTurn(world, {
+            threadId,
+            messageId,
+            state: "completed",
+            reply: "Finished.\nAGENT_STOP",
+          });
+          const other = settleTurn(world, {
+            threadId,
+            messageId: "unrelated",
+            state: "error",
+            lastError: "Unrelated failure",
+            reply: "Failed.",
+          });
+          if (matchingFirst) {
+            yield* success;
+          } else {
+            yield* other;
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+          }
+          yield* TestClock.adjust(Duration.millis(1));
+          if (matchingFirst) yield* other;
+          else yield* success;
+          yield* scheduler.drain;
+          const recovered = yield* getItem(item.itemId);
+          assert.strictEqual(recovered.status, "working");
+          assert.isNull(recovered.attention);
+          assert.lengthOf((yield* boards.overview).boards[0]?.attentionItems ?? [], 0);
+          yield* drainSettled;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+          assert.lengthOf(
+            turnStarts(world).filter((start) => start.threadId === threadId),
+            1,
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
 
   it.effect("re-sends a prompt that never started a turn, under a fresh command id", () => {
     const world = newWorld();
