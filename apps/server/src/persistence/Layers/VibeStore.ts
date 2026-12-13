@@ -2628,6 +2628,42 @@ const makeVibeStore = Effect.gen(function* () {
     getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
+    reviewInterruption: ({ threadId, messageId }) =>
+      // A bound turn masks the delivery cancellation in getPromptTurn. Check both
+      // records and order by event sequence, since client clocks can disagree.
+      sql<{ outcome: "stop-requested" | "unknown" | "recoverable" }>`
+        WITH source AS (
+          SELECT MAX(sequence) AS seq
+          FROM orchestration_events INDEXED BY idx_orch_events_turn_start_message
+          WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            AND event_type = 'thread.turn-start-requested'
+            AND json_extract(payload_json, '$.messageId') = ${messageId}
+        ), cancellation AS (
+          SELECT blocked_reason FROM thread_work_obligations
+          WHERE thread_id = ${threadId} AND source_turn_id = ${activeTurnWorkSourceId(messageId)}
+            AND kind = 'active-turn-recovery' AND state = 'cancelled'
+        )
+        SELECT CASE
+          WHEN EXISTS (
+            SELECT 1 FROM cancellation WHERE blocked_reason IN
+              ('thread.turn-interrupt-requested', 'stopped by user during turn initialization')
+          ) OR EXISTS (
+            SELECT 1 FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+              AND event_type = 'thread.turn-interrupt-requested' AND sequence > source.seq
+          ) THEN 'stop-requested'
+          WHEN source.seq IS NULL OR EXISTS (SELECT 1 FROM cancellation) OR EXISTS (
+            SELECT 1 FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+              AND event_type IN ('thread.session-stop-requested', 'thread.settled', 'thread.turn-start-requested')
+              AND sequence > source.seq
+          ) THEN 'unknown'
+          ELSE 'recoverable'
+        END AS outcome FROM source
+      `.pipe(
+        Effect.map((rows) => rows[0]?.outcome ?? "unknown"),
+        Effect.mapError(mapStoreError("VibeStore.reviewInterruption")),
+      ),
     hasDeliveredBuilderPrompt: (threadId, itemId) => {
       // Only the numbered item prompts carry the brief and its images. Manual
       // turns, model switches and unbound start requests do not count.

@@ -60,6 +60,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
+  VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
@@ -661,6 +662,170 @@ const exhaustBuilder = Effect.fn("test.exhaustBuilder")(function* (
   const paused = yield* getItem(itemId);
   assert.strictEqual(paused.attention?.kind, "dispatch-failed");
   assert.notInclude(paused.attention?.message ?? "", "private diagnostic");
+});
+
+describe("interrupted reviewer", () => {
+  const recordEvent = Effect.fn("test.recordReviewerEvent")(function* (
+    threadId: ThreadId,
+    version: number,
+    messageId?: MessageId,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+         command_id, actor_kind, payload_json, metadata_json)
+      VALUES (${"event-" + version}, 'thread', ${threadId}, ${version},
+        ${messageId ? "thread.turn-start-requested" : "thread.turn-interrupt-requested"},
+        ${now}, ${"command-" + version}, 'client', ${JSON.stringify({ threadId, messageId })}, '{}')
+    `;
+  });
+
+  const start = Effect.fn("test.startReview")(function* (world: World) {
+    const boards = yield* setUp;
+    const scheduler = yield* VibeScheduler;
+    const store = yield* VibeStore;
+    const { itemId } = yield* startItem(world);
+    const review = yield* handInAndOpenReview(world, itemId);
+    const threadId = review.reviewerThreadId;
+    // An earlier stop in a reused reviewer chat does not apply to this round.
+    yield* recordEvent(threadId, 1);
+    return { boards, scheduler, store, itemId, review, threadId, starts: turnStarts(world).length };
+  });
+
+  const afterGrace = Effect.gen(function* () {
+    const scheduler = yield* VibeScheduler;
+    yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS));
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+  });
+
+  it.effect("resumes the same round once per interruption and stops at the retry limit", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { store, itemId, review, threadId, starts } = yield* start(world);
+      let messageId = review.promptMessageId;
+      for (let attempt = 0; attempt <= VIBE_MAX_PROMPT_RETRIES; attempt++) {
+        yield* recordEvent(threadId, 2 + attempt, messageId);
+        yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+        yield* drainSettled;
+        assert.strictEqual(turnStarts(world).length, starts + attempt);
+        yield* afterGrace;
+        const item = yield* getItem(itemId);
+        const latest = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        if (attempt === VIBE_MAX_PROMPT_RETRIES) {
+          assert.strictEqual(turnStarts(world).length, starts + attempt);
+          assert.strictEqual(item.status, "needs-you");
+          assert.strictEqual(item.activeReviewId, null);
+          assert.strictEqual(latest.status, "invalid");
+          assert.strictEqual(item.attention?.kind, "review-not-submitted");
+          assert.include(item.attention?.message ?? "", "exhausted");
+          assert.include(item.attention?.message ?? "", "Retry now");
+          return;
+        }
+        assert.strictEqual(item.status, "reviewing");
+        assert.strictEqual(item.activeReviewId, review.reviewId);
+        assert.strictEqual(item.reviewRound, 1);
+        assert.strictEqual(latest.promptAttempts, attempt + 1);
+        assert.notEqual(latest.promptMessageId, messageId);
+        messageId = latest.promptMessageId;
+        assert.strictEqual(turnStarts(world).length, starts + attempt + 1);
+        assert.strictEqual(lastTurnStart(world).threadId, threadId);
+        assert.strictEqual(lastTurnStart(world).message.messageId, messageId);
+        assert.include(lastTurnStart(world).message.text, "vibe_submit_review");
+      }
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("waits for a live provider and applies the recovered review's findings", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { scheduler, store, itemId, review, threadId, starts } = yield* start(world);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* settleTurn(world, {
+        threadId,
+        messageId: review.promptMessageId,
+        state: "interrupted",
+      });
+      world.liveBuilder = threadId;
+      yield* drainSettled;
+      yield* afterGrace;
+      assert.strictEqual(turnStarts(world).length, starts);
+      delete world.liveBuilder;
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+      const resumed = Option.getOrThrow(yield* store.getReview(review.reviewId));
+      yield* gradeAndSettle(world, resumed, failingGrades);
+      assert.strictEqual((yield* getItem(itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("applies grades that arrive during the grace period without another review", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { boards, store, itemId, review, threadId } = yield* start(world);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* settleTurn(world, {
+        threadId,
+        messageId: review.promptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+      yield* boards.submitReview({ threadId, grades: failingGrades, summary: "Needs changes." });
+      yield* afterGrace;
+      assert.strictEqual(
+        Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+        "failed",
+      );
+      assert.strictEqual((yield* getItem(itemId)).status, "working");
+      assert.strictEqual(turnStarts(world).filter((c) => c.threadId === threadId).length, 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  for (const signal of [
+    "missing start",
+    "stop request",
+    "cancelled delivery",
+    "newer prompt",
+  ] as const) {
+    it.effect(`pauses with a retry for a ${signal}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const { boards, store, itemId, review, threadId, starts } = yield* start(world);
+        const messageId = review.promptMessageId;
+        if (signal !== "missing start") yield* recordEvent(threadId, 2, messageId);
+        yield* settleTurn(world, { threadId, messageId, state: "interrupted" });
+        if (signal === "stop request") yield* recordEvent(threadId, 3);
+        if (signal === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("other"));
+        if (signal === "cancelled delivery") {
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`INSERT INTO thread_work_obligations
+            (obligation_id,thread_id,source_turn_id,kind,state,provider_instance_id,blocked_reason,created_at,updated_at)
+            VALUES ('review',${threadId},${`turn-start:${messageId}`},'active-turn-recovery','cancelled','codex','thread.turn-interrupt-requested',${now},${now})`;
+        }
+        yield* drainSettled;
+        yield* afterGrace;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(turnStarts(world).length, starts);
+        assert.strictEqual(item.status, "needs-you");
+        assert.strictEqual(item.activeReviewId, null);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "invalid",
+        );
+        const stopped = signal === "stop request" || signal === "cancelled delivery";
+        assert.strictEqual(item.attention?.kind, stopped ? "stopped" : "review-not-submitted");
+        assert.include(
+          item.attention?.message ?? "",
+          stopped ? "stop was requested" : "could not confirm",
+        );
+        assert.include(item.attention?.message ?? "", "Retry now");
+        assert.strictEqual((yield* boards.retryItem(itemId, "front")).status, "queued");
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
 });
 
 describe("VibeScheduler in a folder project", () => {

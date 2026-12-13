@@ -602,6 +602,11 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** Check durable stop intent relative to this prompt, even in a reused chat. */
+  readonly reviewInterruption: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<"stop-requested" | "unknown" | "recoverable", ProjectionRepositoryError>;
   /** A numbered builder prompt was accepted in this chat, including a steer. */
   readonly hasDeliveredBuilderPrompt: (
     threadId: ThreadId,
