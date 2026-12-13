@@ -29,6 +29,7 @@ interface Session {
   stopping: number;
   retiring: number;
   notice: string | null;
+  evidence_count: number | null;
   snapshot: string;
   interrupted: string;
   worktree: string;
@@ -117,6 +118,23 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
   let nextSample = 0;
   const launching = new Set<string>();
   let cursor = 0;
+  // A role is the stable prefix before the first colon, independent of
+  // item ID or review round. Keep a separate budget for each pending role
+  // and a shared history budget for acknowledged and retired sessions.
+  const roleKey = sql`substr(thread_id,1,instr(thread_id,':'))`;
+  const receiptLimit = 8;
+  const prune = (owner: Pick<Session, "item_id" | "release_id">) => sql`
+    DELETE FROM vibe_process_sessions WHERE rowid IN (
+      SELECT id FROM (
+        SELECT rowid AS id, row_number() OVER (
+          PARTITION BY CASE WHEN delivered=0 AND retiring=0 THEN ${roleKey} END
+          ORDER BY rowid DESC
+        ) AS position
+        FROM vibe_process_sessions WHERE settled=1
+          AND (item_id=${owner.item_id} OR release_id=${owner.release_id})
+      ) WHERE position>${receiptLimit}
+    )
+  `;
   const reconcile = Effect.fn("VibeProcess.reconcile")(function* (target?: {
     item_id: string | null;
     release_id: string | null;
@@ -128,6 +146,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1)`;
     const rows = yield* sql<Session & { rowid: number }>`
       SELECT rowid, token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
+        CASE WHEN length(evidence)<=65536 THEN
+          CASE WHEN json_valid(evidence) THEN json_array_length(evidence) END
+        END AS evidence_count,
         worktree, started, checkout, substr(snapshot,1,65536) AS snapshot,
         substr(interrupted,1,65536) AS interrupted
       FROM vibe_process_sessions WHERE settled=0 AND (${due})
@@ -153,6 +174,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         row.notice === null && !row.retiring
           ? yield* Effect.promise(() => partialEvidence(row.worktree, row.checkout, row.started))
           : [];
+      const evidenceCount = row.evidence_count ?? evidence.length;
       const note =
         role(row.thread_id) +
         (row.retiring ? " session retired. " : " session interrupted. ") +
@@ -165,12 +187,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             ". "
           : "No surviving processes. ") +
         "Partial logs and reports are evidence only. No pass or failure was inferred." +
-        (evidence.length ? " Saved " + evidence.length + " partial file(s) in Vibe storage." : "");
+        (evidenceCount ? " Saved " + evidenceCount + " partial file(s) in Vibe storage." : "");
       const settled = live.length === 0;
       if (!row.stopping && !settled && row.notice !== null && snapshot === row.snapshot) continue;
       yield* sql.withTransaction(
         Effect.gen(function* () {
-          if (row.notice === null && !row.retiring) {
+          if (!row.retiring && row.notice !== note) {
             const created = DateTime.formatIso(yield* DateTime.now);
             const items = yield* sql<{ item_id: string }>`
               SELECT item_id FROM vibe_items WHERE item_id=${row.item_id}
@@ -185,6 +207,13 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                 .update(token)
                 .update(item.item_id)
                 .digest("hex");
+              if (row.notice !== null) {
+                // Keep the original timestamp and never resurrect a note
+                // that aged out of the item's bounded history.
+                yield* sql`UPDATE vibe_item_notes SET text=${note}
+                  WHERE note_id=${noteId} AND item_id=${item.item_id} AND kind='system'`;
+                continue;
+              }
               yield* sql`
                 INSERT OR IGNORE INTO vibe_item_notes(note_id,item_id,kind,text,created_at,detail_only)
                 VALUES (${noteId},${item.item_id},'system',${note},${created},0)
@@ -202,15 +231,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
               notice=${note}, snapshot=${snapshot}, interrupted=${boundedSnapshot(interrupted)},
               settled=${settled ? 1 : 0} WHERE token=${token}
           `;
-          if (settled) {
-            yield* sql`
-              DELETE FROM vibe_process_sessions WHERE rowid IN (
-                SELECT rowid FROM vibe_process_sessions
-                WHERE settled=1 AND (item_id=${row.item_id} OR release_id=${row.release_id})
-                ORDER BY rowid DESC LIMIT -1 OFFSET 8
-              )
-            `;
-          }
+          if (settled) yield* prune(row);
         }),
       );
       if (row.stopping && live.length) {
@@ -302,20 +323,16 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       if (!(yield* owner(thread)))
         return yield* Effect.fail(new Error("Vibe session paused during recovery"));
     }
-    const candidates = yield* sql<{
-      token: string;
-      notice: string;
-      settled: number;
-      thread_id: string;
-    }>`
-      SELECT token,notice,settled,thread_id FROM vibe_process_sessions
+    // Filter before limiting: unrelated receipts must never crowd out
+    // this role's reruns. Live warnings remain visible to every role.
+    const prefix = thread.slice(0, thread.indexOf(":") + 1);
+    const rows = yield* sql<{ token: string; notice: string; settled: number }>`
+      SELECT token,notice,settled FROM vibe_process_sessions
       WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id})
-        AND retiring=0 AND notice IS NOT NULL AND (settled=0 OR delivered=0)
-      ORDER BY settled,rowid DESC LIMIT 8
+        AND retiring=0 AND notice IS NOT NULL
+        AND (settled=0 OR (delivered=0 AND ${roleKey}=${prefix}))
+      ORDER BY settled,rowid DESC LIMIT ${receiptLimit}
     `;
-    // All roles need the live warning. Only the interrupted role may
-    // receive and acknowledge its settled rerun, even on a new thread.
-    const rows = candidates.filter((row) => !row.settled || role(row.thread_id) === role(thread));
     if (!rows.length) return;
     // A survivor warning is not a rerun receipt. Keep the interruption pending
     // until a dispatch after exit actually reaches the provider.
@@ -330,10 +347,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       ].join("\n"),
       acknowledge: waiting
         ? Effect.void
-        : Effect.forEach(
-            rows,
-            (row) => sql`UPDATE vibe_process_sessions SET delivered=1 WHERE token=${row.token}`,
-            { discard: true },
+        : sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`UPDATE vibe_process_sessions SET delivered=1
+                WHERE settled=1 AND token IN ${sql.in(rows.map((row) => row.token))}`;
+              yield* prune(entry);
+            }),
           ),
     };
   });

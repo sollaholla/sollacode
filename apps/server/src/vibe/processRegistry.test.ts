@@ -229,6 +229,12 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       yield* first.sweep;
       live.set(token, [other]);
       yield* registry("second").sweep;
+      const notes = sql<{ note_id: string; created_at: string; text: string }>`
+        SELECT note_id,created_at,text FROM vibe_item_notes WHERE item_id='a'`;
+      const [initial] = yield* notes;
+      assert.isDefined(initial);
+      assert.include(initial.text, "Surviving processes compiler (121)");
+      yield* TestClock.adjust("2 seconds");
       live.delete(token);
       yield* registry("third").sweep;
       const next = registry("fourth");
@@ -244,7 +250,17 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       assert.deepEqual(JSON.parse(row.interrupted), [job, other]);
       yield* resume.acknowledge;
       assert.isUndefined(yield* next.recovery("vibe-item:a"));
-      assert.equal((yield* sql`SELECT note_id FROM vibe_item_notes`).length, 1);
+      yield* registry("fifth").sweep;
+      const final = yield* notes;
+      assert.equal(final.length, 1);
+      assert.equal(final[0]?.note_id, initial.note_id);
+      assert.equal(final[0]?.created_at, initial.created_at);
+      assert.include(
+        final[0]?.text,
+        "Interrupted jobs last observed as runner (120), compiler (121)",
+      );
+      assert.include(final[0]?.text, "No surviving processes");
+      assert.notInclude(final[0]?.text, "Surviving processes compiler");
     }),
   );
   it.effect("shares live warnings but directs settled reruns to the next Reviewer only", () =>
@@ -270,6 +286,57 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       yield* rerun.acknowledge;
       assert.isUndefined(yield* next.recovery(replacement));
     }),
+  );
+  it.effect(
+    "keeps pending Reviewer evidence and delivery separate from newer Builder history",
+    () =>
+      Effect.gen(function* () {
+        const { sql, registry, start, live } = yield* fixture;
+        const reviewer = "vibe-review:a:1";
+        yield* sql`UPDATE vibe_items SET status='reviewing',active_review_id='r' WHERE item_id='a'`;
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('r','a',1,${reviewer},'running','A','[]','prompt','now')`;
+        const token = yield* start(reviewer, job.pid);
+        live.delete(token);
+        yield* registry("second").sweep;
+        const evidence = JSON.stringify([{ path: "partial.log", size: 3, tail: "YWJj" }]);
+        yield* sql`UPDATE vibe_process_sessions SET evidence=${evidence} WHERE token=${token}`;
+        const settleBuilders = Effect.fnUntraced(function* (count: number) {
+          for (let i = 0; i < count; i++) {
+            const builder = yield* start("vibe-item:a", 200 + i);
+            live.delete(builder);
+          }
+          yield* registry("restart").sweep;
+        });
+        yield* settleBuilders(8);
+        const pending = yield* registry("third").recovery(reviewer);
+        assert.isDefined(pending);
+        assert.include(pending.text, "Reviewer session interrupted");
+        assert.notInclude(pending.text, "Builder session");
+        // No acknowledgement if dispatch fails. Builder acknowledgement and
+        // another batch of interruptions must leave that receipt intact.
+        const builders = yield* registry("fourth").recovery("vibe-item:a");
+        assert.isDefined(builders);
+        assert.notInclude(builders.text, "Reviewer session");
+        yield* builders.acknowledge;
+        yield* settleBuilders(9);
+        const [saved] = yield* sql<{ evidence: string; delivered: number }>`
+        SELECT evidence,delivered FROM vibe_process_sessions WHERE token=${token}`;
+        assert.equal(saved?.evidence, evidence);
+        assert.equal(saved?.delivered, 0);
+        const rerun = yield* registry("fifth").recovery(reviewer);
+        assert.isDefined(rerun);
+        assert.equal(rerun.text, pending.text);
+        yield* rerun.acknowledge;
+        assert.isUndefined(yield* registry("sixth").recovery(reviewer));
+        const counts = yield* sql<{ delivered: number; n: number }>`
+        SELECT delivered,count(*) AS n FROM vibe_process_sessions WHERE item_id='a'
+        GROUP BY delivered ORDER BY delivered`;
+        assert.deepEqual(counts, [
+          { delivered: 0, n: 8 },
+          { delivered: 1, n: 8 },
+        ]);
+      }),
   );
   it.effect("never stops a recycled pid and reports the original job as interrupted", () =>
     Effect.gen(function* () {
@@ -336,7 +403,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
   );
   it.effect("keeps partial output inside Vibe storage without exposing it to the agent", () =>
     Effect.gen(function* () {
-      const { sql, first, registry } = yield* fixture;
+      const { sql, first, registry, live } = yield* fixture;
       const dir = yield* Effect.acquireRelease(
         Effect.promise(async () =>
           NodeFSP.realpath(await NodeFSP.mkdtemp(NodePath.resolve(".vibe-recovery-"))),
@@ -346,11 +413,24 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       yield* sql`UPDATE vibe_items SET worktree_path=${dir},workspace_kind='worktree' WHERE item_id='a'`;
       yield* first.start("vibe-item:a", dir);
       yield* first.finishLaunch("vibe-item:a");
+      const token = currentSession("vibe-item:a");
+      assert.isDefined(token);
+      live.set(token, [job]);
       const content = "untrusted tool output";
       yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(dir, "compile.log"), content));
       const resume = yield* registry("second").recovery("vibe-item:a");
       assert.include(resume?.text, "evidence only");
       assert.notInclude(resume?.text, content);
+      assert.include(resume?.text, "Wait for survivors");
+      live.delete(token);
+      const settled = yield* registry("third").recovery("vibe-item:a");
+      assert.include(settled?.text, "Saved 1 partial file");
+      const [note] = yield* sql<{
+        text: string;
+      }>`SELECT text FROM vibe_item_notes WHERE item_id='a'`;
+      assert.include(note?.text, "Saved 1 partial file");
+      assert.include(note?.text, "No surviving processes");
+      assert.notInclude(note?.text, content);
       const [row] = yield* sql<{
         evidence: string;
       }>`SELECT evidence FROM vibe_process_sessions WHERE item_id='a'`;
@@ -365,7 +445,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
   );
   it.effect("isolates an approved release from individual member pauses", () =>
     Effect.gen(function* () {
-      const { sql, start, stopped, registry } = yield* fixture;
+      const { sql, start, stopped, registry, live } = yield* fixture;
       yield* sql`INSERT INTO vibe_releases(release_id,project_id,status,created_at,deploy_status,deploy_thread_id,item_ids_json) VALUES('r','p','shipped','now','running','vibe-deploy:r','["a","b"]')`;
       const token = yield* start("vibe-deploy:r", 140);
       yield* sql`UPDATE vibe_items SET status='done' WHERE item_id='a'`;
@@ -375,6 +455,14 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       yield* sql`UPDATE vibe_releases SET deploy_status='failed' WHERE release_id='r'`;
       yield* registry("third").sweep;
       assert.deepEqual(stopped, [token]);
+      assert.isFalse(live.has(token));
+      yield* registry("fourth").sweep;
+      const notes = yield* sql<{ text: string }>`SELECT text FROM vibe_item_notes`;
+      assert.equal(notes.length, 2);
+      for (const note of notes) {
+        assert.include(note.text, "Deploy session interrupted");
+        assert.include(note.text, "No surviving processes");
+      }
     }),
   );
 });
