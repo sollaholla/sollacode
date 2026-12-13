@@ -12,6 +12,8 @@ Automatic pickup counts items in progress, in review, and merging. A pending rev
 
 **The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
 
+If the builder folder disappears, retry the item from Vibe. Vibe keeps the chat, restores the missing worktree from the surviving branch or recorded base, and asks the builder to reconstruct lost edits from thread history. Uncommitted edits may be unrecoverable. If the checkout is locked or ownership is uncertain, the item pauses for inspection.
+
 If a previously working builder exhausts two consecutive prompts without a reply, **Retry now** and **Move to end of queue** can start a fresh builder chat at the next pickup. Both respect the queue and worker limits. Vibe checks for pending work and late delivery first. The new chat gets the same checkout, unfinished changes, item brief, attachments and open review findings. The earlier chat keeps its history. If the fresh builder also fails, check its delivery error and the selected account and model before retrying.
 
 ## When an agent takes time to start

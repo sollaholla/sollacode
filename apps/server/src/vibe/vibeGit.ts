@@ -1667,13 +1667,66 @@ export const isMissingPathError = (error: unknown): boolean => {
   return false;
 };
 
-const pathExistsOnDisk = (target: string) =>
+export const pathExistsOnDisk = (target: string) =>
   Effect.tryPromise(() => NodeFSP.lstat(target)).pipe(
     Effect.as(true),
     Effect.catch((cause) =>
       isMissingPathError(cause) ? Effect.succeed(false) : Effect.succeed(true),
     ),
   );
+
+/** Reattach only the item's own branch. Never prune other registrations or reset a ref. */
+export const restoreMissingVibeWorktree = Effect.fn("restoreMissingVibeWorktree")(function* (
+  git: VibeGitRunner,
+  root: string,
+  path: string,
+  branch: string,
+  base: string | null,
+  managed: boolean,
+) {
+  if (!branch.startsWith("vibe/") || !isValidVibeBranchName(branch) || !NodePath.isAbsolute(path))
+    return false;
+  const listing = yield* git.run(root, ["worktree", "list", "--porcelain", "-z"]);
+  if (listing.exitCode !== 0 || listing.stdoutTruncated) return false;
+  let stale = false;
+  for (const block of listing.stdout.split("\0\0")) {
+    const fields = block.split("\0");
+    const own = fields.includes("branch refs/heads/" + branch);
+    if (fields[0] !== "worktree " + path) {
+      if (own) return false;
+      continue;
+    }
+    if (
+      !own ||
+      !fields.some((f) => f.startsWith("prunable ")) ||
+      fields.some((f) => /^locked(?: |$)/u.test(f))
+    )
+      return false;
+    stale = true;
+  }
+  if (!stale && !managed) return false;
+  const head = yield* localBranchHead(git, root, branch);
+  // If Git already removed the branch, start only from the recorded local base.
+  const start =
+    head ?? (base && isValidVibeBranchName(base) ? yield* localBranchHead(git, root, base) : null);
+  if (!start || (yield* pathExistsOnDisk(path))) return false;
+  const added = yield* git.run(root, [
+    "worktree",
+    "add",
+    ...(stale ? ["--force"] : []),
+    ...(head ? [] : ["-b", branch]),
+    "--",
+    path,
+    head ? branch : start,
+  ]);
+  if (added.exitCode !== 0 || !(yield* isVibeWorktreeOfRepository(git, root, path))) return false;
+  const ref = yield* git.run(path, ["symbolic-ref", "--quiet", "HEAD"]);
+  return (
+    ref.exitCode === 0 &&
+    ref.stdout.trim() === "refs/heads/" + branch &&
+    (yield* headCommit(git, path)) === start
+  );
+});
 
 export interface VibeItemCleanupResult {
   readonly worktreeRemoved: boolean;

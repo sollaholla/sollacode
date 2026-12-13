@@ -109,6 +109,8 @@ import {
   isVibeWorktreeOfRepository,
   landVibeItem,
   prepareVibeMergeInWorktree,
+  pathExistsOnDisk,
+  restoreMissingVibeWorktree,
   vibeBranchName,
   workspaceFingerprint,
 } from "./vibeGit.ts";
@@ -2253,6 +2255,7 @@ export const make = Effect.gen(function* () {
   // over a cancelled recovery obligation.
   const reconcileBuilderRetry = Effect.fn("VibeScheduler.reconcileBuilderRetry")(function* (
     item: VibeItemRecord,
+    missingCheckout: boolean,
   ) {
     const reconcile = Effect.gen(function* () {
       const current = Option.getOrNull(yield* store.getItem(item.itemId));
@@ -2279,6 +2282,7 @@ export const make = Effect.gen(function* () {
         return null;
       let replace = false;
       if (
+        !missingCheckout &&
         shell?.latestTurn &&
         promptSeq > 1 &&
         messageId === `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${promptSeq}` &&
@@ -2367,6 +2371,84 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const restoreBuilderCheckout = Effect.fn("VibeScheduler.restoreBuilderCheckout")(function* (
+    item: VibeItemRecord,
+    context: VibeProjectContext,
+  ) {
+    const { worktreePath: path, branch, repositoryRoot: root } = item;
+    const blocked =
+      "The builder worktree is missing. Check the repository, branch, worktree lock and disk access, then retry in Vibe. No builder was started.";
+    if (
+      !path ||
+      !branch ||
+      !root ||
+      !sameVibeWorkspacePath(root, context.workspaceRoot) ||
+      item.reviewAcknowledgment ||
+      item.releaseWorkspaceFingerprint
+    ) {
+      yield* needsYou(item, "setup-failed", blocked, { builderAttempt: true });
+      return null;
+    }
+    const managed =
+      Option.isSome(serverConfig) &&
+      expectedVibeWorktreePath({ root, branch, worktreesDir: serverConfig.value.worktreesDir }) ===
+        path;
+    const warning =
+      "The missing worktree had to be recreated. Uncommitted work may have been lost. Inspect the surviving files and commits, then use this thread history (query thread_history_query if needed), earlier tool results and review notes to reconstruct any lost changes. Preserve existing work, rerun verification and report any gaps before submitting.";
+    // Persist the warning before Git changes the disk, including across a host restart.
+    const saved = yield* patchItem(item, (current, now) =>
+      sameBuilderAttempt(current, item) &&
+      current.updatedAt === item.updatedAt &&
+      current.promptMessageId === null
+        ? {
+            ...current,
+            resumeNote: warning,
+            promptText: current.promptText ? warning + "\n\n" + current.promptText : null,
+            reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current),
+            updatedAt: now,
+          }
+        : null,
+    );
+    if (!saved) return null;
+    const restored = yield* boards
+      .withInFlightWorktree(
+        { worktreePath: path, branch },
+        Effect.gen(function* () {
+          const pause = yield* checkSpace(root, item.baseBranch ?? branch);
+          if (pause) {
+            yield* boards.pauseBuilderForDisk(saved, pause);
+            return null;
+          }
+          const current = Option.getOrNull(yield* store.getItem(item.itemId));
+          if (
+            !current ||
+            !sameBuilderAttempt(current, saved) ||
+            current.updatedAt !== saved.updatedAt
+          )
+            return null;
+          return yield* restoreMissingVibeWorktree(
+            boards.git,
+            root,
+            path,
+            branch,
+            item.baseBranch,
+            managed,
+          );
+        }),
+      )
+      .pipe(
+        withWorktreeDisk,
+        Effect.orElseSucceed(() => false),
+      );
+    if (restored === null) return null;
+    if (!restored || !(yield* pathExistsOnDisk(workingDirectory(saved, context)))) {
+      yield* needsYou(saved, "setup-failed", blocked, { builderAttempt: true });
+      return null;
+    }
+    yield* note(saved, warning);
+    return saved;
+  });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       // Fresh Git checkouts have a separate admission check under the disk semaphore.
@@ -2384,10 +2466,20 @@ export const make = Effect.gen(function* () {
           return;
         }
       }
+      const missingCheckout =
+        item.workspaceKind === "worktree" &&
+        !!item.worktreePath &&
+        (item.promptMessageId === null || item.resumeNote !== null) &&
+        !(yield* pathExistsOnDisk(item.worktreePath));
       if (item.promptMessageId !== null && item.resumeNote !== null) {
-        const reconciled = yield* reconcileBuilderRetry(item);
+        const reconciled = yield* reconcileBuilderRetry(item, missingCheckout);
         if (!reconciled) return;
         item = reconciled;
+      }
+      if (missingCheckout && item.promptMessageId === null) {
+        const restored = yield* restoreBuilderCheckout(item, context);
+        if (!restored) return;
+        item = restored;
       }
       if (item.workerThreadId === null) {
         yield* setUpWorker(item, board, context);

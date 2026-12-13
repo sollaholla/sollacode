@@ -30,6 +30,7 @@ import {
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
+  restoreMissingVibeWorktree,
   stashCheckedOutTargetChanges,
   vibeBranchName,
   vibeItemIdSuffix,
@@ -118,6 +119,47 @@ afterEach(() => {
   NodeFS.rmSync(scratch, { recursive: true, force: true });
 });
 
+describe("missing builder checkout", () => {
+  it.effect(
+    "recreates a missing branch only at the managed destination from the recorded base",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const path = NodePath.join(scratch, "vibe-item-1");
+        const branch = "vibe/item-1";
+        expect(yield* restoreMissingVibeWorktree(runner, repo, path, branch, "main", false)).toBe(
+          false,
+        );
+        expect(yield* restoreMissingVibeWorktree(runner, repo, path, branch, "missing", true)).toBe(
+          false,
+        );
+        expect(yield* restoreMissingVibeWorktree(runner, repo, path, branch, "main", true)).toBe(
+          true,
+        );
+        expect(git(path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
+        expect(git(path, "branch", "--show-current")).toBe(branch);
+      }),
+  );
+  it.effect("refuses an existing destination or a branch already attached elsewhere", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const existing = makeItemWorktree();
+      write(existing, "app.txt", "unsaved");
+      const path = NodePath.join(scratch, "vibe-item-1");
+      expect(
+        yield* restoreMissingVibeWorktree(runner, repo, path, "vibe/item-1", "main", true),
+      ).toBe(false);
+      expect(NodeFS.existsSync(path)).toBe(false);
+      NodeFS.mkdirSync(path);
+      write(path, "keep", "untouched");
+      expect(
+        yield* restoreMissingVibeWorktree(runner, repo, path, "vibe/item-2", "main", true),
+      ).toBe(false);
+      expect(read(path, "keep")).toBe("untouched");
+      expect(read(existing, "app.txt")).toBe("unsaved");
+    }),
+  );
+});
 describe("Vibe worker verification inputs", () => {
   it("locates missing exports using the suggested Git lookup and respects a denied read", () => {
     initRepo();

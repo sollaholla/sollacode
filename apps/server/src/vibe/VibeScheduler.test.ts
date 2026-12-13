@@ -4001,6 +4001,63 @@ const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, 
   );
 };
 
+for (const locked of [false, true]) {
+  it.effect(`recovers a missing builder checkout without switching chats (locked=${locked})`, () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const first = yield* startItem(world);
+        const { workerThreadId: threadId, itemId, worktreePath, promptMessageId } = first;
+        assert.ok(threadId && worktreePath && promptMessageId);
+        const file = NodePath.join(worktreePath, "app.txt");
+        NodeFS.writeFileSync(file, "committed");
+        gitOutput(worktreePath, "commit", "-am", "save progress");
+        NodeFS.writeFileSync(file, "uncommitted");
+        yield* settleTurn(world, {
+          threadId,
+          messageId: promptMessageId,
+          state: "interrupted",
+          reply: "recreate the lost edits",
+        });
+        yield* drainSettled;
+        if (!locked) {
+          // Two exhausted pickups normally trigger fresh-chat replacement.
+          for (let i = 0; i < 2; i++) {
+            yield* boards.retryItem(itemId, "front");
+            yield* scheduler.drain;
+            yield* exhaustBuilder(
+              itemId,
+              "Gave up after 8 failed attempts: Failed to spawn Codex App Server process for command: codex app-server",
+            );
+          }
+        }
+        if (locked) gitOutput(world.workspaceRoot, "worktree", "lock", worktreePath);
+        NodeFS.renameSync(worktreePath, worktreePath + "-offline");
+        yield* boards.retryItem(itemId, "front");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const current = yield* getItem(itemId);
+        assert.strictEqual(current.workerThreadId, threadId);
+        if (locked) {
+          assert.strictEqual(current.status, "needs-you");
+          assert.lengthOf(turnStarts(world), 1);
+          assert.isFalse(NodeFS.existsSync(worktreePath));
+          return;
+        }
+        assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "committed");
+        assert.strictEqual(gitOutput(worktreePath, "branch", "--show-current"), first.branch);
+        assert.lengthOf(turnStarts(world), 4);
+        const pickup = lastTurnStart(world);
+        assert.strictEqual(pickup.threadId, threadId);
+        assert.include(pickup.message.text, "missing worktree");
+        assert.include(pickup.message.text, "thread history");
+        assert.include(pickup.message.text, "reconstruct");
+      }),
+    ),
+  );
+}
+
 for (const erased of [false, true]) {
   it.effect(`reconciles a cancelled builder pickup with prior deletion = ${erased}`, () =>
     withReviewerEditRepo((world) =>
