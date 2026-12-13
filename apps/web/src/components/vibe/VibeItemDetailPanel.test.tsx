@@ -1196,6 +1196,48 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     }
   });
 
+  it.each([false, true])(
+    "keeps static Markdown in the panel scroll region (narrow: %s)",
+    async (narrow) => {
+      fixture.narrow = narrow;
+      const { unmount } = await renderPanel({
+        item: makeItem({
+          description: "Brief paragraph.\n\n".repeat(40),
+          submittedSummary: "Summary paragraph.\n\n".repeat(40),
+          attachments: [
+            {
+              type: "image",
+              id: "att-1",
+              name: "sample.png",
+              mimeType: "image/png",
+              sizeBytes: 128,
+            },
+          ],
+        }),
+        reviews: [makeReview()],
+      });
+      try {
+        const body = document.querySelector<HTMLElement>(
+          '[data-vibe-detail-panel] [role="region"][aria-label="Item content"]',
+        )!;
+        expect(body.tabIndex).toBe(0);
+        expect(body.classList.contains("overflow-y-auto")).toBe(true);
+        expect(body.querySelector('[aria-label="Preview sample.png"]')).not.toBeNull();
+        const blocks = body.querySelectorAll(".chat-markdown");
+        expect(blocks).toHaveLength(5);
+        for (const block of blocks) {
+          expect(
+            block.closest(".overflow-y-auto, .overflow-auto, .overflow-y-scroll, .overflow-scroll"),
+          ).toBe(body);
+          expect(block.parentElement?.className).not.toMatch(/\bmax-h-/);
+        }
+      } finally {
+        await unmount();
+        fixture.narrow = false;
+      }
+    },
+  );
+
   it("uses compact Markdown styling and h4+ headings across all sibling detail-panel sections including Release summary", async () => {
     const { container, unmount } = await renderPanel({
       notes: [makeNote({ noteId: "note-1", text: "Done" })],

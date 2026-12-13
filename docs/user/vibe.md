@@ -10,7 +10,9 @@ Tap a column tab to see its items, or tap a card to open the full item. Long bra
 
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
 
-**The builder exhausted its provider retries** means delivery of an admitted prompt ended before the provider started its turn. **Retry now** can queue a new prompt that quotes the earlier warning. If that message shows **Not sent**, check the delivery error in the builder chat. The quoted warning describes the previous attempt.
+**The builder exhausted its provider retries** means the provider never confirmed a turn for that prompt. Open the builder chat to check the delivery error. The warning alone does not identify the cause.
+
+If a previously working builder exhausts two consecutive prompts without a reply, **Retry now** and **Move to end of queue** can start a fresh builder chat at the next pickup. Both respect the queue and worker limits. Vibe checks for pending work and late delivery first. The new chat gets the same checkout, unfinished changes, item brief, attachments and open review findings. The earlier chat keeps its history. If the fresh builder also fails, check its delivery error and the selected account and model before retrying.
 
 ## When an agent takes time to start
 

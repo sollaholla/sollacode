@@ -24,9 +24,18 @@ import {
   type VibeBoard,
   type VibeError,
 } from "@t3tools/contracts";
-import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode";
+import {
+  emittedAgentStop,
+  isProviderAuthenticationFailure,
+  isTerminalProviderRefusal,
+  stripAgentStopToken,
+} from "@t3tools/shared/agentMode";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
-import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threadPause";
+import {
+  classifyThreadPause,
+  isPausedFailedSession,
+  isUsageLockedError,
+} from "@t3tools/shared/threadPause";
 import {
   lowestVibeGrade,
   sameVibeWorkspacePath,
@@ -65,6 +74,7 @@ import {
 } from "./vibeStorage.ts";
 import type {
   VibeItemRecord,
+  VibePromptTurn,
   VibeReleaseRecord,
   VibeReviewRecord,
   VibeThreadState,
@@ -75,6 +85,7 @@ import {
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   nowIso,
+  startQueuedItem,
   storeFailure,
   VibeBoards,
   vibeItemTargetBranch,
@@ -259,9 +270,36 @@ function builderStartFailure(cancelled: boolean, reason: string | null): string 
     return "The builder could not switch providers. Check the selected account and model, then retry the item.";
   }
   if (reason?.startsWith("Gave up after")) {
+    const detail = exhaustedReason(reason);
+    if (detail && isUsageLockedError(detail)) {
+      return "The provider reported a usage or credit limit. Check the account limits or switch accounts before retrying.";
+    }
+    if (detail && isProviderAuthenticationFailure(detail)) {
+      return "The provider could not authenticate. Check the selected account and sign in before retrying.";
+    }
     return "The builder exhausted its provider retries. Check the provider status or switch models, then retry the item.";
   }
   return "Builder delivery was cancelled before a turn started. Check the builder chat, then retry the item.";
+}
+
+// Match only the durable retry supervisor's failure ceiling. Other cancellations
+// (including a context recovery limit) require their own remedy.
+function exhaustedReason(reason: string | null) {
+  const match = /^Gave up after [1-9]\d* failed attempts?(?::\s*(.*))?$/su.exec(reason ?? "");
+  return match ? (match[1] ?? "") : null;
+}
+
+function exhaustedBeforeStart(turn: VibePromptTurn | null) {
+  if (turn?.state !== "cancelled" || turn.turnId !== null) return false;
+  const reason = exhaustedReason(turn.blockedReason);
+  if (
+    reason === null ||
+    isProviderAuthenticationFailure(reason) ||
+    isTerminalProviderRefusal(reason)
+  )
+    return false;
+  const pause = classifyThreadPause(reason);
+  return pause === "stopped" || pause === "provider-unavailable";
 }
 
 const sameBuilderAttempt = (current: VibeItemRecord, item: VibeItemRecord) =>
@@ -1035,6 +1073,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Order prompt sends against a concurrent pause so its interrupt always comes last.
         const itemId = itemIdOfVibeThread(input.threadId);
+        let attachments = input.attachments;
         if (itemId) {
           const item = yield* store.getItem(VibeItemId.make(itemId));
           if (input.builderRetry) {
@@ -1045,6 +1084,18 @@ export const make = Effect.gen(function* () {
           }
           if (Option.isSome(item)) {
             if (item.value.status === "queued") return;
+            // Agent-loop messages are excluded from the provider's carry walk.
+            // Include the current images on every brief until this chat accepts one.
+            const current = item.value;
+            if (
+              current.workerThreadId === input.threadId &&
+              current.attachments?.length &&
+              input.messageId ===
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}` &&
+              !(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))
+            ) {
+              attachments = current.attachments;
+            }
             if (item.value.status === "needs-you" || item.value.mergePriority) {
               const gate = yield* boards.activationGate(item.value.projectId);
               if (
@@ -1068,7 +1119,7 @@ export const make = Effect.gen(function* () {
             role: "user",
             text: input.text,
             inputOrigin: "agent-loop",
-            attachments: [...(input.attachments ?? [])],
+            attachments: [...(attachments ?? [])],
           },
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
           runtimeMode: "full-access",
@@ -1471,7 +1522,10 @@ export const make = Effect.gen(function* () {
       const seq = item.promptSeq + 1;
       const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${seq}`);
       const saved = yield* patchItem(item, (latest, now) =>
-        latest.status === "working" && latest.promptMessageId === null
+        latest.status === "working" &&
+        latest.workerThreadId === item.workerThreadId &&
+        latest.promptSeq === item.promptSeq &&
+        latest.promptMessageId === null
           ? {
               ...latest,
               promptSeq: seq,
@@ -1494,9 +1548,6 @@ export const make = Effect.gen(function* () {
         messageId,
         text,
         ...(modelSelection !== null ? { modelSelection } : {}),
-        ...(seq === 1 && saved.attachments && saved.attachments.length > 0
-          ? { attachments: saved.attachments }
-          : {}),
       }).pipe(
         Effect.tap(() => finishRevisionHandoff(saved)),
         // The stall check re-sends under a fresh command id if this never lands.
@@ -2078,6 +2129,94 @@ export const make = Effect.gen(function* () {
     return builderDiskPause(yield* destinationFreeBytes(directory), reserve, running);
   });
 
+  // Only an explicit retry reaches this point, after normal queue admission.
+  // Recheck inside the ownership transaction since a late binding wins even
+  // over a cancelled recovery obligation.
+  const reconcileBuilderRetry = Effect.fn("VibeScheduler.reconcileBuilderRetry")(function* (
+    item: VibeItemRecord,
+  ) {
+    const reconcile = Effect.gen(function* () {
+      const current = Option.getOrNull(yield* store.getItem(item.itemId));
+      if (!current || !sameBuilderAttempt(current, item) || !current.resumeNote) return null;
+      const { workerThreadId: threadId, promptMessageId: messageId, promptSeq } = current;
+      if (!threadId || !messageId) return null;
+      const now = yield* nowIso;
+      const turn = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+      if (turn && (turn.turnId !== null || turn.state !== "cancelled")) {
+        const resumed = { ...current, resumeNote: null, updatedAt: now };
+        yield* store.saveItem(resumed);
+        return resumed;
+      }
+      const shell = Option.getOrNull(yield* projections.getThreadShellById(threadId));
+      if (
+        shell &&
+        (vibeThreadHasActiveTurn(shell) || shell.hasPendingApprovals || shell.hasPendingUserInput)
+      )
+        return null;
+      if (
+        turn?.deliveryUpdatedAt &&
+        Date.parse(now) - Date.parse(turn.deliveryUpdatedAt) < VIBE_SETTLE_STABLE_MS
+      )
+        return null;
+      let replace = false;
+      if (
+        shell?.latestTurn &&
+        promptSeq > 1 &&
+        messageId === `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${promptSeq}` &&
+        exhaustedBeforeStart(turn)
+      ) {
+        const previous = Option.getOrNull(
+          yield* store.getPromptTurn({
+            threadId,
+            messageId: MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${promptSeq - 1}`,
+            ),
+          }),
+        );
+        if (
+          previous &&
+          exhaustedBeforeStart(previous) &&
+          shell.latestTurn.requestedAt < previous.requestedAt
+        ) {
+          const reply = yield* store.latestAssistantMessage({
+            threadId,
+            since: previous.requestedAt,
+          });
+          replace = Option.isNone(reply);
+        }
+      }
+      const next = {
+        ...current,
+        workerThreadId: replace
+          ? ThreadId.make(`${VIBE_WORKER_THREAD_ID_PREFIX}${current.itemId}:${randomSuffix()}`)
+          : threadId,
+        promptMessageId: null,
+        promptText: null,
+        promptDispatchedAt: null,
+        promptAttempts: 0,
+        resumeNote: replace
+          ? "Continue in this fresh builder chat. Inspect and preserve the existing checkout and unfinished changes before continuing."
+          : current.resumeNote,
+        updatedAt: now,
+      };
+      yield* store.saveItem(next);
+      return next;
+    });
+    const saved = yield* boards
+      .withLock(store.withTransaction(reconcile))
+      .pipe(Effect.mapError(storeFailure("checking the previous builder delivery")));
+    if (saved) {
+      yield* boards.changed(saved.projectId);
+      if (saved.workerThreadId !== item.workerThreadId) {
+        yield* note(
+          saved,
+          "Two consecutive prompts exhausted provider retries before a turn started. Continuing in a fresh builder chat with the same checkout. The previous chat is preserved.",
+        );
+      }
+    }
+    return saved;
+  });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       // Fresh Git checkouts have a separate admission check under the disk semaphore.
@@ -2094,6 +2233,11 @@ export const make = Effect.gen(function* () {
           yield* boards.pauseBuilderForDisk(item, pause);
           return;
         }
+      }
+      if (item.promptMessageId !== null && item.resumeNote !== null) {
+        const reconciled = yield* reconcileBuilderRetry(item);
+        if (!reconciled) return;
+        item = reconciled;
       }
       if (item.workerThreadId === null) {
         yield* setUpWorker(item, board, context);
@@ -2121,7 +2265,9 @@ export const make = Effect.gen(function* () {
               yield* needsYou(
                 item,
                 "setup-failed",
-                `Could not open the item's chat: ${created.failure.message}`,
+                item.promptSeq > 0
+                  ? "Could not open the fresh builder chat. Check the selected model and host connection, then retry the item."
+                  : `Could not open the item's chat: ${created.failure.message}`,
               );
               return;
             }
@@ -2308,7 +2454,9 @@ export const make = Effect.gen(function* () {
             yield* needsYou(
               item,
               "dispatch-failed",
-              builderStartFailure(observed.cancelled, observed.reason),
+              (item.promptSeq > 1 && shell.value.latestTurn === null
+                ? "The fresh builder could not start. Check its chat for the delivery error. "
+                : "") + builderStartFailure(observed.cancelled, observed.reason),
               { builderAttempt: true },
             );
             return;
@@ -2327,11 +2475,6 @@ export const make = Effect.gen(function* () {
             threadId: item.workerThreadId,
             messageId: saved.promptMessageId,
             text: saved.promptText,
-            ...(saved.promptSeq === 1 &&
-            saved.promptMessageId === `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${saved.itemId}:1` &&
-            saved.attachments
-              ? { attachments: saved.attachments }
-              : {}),
             ...(builderModel !== null ? { modelSelection: builderModel } : {}),
           }).pipe(
             Effect.tap(() => finishRevisionHandoff(saved)),
@@ -4453,13 +4596,7 @@ export const make = Effect.gen(function* () {
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
             const now = yield* nowIso;
-            const item: VibeItemRecord = {
-              ...next.value,
-              status: "working",
-              startedAt: next.value.startedAt ?? now,
-              promptMessageId: null,
-              updatedAt: now,
-            };
+            const item = startQueuedItem(next.value, now);
             yield* store.saveItem(item);
             started.push(item);
             reservedByProject.set(board.projectId, occupied + 1);
@@ -5102,7 +5239,7 @@ export const make = Effect.gen(function* () {
     for (const item of claimed) {
       if (
         item.status === "working" &&
-        (item.workerThreadId === null || item.promptMessageId === null)
+        (item.workerThreadId === null || item.promptMessageId === null || item.resumeNote !== null)
       ) {
         yield* stepItem(item);
       }

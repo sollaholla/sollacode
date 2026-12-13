@@ -555,7 +555,7 @@ function VibeReviewCard({
       {isExpanded ? (
         <div id={bodyId} className="flex flex-col gap-2.5 border-t border-border/60 p-3">
           {hasSummary && review.summary ? (
-            <div className="max-h-36 min-w-0 overflow-x-hidden overflow-y-auto rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+            <div className="min-w-0 rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
               <ChatMarkdown
                 text={review.summary}
                 cwd={markdownCwd}
@@ -568,7 +568,7 @@ function VibeReviewCard({
             </div>
           ) : null}
           {hasGrades ? (
-            <div className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-0.5">
+            <div className="flex flex-col gap-2">
               {review.grades.map((entry) => {
                 const meets = vibeGradeMeetsTarget(entry.grade, review.targetGrade);
                 const hasFindings = entry.findings.trim().length > 0;
@@ -591,7 +591,7 @@ function VibeReviewCard({
                       </span>
                     </div>
                     {hasFindings ? (
-                      <div className="mt-1.5 max-h-36 min-w-0 overflow-x-hidden overflow-y-auto pr-1 text-[11px] leading-relaxed text-muted-foreground">
+                      <div className="mt-1.5 min-w-0 text-[11px] leading-relaxed text-muted-foreground">
                         <ChatMarkdown
                           text={entry.findings}
                           cwd={markdownCwd}
@@ -1615,7 +1615,12 @@ export function VibeItemDetailPanel({
           </Button>
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [&_.chat-markdown_:not(pre)>code]:box-decoration-slice!">
+        <div
+          role="region"
+          aria-label="Item content"
+          tabIndex={0}
+          className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&_.chat-markdown_:not(pre)>code]:box-decoration-slice!"
+        >
           {error ? (
             <div
               role="alert"
@@ -2494,7 +2499,7 @@ export function VibeItemDetailPanel({
                 ) : null}
               </div>
             ) : item.description.trim().length > 0 ? (
-              <div className="max-h-60 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
+              <div className="min-w-0 rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={displayBrief}
                   cwd={markdownCwd}
@@ -2648,7 +2653,7 @@ export function VibeItemDetailPanel({
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Builder summary
               </h3>
-              <div className="max-h-48 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+              <div className="min-w-0 rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={item.submittedSummary}
                   cwd={markdownCwd}
@@ -2695,7 +2700,7 @@ export function VibeItemDetailPanel({
                 ) : null}
               </div>
               {item.releaseSummary ? (
-                <div className="max-h-48 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+                <div className="min-w-0 rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
                   <ChatMarkdown
                     text={item.releaseSummary}
                     cwd={markdownCwd}

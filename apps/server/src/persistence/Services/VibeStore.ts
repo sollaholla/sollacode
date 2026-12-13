@@ -602,6 +602,11 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** A numbered builder prompt was accepted in this chat, including a steer. */
+  readonly hasDeliveredBuilderPrompt: (
+    threadId: ThreadId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /** Follow only Agent continuations rooted at this builder turn. */
   readonly getBuilderContinuation: (input: {
     readonly threadId: ThreadId;

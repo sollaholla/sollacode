@@ -532,6 +532,17 @@ const startItem = (world: World, title = "Add a settings page") =>
     return item;
   });
 
+// Minimal 1x1 transparent PNG
+const tinyPngDataUrl =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const mockupUpload: UploadChatImageAttachment = {
+  type: "image",
+  name: "mockup.png" as UploadChatImageAttachment["name"],
+  mimeType: "image/png" as UploadChatImageAttachment["mimeType"],
+  sizeBytes: NonNegativeInt.make(68),
+  dataUrl: tinyPngDataUrl as UploadChatImageAttachment["dataUrl"],
+};
+
 const passingGrades: ReadonlyArray<VibeDisciplineGrade> = [
   { discipline: "Programming", grade: "A", findings: "" },
   { discipline: "UI/UX design", grade: "A+", findings: "" },
@@ -589,7 +600,87 @@ const gradeAndSettle = (
     yield* drainSettled;
   });
 
+const exhaustBuilder = Effect.fn("test.exhaustBuilder")(function* (
+  itemId: VibeItemId,
+  reason = "Gave up after 8 failed attempts: private diagnostic",
+) {
+  const { workerThreadId, promptMessageId } = yield* getItem(itemId);
+  assert.ok(workerThreadId && promptMessageId);
+  const sql = yield* SqlClient.SqlClient;
+  const now = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`
+    INSERT INTO thread_work_obligations
+      (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+       blocked_reason, created_at, updated_at)
+    VALUES (${promptMessageId}, ${workerThreadId}, ${`turn-start:${promptMessageId}`}, 'active-turn-recovery',
+      'cancelled', 'codex', ${reason}, ${now}, ${now})
+  `;
+  yield* drainSettled;
+  const paused = yield* getItem(itemId);
+  assert.strictEqual(paused.attention?.kind, "dispatch-failed");
+  assert.notInclude(paused.attention?.message ?? "", "private diagnostic");
+});
+
 describe("VibeScheduler in a folder project", () => {
+  for (const signal of ["bound", "receipt", "pending", "refused", "quota"] as const) {
+    it.effect(`rechecks a queued builder retry at pickup when delivery is ${signal}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { itemId } = yield* startItem(world);
+        const review = yield* handInAndOpenReview(world, itemId);
+        yield* gradeAndSettle(world, review, failingGrades);
+        yield* scheduler.drain;
+        yield* exhaustBuilder(itemId);
+        yield* boards.retryItem(itemId, "end");
+        yield* scheduler.drain;
+        yield* exhaustBuilder(
+          itemId,
+          signal === "refused"
+            ? "Provider rejected the request as invalid: private diagnostic"
+            : signal === "quota"
+              ? "Gave up after 8 failed attempts: usage limit private diagnostic"
+              : undefined,
+        );
+        const { workerThreadId: threadId, promptMessageId: messageId } = yield* getItem(itemId);
+        assert.ok(threadId && messageId);
+        const sql = yield* SqlClient.SqlClient;
+        const at = DateTime.formatIso(yield* DateTime.now);
+        if (signal === "quota")
+          assert.include((yield* getItem(itemId)).attention?.message ?? "", "account limits");
+        yield* boards.retryItem(itemId, "front");
+        const shell = world.shells.get(threadId);
+        assert.ok(shell);
+        if (signal === "bound") {
+          yield* settleTurn(world, { threadId, messageId, state: "completed", reply: "Finished." });
+        } else if (signal === "receipt") {
+          yield* sql`INSERT INTO projection_thread_activities
+          (activity_id,thread_id,kind,tone,summary,payload_json,created_at)
+          VALUES ('receipt',${threadId},'message.delivered','info','Accepted',json_object('messageId',${messageId}),${at})`;
+          yield* boards.startItem(itemId);
+        } else if (signal === "pending") {
+          world.shells.set(threadId, {
+            ...shell,
+            pendingWork: { kind: "active-turn-recovery", state: "sleeping", since: at },
+          });
+        }
+        const count = turnStarts(world).length;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const current = yield* getItem(itemId);
+        assert.strictEqual(current.workerThreadId, threadId);
+        if (signal === "refused" || signal === "quota") {
+          assert.lengthOf(turnStarts(world), count + 1);
+          assert.notInclude(lastTurnStart(world).message.text, "private diagnostic");
+        } else {
+          assert.lengthOf(turnStarts(world), count);
+          assert.strictEqual(current.promptMessageId, messageId);
+        }
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
   it.effect("runs an item from the queue through an independent review to done", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -3732,6 +3823,129 @@ const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, 
   );
 };
 
+for (const archived of [false, true]) {
+  it.effect(
+    `recovers an exhausted revision with images when the queued builder is ${archived ? "archived" : "idle"}`,
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const { itemId } = yield* boards.createItem({
+            projectId,
+            title: "Settings",
+            description: "Build from the mockup.",
+            attachments: [mockupUpload],
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const original = yield* getItem(itemId);
+          assert.ok(original.workerThreadId && original.worktreePath);
+          const review = yield* handInAndOpenReview(world, itemId);
+          yield* gradeAndSettle(world, review, failingGrades);
+          yield* scheduler.drain;
+          const file = NodePath.join(original.worktreePath, "app.txt");
+          NodeFS.writeFileSync(file, "unfinished work");
+          assert.deepStrictEqual(lastTurnStart(world).message.attachments, []);
+          yield* exhaustBuilder(itemId);
+          yield* boards.retryItem(itemId, "front");
+          yield* scheduler.drain;
+          assert.strictEqual(lastTurnStart(world).threadId, original.workerThreadId);
+          assert.strictEqual((yield* getItem(itemId)).promptSeq, 3);
+          yield* exhaustBuilder(itemId);
+          const clicks = yield* Effect.all(
+            [
+              Effect.result(boards.retryItem(itemId, "end")),
+              Effect.result(boards.retryItem(itemId, "end")),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.lengthOf(
+            clicks.filter((result) => result._tag === "Success"),
+            1,
+          );
+          if (archived) yield* archiveThread(world, original.workerThreadId);
+          const burst = Effect.all([scheduler.drain, scheduler.drain, scheduler.drain], {
+            concurrency: "unbounded",
+          });
+          yield* burst;
+          yield* scheduler.drain;
+          const next = yield* getItem(itemId);
+          assert.ok(next.workerThreadId && next.promptMessageId);
+          assert.notStrictEqual(next.workerThreadId, original.workerThreadId);
+          assert.isTrue(
+            Option.isNone(yield* boards.store.getItemByWorkerThread(original.workerThreadId)),
+          );
+          assert.strictEqual(
+            world.shells.get(original.workerThreadId)?.archivedAt !== null,
+            archived,
+          );
+          yield* Effect.flip(
+            boards.submitWork({ threadId: original.workerThreadId, summary: "Stale hand-in" }),
+          );
+          assert.strictEqual(
+            world.shells.get(next.workerThreadId)?.worktreePath,
+            original.worktreePath,
+          );
+          assert.strictEqual(next.branch, original.branch);
+          assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "unfinished work");
+          const start = lastTurnStart(world);
+          assert.strictEqual(start.threadId, next.workerThreadId);
+          assert.strictEqual(start.message.messageId, `vibe:${itemId}:4`);
+          assert.include(start.message.text, "Build from the mockup.");
+          assert.include(start.message.text, "The save button has no label");
+          assert.notInclude(start.message.text, "private diagnostic");
+          assert.deepStrictEqual(start.message.attachments, original.attachments);
+          yield* exhaustBuilder(itemId);
+          yield* burst;
+          const paused = yield* getItem(itemId);
+          assert.include(paused.attention?.message ?? "", "fresh builder");
+          assert.lengthOf(
+            turnStarts(world).filter((t) => t.threadId === next.workerThreadId),
+            1,
+          );
+          // A manual turn is not proof that the builder received its brief.
+          if (archived) {
+            yield* settleTurn(world, {
+              threadId: next.workerThreadId,
+              messageId: "manual",
+              state: "completed",
+            });
+          }
+          yield* boards.retryItem(itemId, "front");
+          yield* burst;
+          const retry = lastTurnStart(world);
+          assert.strictEqual(retry.threadId, next.workerThreadId);
+          assert.strictEqual(retry.message.messageId, `vibe:${itemId}:5`);
+          assert.deepStrictEqual(retry.message.attachments, original.attachments);
+          assert.lengthOf(
+            turnStarts(world).filter((t) => t.threadId === next.workerThreadId),
+            2,
+          );
+          const sql = yield* SqlClient.SqlClient;
+          const at = DateTime.formatIso(yield* DateTime.now);
+          if (archived) {
+            yield* sql`
+              INSERT INTO projection_thread_activities
+                (activity_id, thread_id, kind, tone, summary, payload_json, created_at)
+              VALUES ('accepted', ${next.workerThreadId}, 'message.delivered', 'info', 'Accepted',
+                json_object('messageId', ${retry.message.messageId}), ${at})
+            `;
+          } else {
+            yield* sql`
+              INSERT INTO thread_work_obligations
+                (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+                 created_at, updated_at)
+              VALUES ('accepted', ${next.workerThreadId}, ${`turn-start:${retry.message.messageId}`},
+                'active-turn-recovery', 'completed', 'codex', ${at}, ${at})
+            `;
+          }
+          assert.isTrue(yield* boards.store.hasDeliveredBuilderPrompt(next.workerThreadId, itemId));
+        }),
+      ),
+  );
+}
+
 const assertReviewerEditHold = (item: VibeItemRecord, nextItemId: VibeItemId) =>
   Effect.gen(function* () {
     const boards = yield* VibeBoards;
@@ -6611,16 +6825,7 @@ describe("VibeBoards", () => {
     "persists item tags and attachments and notifies the active agent on attachment updates",
     () => {
       const world = newWorld();
-      // Minimal 1x1 transparent PNG
-      const tinyPngDataUrl =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
-      const upload: UploadChatImageAttachment = {
-        type: "image",
-        name: "mockup.png" as UploadChatImageAttachment["name"],
-        mimeType: "image/png" as UploadChatImageAttachment["mimeType"],
-        sizeBytes: NonNegativeInt.make(68),
-        dataUrl: tinyPngDataUrl as UploadChatImageAttachment["dataUrl"],
-      };
+      const upload = mockupUpload;
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
