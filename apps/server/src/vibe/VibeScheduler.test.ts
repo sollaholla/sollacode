@@ -11,6 +11,7 @@ import {
   ProjectId,
   MessageId,
   VibeReleaseId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -41,6 +42,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerSettingsService } from "../serverSettings.ts";
+import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -79,6 +81,7 @@ const model: ModelSelection = {
  * board's MCP entry points. No provider ever runs.
  */
 interface World {
+  liveBuilder?: ThreadId;
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   readonly acceptedCommandIds: Set<string>;
@@ -283,6 +286,9 @@ const makeLayer = (
                   WHERE thread_id = ${command.threadId}
                 `.pipe(Effect.ignoreCause({ log: false }));
               }
+            } else if (command.type === "thread.session.set") {
+              const shell = world.shells.get(command.threadId);
+              if (shell) world.shells.set(command.threadId, { ...shell, session: command.session });
             } else if (command.type === "thread.settle") {
               const now = DateTime.formatIso(yield* DateTime.now);
               yield* sql`UPDATE projection_threads SET settled_override='settled', settled_at=${now} WHERE thread_id=${command.threadId}`.pipe(
@@ -333,6 +339,23 @@ const makeLayer = (
   const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
   const hostLayer = Layer.mergeAll(
     projections,
+    Layer.mock(ProviderService)({
+      listSessions: () =>
+        Effect.sync(() =>
+          world.liveBuilder
+            ? [
+                {
+                  threadId: world.liveBuilder,
+                  provider: ProviderDriverKind.make("codex"),
+                  runtimeMode: "full-access" as const,
+                  status: "connecting" as const,
+                  createdAt: "2026-06-01T12:00:00.000Z",
+                  updatedAt: "2026-06-01T12:00:00.000Z",
+                },
+              ]
+            : [],
+        ),
+    }),
     engine,
     gitLayer(options.realGit ?? false, options.worktreesDir),
   ).pipe(Layer.provideMerge(storeLayer));
@@ -3816,6 +3839,101 @@ const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, 
     (scratch) => Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
   );
 };
+
+for (const erased of [false, true]) {
+  it.effect(`reconciles a cancelled builder pickup with prior deletion = ${erased}`, () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const sql = yield* SqlClient.SqlClient;
+        const first = yield* startItem(world);
+        const { workerThreadId: threadId, itemId, worktreePath, promptMessageId } = first;
+        assert.ok(threadId && worktreePath && promptMessageId);
+        const file = NodePath.join(worktreePath, "app.txt");
+        NodeFS.writeFileSync(file, "unfinished work");
+        yield* settleTurn(world, {
+          threadId,
+          messageId: promptMessageId,
+          state: "interrupted",
+          reply: "keep this context",
+        });
+        yield* boards.moveItem({ itemId, beforeItemId: null, pauseAutoDequeue: true });
+        if (erased) {
+          yield* sql`DELETE FROM projection_thread_messages WHERE message_id = ${promptMessageId}`;
+        }
+        yield* boards.startItem(itemId);
+        yield* scheduler.drain;
+        const pickup = lastTurnStart(world);
+        assert.lengthOf(turnStarts(world), 2);
+        assert.include(pickup.message.text, "back up from where it stopped");
+        const now = pickup.createdAt;
+        const shell = world.shells.get(threadId)!;
+        world.shells.set(threadId, {
+          ...shell,
+          session: {
+            threadId,
+            status: "starting",
+            providerName: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now,
+          },
+        });
+        yield* sql`INSERT INTO thread_work_obligations
+          (obligation_id,thread_id,source_turn_id,kind,state,provider_instance_id,blocked_reason,created_at,updated_at)
+          VALUES ('pickup',${threadId},${`turn-start:${pickup.message.messageId}`},'active-turn-recovery','cancelled','codex','thread.turn-interrupt-requested',${now},${now})`;
+        world.liveBuilder = threadId;
+        yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+        yield* scheduler.drain;
+        assert.strictEqual(world.shells.get(threadId)?.session?.status, "starting");
+        assert.strictEqual((yield* getItem(itemId)).status, "working");
+        delete world.liveBuilder;
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(itemId)).attention?.kind, "dispatch-failed");
+        assert.strictEqual(world.shells.get(threadId)?.session?.status, "stopped");
+        assert.lengthOf(
+          world.commands.filter(
+            (c) =>
+              c.type === "thread.activity.append" &&
+              c.activity.kind === "provider.turn.start.failed",
+          ),
+          1,
+        );
+        assert.lengthOf(turnStarts(world), 2);
+        yield* boards.retryItem(itemId, "front");
+        if ((yield* getItem(itemId)).status === "queued") yield* boards.startItem(itemId);
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const retry = lastTurnStart(world);
+        assert.strictEqual(retry.threadId, threadId);
+        assert.notStrictEqual(retry.message.messageId, pickup.message.messageId);
+        yield* settleTurn(world, {
+          threadId,
+          messageId: retry.message.messageId,
+          state: "completed",
+        });
+        yield* boards.submitWork({ threadId, summary: "Ready." });
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(itemId)).status, "reviewing");
+        assert.lengthOf(
+          turnStarts(world).filter((c) => c.threadId === threadId),
+          3,
+        );
+        assert.strictEqual((yield* getItem(itemId)).worktreePath, worktreePath);
+        assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "unfinished work");
+        const messages =
+          yield* sql`SELECT message_id, text FROM projection_thread_messages WHERE thread_id = ${threadId}`;
+        assert.strictEqual(
+          messages.some((m) => m.message_id === promptMessageId),
+          !erased,
+        );
+        assert.isTrue(messages.some((m) => m.text === "keep this context"));
+      }),
+    ),
+  );
+}
 
 for (const archived of [false, true]) {
   it.effect(

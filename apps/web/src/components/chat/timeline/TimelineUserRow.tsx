@@ -871,6 +871,14 @@ function UnsentMessageIndicator({
   className?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
+  // The board owns this delivery and checks for late receipts before retrying.
+  if (/^vibe:[^:]+:\d+$/u.test(messageId)) {
+    return (
+      <span role="status" className={cn("text-[11px] text-muted-foreground", className)}>
+        Not sent. Retry the item in Vibe.
+      </span>
+    );
+  }
   const sending = ctx.sendingAgainMessageIds.has(messageId);
 
   return (

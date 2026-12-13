@@ -18,6 +18,8 @@ If a previously working builder exhausts two consecutive prompts without a reply
 
 The board keeps an item in progress while its chat is starting or waiting for an automatic retry. Previously, Vibe treated a missing provider turn ID as a lost prompt after two minutes, even when the server was still delivering it. Vibe now checks delivery for that specific message before resending it.
 
+If a resumed prompt says **Not sent**, open **Needs you** in Vibe and choose **Retry now**. Vibe checks for a late provider acknowledgement before sending another prompt. You can keep working in the same checkout without deleting any messages. Deleted messages stay deleted.
+
 If a local builder worker times out and closes before accepting the prompt, Solla automatically retries once with the same message.
 
 If the builder cannot start after recovery ends, open the item under **Needs you**, check its chat for the provider error, and retry the item. The startup warning clears when the board confirms recovery, including after reconnecting.

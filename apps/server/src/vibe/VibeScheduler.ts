@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   CommandId,
+  EventId,
   MessageId,
   NonNegativeInt,
   ThreadId,
@@ -907,6 +908,91 @@ export const make = Effect.gen(function* () {
   const closeReview = (review: VibeReviewRecord, status: VibeReviewRecord["status"]) =>
     patchReview(review, (current, now) => ({ ...current, status, completedAt: now }));
 
+  // An interrupt cancels the delivery transactionally, but its asynchronous
+  // teardown can leave a starting session behind. Never stop a provider here.
+  const reconcileCancelledBuilder = Effect.fn("VibeScheduler.reconcileCancelledBuilder")(function* (
+    chat: OrchestrationThreadShell,
+    messageId: MessageId,
+    cancelledAt: string,
+    reason: string | null,
+  ) {
+    const { session, id: threadId } = chat;
+    if (
+      chat.pendingWork ||
+      chat.hasPendingApprovals ||
+      chat.hasPendingUserInput ||
+      session?.activeTurnId ||
+      chat.latestTurn?.state === "running"
+    )
+      return false;
+    const stale = session?.status === "starting" || session?.status === "running";
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      stale &&
+      (Option.isNone(providers) || now - Date.parse(session.updatedAt) < VIBE_PROMPT_START_STALL_MS)
+    )
+      return false;
+    if (Option.isSome(providers)) {
+      const sessions = yield* providers.value.listSessions({ includeStale: true });
+      if (
+        sessions.some(
+          (s) =>
+            s.threadId === threadId &&
+            (s.status === "running" ||
+              s.status === "connecting" ||
+              s.activeTurnId ||
+              (s.activeBackgroundTaskCount ?? 0) > 0),
+        )
+      )
+        return false;
+    }
+    // A late binding or consumption receipt wins even during the runtime lookup.
+    const receipt = Option.getOrNull(yield* store.getPromptTurn({ threadId, messageId }));
+    if (
+      receipt?.turnId !== null ||
+      receipt.state !== "cancelled" ||
+      receipt.deliveryUpdatedAt !== cancelledAt
+    )
+      return false;
+    const createdAt = yield* nowIso;
+    if (stale) {
+      yield* engine.dispatch({
+        type: "thread.session.set",
+        threadId,
+        createdAt,
+        commandId: CommandId.make(`vibe-settle-start:${messageId}:${session.updatedAt}`),
+        expectedSession: { updatedAt: session.updatedAt, activeTurnId: null },
+        session: { ...session, status: "stopped", lastError: null, updatedAt: createdAt },
+      });
+      // Observe the guarded session write before offering Retry.
+      return false;
+    }
+    // Interrupts bypass the provider's normal turn-start failure activity.
+    if (session?.status === "stopped" || reason === "thread.turn-interrupt-requested") {
+      const id = `vibe-start-cancelled:${messageId}`;
+      yield* engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make(id),
+        threadId,
+        createdAt,
+        activity: {
+          id: EventId.make(id),
+          kind: "provider.turn.start.failed",
+          tone: "error",
+          turnId: null,
+          createdAt,
+          summary: "Builder delivery cancelled",
+          payload: {
+            messageId,
+            deliveryCancelled: true,
+            detail: builderStartFailure(true, reason),
+          },
+        },
+      });
+    }
+    return true;
+  });
+
   const observeChat = (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -929,20 +1015,28 @@ export const make = Effect.gen(function* () {
         settleSeen.delete(input.threadId);
         // Orchestration owns delivery across queueing, backoff and restarts.
         // A fresh command here can race the provider and hide its real turn.
-        if (vibeThreadHasActiveTurn(chat) || (turn && turn.state !== "cancelled")) {
+        if (
+          turn?.state === "cancelled" &&
+          turn.deliveryUpdatedAt &&
+          input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)
+        ) {
+          if (
+            now - Date.parse(turn.deliveryUpdatedAt) < VIBE_SETTLE_STABLE_MS ||
+            !(yield* reconcileCancelledBuilder(
+              chat,
+              input.messageId,
+              turn.deliveryUpdatedAt,
+              turn.blockedReason,
+            ).pipe(Effect.orElseSucceed(() => false)))
+          )
+            return { kind: "busy" };
+        } else if (vibeThreadHasActiveTurn(chat) || (turn && turn.state !== "cancelled")) {
           return { kind: "busy" };
         }
         const dispatched = isoMs(input.dispatchedAt);
         if (!turn && (dispatched === null || now - dispatched < VIBE_PROMPT_START_STALL_MS)) {
           return { kind: "busy" };
         }
-        // Let a matching late turn binding win over cancellation before alerting.
-        if (
-          input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
-          turn?.deliveryUpdatedAt &&
-          now - Date.parse(turn.deliveryUpdatedAt) < VIBE_SETTLE_STABLE_MS
-        )
-          return { kind: "busy" };
         return {
           kind: "not-started",
           cancelled: turn?.state === "cancelled",

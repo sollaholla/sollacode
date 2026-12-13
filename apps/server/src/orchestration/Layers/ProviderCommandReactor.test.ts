@@ -7966,11 +7966,17 @@ describe("ProviderCommandReactor", () => {
       recovers: true,
     },
     {
+      name: "retries a Vibe builder after deletion and a startup timeout",
+      builder: true,
+      erase: true,
+      recovers: true,
+    },
+    {
       name: "retries a Vibe builder startup timeout once before cancellation",
       builder: true,
       recovers: false,
     },
-  ])("$name", async ({ builder, recovers }) => {
+  ])("$name", async ({ builder, recovers, erase }) => {
     const threadId = ThreadId.make(builder ? "vibe-item:example:worker" : "thread-1");
     let failStartup = true;
     const harness = await createHarness({
@@ -7988,7 +7994,39 @@ describe("ProviderCommandReactor", () => {
             )
           : Effect.succeed(session),
     });
-    const messageId = asMessageId("vibe:example:1");
+    const previousId = asMessageId("vibe:example:1");
+    if (builder) {
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("previous-builder"),
+        threadId,
+        message: {
+          messageId: previousId,
+          role: "user",
+          text: "previous brief",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: "2026-01-01T00:00:00.100Z",
+      });
+      await harness.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("requeue-builder"),
+        threadId,
+        createdAt: "2026-01-01T00:00:00.200Z",
+      });
+      if (erase)
+        await harness.dispatch({
+          type: "thread.message.erase",
+          commandId: CommandId.make("erase-previous"),
+          threadId,
+          messageId: previousId,
+          createdAt: "2026-01-01T00:00:00.300Z",
+        });
+    }
+    const messageId = asMessageId("vibe:example:2");
     const now = "2026-01-01T00:00:01.000Z";
     await harness.dispatch({
       type: "thread.turn.start",
@@ -8065,6 +8103,34 @@ describe("ProviderCommandReactor", () => {
     expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ messageId });
     expect(harness.sendTurn).toHaveBeenCalledTimes(1);
     const thread = await readThread();
+    if (builder) {
+      expect(thread?.messages.some((m) => m.id === previousId)).toBe(!erase);
+      expect(outcome.state).toBe("completed");
+      const createdAt = "2026-01-01T00:00:02.000Z";
+      await harness.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make("builder-received"),
+        threadId,
+        createdAt,
+        activity: {
+          id: EventId.make("builder-received"),
+          kind: "message.delivered",
+          tone: "info",
+          summary: "Received",
+          payload: { messageId },
+          turnId: asTurnId("turn-1"),
+          createdAt,
+        },
+      });
+      expect(
+        Option.getOrNull(
+          await runtime!.runPromise(harness.vibeStore.getPromptTurn({ threadId, messageId })),
+        ),
+      ).toMatchObject({
+        turnId: "turn-1",
+        state: "running",
+      });
+    }
     expect(thread?.session?.lastError).toBeNull();
     expect(
       thread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
