@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { NonNegativeInt, type VibeStorageCleanupResult } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -63,10 +64,14 @@ export function makeWorktreeBudget(
 ) {
   // Cache immutable trees only. No walks of existing checkouts or dependencies.
   const sizes = new Map<string, number>();
+  // An oversized tree or an unavailable object must not trigger another full
+  // listing on each scheduler wake. Manual Retry always bypasses this delay.
+  const failedUntil = new Map<string, number>();
   const estimate = Effect.fn("Vibe.estimateCheckout")(function* (
     root: string,
     branch: string,
     strict: boolean,
+    polling: boolean,
   ) {
     const options = strict
       ? { timeoutMs: 30000, env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" } }
@@ -81,26 +86,51 @@ export function makeWorktreeBudget(
     const key = strict ? "strict:" + tree : tree;
     const cached = sizes.get(key);
     if (cached !== undefined) return cached;
-    const listing = yield* git.run(root, ["ls-tree", "-r", "--format=%(objectsize)", tree], {
-      ...options,
-      maxOutputBytes: 8 * 1024 ** 2,
+    if (strict && polling && (failedUntil.get(key) ?? 0) > (yield* Clock.currentTimeMillis))
+      return null;
+    const failed = Effect.gen(function* () {
+      if (strict) {
+        if (failedUntil.size >= 64) failedUntil.clear();
+        failedUntil.set(key, (yield* Clock.currentTimeMillis) + 60000);
+      }
+      return null;
     });
-    if (listing.exitCode !== 0 || listing.stdoutTruncated) return null;
+    const listing = yield* git
+      .run(root, ["ls-tree", "-r", "--format=%(objectsize)", tree], {
+        ...options,
+        maxOutputBytes: 8 * 1024 ** 2,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      !listing ||
+      listing.exitCode !== 0 ||
+      listing.stdoutTruncated ||
+      (strict && listing.stdout.length > 8 * 1024 ** 2)
+    )
+      return yield* failed;
     let bytes = 0;
     let count = 0;
-    for (const size of listing.stdout.trimEnd().split("\n")) {
+    const output = listing.stdout.trimEnd();
+    for (let offset = 0; offset < output.length; ) {
+      const end = output.indexOf("\n", offset);
+      const size = output.slice(offset, end < 0 ? output.length : end);
+      offset = end < 0 ? output.length : end + 1;
+      if (strict) {
+        if (++count > 500000 || !/^\d+$/u.test(size)) return yield* failed;
+        if (count % 8192 === 0) yield* Effect.yieldNow;
+      }
       if (size === "") continue;
-      if (strict && (++count > 500000 || !/^\d+$/u.test(size))) return null;
       if (size === "-") {
         bytes += GiB;
         continue;
       }
       const length = Number(size);
-      if (!Number.isSafeInteger(length) || length < 0) return null;
+      if (!Number.isSafeInteger(length) || length < 0) return yield* failed;
       bytes += Math.max(1, Math.ceil(length / 4096)) * 4096;
-      if (strict && !Number.isSafeInteger(bytes)) return null;
+      if (strict && !Number.isSafeInteger(bytes)) return yield* failed;
     }
     if (sizes.size >= 64) sizes.clear();
+    failedUntil.delete(key);
     sizes.set(key, bytes);
     return bytes;
   });
@@ -111,6 +141,7 @@ export function makeWorktreeBudget(
     branch: string;
     reserve: number;
     strict?: boolean;
+    polling?: boolean;
   }) {
     if (input.reserve === 0) return null;
     const resume = "Vibe will retry automatically when space is available.";
@@ -121,7 +152,7 @@ export function makeWorktreeBudget(
     if (!input.strict && free < input.reserve + buffer) {
       return `Paused with ${formatGiB(free)} free. Vibe needs ${formatGiB(input.reserve)} in reserve plus checkout space and a 256 MiB working buffer. ${resume}`;
     }
-    const bytes = yield* estimate(input.root, input.branch, !!input.strict).pipe(
+    const bytes = yield* estimate(input.root, input.branch, !!input.strict, !!input.polling).pipe(
       Effect.orElseSucceed(() => null),
     );
     if (input.strict && bytes === null)

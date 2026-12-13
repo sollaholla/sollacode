@@ -81,16 +81,20 @@ export async function rejectReparse(paths: string[]) {
 async function identity(t: Target) {
   if (!managedPath(t.worktreesDir, t.path)) throw new Error("outside managed worktrees");
   const paths = [t.worktreesDir, NodePath.dirname(t.path), t.path, NodePath.join(t.path, ".git")];
-  const stats = await Promise.all(paths.map((p) => NodeFSP.lstat(p, { bigint: true })));
-  if (
-    stats.some((s, i) =>
-      i === 3 ? !s.isFile() || s.size > 32768n || s.nlink !== 1n : !s.isDirectory(),
-    ) ||
-    pathKey(await NodeFSP.realpath(t.path)) !== pathKey(t.path) ||
-    pathKey(await NodeFSP.realpath(t.worktreesDir)) !== pathKey(t.worktreesDir)
-  )
-    throw new Error("linked checkout");
-  await rejectReparse(paths);
+  const stats = [];
+  for (const path of paths) {
+    const stat = await NodeFSP.lstat(path, { bigint: true });
+    if (
+      path === paths[3]
+        ? !stat.isFile() || stat.size > 32768n || stat.nlink !== 1n
+        : !stat.isDirectory()
+    )
+      throw new Error("linked checkout");
+    await rejectReparse([path]);
+    if (pathKey(await NodeFSP.realpath(path)) !== pathKey(path))
+      throw new Error("aliased checkout");
+    stats.push(stat);
+  }
   return stats.map((s) => String(s.dev) + ":" + s.ino).join("/") + ":" + stats[3]!.ctimeNs;
 }
 
@@ -244,8 +248,13 @@ const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
     return yield* Effect.fail("Unverified checkout or branch.");
   yield* Effect.tryPromise(async () => {
     const back = NodePath.join(admin, "gitdir");
-    const existing = [admin, NodePath.dirname(admin), back, NodePath.join(admin, "commondir")];
-    for (const p of existing) if ((await NodeFSP.lstat(p)).isSymbolicLink()) throw new Error();
+    for (const dir of [NodePath.dirname(admin), admin]) {
+      if (!(await NodeFSP.lstat(dir)).isDirectory()) throw new Error();
+      await rejectReparse([dir]);
+    }
+    const existing = [back, NodePath.join(admin, "commondir")];
+    for (const p of existing) if (!(await NodeFSP.lstat(p)).isFile()) throw new Error();
+    await rejectReparse(existing);
     if (
       !(await NodeFSP.stat(back)).isFile() ||
       (await NodeFSP.stat(back)).size > 32768 ||
@@ -261,7 +270,8 @@ const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
       if (!s) continue;
       if (name === "locked" || (name === "info" ? !s.isDirectory() : !s.isFile() || s.nlink !== 1))
         throw new Error();
-      existing.push(p);
+      if (name === "info") await rejectReparse([p]);
+      else existing.push(p);
     }
     await rejectReparse(existing);
   }).pipe(Effect.mapError(() => "Pinned, linked or unverified Git metadata."));
@@ -317,40 +327,68 @@ const skipped = Effect.fn("Vibe.skipped")(function* (git: VibeGitRunner, path: s
   return files;
 });
 
-async function checkFiles(t: Target, files: string[], mode: "present" | "absent" | "recover") {
-  const dirs = new Set<string>();
+// A leaf lstat follows every intermediate link. Complete one level, including
+// the Windows attribute check, before issuing any requests for the next level.
+export async function checkFiles(
+  t: Pick<Target, "path">,
+  files: string[],
+  mode: "present" | "absent" | "recover",
+  probe = (path: string) => NodeFSP.lstat(path),
+) {
+  const levels: Set<string>[] = [];
+  let count = 0;
+  for (const file of files) {
+    const parts = file.split("/");
+    if (parts.length > 64) throw new Error("Path too deep");
+    let path = t.path;
+    for (let depth = 0; depth < parts.length - 1; depth++) {
+      path = NodePath.join(path, parts[depth]!);
+      const level = (levels[depth] ??= new Set<string>());
+      if (!level.has(path) && ++count > maxEntries) throw new Error("Too many directories");
+      level.add(path);
+    }
+  }
+  const absent = new Set<string>();
   const missing: string[] = [];
-  for (let i = 0; i < files.length; i += 32) {
-    await Promise.all(
-      files.slice(i, i + 32).map(async (file) => {
-        const path = NodePath.join(t.path, file);
-        for (let dir = NodePath.dirname(path); dir !== t.path; dir = NodePath.dirname(dir)) {
-          if (dirs.has(dir)) break;
-          if (dir === NodePath.dirname(dir) || dirs.size >= maxEntries) throw new Error();
-          dirs.add(dir);
-        }
-        const s = await NodeFSP.lstat(path).catch((e: NodeJS.ErrnoException) => {
-          if (e.code !== "ENOENT") throw e;
-        });
-        if (!s) missing.push(file);
-        if (s ? !s.isFile() || mode === "absent" : mode === "present") throw new Error();
-      }),
-    );
+  async function inspect(entries: string[], directory: boolean) {
+    const existing: string[] = [];
+    for (let i = 0; i < entries.length; i += 32) {
+      await Promise.all(
+        entries.slice(i, i + 32).map(async (entry) => {
+          const path = directory ? entry : NodePath.join(t.path, entry);
+          const stat = absent.has(NodePath.dirname(path))
+            ? undefined
+            : await probe(path).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+              });
+          if (!stat) {
+            if (mode === "present") throw new Error("Missing tracked path");
+            if (directory) absent.add(path);
+            else missing.push(entry);
+            return;
+          }
+          if (directory ? !stat.isDirectory() : !stat.isFile() || mode === "absent")
+            throw new Error("Unsafe tracked path");
+          existing.push(path);
+        }),
+      );
+    }
+    await rejectReparse(existing);
   }
-  const existing: string[] = [];
-  for (const dir of dirs) {
-    const s = await NodeFSP.lstat(dir).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== "ENOENT") throw e;
-    });
-    if (s && !s.isDirectory()) throw new Error();
-    if (s) existing.push(dir);
-  }
-  await rejectReparse(
-    existing.concat(mode === "present" ? files.map((f) => NodePath.join(t.path, f)) : []),
-  );
+  for (const level of levels) await inspect([...level], true);
+  await inspect(files, false);
   return missing;
 }
 
+// Compare both sides with the same Markdown edge punctuation removed. A
+// collision can only retain extra files, never enlarge the owner's drop list.
+function evidenceKey(word: string) {
+  let start = 0,
+    end = word.length;
+  while (start < end && word[start] === "_") start++;
+  while (end > start && (word[end - 1] === "_" || word[end - 1] === ".")) end--;
+  return word.slice(start, end);
+}
 function plan(tree: string, policy: NonNullable<StoragePolicy["sparse"]>, evidence: string) {
   if (evidence.length > 2 ** 20) throw new Error();
   const references = new Set(
@@ -360,7 +398,7 @@ function plan(tree: string, policy: NonNullable<StoragePolicy["sparse"]>, eviden
       )
       .toLowerCase()
       .split(/[^a-z0-9_.-]+/u)
-      .map((part) => part.replace(/\.+$/u, "")),
+      .map(evidenceKey),
   );
   const rows = tree.split("\0");
   if (rows.pop() !== "" || rows.length > maxEntries) throw new Error();
@@ -384,7 +422,7 @@ function plan(tree: string, policy: NonNullable<StoragePolicy["sparse"]>, eviden
     // Evidence may be a relative path, Markdown link or an absolute Windows path.
     // Keep every match on the basename, including duplicates in other directories.
     const name = NodePath.posix.basename(file).toLowerCase();
-    if (references.has(name.split(" ").at(-1)!)) includes.push("/" + file);
+    if (references.has(evidenceKey(name.split(" ").at(-1)!))) includes.push("/" + file);
     else {
       files.push(file);
       bytes += Math.max(1, Math.ceil(length / 4096)) * 4096;
@@ -502,6 +540,7 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
     if (selection.size < sparse.thresholdBytes) return result("small", "");
     if (!selection.files.length) return result("blocked", "No eligible tracked paths.");
     yield* Effect.tryPromise(() => checkFiles(t, selection.files, "present"));
+    if (!(yield* confirm)) return result("blocked", "Worktree ownership changed.");
     const latest = yield* verify(git, t, false);
     if (
       before.identity !== latest.identity ||

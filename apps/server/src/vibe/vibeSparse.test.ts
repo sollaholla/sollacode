@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Real isolated linked Git checkouts.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -7,6 +8,7 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import type { VibeGitRunner } from "./vibeGit.ts";
 import {
+  checkFiles,
   manageSparse,
   managedPath,
   journalPath,
@@ -94,7 +96,8 @@ it.effect(
       };
       try {
         NodeFS.mkdirSync(NodePath.join(root, "assets", "pics"), { recursive: true });
-        NodeFS.writeFileSync(NodePath.join(root, "assets", "pics", "proof.png"), "proof");
+        NodeFS.writeFileSync(NodePath.join(root, "assets", "proof.png"), "proof");
+        NodeFS.writeFileSync(NodePath.join(root, "assets", "pics", "second.png"), "second");
         NodeFS.writeFileSync(NodePath.join(root, "assets", "data.bin"), "data");
         NodeFS.writeFileSync(NodePath.join(root, "code"), "code");
         NodeFS.writeFileSync(NodePath.join(root, ".gitignore"), "*.tmp\n");
@@ -139,7 +142,7 @@ it.effect(
             config,
             reserve,
             action,
-            "assets/pics/proof.png",
+            "_assets/proof.png_ and **[capture](assets/pics/second.png)**",
             Effect.succeed(confirm),
           );
         expect((yield* manage("retain", t, true, null)).kind).toBe("full");
@@ -147,7 +150,7 @@ it.effect(
         run("config", "extensions.worktreeConfig", "true");
         const shared = NodeFS.readFileSync(NodePath.join(root, ".git", "config"));
         const asset = NodePath.join(path, "assets", "data.bin");
-        const evidence = NodePath.join(path, "assets", "pics", "proof.png");
+        const evidence = NodePath.join(path, "assets", "proof.png");
         const stamp = NodeFS.statSync(evidence).mtimeMs;
         NodeFS.writeFileSync(NodePath.join(path, "assets", "local.tmp"), "ignored");
         NodeFS.writeFileSync(NodePath.join(path, "assets", "notes"), "untracked");
@@ -166,11 +169,47 @@ it.effect(
         run("worktree", "unlock", path);
         expect((yield* manage("retain", t, false)).message).toContain("ownership");
         expect(NodeFS.existsSync(asset)).toBe(true);
+        let claims = 0;
+        const claimed = yield* manageSparse(
+          git,
+          t,
+          policy,
+          1,
+          "retain",
+          "_assets/proof.png_",
+          Effect.sync(() => ++claims === 1),
+        );
+        expect(claimed.message).toContain("ownership");
+        expect(claims).toBe(2);
+        expect(NodeFS.existsSync(asset)).toBe(true);
+        const lateLock = yield* manageSparse(
+          git,
+          t,
+          policy,
+          1,
+          "retain",
+          "_assets/proof.png_",
+          Effect.sync(() => {
+            run("worktree", "lock", path);
+            return true;
+          }),
+        );
+        expect(lateLock.message).toContain("Pinned");
+        console.info("C4 late changes", {
+          claimChecks: claims,
+          ownership: claimed.message,
+          metadata: lateLock.message,
+        });
+        expect(NodeFS.existsSync(journalPath(stateDir, t.itemId, path))).toBe(false);
+        run("worktree", "unlock", path);
         const kept = yield* manage();
         expect(kept.kind, kept.message).toBe("retained");
         expect(NodeFS.existsSync(asset)).toBe(false);
         expect(NodeFS.readFileSync(evidence, "utf8")).toBe("proof");
         expect(NodeFS.statSync(evidence).mtimeMs).toBe(stamp);
+        expect(
+          NodeFS.readFileSync(NodePath.join(path, "assets", "pics", "second.png"), "utf8"),
+        ).toBe("second");
         expect(NodeFS.readFileSync(NodePath.join(path, "assets", "local.tmp"), "utf8")).toBe(
           "ignored",
         );
@@ -183,6 +222,10 @@ it.effect(
         const log = journalPath(stateDir, t.itemId, t.path);
         const journal = yield* Effect.promise(() => readJournal(log));
         expect(journal?.files).toEqual(["assets/data.bin"]);
+        console.info("C3 retained evidence and local files", {
+          dropped: journal?.files,
+          proofTimestampUnchanged: NodeFS.statSync(evidence).mtimeMs === stamp,
+        });
         expect((yield* manage("restore", t, true, null, Number.MAX_SAFE_INTEGER)).kind).toBe(
           "low-disk",
         );
@@ -198,6 +241,10 @@ it.effect(
         NodeFS.unlinkSync(asset);
         const interrupted = yield* manage();
         expect(interrupted.kind, interrupted.message).toBe("full");
+        console.info("C6 interrupted before index commit", {
+          recovery: interrupted.kind,
+          journalRemaining: NodeFS.existsSync(log),
+        });
         expect(NodeFS.readFileSync(asset, "utf8")).toBe("data");
       } finally {
         NodeFS.rmSync(stateDir, { recursive: true, force: true });
@@ -205,3 +252,30 @@ it.effect(
     }),
   30000,
 );
+
+it("C4 traces ancestor checks and never probes a leaf through an external link", async () => {
+  const dir = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sparse-trace-")),
+  );
+  try {
+    const path = NodePath.join(dir, "managed");
+    const external = NodePath.join(dir, "external");
+    NodeFS.mkdirSync(path);
+    NodeFS.mkdirSync(external);
+    NodeFS.writeFileSync(NodePath.join(external, "proof.png"), "external");
+    NodeFS.symlinkSync(external, NodePath.join(path, "assets"), "junction");
+    for (const mode of ["present", "absent", "recover"] as const) {
+      const probes: string[] = [];
+      await expect(
+        checkFiles({ path }, ["assets/proof.png", "assets/deeper/leaf"], mode, (entry) => {
+          probes.push(NodePath.relative(path, entry));
+          return NodeFSP.lstat(entry);
+        }),
+      ).rejects.toThrow("Unsafe tracked path");
+      expect(probes).toEqual(["assets"]);
+      console.info("C4 lstat trace", { mode, probes });
+    }
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});

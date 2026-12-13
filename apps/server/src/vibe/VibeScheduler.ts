@@ -392,7 +392,7 @@ export const make = Effect.gen(function* () {
 
   let nextPressureCleanup = 0;
   const budget = makeWorktreeBudget(boards.git);
-  const checkSpace = (root: string, branch: string, project: string) => {
+  const checkSpace = (root: string, branch: string, project: string, polling = false) => {
     const policy = storagePolicy(project);
     if (policy === "invalid")
       return Effect.succeed("Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.");
@@ -400,6 +400,7 @@ export const make = Effect.gen(function* () {
       root,
       branch,
       strict: !!policy,
+      polling,
       reserve: Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
       directory: Option.isSome(serverConfig)
         ? worktreeDiskDirectory(serverConfig.value.worktreesDir, root)
@@ -5454,6 +5455,12 @@ export const make = Effect.gen(function* () {
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
         const { workspaceRoot, detection } = context.value;
+        // Match setup's repository-specific target. A different (smaller)
+        // default tree could otherwise requeue a blocked card on every drain.
+        const settings = storagePolicy(board.projectId)
+          ? yield* boards.scopedBoard(board, context.value).pipe(Effect.orElseSucceed(() => null))
+          : board;
+        if (!settings) continue;
         const checked = new Map<string, string | null>();
         for (const item of lowDiskWaiting) {
           if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
@@ -5471,17 +5478,18 @@ export const make = Effect.gen(function* () {
               );
               if (
                 yield* withWorktreeDisk(
-                  checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId),
+                  checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId, true),
                 )
               )
                 continue;
             }
           } else {
-            const branch = vibeItemTargetBranch(item, board.targetBranch) ?? detection.baseBranch;
+            const branch =
+              vibeItemTargetBranch(item, settings.targetBranch) ?? detection.baseBranch;
             if (!checked.has(branch))
               checked.set(
                 branch,
-                yield* withWorktreeDisk(checkSpace(workspaceRoot, branch, item.projectId)),
+                yield* withWorktreeDisk(checkSpace(workspaceRoot, branch, item.projectId, true)),
               );
             if (checked.get(branch) !== null) continue;
           }

@@ -10598,6 +10598,105 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
+    "C2 sizes an 8192-entry tree once across blocked drains and admits Retry only after recovery",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-sized-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const worktreesDir = NodePath.join(scratch, "worktrees");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      const previous = process.env.T3CODE_VIBE_STORAGE;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const write = (args: string[], input?: string) => {
+          const result = runGit(repo, args, undefined, input);
+          assert.strictEqual(result.exitCode, 0, result.stderr);
+          return result.stdout.trim();
+        };
+        // Reuse one compressible blob. The fixture never checks out the 32 GiB tree.
+        const oid = write(["hash-object", "-w", "--stdin"], "a".repeat(4 * 1024 ** 2));
+        const rows = Array.from(
+          { length: 8192 },
+          (_, i) => "100644 blob " + oid + "\tasset-" + i + "\n",
+        );
+        const tree = write(["mktree"], rows.join(""));
+        const tip = write(["commit-tree", tree, "-m", "Large fixture"]);
+        write(["branch", "large", tip]);
+        yield* boards.updateBoard({ projectId, targetBranch: "large" });
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
+        const calls = vi.spyOn(boards.git, "run");
+        const materialize = boards.git.createWorktree;
+        const create = vi.spyOn(boards.git, "createWorktree").mockImplementation((input) => {
+          if (input.baseBranch !== "main" || input.startCommit !== write(["rev-parse", "main"]))
+            return Effect.die("Unexpected materialization");
+          return materialize(input);
+        });
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Budget trace",
+          description: "Check admission",
+        });
+        yield* scheduler.drain;
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.attention?.kind, "low-disk");
+        assert.isNull(blocked.worktreePath);
+        const first = calls.mock.calls.length;
+        for (let i = 0; i < 8; i++) yield* scheduler.drain;
+        const listings = calls.mock.calls.filter(([, args]) => args[0] === "ls-tree");
+        const polls = calls.mock.calls.slice(first);
+        const probes = polls.filter(([, args]) => args.some((arg) => arg.endsWith("^{tree}")));
+        console.info("C2 Git trace", {
+          entries: 8192,
+          drains: 8,
+          initialGitCalls: first,
+          pollGitCalls: polls.length,
+          treeProbes: probes.length,
+          objectSizeListings: listings.length,
+          createCalls: create.mock.calls.length,
+          outputLimit: listings[0]?.[2]?.maxOutputBytes,
+        });
+        assert.lengthOf(listings, 1);
+        assert.strictEqual(listings[0]![1].at(-1), tree);
+        assert.strictEqual(listings[0]![2]?.maxOutputBytes, 8 * 1024 ** 2);
+        assert.lengthOf(probes, 8);
+        assert.isAtMost(polls.length, 8 * 6);
+        assert.lengthOf(create.mock.calls, 0);
+        assert.isFalse(NodeFS.existsSync(worktreesDir));
+        assert.strictEqual((yield* getItem(item.itemId)).updatedAt, blocked.updatedAt);
+        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
+        calls.mockRestore();
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        const started = yield* getItem(item.itemId);
+        assert.lengthOf(create.mock.calls, 1);
+        create.mockRestore();
+        assert.strictEqual(started.status, "working");
+        assert.ok(started.worktreePath);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(started.worktreePath, "app.txt"), "utf8"),
+          "initial",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true, worktreesDir })),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previous;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "cleans up attachments, worktrees, dead fields, compacted done snapshots, clearDone, low-disk guard, release rotation, and storage maintenance",
     () => {
       const world = newWorld();
@@ -10908,7 +11007,9 @@ describe("VibeBoards", () => {
         });
         assert.include(notes.join(" "), "Retained sparse");
         assert.isFalse(NodeFS.existsSync(asset));
-        delete process.env.T3CODE_VIBE_STORAGE;
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
         yield* store.saveItem({
           ...eligible,
           status: "queued",
@@ -10917,7 +11018,31 @@ describe("VibeBoards", () => {
           completedAt: null,
         });
         yield* scheduler.drain;
+        const pausedRestore = yield* getItem(item2.itemId);
+        assert.strictEqual(pausedRestore.attention?.kind, "low-disk");
+        assert.isNull(pausedRestore.workerThreadId);
+        assert.isFalse(NodeFS.existsSync(asset));
+        delete process.env.T3CODE_VIBE_STORAGE;
+        const push = world.commands.push.bind(world.commands);
+        const filesAtDispatch: string[] = [];
+        const dispatch = vi.spyOn(world.commands, "push").mockImplementation((...commands) => {
+          for (const command of commands)
+            if (command.type === "thread.turn.start") {
+              filesAtDispatch.push(NodeFS.readFileSync(asset, "utf8"));
+            }
+          return push(...commands);
+        });
+        yield* boards.retryItem(item2.itemId, "end");
+        yield* scheduler.drain; // restore and open the builder chat
+        yield* scheduler.drain; // dispatch the first turn
+        dispatch.mockRestore();
+        assert.deepEqual(filesAtDispatch, ["base\nfirst\nsecond\n"]);
         assert.strictEqual(NodeFS.readFileSync(asset, "utf8"), "base\nfirst\nsecond\n");
+        console.info("C5 sparse checkout Retry", {
+          blocked: pausedRestore.attention?.kind,
+          workerBeforeRetry: pausedRestore.workerThreadId,
+          restoredBeforeTurnStart: filesAtDispatch.length === 1,
+        });
         assert.strictEqual((yield* getItem(item2.itemId)).status, "working");
         yield* boards.moveItem({ itemId: item2.itemId, beforeItemId: null });
         yield* store.saveItem(eligible);
