@@ -1170,6 +1170,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         ownerId: item.itemId,
         stillInactive: stillInactive(item, options?.clearItemRecord === true),
+        withRemovalLock: withLock,
       };
       const result = yield* (
         options?.discardTokens

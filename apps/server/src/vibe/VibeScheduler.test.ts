@@ -144,10 +144,12 @@ const makeRepository = (root: string) => {
 };
 
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
-const gitLayer = (real: boolean, worktreesDir?: string) =>
+const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Effect<void>) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        if (beforeStatus && input.args[0] === "status" && input.args.includes("--ignored=matching"))
+          yield* beforeStatus;
         if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
         const result = runGit(input.cwd, input.args, input.env);
         if (input.consumeStdout) {
@@ -180,7 +182,11 @@ const gitLayer = (real: boolean, worktreesDir?: string) =>
 
 const makeLayer = (
   world: World,
-  options: { readonly worktreesDir?: string; readonly realGit?: boolean } = {},
+  options: {
+    readonly worktreesDir?: string;
+    readonly realGit?: boolean;
+    readonly beforeStatus?: Effect.Effect<void>;
+  } = {},
 ) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
@@ -334,7 +340,7 @@ const makeLayer = (
   const hostLayer = Layer.mergeAll(
     projections,
     engine,
-    gitLayer(options.realGit ?? false, options.worktreesDir),
+    gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus),
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };
@@ -9695,6 +9701,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     "maintenance removes only verified shipped caches and refreshes the measured inventory",
     () => {
       const world = newWorld();
+      let beforeStatus: Effect.Effect<void> = Effect.void;
       const scratch = NodeFS.realpathSync(
         NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-caches-")),
       );
@@ -9706,8 +9713,8 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       const branch = "vibe/cache";
       const config = Layer.succeed(ServerConfig, {
         worktreesDir,
-        stateDir: scratch,
-        baseDir: scratch,
+        stateDir: NodePath.join(scratch, "state"),
+        baseDir: NodePath.join(scratch, "state"),
         attachmentsDir: NodePath.join(scratch, "attachments"),
       } as never);
       return Effect.gen(function* () {
@@ -9790,6 +9797,23 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isTrue(before.keptDetails?.[0]?.removableCleanly, before.keptDetails?.[0]?.detail);
         assert.strictEqual(before.usage?.[0]?.state, "clean");
         assert.isTrue(NodeFS.existsSync(file));
+        // Admit a real deployment after the initial checks, while the final
+        // status scan is in progress. The checkout must still be protected.
+        yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
+        let scans = 0;
+        beforeStatus = Effect.gen(function* () {
+          if (++scans !== 2) return;
+          const queued = yield* boards
+            .deployRelease({ releaseId: release.releaseId })
+            .pipe(Effect.orDie);
+          assert.strictEqual(queued.deployStatus, "queued");
+        });
+        yield* scheduler.runStorageMaintenance;
+        beforeStatus = Effect.void;
+        assert.strictEqual(scans, 2);
+        assert.isTrue(NodeFS.existsSync(file));
+        assert.strictEqual((yield* inventory).usage?.[0]?.state, "protected");
+        yield* store.saveRelease({ ...release, deployStatus: "succeeded" });
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(path));
         assert.isNull((yield* getItem(item.itemId)).worktreePath);
@@ -9797,7 +9821,12 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isEmpty(after.keptDetails ?? []);
         assert.isEmpty(after.usage ?? []);
       }).pipe(
-        Effect.provide(makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(config))),
+        Effect.provide(
+          makeLayer(world, {
+            realGit: true,
+            beforeStatus: Effect.suspend(() => beforeStatus),
+          }).pipe(Layer.provideMerge(config)),
+        ),
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),

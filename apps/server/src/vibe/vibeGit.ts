@@ -1752,16 +1752,35 @@ async function ordinaryAdminDirectory(path: string) {
   return true;
 }
 
+interface RemovalGuard {
+  readonly stillInactive?: Effect.Effect<boolean>;
+  readonly withRemovalLock?: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>;
+}
+
+// Deployment admission uses the board lock. Acquire it only after the Git
+// scans, in disk-then-board order, and hold it until Git finishes removal.
+function guardedRemove(
+  input: RemovalGuard,
+  remove: Effect.Effect<GitRunResult, VibeGitError>,
+  confirm?: Effect.Effect<boolean>,
+) {
+  const attempt = Effect.gen(function* () {
+    if (input.stillInactive && !(yield* input.stillInactive)) return null;
+    if (confirm && !(yield* confirm)) return null;
+    return yield* remove;
+  });
+  return input.withRemovalLock ? input.withRemovalLock(attempt) : attempt;
+}
+
 /** Revalidate at removal time. Git's normal remove alone silently deletes ignored files. */
 export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(function* (
   git: VibeGitRunner,
-  input: {
+  input: RemovalGuard & {
     readonly root: string;
     readonly worktree: string;
     readonly branch: string | null;
     readonly baseBranch?: string | null;
     readonly shippedCommit?: string | null;
-    readonly stillInactive?: Effect.Effect<boolean>;
   },
 ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
   const keep = (reason: string) => ({
@@ -1770,12 +1789,20 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     notes: [`Kept the worktree at ${input.worktree}: ${reason}`],
   });
   if (!input.branch?.startsWith("vibe/")) return keep("Unknown branch ownership.");
-  const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
+  const inspection = yield* prepareVibeWorktreeCleanupStatus(git, {
     ...input,
     requireMergedAncestor: true,
   });
   if (!inspection.removableCleanly) return keep(inspection.detail);
-  const remove = yield* git.run(input.root, ["worktree", "remove", "--", input.worktree]);
+  const remove = yield* guardedRemove(
+    input,
+    git.run(input.root, ["worktree", "remove", "--", input.worktree]),
+    inspection.confirm,
+  );
+  if (!remove)
+    return keep(
+      "Activity, checkout identity or cache safety could not be verified. Cleanup deferred.",
+    );
   if (remove.exitCode !== 0) return keep(brief(remove));
   const deleted = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
   return {
@@ -1807,25 +1834,45 @@ export interface VibeWorktreeCleanupInspection {
 
 const MAX_DIRTY_FILES_SAMPLE = 8;
 
-/**
- * Inspects a finished item's worktree without modifying disk or Git state so
- * the cleanup UI can distinguish safely auto-removable worktrees from ones
- * retained due to uncommitted changes or unmerged commits.
- */
+type CleanupInput = {
+  readonly root: string;
+  readonly worktree: string;
+  readonly baseBranch?: string | null;
+  readonly requireMergedAncestor?: boolean;
+  readonly shippedCommit?: string | null;
+  readonly stillInactive?: Effect.Effect<boolean>;
+  readonly branch?: string | null;
+  readonly ownerId?: string;
+};
+
 export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCleanupStatus")(
   function* (
     git: VibeGitRunner,
-    input: {
-      readonly root: string;
-      readonly worktree: string;
-      readonly baseBranch?: string | null;
-      readonly requireMergedAncestor?: boolean;
-      readonly shippedCommit?: string | null;
-      readonly stillInactive?: Effect.Effect<boolean>;
-      readonly branch?: string | null;
-      readonly ownerId?: string;
-    },
+    input: CleanupInput,
   ): Effect.fn.Return<VibeWorktreeCleanupInspection, VibeGitError> {
+    const { confirm, ...inspection } = yield* prepareVibeWorktreeCleanupStatus(git, input);
+    if (confirm && (!input.stillInactive || !(yield* input.stillInactive) || !(yield* confirm))) {
+      return {
+        ...inspection,
+        removableCleanly: false,
+        reason: "remove-failed",
+        detail: "The checkout changed or cache activity could not be ruled out. Cleanup deferred.",
+      };
+    }
+    return inspection;
+  },
+);
+
+// A positive cache inspection carries a final check. Inventory evaluates it
+// read-only, while removal evaluates it under the deployment admission lock.
+type PreparedCleanup = VibeWorktreeCleanupInspection & {
+  readonly confirm?: Effect.Effect<boolean>;
+};
+const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeCleanupStatus")(
+  function* (
+    git: VibeGitRunner,
+    input: CleanupInput,
+  ): Effect.fn.Return<PreparedCleanup, VibeGitError> {
     const exists = yield* pathExistsOnDisk(input.worktree);
     if (!exists) {
       return {
@@ -1971,7 +2018,6 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       ).pipe(Effect.orElseSucceed(() => "Ignored paths could not be inspected safely."));
       if (typeof review === "string") cacheRefusal = review;
       else {
-        if (!(yield* input.stillInactive)) return uncertain("Could not verify inactivity.");
         const shipped = input.shippedCommit;
         const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
         if (
@@ -1996,20 +2042,24 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
           current.exitCode !== 0 ||
           current.stdoutTruncated ||
           current.stderr.trim() ||
-          current.stdout !== status.stdout ||
-          (yield* checkoutIdentity(input.worktree, admin)) !== checkout.identity ||
-          !(yield* Effect.tryPromise(
-            async () => (await ordinaryAdminDirectory(admin)) && (await review()),
-          ).pipe(Effect.orElseSucceed(() => false)))
+          current.stdout !== status.stdout
         )
-          return uncertain(
-            "Checkout or ignored files changed during inspection. Cleanup deferred.",
+          return uncertain("Checkout changed during inspection. Cleanup deferred.");
+        const identity = checkout.identity;
+        const confirm = Effect.gen(function* () {
+          if (!(yield* Effect.tryPromise(review).pipe(Effect.orElseSucceed(() => false))))
+            return false;
+          if ((yield* checkoutIdentity(input.worktree, admin)) !== identity) return false;
+          return yield* Effect.tryPromise(() => ordinaryAdminDirectory(admin)).pipe(
+            Effect.orElseSucceed(() => false),
           );
+        });
         return {
+          confirm,
           removableCleanly: true,
           reason: null,
           detail:
-            "Only verified TypeScript or ESLint caches remain. Automatic cleanup retries every 30 minutes.",
+            "Only verified TypeScript or ESLint caches remain. Maintenance runs every 30 minutes and checks up to eight candidates per pass.",
           dirtyFiles: [],
           dirtyFileCount: 0,
         };
@@ -2239,14 +2289,13 @@ const buildProtectedDirNameMatchers = (input: {
 export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktreeDetailed")(
   function* (
     git: VibeGitRunner,
-    input: {
+    input: RemovalGuard & {
       readonly root: string;
       readonly worktree: string;
       readonly branch: string | null;
       readonly baseBranch: string;
       readonly ownerId?: string;
       readonly discardTokens: ReadonlySet<string>;
-      readonly stillInactive?: Effect.Effect<boolean>;
     },
   ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
     const notes: Array<string> = [];
@@ -2275,13 +2324,16 @@ export const forceRemoveVibeWorktreeDetailed = Effect.fn("forceRemoveVibeWorktre
       };
     }
     // A single --force still respects Git worktree locks.
-    const forced = yield* git.run(resolvedRoot, [
-      "worktree",
-      "remove",
-      "--force",
-      "--",
-      resolvedWorktree,
-    ]);
+    const forced = yield* guardedRemove(
+      input,
+      git.run(resolvedRoot, ["worktree", "remove", "--force", "--", resolvedWorktree]),
+    );
+    if (!forced)
+      return {
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: ["Worktree is no longer verified inactive."],
+      };
     if (forced.exitCode !== 0)
       return { worktreeRemoved: false, branchDeleted: false, notes: [brief(forced)] };
     // A commit can still arrive between status and removal. Never delete a

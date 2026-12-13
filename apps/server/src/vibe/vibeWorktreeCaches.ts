@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Inspect ignored entries without following links.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { cacheIdentity, cacheReason, reviewCache } from "../project/ProjectCache.ts";
@@ -9,6 +11,26 @@ import { cacheIdentity, cacheReason, reviewCache } from "../project/ProjectCache
 const container =
   /^(?:(?:apps|packages)\/[\w-]+\/)?(?:\.cache|node_modules\/\.cache|\.solla-cache\/[\w-]+\/cache)\/$/u;
 const limit = 24;
+
+// lsof exits 1 without diagnostics when none of the named files are open.
+// Any output, launch error, truncation or timeout leaves the checkout intact.
+function allClosed(paths: string[]) {
+  const lsof = NodeFS.existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
+  return new Promise<boolean>((resolve) => {
+    NodeChildProcess.execFile(
+      lsof,
+      ["-nP", "-Fp", "--", ...paths],
+      {
+        timeout: 4000,
+        maxBuffer: 4096,
+        env: { PATH: "/usr/bin:/bin:/usr/sbin" },
+      },
+      (error, stdout, stderr) => {
+        resolve(error?.code === 1 && !error.killed && !stdout && !stderr);
+      },
+    );
+  });
+}
 
 export async function reviewWorktreeCaches(worktree: string, lines: readonly string[]) {
   const unknown =
@@ -52,7 +74,9 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
   }
   // The status listing alone cannot detect an overwritten cache or a new file
   // under an ignored directory. Check both after the final ownership lookup.
+  const paths = [...files.keys()].map((path) => NodePath.join(root, path));
   return async () => {
+    if (!paths.length || !(await allClosed(paths))) return false;
     for (const [dir, identity] of directories) {
       if (cacheIdentity(await NodeFSP.lstat(dir)) !== identity) return false;
     }

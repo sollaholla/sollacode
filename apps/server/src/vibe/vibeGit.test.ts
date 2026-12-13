@@ -1159,6 +1159,22 @@ describe("cleanUpVibeItem", () => {
           !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
         )
           return;
+        let checks = 0;
+        let handle: number | undefined;
+        try {
+          const result = yield* cleanUpVibeItemDetailed(runner, {
+            ...shipped,
+            stillInactive: Effect.sync(() => {
+              if (++checks === 2) handle = NodeFS.openSync(NodePath.join(worktree, cache), "r+");
+              return true;
+            }),
+          });
+          expect(handle).toBeDefined();
+          expect(result.worktreeRemoved).toBe(false);
+          expect(read(worktree, cache)).toBe(data);
+        } finally {
+          if (handle !== undefined) NodeFS.closeSync(handle);
+        }
         for (const change of ["active", "new file", "overwrite"]) {
           let calls = 0;
           const result = yield* cleanUpVibeItemDetailed(runner, {
