@@ -26,6 +26,20 @@ function makeThread(
 }
 
 describe("resolveCanonicalThreadStatus", () => {
+  it("shows a starting builder as connecting until its provider turn binds", () => {
+    const session = {
+      ...makeThread().session!,
+      threadId: ThreadId.make("vibe-item:example:worker"),
+      status: "running" as const,
+    };
+    expect(resolveCanonicalThreadStatus({ thread: makeThread({ session }) })).toBe("connecting");
+    expect(
+      resolveCanonicalThreadStatus({
+        thread: makeThread({ session: { ...session, activeTurnId: TurnId.make("bound") } }),
+      }),
+    ).toBe("working");
+  });
+
   it("prioritizes held downloads and approvals over all other states", () => {
     expect(
       resolveCanonicalThreadStatus({

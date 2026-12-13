@@ -39,6 +39,7 @@ import {
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
+  VibeReviewEvidence,
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
@@ -66,6 +67,10 @@ export const VibeSubmitWorkInput = Schema.Struct({
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
 export const VibeSubmitReviewInput = Schema.Struct({
+  evidence: Schema.optionalKey(VibeReviewEvidence).annotate({
+    description:
+      "Required to pass. Use the current revision token and one independent check per criterion. Include reviewer captures for graphics.",
+  }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
     .annotate({

@@ -35,6 +35,7 @@ import {
   VibeReviewId,
   VibeReviewerEditPause,
   VibeReviewStatus,
+  VibeReviewEvidence,
   VibeTag,
   VibeTagStylesMap,
   VibeWorkspaceKind,
@@ -287,6 +288,7 @@ const ReviewDbRow = Schema.Struct({
   reviewerThreadId: ThreadId,
   status: VibeReviewStatus,
   targetGrade: VibeGrade,
+  evidence: Schema.NullOr(Schema.fromJsonString(VibeReviewEvidence)),
   grades: Schema.fromJsonString(Schema.Array(VibeDisciplineGrade)),
   summary: NullableString,
   reviewedCommit: NullableString,
@@ -452,6 +454,7 @@ const REVIEW_COLUMNS = `
   reviewer_thread_id AS "reviewerThreadId",
   status,
   target_grade AS "targetGrade",
+  evidence_json AS evidence,
   grades_json AS "grades",
   summary,
   reviewed_commit AS "reviewedCommit",
@@ -1432,6 +1435,7 @@ const makeVibeStore = Effect.gen(function* () {
         reviews.reviewer_thread_id AS "reviewerThreadId",
         reviews.status,
         reviews.target_grade AS "targetGrade",
+        reviews.evidence_json AS evidence,
         reviews.grades_json AS grades,
         reviews.summary,
         reviews.reviewed_commit AS "reviewedCommit",
@@ -1460,15 +1464,16 @@ const makeVibeStore = Effect.gen(function* () {
 
   const writeReview = (review: VibeReviewRecord, mode: "insert" | "update") => {
     const grades = JSON.stringify(review.grades);
+    const evidence = review.evidence ? JSON.stringify(review.evidence) : null;
     return mode === "insert"
       ? sql`
           INSERT INTO vibe_reviews (
-            review_id, item_id, round, reviewer_thread_id, status, target_grade, grades_json,
+            review_id, item_id, round, reviewer_thread_id, status, target_grade, grades_json, evidence_json,
             summary, reviewed_commit, workspace_fingerprint, prompt_message_id, prompt_dispatched_at,
             prompt_attempts, nudged_at, created_at, completed_at
           ) VALUES (
             ${review.reviewId}, ${review.itemId}, ${review.round}, ${review.reviewerThreadId},
-            ${review.status}, ${review.targetGrade}, ${grades}, ${review.summary},
+            ${review.status}, ${review.targetGrade}, ${grades}, ${evidence}, ${review.summary},
             ${review.reviewedCommit ?? null},
             ${review.workspaceFingerprint}, ${review.promptMessageId}, ${review.promptDispatchedAt},
             ${review.promptAttempts}, ${review.nudgedAt}, ${review.createdAt}, ${review.completedAt}
@@ -1477,6 +1482,7 @@ const makeVibeStore = Effect.gen(function* () {
       : sql`
           UPDATE vibe_reviews SET
             status = ${review.status},
+            evidence_json = ${evidence},
             grades_json = ${grades},
             summary = ${review.summary},
             reviewed_commit = ${review.reviewedCommit ?? null},

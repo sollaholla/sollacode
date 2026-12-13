@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { ServerConfig } from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -40,6 +41,8 @@ import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 
 // Real git against a throwaway repository: these paths only ever touch the
 // temp directory each test creates.
+const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
+
 const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
   const result = NodeChildProcess.spawnSync("git", args, {
     cwd,
@@ -1145,7 +1148,7 @@ describe("cleanUpVibeItem", () => {
             write(
               worktree,
               ".cache/state.tsbuildinfo",
-              JSON.stringify({
+              yield* encodeUnknownJson({
                 version: "5.7.0",
                 fileNames: ["app.ts"],
                 fileInfos: ["a".repeat(64)],
@@ -1192,7 +1195,7 @@ describe("cleanUpVibeItem", () => {
         write(repo, ".git/info/exclude", ".cache/\n");
         NodeFS.mkdirSync(NodePath.join(worktree, ".cache"), { mode: 0o700 });
         const cache = ".cache/state.tsbuildinfo";
-        const data = JSON.stringify({
+        const data = yield* encodeUnknownJson({
           version: "5.7.0",
           fileNames: ["app.ts"],
           fileInfos: ["a".repeat(64)],

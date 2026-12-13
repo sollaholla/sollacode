@@ -91,9 +91,7 @@ export const handleVibeSubmitReview = Effect.fn("VibeToolkit.submitReview")(func
   input: VibeSubmitReviewInput,
 ) {
   const { threadId, boards } = yield* invokingVibeChat;
-  yield* boards
-    .submitReview({ threadId, grades: input.grades, summary: input.summary })
-    .pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.submitReview({ ...input, threadId }).pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
   return {
     status: "recorded" as const,

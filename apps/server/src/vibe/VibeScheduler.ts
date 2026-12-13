@@ -25,6 +25,7 @@ import {
   type VibeBoard,
   type VibeError,
 } from "@t3tools/contracts";
+import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -248,7 +249,7 @@ export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerS
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | { readonly kind: "not-started"; readonly cancelled: boolean; readonly reason: string | null }
-  | { readonly kind: "busy" }
+  | { readonly kind: "busy"; readonly authenticationRequired?: boolean }
   | {
       readonly kind: "settled";
       readonly state: string;
@@ -261,6 +262,11 @@ type ChatObservation =
 function builderStartFailure(cancelled: boolean, reason: string | null): string {
   if (!cancelled)
     return "The builder prompt was not delivered. Check the chat connection, then retry the item.";
+  if (
+    reason === "thread.turn-interrupt-requested" ||
+    reason === "stopped by user during turn initialization"
+  )
+    return "Builder stopped before the provider started a turn. To continue, retry the item in Vibe.";
   if (reason?.startsWith("Provider startup timed out")) {
     return "The builder timed out while starting its provider. Check available resources on the host or switch models, then retry the item.";
   }
@@ -967,8 +973,8 @@ export const make = Effect.gen(function* () {
       // Observe the guarded session write before offering Retry.
       return false;
     }
-    // Interrupts bypass the provider's normal turn-start failure activity.
-    if (session?.status === "stopped" || reason === "thread.turn-interrupt-requested") {
+    // Projection gaps and interrupts bypass normal provider failure reporting.
+    if (session?.status !== "error" || reason === "thread.turn-interrupt-requested") {
       const id = `vibe-start-cancelled:${messageId}`;
       yield* engine.dispatch({
         type: "thread.activity.append",
@@ -1011,6 +1017,8 @@ export const make = Effect.gen(function* () {
       if (receipt._tag === "Failure") return { kind: "busy" };
       const turn = Option.getOrNull(receipt.success);
       const latest = chat.latestTurn;
+      if (turn?.state === "blocked-authentication" && turn.turnId === null)
+        return { kind: "busy", authenticationRequired: true };
       if (!turn || (turn.turnId === null && turn.state !== "completed")) {
         settleSeen.delete(input.threadId);
         // Orchestration owns delivery across queueing, backoff and restarts.
@@ -1246,6 +1254,23 @@ export const make = Effect.gen(function* () {
       if (sameModelSelection(input.shell.modelSelection, input.desiredModel)) {
         lastSyncedModel.delete(input.threadId);
         return false;
+      }
+      // A settings prompt cannot replace a builder brief still owned by the
+      // delivery queue, or revive an interrupt before the board observes it.
+      if (
+        input.roleLabel === "builder" &&
+        input.item.promptMessageId &&
+        !input.shell.session?.activeTurnId
+      ) {
+        const receipt = yield* store
+          .getPromptTurn({ threadId: input.threadId, messageId: input.item.promptMessageId })
+          .pipe(Effect.result);
+        if (
+          receipt._tag === "Failure" ||
+          Option.isNone(receipt.success) ||
+          (receipt.success.value.turnId === null && receipt.success.value.state !== "completed")
+        )
+          return false;
       }
       const key = modelSelectionKey(input.desiredModel);
       if (lastSyncedModel.get(input.threadId) === key) {
@@ -2311,6 +2336,37 @@ export const make = Effect.gen(function* () {
     return saved;
   });
 
+  const handleMissingBuilder = Effect.fn("VibeScheduler.handleMissingBuilder")(function* (
+    item: VibeItemRecord,
+    state: VibeThreadState,
+  ) {
+    if (state === "active" || state === "absent") {
+      // A missing projection is not a deletion receipt. Keep the message ID so
+      // even a retry after the grace period checks for an existing delivery.
+      const dispatched = isoMs(item.promptDispatchedAt);
+      if (
+        dispatched !== null &&
+        (yield* Clock.currentTimeMillis) - dispatched < VIBE_PROMPT_START_STALL_MS
+      )
+        return;
+      yield* needsYou(
+        item,
+        "dispatch-failed",
+        "Cannot read the builder chat. Check the host connection, then retry in Vibe to reconcile this delivery.",
+        { builderAttempt: true },
+      );
+      return;
+    }
+    yield* needsYou(
+      item,
+      "chat-deleted",
+      state === "archived"
+        ? "The item's chat was archived. Retry to continue in a new chat; the work so far is kept."
+        : "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
+      { builderAttempt: true },
+    );
+  });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       // Fresh Git checkouts have a separate admission check under the disk semaphore.
@@ -2412,13 +2468,7 @@ export const make = Effect.gen(function* () {
           yield* boards.wake;
           return;
         }
-        yield* needsYou(
-          item,
-          "chat-deleted",
-          workerState === "archived"
-            ? "The item's chat was archived. Retry to continue in a new chat; the work so far is kept."
-            : "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
-        );
+        yield* handleMissingBuilder(item, workerState);
         return;
       }
       if (item.advisorThreadId !== null) {
@@ -2528,16 +2578,18 @@ export const make = Effect.gen(function* () {
       switch (observed.kind) {
         case "missing-thread": {
           const workerState = yield* getThreadState(item.workerThreadId);
-          yield* needsYou(
-            item,
-            "chat-deleted",
-            workerState === "archived"
-              ? "The item's chat was archived. Retry to continue in a new chat; the work so far is kept."
-              : "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
-          );
+          yield* handleMissingBuilder(item, workerState);
           return;
         }
         case "busy":
+          if (observed.authenticationRequired) {
+            yield* needsYou(
+              item,
+              "dispatch-failed",
+              "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
+              { builderAttempt: true },
+            );
+          }
           return;
         case "not-started": {
           if (
@@ -2690,6 +2742,40 @@ export const make = Effect.gen(function* () {
   // Reviewing
   // -------------------------------------------------------------------------
 
+  const invalidateVerdict = Effect.fn("VibeScheduler.invalidateVerdict")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    detail: string,
+  ) {
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (current?.status !== "reviewing" || current.activeReviewId !== review.reviewId)
+              return null;
+            const now = yield* nowIso;
+            yield* store.saveReview({ ...review, status: "invalid", completedAt: now });
+            const next: VibeItemRecord = {
+              ...current,
+              status: "working",
+              reviewAcknowledgment: null,
+              activeReviewId: null,
+              submittedAt: now,
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("invalidating stale review evidence")));
+    if (saved) {
+      yield* note(saved, detail);
+      yield* boards.changed(item.projectId);
+    }
+  });
+
   const finishReview = (
     item: VibeItemRecord,
     review: VibeReviewRecord,
@@ -2720,6 +2806,15 @@ export const make = Effect.gen(function* () {
           vibeReviewPasses(review.grades, review.targetGrade));
       const lowest = lowestVibeGrade(review.grades) ?? "no grade";
       if (passed) {
+        const blockers = reviewBlockers(item, review);
+        if (blockers.length) {
+          yield* invalidateVerdict(
+            item,
+            review,
+            "Retest before approval. " + blockers.join(". ").slice(0, 1500),
+          );
+          return;
+        }
         const isWorktree = item.workspaceKind === "worktree";
         const accepted =
           item.reviewAcknowledgment ?? checkoutFromFingerprint(review.workspaceFingerprint);
@@ -2797,6 +2892,19 @@ export const make = Effect.gen(function* () {
         } else if (review.workspaceFingerprint !== null) {
           // Legacy non-tree-v1 fingerprint in folder mode cannot be verified safely.
           yield* pauseForReviewerEdit(item, "review", false);
+          return;
+        }
+        if (
+          (isWorktree && committedSha !== review.reviewedCommit) ||
+          (item.reviewAcknowledgment &&
+            checkoutFingerprint(item.reviewAcknowledgment) !== review.workspaceFingerprint)
+        ) {
+          // Acknowledging an edit preserves it, but cannot transfer the old verdict.
+          yield* invalidateVerdict(
+            item,
+            review,
+            "Reviewed checkout changed. Retest all criteria on the new revision before release.",
+          );
           return;
         }
         const finalizePassedReview = (
@@ -3255,7 +3363,7 @@ export const make = Effect.gen(function* () {
           commandId: `vibe-review-turn:${review.reviewId}`,
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
-          text: reviewerPromptText,
+          text: reviewerPromptText + "\n\n" + evidencePrompt(item, review),
           ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           ...(!isWarmReusedReviewer && item.attachments && item.attachments.length > 0
             ? { attachments: item.attachments }
@@ -3330,7 +3438,7 @@ export const make = Effect.gen(function* () {
             commandId: `vibe-review-turn:${review.reviewId}:${saved.nudgedAt ? "nudge" : "prompt"}:retry:${attempt}`,
             threadId: review.reviewerThreadId,
             messageId: saved.promptMessageId,
-            text: retryText,
+            text: retryText + "\n\n" + evidencePrompt(item, review),
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
@@ -3430,7 +3538,9 @@ export const make = Effect.gen(function* () {
                   commandId: `vibe-review-resume:${review.reviewId}:${randomSuffix()}`,
                   threadId: review.reviewerThreadId,
                   messageId: resumeMessageId,
-                  text: "Solla restarted while your review was in progress. Pick up right where you left off, call `vibe_submit_review` once with your grades and findings, and end with AGENT_STOP on its own line.",
+                  text:
+                    "Solla restarted while your review was in progress. Pick up right where you left off, call `vibe_submit_review` once with your grades and findings, and end with AGENT_STOP on its own line.\n" +
+                    evidencePrompt(item, review),
                   ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
                 }).pipe(Effect.ignoreCause({ log: true }));
                 yield* note(item, "Resuming reviewer automatically after restart.");
@@ -3458,7 +3568,7 @@ export const make = Effect.gen(function* () {
               commandId: `vibe-review-turn:${review.reviewId}:nudge`,
               threadId: review.reviewerThreadId,
               messageId: nudgeId,
-              text: vibeReviewerNudgePrompt(),
+              text: vibeReviewerNudgePrompt() + "\n\n" + evidencePrompt(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.ignoreCause({ log: true }));
             return;
@@ -3573,6 +3683,46 @@ export const make = Effect.gen(function* () {
           "The item's original repository or worktree could not be verified. Restore the checkout before retrying.",
         );
         return;
+      }
+      // Release preparation can merge the target into the worktree. Compare the
+      // original tree at admission, then use the release audit's own fingerprint.
+      const atAdmission = !item.releaseThreadId && !item.releaseAudit && !item.releaseDecision;
+      if (atAdmission || item.releaseDecision === "approved") {
+        const latest = Option.getOrNull(
+          yield* store
+            .latestReview(item.itemId)
+            .pipe(Effect.mapError(storeFailure("checking release evidence"))),
+        );
+        // An explicit Accept as-is is a human override, never a reviewer pass.
+        const explicitOverride =
+          latest?.status !== "passed" &&
+          (yield* store
+            .listShippingReleases(item.projectId)
+            .pipe(Effect.mapError(storeFailure("checking release approval")))).some(
+            (release) =>
+              !release.autoApproved &&
+              release.createdAt === item.releaseApprovedAt &&
+              release.itemIds.includes(item.itemId),
+          );
+        if (!explicitOverride) {
+          const blockers = releaseBlockers(item, latest);
+          if (atAdmission && !blockers.length) {
+            const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (!fingerprint || fingerprint !== latest?.workspaceFingerprint)
+              blockers.push("The checkout no longer matches the reviewed revision");
+          }
+          if (blockers.length) {
+            yield* needsYou(
+              item,
+              "merge-blocked",
+              "Retest before release. " + blockers.join(". ").slice(0, 1200),
+              { invalidateReviews: true },
+            );
+            return;
+          }
+        }
       }
       const finalizeLanded = (commit: string) =>
         Effect.gen(function* () {
@@ -3910,7 +4060,8 @@ export const make = Effect.gen(function* () {
               .toSorted((left, right) => left.round - right.round)
               .at(-1) ?? null;
           const reviewedCommit =
-            latestGradedReview?.status === "passed"
+            latestGradedReview?.status === "passed" &&
+            !reviewBlockers(item, latestGradedReview).length
               ? (latestGradedReview.reviewedCommit ?? null)
               : null;
           if (reviewedCommit !== null) {
@@ -4809,9 +4960,13 @@ export const make = Effect.gen(function* () {
             settleSeen.delete(item.workerThreadId);
             yield* note(
               saved,
-              active
-                ? "Resumed automatically. The agent is working again."
-                : "Cleared the startup warning after confirming the builder turn.",
+              builderDispatch &&
+                !shell.value.session?.activeTurnId &&
+                shell.value.latestTurn?.state !== "running"
+                ? "Reconnected to the existing builder delivery. Check its chat for provider status."
+                : active
+                  ? "Resumed automatically. The agent is working again."
+                  : "Cleared the startup warning after confirming the builder turn.",
             );
           }
           continue;
@@ -4832,6 +4987,20 @@ export const make = Effect.gen(function* () {
           desiredBuilderModel !== null &&
           !sameModelSelection(shell.value.modelSelection, desiredBuilderModel)
         ) {
+          if (builderDispatch && item.promptMessageId) {
+            const previous = yield* store
+              .getPromptTurn({ threadId: item.workerThreadId, messageId: item.promptMessageId })
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            // A model change must never undo Stop or an unknown cancellation.
+            if (
+              Option.isNone(previous) ||
+              previous.value.state !== "cancelled" ||
+              !/^(?:Gave up after |Provider startup timed out|Provider switch failed|Provider rejected the request as invalid)/u.test(
+                previous.value.blockedReason ?? "",
+              )
+            )
+              continue;
+          }
           modelSwitches.push({ item, description: describeModelSelection(desiredBuilderModel) });
         }
       }

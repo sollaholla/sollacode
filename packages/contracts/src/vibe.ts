@@ -406,7 +406,60 @@ export const VibeReviewStatus = Schema.Literals([
 ]);
 export type VibeReviewStatus = typeof VibeReviewStatus.Type;
 
+const EvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(1200));
+const EvidenceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
+const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128));
+const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
+const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
+
+export const VibeReviewEvidence = Schema.Struct({
+  revision: EvidenceLabel,
+  checks: Schema.Array(
+    Schema.Struct({
+      criterion: EvidenceLabel,
+      source: EvidenceSource,
+      status: EvidenceStatus,
+      steps: EvidenceText,
+      result: EvidenceText,
+      artifact: EvidenceText,
+    }),
+  ).check(Schema.isMaxLength(256)),
+  graphics: Schema.optionalKey(
+    Schema.Struct({
+      inventory: EvidenceLabels,
+      run: EvidenceText,
+      improvement: Schema.Boolean,
+      pieces: Schema.Array(
+        Schema.Struct({
+          asset: EvidenceLabel,
+          kind: Schema.Literals(["2D", "3D"]),
+          grade: VibeGrade,
+          status: EvidenceStatus,
+          findings: EvidenceText,
+          states: Schema.optionalKey(EvidenceLabels),
+          backgrounds: Schema.optionalKey(EvidenceLabels),
+          views: Schema.Array(
+            Schema.Struct({
+              source: EvidenceSource,
+              grade: VibeGrade,
+              scale: Schema.Literals(["scene", "detail", "native", "intended"]),
+              angle: Schema.optionalKey(EvidenceLabel),
+              lighting: Schema.optionalKey(EvidenceLabel),
+              state: Schema.optionalKey(EvidenceLabel),
+              background: Schema.optionalKey(EvidenceLabel),
+              capture: EvidenceText,
+              before: Schema.optionalKey(EvidenceText),
+            }),
+          ).check(Schema.isMaxLength(128)),
+        }),
+      ).check(Schema.isMaxLength(128)),
+    }),
+  ),
+});
+export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
+
 export const VibeReview = Schema.Struct({
+  evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,
   itemId: VibeItemId,
   round: NonNegativeInt,

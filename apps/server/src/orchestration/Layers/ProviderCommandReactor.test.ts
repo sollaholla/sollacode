@@ -8009,6 +8009,12 @@ describe("ProviderCommandReactor", () => {
       recovers: true,
     },
     {
+      name: "retries a fresh Vibe builder Resume during a projection gap",
+      builder: true,
+      projectionGap: true,
+      recovers: true,
+    },
+    {
       name: "retries a Vibe builder startup timeout once before delivery",
       builder: true,
       recovers: true,
@@ -8024,7 +8030,7 @@ describe("ProviderCommandReactor", () => {
       builder: true,
       recovers: false,
     },
-  ])("$name", async ({ builder, recovers, erase }) => {
+  ])("$name", async ({ builder, recovers, erase, projectionGap }) => {
     const threadId = ThreadId.make(builder ? "vibe-item:example:worker" : "thread-1");
     let failStartup = true;
     const harness = await createHarness({
@@ -8113,7 +8119,20 @@ describe("ProviderCommandReactor", () => {
       });
     const first = await claim();
     const handler = handlers.get(key.kind)!;
+    const gap = projectionGap
+      ? vi
+          .spyOn(harness.snapshotQuery, "getThreadDetailById")
+          .mockReturnValue(Effect.succeed(Option.none()))
+      : null;
     const result = await harness.attemptWork(handler(first!));
+    if (gap) {
+      const exhausted = await harness.attemptWork(handler({ ...first!, attempt: 8 }));
+      expect(exhausted).toMatchObject({
+        state: "cancelled",
+        reason: expect.stringContaining("Gave up after 8"),
+      });
+      gap.mockRestore();
+    }
     expect(result.state).toBe("sleeping");
     expect(harness.sendTurn).not.toHaveBeenCalled();
     const readThread = async () =>
@@ -8137,7 +8156,7 @@ describe("ProviderCommandReactor", () => {
     ).toHaveLength(0);
     failStartup = !recovers;
     const outcome = await harness.attemptWork(handler((await claim())!));
-    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    expect(harness.startSession).toHaveBeenCalledTimes(projectionGap ? 1 : 2);
     if (!recovers) {
       expect(outcome.state).toBe("cancelled");
       expect(harness.sendTurn).not.toHaveBeenCalled();

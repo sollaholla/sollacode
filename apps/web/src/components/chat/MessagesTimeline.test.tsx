@@ -578,6 +578,33 @@ describe("MessagesTimeline", () => {
   });
 
   it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "waits for a provider receipt before showing a working builder %s",
+    (messageId) => {
+      const entry = buildUserTimelineEntry("resume");
+      const id = MessageId.make(messageId);
+      const render = (received: boolean, failed = false) =>
+        renderToStaticMarkup(
+          <MessagesTimeline
+            {...buildProps()}
+            isWorking
+            timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+            newestUserMessageId={id}
+            deliveryReceiptsExpected
+            deliveredMessageIds={new Set(received ? [id] : ["older"])}
+            deliveryProviderName="Codex"
+            unsentMessage={failed ? { messageId: id, detail: "Cancelled" } : null}
+          />,
+        );
+      expect(render(false)).toContain("Queued for Codex");
+      expect(render(false)).not.toContain("Working...");
+      expect(render(false, true)).toContain("Retry the item in Vibe");
+      expect(render(false, true)).not.toContain("Working...");
+      expect(render(true)).toContain("Working...");
+      expect(render(true)).not.toContain("Queued for Codex");
+    },
+  );
+
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
     "routes a failed builder pickup %s through Vibe",
     (messageId) => {
       const entry = buildUserTimelineEntry("resume");

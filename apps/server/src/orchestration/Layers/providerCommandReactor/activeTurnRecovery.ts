@@ -335,6 +335,14 @@ export function makeActiveTurnRecovery(
         ),
       ]);
       if (!thread) {
+        // A fresh builder's durable request can outlive a gap in its read model.
+        // Keep the same obligation so a concurrent interrupt still cancels it.
+        if (isVibeWorkerThreadId(obligation.threadId) && isVibePromptMessageId(messageId)) {
+          return yield* retryFailureWork(
+            "builder chat has not been projected yet",
+            obligation.attempt,
+          );
+        }
         return { state: "cancelled" as const, reason: "turn-start context disappeared" };
       }
       if (!context || context.payload.messageId !== messageId) {

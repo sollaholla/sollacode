@@ -1,3 +1,4 @@
+import { isVibeBuilderPickup } from "@t3tools/shared/vibe";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   repliesByMessageId,
@@ -172,7 +173,7 @@ interface MessagesTimelineProps {
 // ---------------------------------------------------------------------------
 
 export const MessagesTimeline = memo(function MessagesTimeline({
-  isWorking,
+  isWorking: showActivity,
   pendingContinuation = false,
   workingStatusLabel = null,
   environmentUnreachable = false,
@@ -309,6 +310,18 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     const parsed = parseScopedThreadKey(routeThreadKey);
     return parsed !== null && isOrchestratorThreadId(parsed.threadId);
   }, [routeThreadKey]);
+
+  // A queued pickup is interruptible while Codex starts. That alone doesn't
+  // mean a turn is working. Keep the row for an independently running turn.
+  const waitingForBuilder =
+    newestUserMessageId !== null &&
+    isVibeBuilderPickup(newestUserMessageId) &&
+    !runningTurnId &&
+    latestTurn?.state !== "running" &&
+    (unsentMessage?.messageId === newestUserMessageId ||
+      ((deliveryReceiptsExpected || deliveredMessageIds.size > 0) &&
+        !deliveredMessageIds.has(newestUserMessageId)));
+  const isWorking = showActivity && !waitingForBuilder;
 
   const rawRows = useMemo(
     () =>

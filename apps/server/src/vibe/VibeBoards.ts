@@ -59,6 +59,7 @@ import {
   type VibeDeployAttemptsInput,
   type VibeDeployAttemptsPage,
   type VibeDisciplineGrade,
+  type VibeReviewEvidence,
   type VibeError,
   type VibeDeployFailureCategory,
   type VibeItem,
@@ -92,6 +93,7 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
 } from "@t3tools/contracts";
+import { releaseBlockers, reviewBlockers, evidenceBytes } from "./reviewEvidence.ts";
 import {
   buildLatestActiveDeployByScope,
   isActiveDeploy,
@@ -105,6 +107,7 @@ import {
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
   lowestVibeGrade,
+  vibeReviewPasses,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
   normalizeVibeHumanTags,
@@ -475,6 +478,7 @@ export interface VibeBoardsShape {
   readonly submitReview: (input: {
     readonly threadId: ThreadId;
     readonly grades: ReadonlyArray<VibeDisciplineGrade>;
+    readonly evidence?: VibeReviewEvidence;
     readonly summary: string;
   }) => Effect.Effect<void, VibeError>;
   /** MCP: the Release Agent submits its final approve or request_changes decision. */
@@ -630,7 +634,15 @@ export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) 
   if (!isBuilderDispatchFailure(item)) return Effect.succeed(false);
   return store
     .getPromptTurn({ threadId: item.workerThreadId, messageId: item.promptMessageId })
-    .pipe(Effect.map(Option.exists((turn) => turn.turnId !== null || turn.state !== "cancelled")));
+    .pipe(
+      Effect.map(
+        Option.exists(
+          (turn) =>
+            turn.turnId !== null ||
+            (turn.state !== "cancelled" && turn.state !== "blocked-authentication"),
+        ),
+      ),
+    );
 };
 
 const recentReleaseLimit = 20;
@@ -2377,6 +2389,19 @@ export const make = Effect.gen(function* () {
               )
             : [];
         if (staged.length > 0) yield* requireActivation(input.projectId);
+        for (const item of staged) {
+          const latest = yield* store
+            .latestReview(item.itemId)
+            .pipe(Effect.mapError(storeFailure("checking staged review")));
+          const blockers = releaseBlockers(item, Option.getOrNull(latest));
+          if (blockers.length)
+            return yield* new VibeInvalidRequestError({
+              detail: clip(
+                `Retest ${item.title} before automatic release. ${blockers.join(". ")}`,
+                VIBE_NOTE_MAX_LENGTH,
+              ),
+            });
+        }
 
         yield* (
           settings.size === 0
@@ -4094,7 +4119,7 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: resumed,
             kind: "system",
-            text: "Kept the existing builder prompt after confirming delivery.",
+            text: "Kept the existing builder prompt and its delivery status.",
           });
           return resumed;
         }
@@ -4538,7 +4563,10 @@ export const make = Effect.gen(function* () {
       return {
         item: toVibeItem({ ...item, repositoryRoot }),
         notes,
-        reviews: reviews.map(toVibeReview),
+        reviews: reviews.map((review) => ({
+          ...toVibeReview(review),
+          evidence: review.evidence ?? null,
+        })),
       };
     });
 
@@ -5905,7 +5933,7 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
-  const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary }) =>
+  const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary, evidence }) =>
     withLock(
       Effect.gen(function* () {
         const review = yield* store
@@ -5940,8 +5968,14 @@ export const make = Effect.gen(function* () {
             detail: "Each discipline may be graded only once.",
           });
         }
+        if (evidence && evidenceBytes(evidence) > 65536) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
+          });
+        }
         const next: VibeReviewRecord = {
           ...review.value,
+          evidence: evidence ?? null,
           grades: grades.map((entry) => ({
             discipline: entry.discipline,
             grade: entry.grade,
@@ -5949,6 +5983,14 @@ export const make = Effect.gen(function* () {
           })),
           summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
         };
+        if (vibeReviewPasses(grades, next.targetGrade)) {
+          const blockers = reviewBlockers(item, next);
+          if (blockers.length) {
+            const detail = clip("Retest before approval. " + blockers.join(". "), 1800);
+            yield* addNote({ item, kind: "system", text: clip(detail, VIBE_NOTE_MAX_LENGTH) });
+            return yield* new VibeInvalidRequestError({ detail });
+          }
+        }
         yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
         yield* addNote({
           item,

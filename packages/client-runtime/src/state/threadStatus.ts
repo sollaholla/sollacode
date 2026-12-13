@@ -1,3 +1,4 @@
+import { isVibeWorkerThreadId } from "@t3tools/contracts";
 // @effect-diagnostics globalDate:off - Pure UI helper accepts an injectable nowMs parameter with a Date.now() default.
 import type { OrchestrationLatestTurn, OrchestrationSession } from "@t3tools/contracts";
 import { isLatestTurnSettled } from "@t3tools/shared/orchestrationTiming";
@@ -79,7 +80,14 @@ export function resolveCanonicalThreadStatus(input: {
     return "paused";
   }
 
-  if (thread.session?.status === "running" || liveBackgroundTasks(thread, nowMs) !== null) {
+  if (liveBackgroundTasks(thread, nowMs) !== null) return "working";
+  if (thread.session?.status === "running") {
+    if (
+      isVibeWorkerThreadId(thread.session.threadId) &&
+      !thread.session.activeTurnId &&
+      thread.latestTurn?.state !== "running"
+    )
+      return "connecting";
     return "working";
   }
 
