@@ -3083,7 +3083,13 @@ describe("VibeScheduler deploy failure recovery", () => {
               shipImmediately: order === "ship then accept",
             });
             if (order === "ship then stage and reship") {
-              const retried = yield* boards.shipRelease({ projectId });
+              const conflict = yield* Effect.flip(
+                boards.shipRelease({ projectId, releaseVersion: "v1.2.4" }),
+              );
+              assert.strictEqual(conflict._tag, "VibeInvalidRequestError");
+              assert.include(conflict.message, "conflicts with an open release");
+              assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+              const retried = yield* boards.shipRelease({ projectId, releaseVersion: "v1.2.3" });
               assert.strictEqual(retried.releaseId, shipped.releaseId);
             }
             const accepted = yield* getItem(item.itemId);
@@ -3143,7 +3149,7 @@ describe("VibeScheduler deploy failure recovery", () => {
           deployExecution: null,
         };
         yield* store.insertRelease(newest);
-        const { release: replay } = yield* store.withTransaction(
+        const replay = yield* store.withTransaction(
           boards.recordRelease({ ...older, releaseId: VibeReleaseId.make("retry") }),
         );
         assert.strictEqual(replay.releaseId, newest.releaseId);

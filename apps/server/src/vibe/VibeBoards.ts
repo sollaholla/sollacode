@@ -324,13 +324,9 @@ export interface VibeBoardsShape {
     context: VibeProjectContext,
     board: VibeStoredBoard,
   ) => Effect.Effect<VibeReleaseRecord>;
-  readonly recordRelease: (release: VibeReleaseRecord) => Effect.Effect<
-    {
-      readonly release: VibeReleaseRecord;
-      readonly reused: ReadonlyMap<VibeItemId, VibeReleaseId>;
-    },
-    ProjectionRepositoryError
-  >;
+  readonly recordRelease: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
   readonly deployDirectoryIdentity: (root: string) => Effect.Effect<string | null>;
   readonly addNote: (input: {
     readonly item: VibeItemRecord;
@@ -1561,20 +1557,29 @@ export const make = Effect.gen(function* () {
 
   // Call inside the same transaction as the move to merging. A release audit can
   // return an item to its builder without closing its original batch.
-  const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
-    release: VibeReleaseRecord,
-  ) {
+  const planRelease = Effect.fn("VibeBoards.planRelease")(function* (release: VibeReleaseRecord) {
     const scope = vibeReleaseDeployScopeKey(release);
     const pending = new Set(release.itemIds);
-    const reused = new Map<VibeItemId, VibeReleaseId>();
+    const reused = new Map<VibeItemId, VibeReleaseRecord>();
     for (const entry of yield* store.listShippingReleases(release.projectId)) {
       if (vibeReleaseDeployScopeKey(entry) !== scope) continue;
       const finished = new Set(entry.memberOutcomes?.map((member) => member.itemId));
       for (const id of entry.itemIds) {
-        if (!finished.has(id) && pending.delete(id)) reused.set(id, entry.releaseId);
+        if (finished.has(id) || !pending.delete(id)) continue;
+        reused.set(id, entry);
       }
-      if (pending.size === 0) return { release: entry, reused };
+      if (pending.size === 0) break;
     }
+    return { pending, reused };
+  });
+
+  const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
+    release: VibeReleaseRecord,
+    plan?: Effect.Success<ReturnType<typeof planRelease>>,
+  ) {
+    const { pending, reused } = plan ?? (yield* planRelease(release));
+    const first = reused.values().next().value;
+    if (first && !pending.size) return first;
     const next = {
       ...release,
       itemIds: [...pending],
@@ -1584,26 +1589,56 @@ export const make = Effect.gen(function* () {
     yield* store
       .pruneOldReleases(release.projectId, VIBE_MAX_RELEASES_PER_PROJECT)
       .pipe(Effect.ignoreCause({ log: false }));
-    return { release: next, reused };
+    return next;
   });
 
-  const promoteRelease = (prepared: VibeReleaseRecord, promotions: ReadonlyArray<VibeItemRecord>) =>
+  const promoteRelease = (
+    prepared: VibeReleaseRecord,
+    promotions: ReadonlyArray<VibeItemRecord>,
+    settings?: VibeWorkspaceSettings,
+  ) =>
     store
       .withTransaction(
         Effect.gen(function* () {
-          const { release, reused } = yield* recordRelease(prepared);
+          const plan = yield* planRelease(prepared);
+          // A reused approval may include other items. Do not retag their release.
+          if (prepared.releaseVersion !== null) {
+            for (const entry of plan.reused.values()) {
+              if (entry.releaseVersion !== prepared.releaseVersion) return null;
+            }
+          }
+          const release = yield* recordRelease(prepared, plan);
+          if (settings && prepared.workspaceRoot) {
+            yield* store.saveWorkspaceSettings(
+              prepared.projectId,
+              prepared.workspaceRoot,
+              settings,
+            );
+          }
           for (const promotion of promotions) {
             yield* store.saveItem({
               ...promotion,
               acceptedReleaseId: prepared.autoApproved
                 ? null
-                : (reused.get(promotion.itemId) ?? release.releaseId),
+                : (plan.reused.get(promotion.itemId)?.releaseId ?? release.releaseId),
             });
           }
           return release;
         }),
       )
-      .pipe(Effect.mapError(storeFailure("approving release items")));
+      .pipe(
+        Effect.mapError(storeFailure("approving release items")),
+        Effect.flatMap((release) =>
+          release
+            ? Effect.succeed(release)
+            : Effect.fail(
+                new VibeInvalidRequestError({
+                  detail:
+                    "The requested version conflicts with an open release. Omit the version to keep its original approval.",
+                }),
+              ),
+        ),
+      );
 
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
     Effect.gen(function* () {
@@ -4619,7 +4654,7 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const owner = prepared ? yield* recordRelease(prepared) : null;
               // An override belongs to this item alone, even in an auto-approved batch.
-              const saved = { ...next, acceptedReleaseId: owner?.release.releaseId ?? null };
+              const saved = { ...next, acceptedReleaseId: owner?.releaseId ?? null };
               yield* store.saveItem(saved);
               if (saved.status === "done") yield* store.deleteDeployHoldsForItem(saved.itemId);
               return saved;
@@ -5861,15 +5896,6 @@ export const make = Effect.gen(function* () {
         }
         yield* requireActivation(input.projectId);
         const now = yield* nowIso;
-        if (input.targetBranch !== undefined && input.targetBranch !== board.targetBranch) {
-          const settings = yield* workspaceSettings(storedBoard, context, context.workspaceRoot);
-          yield* store
-            .saveWorkspaceSettings(input.projectId, context.workspaceRoot, {
-              ...settings,
-              targetBranch: input.targetBranch,
-            })
-            .pipe(Effect.mapError(storeFailure("saving target branch")));
-        }
         const releaseId = VibeReleaseId.make(NodeCrypto.randomUUID());
         const baseBranch =
           input.targetBranch ??
@@ -5877,6 +5903,13 @@ export const make = Effect.gen(function* () {
           targets[0]?.baseBranch ??
           context.detection.baseBranch;
         const requestedVersion = input.releaseVersion ?? null;
+        const updatedSettings =
+          input.targetBranch !== undefined && input.targetBranch !== board.targetBranch
+            ? {
+                ...(yield* workspaceSettings(storedBoard, context, context.workspaceRoot)),
+                targetBranch: input.targetBranch,
+              }
+            : undefined;
         const releaseEntry = makeInitialReleaseRecord({
           releaseId,
           projectId: input.projectId,
@@ -5911,7 +5944,7 @@ export const make = Effect.gen(function* () {
             updatedAt: now,
           }),
         );
-        const recorded = yield* promoteRelease(prepared, promotions);
+        const recorded = yield* promoteRelease(prepared, promotions, updatedSettings);
         for (const next of promotions) {
           yield* addNote({
             item: next,

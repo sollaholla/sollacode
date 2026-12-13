@@ -49,6 +49,17 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         yield* sql`UPDATE vibe_releases SET landed_commits_json = '[' WHERE release_id='malformed'`;
         yield* insert("twin", "failed", ["second", "first"], [other, sha]);
         yield* sql`INSERT INTO vibe_deploy_attempts (release_id,deploy_status,deployed_commit) VALUES ('older','failed',${other})`;
+        // Spread a single-item twin across many pages, including legacy rows
+        // with no member outcomes. Each unrelated release has the same SHA.
+        yield* sql`WITH RECURSIVE numbers(n) AS (
+            VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n < 4096
+          )
+          INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
+            deploy_status,item_ids_json,landed_commits_json)
+          SELECT printf('batch-%05d',n),'large','/repo','main','shipped',${now},${now},
+            CASE WHEN n=1 THEN 'queued' WHEN n=4096 THEN 'running' END,
+            json_array(printf('work-%d',CASE WHEN n=4096 THEN 1 ELSE n END)),json_array(${sha})
+          FROM numbers`;
         yield* runMigrations({ toMigrationInclusive: 134 });
         const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
         assert.strictEqual(older.deployStatus, null);
@@ -61,7 +72,16 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         assert.isFalse(history.blockedByNewerDeploy);
         assert.include(history.deploySummary, "Superseded by release twin");
         assert.isTrue(history.hasPreviousDeployAttempts);
-        const rows = yield* sql`SELECT * FROM vibe_releases`;
+        const large = yield* sql`SELECT count(*) AS total, count(duplicate_of) AS duplicates,
+          max(duplicate_of) AS newest FROM vibe_releases WHERE project_id='large'`;
+        assert.deepStrictEqual(
+          { ...large[0] },
+          { total: 4096, duplicates: 1, newest: "batch-04096" },
+        );
+        const first = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("batch-00001")));
+        assert.isNull(first.deployStatus);
+        assert.strictEqual(first.duplicateOf, "batch-04096");
+        const rows = yield* sql`SELECT * FROM vibe_releases WHERE project_id <> 'large'`;
         assert.lengthOf(rows, 11);
         assert.lengthOf(
           rows.filter((row) => row.deploy_status === "queued"),
