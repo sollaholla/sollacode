@@ -1109,6 +1109,9 @@ resumedJobs.layer("Vibe resumed dispatch", (it) => {
      VALUES('checks','p','Example','','working',1,${threadId},${cwd},4,'now','now')`;
       yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started)
      VALUES(${token},'prior',${threadId},'checks',${cwd},1)`;
+      const reviewerToken = "6".repeat(32);
+      yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started,notice,settled)
+        VALUES(${reviewerToken},'prior','vibe-review:checks:1','checks',${cwd},1,'Reviewer session interrupted.',1)`;
       const launch = vi.fn();
       launch();
       let alive = true;
@@ -1147,6 +1150,12 @@ resumedJobs.layer("Vibe resumed dispatch", (it) => {
         assert.equal(launch.mock.calls.length, 2);
         yield* resume();
         assert.equal(launch.mock.calls.length, 2);
+        for (const [sent] of send.mock.calls) {
+          assert.notInclude(sent.input ?? "", "Reviewer session interrupted.");
+        }
+        const [receipt] = yield* sql<{ delivered: number }>`
+          SELECT delivered FROM vibe_process_sessions WHERE token=${reviewerToken}`;
+        assert.equal(receipt?.delivered, 0);
         assert.equal((yield* sql`SELECT note_id FROM vibe_item_notes`).length, 1);
       } finally {
         inspect.mockRestore();

@@ -170,6 +170,107 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.isUndefined(yield* next.recovery("vibe-item:a"));
       }),
   );
+  it.effect("stops the current executable after exec and retries a racing transition", () =>
+    Effect.gen(function* () {
+      const { sql, first, start, live, registry, stopped } = yield* fixture;
+      const token = yield* start("vibe-item:a", job.pid);
+      yield* first.sweep;
+      const compiler = { ...job, executable: "compiler" };
+      const linker = { ...job, executable: "linker" };
+      live.set(token, [compiler]);
+      yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
+      const signals: number[] = [];
+      const attempts: JobProcess[] = [];
+      const racing = makeProcessRegistry(sql, "second", {
+        inspect: async () => live,
+        stop: async (owner, targets) => {
+          assert.equal(owner.token, token);
+          attempts.push(...targets);
+          live.set(token, [linker]);
+          stopGroups(targets, [linker], (pid) => signals.push(pid));
+        },
+      });
+      yield* racing.sweep;
+      assert.deepEqual(attempts, [compiler]);
+      assert.deepEqual(signals, []);
+      const [pending] = yield* sql<{ snapshot: string; settled: number }>`
+        SELECT snapshot,settled FROM vibe_process_sessions WHERE token=${token}`;
+      assert.equal(pending?.settled, 0);
+      assert.include(pending?.snapshot, "compiler");
+      yield* registry("third").sweep;
+      assert.deepEqual(stopped, [token]);
+      assert.isFalse(live.has(token));
+      yield* registry("fourth").sweep;
+      const [done] = yield* sql<{ settled: number; interrupted: string }>`
+        SELECT settled,interrupted FROM vibe_process_sessions WHERE token=${token}`;
+      assert.equal(done?.settled, 1);
+      assert.include(done?.interrupted, "linker");
+    }),
+  );
+  it.effect("reports the fresh executable on restart without rerunning alongside it", () =>
+    Effect.gen(function* () {
+      const { first, start, live, registry, stopped } = yield* fixture;
+      const token = yield* start("vibe-item:a", job.pid);
+      yield* first.sweep;
+      live.set(token, [{ ...job, executable: "compiler" }]);
+      const resume = yield* registry("second").recovery("vibe-item:a");
+      assert.include(resume?.text, "Surviving processes compiler (120)");
+      assert.include(resume?.text, "Wait for survivors");
+      assert.notInclude(resume?.text, "Rerun interrupted checks");
+      assert.deepEqual(stopped, []);
+    }),
+  );
+  it.effect("retains both interrupted identities across staggered exits before dispatch", () =>
+    Effect.gen(function* () {
+      const { sql, first, start, live, registry } = yield* fixture;
+      const token = yield* start("vibe-item:a", job.pid);
+      const other = { ...job, pid: 121, started: "101", executable: "compiler" };
+      live.set(token, [job, other]);
+      yield* first.sweep;
+      live.set(token, [other]);
+      yield* registry("second").sweep;
+      live.delete(token);
+      yield* registry("third").sweep;
+      const next = registry("fourth");
+      const resume = yield* next.recovery("vibe-item:a");
+      assert.isDefined(resume);
+      assert.include(resume.text, "runner (120)");
+      assert.include(resume.text, "compiler (121)");
+      assert.include(resume.text, "Rerun interrupted checks");
+      const [row] = yield* sql<{ snapshot: string; interrupted: string }>`
+        SELECT snapshot,interrupted FROM vibe_process_sessions WHERE token=${token}`;
+      assert.equal(row?.snapshot, "[]");
+      assert.isDefined(row);
+      assert.deepEqual(JSON.parse(row.interrupted), [job, other]);
+      yield* resume.acknowledge;
+      assert.isUndefined(yield* next.recovery("vibe-item:a"));
+      assert.equal((yield* sql`SELECT note_id FROM vibe_item_notes`).length, 1);
+    }),
+  );
+  it.effect("shares live warnings but directs settled reruns to the next Reviewer only", () =>
+    Effect.gen(function* () {
+      const { sql, registry, start, live } = yield* fixture;
+      const reviewer = "vibe-review:a:2";
+      yield* sql`UPDATE vibe_items SET status='reviewing',active_review_id='r' WHERE item_id='a'`;
+      yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('r','a',2,${reviewer},'running','A','[]','prompt','now')`;
+      const token = yield* start(reviewer, job.pid);
+      const next = registry("second");
+      const warning = yield* next.recovery("vibe-item:a");
+      assert.isDefined(warning);
+      assert.include(warning.text, "Wait for survivors");
+      yield* warning.acknowledge;
+      live.delete(token);
+      for (let i = 0; i < 2; i++) assert.isUndefined(yield* next.recovery("vibe-item:a"));
+      const replacement = "vibe-review:a:3";
+      yield* sql`UPDATE vibe_reviews SET reviewer_thread_id=${replacement} WHERE review_id='r'`;
+      const rerun = yield* next.recovery(replacement);
+      assert.isDefined(rerun);
+      assert.include(rerun.text, "Rerun interrupted checks");
+      yield* rerun.acknowledge;
+      assert.isUndefined(yield* next.recovery(replacement));
+    }),
+  );
   it.effect("never stops a recycled pid and reports the original job as interrupted", () =>
     Effect.gen(function* () {
       const { sql, first, registry, start, live, stopped } = yield* fixture;

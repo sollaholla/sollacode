@@ -17,7 +17,6 @@ import {
   forgetProcessSession,
   processHost,
   validToken,
-  sameProcess,
   type JobProcess,
 } from "./processHost.ts";
 
@@ -31,6 +30,7 @@ interface Session {
   retiring: number;
   notice: string | null;
   snapshot: string;
+  interrupted: string;
   worktree: string;
   started: number;
   checkout: string | null;
@@ -68,6 +68,33 @@ const decodeSnapshot = Schema.decodeUnknownOption(
   ),
 );
 
+function boundedSnapshot(processes: readonly JobProcess[]) {
+  let count = Math.min(128, processes.length);
+  let encoded = JSON.stringify(processes.slice(0, count));
+  while (encoded.length > 65536) {
+    count = Math.floor(count / 2);
+    encoded = JSON.stringify(processes.slice(0, count));
+  }
+  return encoded;
+}
+
+// inspect returns only freshly verified job members. An exec or setsid
+// changes the signal target but not the process birth. Never signal the old
+// snapshot: host.stop validates the new full identity again before acting.
+function observe(row: Session, members: readonly JobProcess[]) {
+  const previous = Option.getOrElse(decodeSnapshot(row.snapshot), () => []);
+  const history =
+    row.interrupted === "[]" ? [] : Option.getOrElse(decodeSnapshot(row.interrupted), () => []);
+  const births = new Map([...history, ...previous].map((p) => [p.pid, p.started]));
+  const live = members.filter((p) => !births.has(p.pid) || births.get(p.pid) === p.started);
+  const liveIds = new Set(live.map((p) => p.pid));
+  const interrupted = new Map(history.filter((p) => !liveIds.has(p.pid)).map((p) => [p.pid, p]));
+  for (const p of previous) {
+    if (!liveIds.has(p.pid)) interrupted.set(p.pid, p);
+  }
+  return { live, snapshot: boundedSnapshot(live), interrupted: [...interrupted.values()] };
+}
+
 function summary(live: readonly JobProcess[]) {
   return (
     live
@@ -101,7 +128,8 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1)`;
     const rows = yield* sql<Session & { rowid: number }>`
       SELECT rowid, token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
-        worktree, started, checkout, substr(snapshot,1,65536) AS snapshot
+        worktree, started, checkout, substr(snapshot,1,65536) AS snapshot,
+        substr(interrupted,1,65536) AS interrupted
       FROM vibe_process_sessions WHERE settled=0 AND (${due})
       ORDER BY rowid LIMIT 256
     `;
@@ -114,27 +142,13 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     if (sample && !cursor) nextSample = now + 15000;
     for (const row of valid) {
       const token = row.token;
-      const previous = Option.getOrElse(decodeSnapshot(row.snapshot), () => []);
-      const saved = new Map(previous.map((p) => [p.pid, p]));
-      // The OS job or launch tag also identifies descendants created after
-      // our last sample. Never carry a recycled numeric identity forward.
-      const live = (results.get(token) ?? []).filter((p) => {
-        const old = saved.get(p.pid);
-        return !old || sameProcess(old, p);
-      });
+      const { live, snapshot, interrupted } = observe(row, results.get(token) ?? []);
       if (!live.length && launching.has(token)) continue;
-      const snapshot = JSON.stringify(live.slice(0, 128));
-      let bounded = snapshot;
-      for (let count = 64; bounded.length > 65536; count = Math.floor(count / 2)) {
-        bounded = JSON.stringify(live.slice(0, count));
-      }
       if (!row.stopping && row.epoch === epoch) {
-        if (bounded !== row.snapshot)
-          yield* sql`UPDATE vibe_process_sessions SET snapshot=${bounded} WHERE token=${token}`;
+        if (snapshot !== row.snapshot)
+          yield* sql`UPDATE vibe_process_sessions SET snapshot=${snapshot} WHERE token=${token}`;
         continue;
       }
-      const liveIds = new Set(live.map((p) => p.pid));
-      const missing = previous.filter((p) => !liveIds.has(p.pid));
       const evidence =
         row.notice === null && !row.retiring
           ? yield* Effect.promise(() => partialEvidence(row.worktree, row.checkout, row.started))
@@ -142,7 +156,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       const note =
         role(row.thread_id) +
         (row.retiring ? " session retired. " : " session interrupted. ") +
-        (missing.length ? "Interrupted jobs last observed as " + summary(missing) + ". " : "") +
+        (interrupted.length
+          ? "Interrupted jobs last observed as " + summary(interrupted) + ". "
+          : "") +
         (live.length
           ? (row.stopping ? "Stopping owned processes " : "Surviving processes ") +
             summary(live) +
@@ -151,7 +167,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         "Partial logs and reports are evidence only. No pass or failure was inferred." +
         (evidence.length ? " Saved " + evidence.length + " partial file(s) in Vibe storage." : "");
       const settled = live.length === 0;
-      if (!row.stopping && !settled && row.notice !== null && bounded === row.snapshot) continue;
+      if (!row.stopping && !settled && row.notice !== null && snapshot === row.snapshot) continue;
       yield* sql.withTransaction(
         Effect.gen(function* () {
           if (row.notice === null && !row.retiring) {
@@ -183,7 +199,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           }
           yield* sql`
             UPDATE vibe_process_sessions SET evidence=coalesce(evidence,${JSON.stringify(evidence)}),
-              notice=${note}, snapshot=CASE WHEN ${live.length}>0 THEN ${bounded} ELSE snapshot END,
+              notice=${note}, snapshot=${snapshot}, interrupted=${boundedSnapshot(interrupted)},
               settled=${settled ? 1 : 0} WHERE token=${token}
           `;
           if (settled) {
@@ -286,12 +302,20 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       if (!(yield* owner(thread)))
         return yield* Effect.fail(new Error("Vibe session paused during recovery"));
     }
-    const rows = yield* sql<{ token: string; notice: string; settled: number; thread_id: string }>`
+    const candidates = yield* sql<{
+      token: string;
+      notice: string;
+      settled: number;
+      thread_id: string;
+    }>`
       SELECT token,notice,settled,thread_id FROM vibe_process_sessions
       WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id})
         AND retiring=0 AND notice IS NOT NULL AND (settled=0 OR delivered=0)
       ORDER BY settled,rowid DESC LIMIT 8
     `;
+    // All roles need the live warning. Only the interrupted role may
+    // receive and acknowledge its settled rerun, even on a new thread.
+    const rows = candidates.filter((row) => !row.settled || role(row.thread_id) === role(thread));
     if (!rows.length) return;
     // A survivor warning is not a rerun receipt. Keep the interruption pending
     // until a dispatch after exit actually reaches the provider.
@@ -307,7 +331,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       acknowledge: waiting
         ? Effect.void
         : Effect.forEach(
-            rows.filter((row) => role(row.thread_id) === role(thread)),
+            rows,
             (row) => sql`UPDATE vibe_process_sessions SET delivered=1 WHERE token=${row.token}`,
             { discard: true },
           ),

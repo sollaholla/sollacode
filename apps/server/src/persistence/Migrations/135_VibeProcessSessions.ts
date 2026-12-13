@@ -17,6 +17,7 @@ export default Effect.gen(function* () {
       started INTEGER NOT NULL,
       evidence TEXT,
       snapshot TEXT NOT NULL DEFAULT '[]',
+      interrupted TEXT NOT NULL DEFAULT '[]',
       stopping INTEGER NOT NULL DEFAULT 0,
       retiring INTEGER NOT NULL DEFAULT 0,
       notice TEXT,
