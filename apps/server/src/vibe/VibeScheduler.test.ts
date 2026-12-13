@@ -2925,7 +2925,9 @@ const deployRecoveryFixture = <A, E>(
   >,
 ) => {
   const world = newWorld();
-  const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-"));
+  const scratch = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-")),
+  );
   const repo = NodePath.join(scratch, "repo");
   NodeFS.mkdirSync(repo);
   const git = (...args: Array<string>) => {
