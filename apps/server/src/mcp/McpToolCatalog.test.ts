@@ -118,9 +118,14 @@ describe("McpToolCatalog", () => {
     // Vibe reviewer chats never receive vibe_board even if collaboration were present.
     const reviewerTools = mcpToolsForThreadScope({
       threadId: ThreadId.make("vibe-review:item-1:1"),
-      capabilities: new Set(["vibe", "collaboration"]),
+      capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "vibe"]),
     }).map((tool) => tool.name);
-    expect(reviewerTools).toContain("vibe_submit_review");
+    expect(reviewerTools).toEqual([
+      "thread_artifact",
+      "thread_history_query",
+      "vibe_report_progress",
+      "vibe_submit_review",
+    ]);
     expect(reviewerTools).not.toContain("vibe_board");
   });
 

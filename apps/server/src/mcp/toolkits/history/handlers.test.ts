@@ -9,7 +9,7 @@ import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { SqlitePersistenceMemory } from "../../../persistence/Layers/Sqlite.ts";
 
-const threadId = ThreadId.make("thread-history-test");
+const threadId = ThreadId.make("vibe-review:item:1");
 const invocation: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("environment-history-test"),
   threadId,
@@ -299,14 +299,14 @@ it.effect("merges a lopsided thread in order, in both directions, without droppi
 
     const expected = [...baselineIds, ...newIds];
     expect(yield* walk("asc")).toEqual(expected);
-    expect(yield* walk("desc")).toEqual([...expected].reverse());
+    expect(yield* walk("desc")).toEqual(expected.toReversed());
   }).pipe(Effect.provide(TestLayer)),
 );
 
 it.effect("rejects cross-thread access and cursors reused with changed filters", () =>
   Effect.gen(function* () {
     yield* seedHistory;
-    const denied = yield* callHistory({ threadId: "thread-other" });
+    const denied = yield* callHistory({ threadId: "vibe-deploy:release:1" });
     expect(denied.isError).toBe(true);
     expect(denied.content).toEqual([
       {
@@ -314,6 +314,14 @@ it.effect("rejects cross-thread access and cursors reused with changed filters",
         text: "The requested thread is outside this agent's MCP credential scope.",
       },
     ]);
+
+    // The denied Deploy lookup must leave the reviewer's own logs usable.
+    const evidence = yield* callHistory({ query: "focused tests", sources: ["activities"] });
+    expect(evidence.isError).toBe(false);
+    expect(evidence.structuredContent).toMatchObject({
+      thread: { threadId },
+      entries: [{ id: "activity-1", activityKind: "command.completed" }],
+    });
 
     const first = yield* callHistory({ pageSize: 1 });
     const cursor = (

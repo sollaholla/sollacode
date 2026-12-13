@@ -277,16 +277,12 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         onSome: (query) =>
           query.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none())),
       });
-      // Vibe reviewers and advisors inspect work they must not change, so they
-      // get only read-only tools (history, preview, artifacts); reviewers also
-      // get the vibe capability to submit grades.
       const isVibeReviewer = isVibeReviewThreadId(threadId);
       const isVibeAdvisor = isVibeAdvisorThreadId(threadId);
       const isVibeRelease = isVibeReleaseThreadId(threadId);
       const isVibeDeploy = isVibeDeployThreadId(threadId);
       const isVibeReadOnly = isVibeReviewer || isVibeAdvisor || isVibeRelease;
-      const isVibeChat =
-        isVibeReviewer || isVibeRelease || isVibeDeploy || isVibeWorkerThreadId(threadId);
+      const isVibeChat = isVibeRelease || isVibeDeploy || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
         !isVibeReadOnly &&
@@ -315,11 +311,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ...(managesAgents ? ["agent-builder" as const] : []),
         ...(isVibeChat ? ["vibe" as const] : []),
       ];
-      const baseCapabilities = isVibeReadOnly
+      const baseCapabilities = isVibeReviewer
         ? McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES
-        : isVibeDeploy
-          ? McpSessionRegistry.VIBE_DEPLOY_MCP_CAPABILITIES
-          : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
+        : isVibeReadOnly
+          ? McpSessionRegistry.VIBE_ADVISOR_RELEASE_MCP_CAPABILITIES
+          : isVibeDeploy
+            ? McpSessionRegistry.VIBE_DEPLOY_MCP_CAPABILITIES
+            : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
       const credential = yield* McpSessionRegistry.issueActiveMcpCredential({
         threadId,
         providerInstanceId,
@@ -330,19 +328,20 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       if (credential) {
         const hostConfig = yield* Effect.serviceOption(ServerConfig);
         const hostPlatform = yield* HostProcessPlatform;
-        const shellBridgeInstructions = Option.isSome(hostConfig)
-          ? yield* Effect.tryPromise({
-              try: () =>
-                createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform),
-              catch: (cause) =>
-                new ProviderAdapterRequestError({
-                  provider: "mcp",
-                  method: "prepareMcpSession",
-                  detail: "Could not prepare host MCP tools",
-                  cause,
-                }),
-            }).pipe(Effect.orDie)
-          : undefined;
+        const shellBridgeInstructions =
+          !isVibeReviewer && Option.isSome(hostConfig)
+            ? yield* Effect.tryPromise({
+                try: () =>
+                  createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform),
+                catch: (cause) =>
+                  new ProviderAdapterRequestError({
+                    provider: "mcp",
+                    method: "prepareMcpSession",
+                    detail: "Could not prepare host MCP tools",
+                    cause,
+                  }),
+              }).pipe(Effect.orDie)
+            : undefined;
         McpProviderSession.setMcpProviderSession({
           ...credential.config,
           ...(shellBridgeInstructions ? { shellBridgeInstructions } : {}),
@@ -368,6 +367,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
    */
   const prepareSessionAgentContext = (threadId: ThreadId) =>
     Effect.gen(function* () {
+      // Generic side-chat context advertises collaboration and browser tools.
+      if (isVibeReviewThreadId(threadId)) {
+        SessionAgentContext.setSessionAgentContext(threadId, null);
+        sollaSkillsStore?.setEnabled(threadId, false);
+        projectCheckStore?.set(threadId, null);
+        return;
+      }
       const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
       const shell = Option.isSome(snapshotQuery)
         ? Option.getOrUndefined(yield* snapshotQuery.value.getThreadShellById(threadId))

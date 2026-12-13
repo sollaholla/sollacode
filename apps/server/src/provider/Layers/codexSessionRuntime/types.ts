@@ -212,7 +212,13 @@ export class CodexSessionRuntimeThreadIdMissingError extends Schema.TaggedErrorC
   }
 }
 
+export class ReviewerIsolationError extends Schema.TaggedErrorClass<ReviewerIsolationError>()(
+  "ReviewerIsolationError",
+  { message: Schema.String },
+) {}
+
 export type CodexSessionRuntimeError =
+  | ReviewerIsolationError
   | CodexErrors.CodexAppServerError
   | CodexSessionRuntimePendingApprovalNotFoundError
   | CodexSessionRuntimePendingUserInputNotFoundError

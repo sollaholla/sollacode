@@ -9,7 +9,12 @@ import {
   type Options as ClaudeQueryOptions,
   type PermissionMode,
 } from "@anthropic-ai/claude-agent-sdk";
-import { type ProviderSessionStartInput, type ThreadId } from "@t3tools/contracts";
+import { reviewerTools, REVIEWER_POLICY } from "../../../../vibe/reviewerPolicy.ts";
+import {
+  isVibeReviewThreadId,
+  type ProviderSessionStartInput,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { AGENT_MODE_RULES } from "@t3tools/shared/agentMode";
 import { autoEffortSystemPrompt } from "@t3tools/shared/autoEffort";
 import { claudeSessionProxyEnvironment } from "@t3tools/shared/claudeEnvironment";
@@ -381,6 +386,32 @@ const startClaudeSessionProxies = Effect.fn("startClaudeSessionProxies")(functio
   };
 });
 
+const reviewerReadTools = ["Read", "Glob", "Grep"];
+const reviewerMcpTools = reviewerTools.map((tool) => "mcp__t3-code__" + tool);
+const reviewerHooks: ClaudeQueryOptions["hooks"] = {
+  PreToolUse: [
+    {
+      hooks: [
+        async (event) => {
+          if (
+            event.hook_event_name === "PreToolUse" &&
+            (reviewerReadTools.includes(event.tool_name) ||
+              reviewerMcpTools.includes(event.tool_name))
+          )
+            return {};
+          return {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: REVIEWER_POLICY,
+            },
+          };
+        },
+      ],
+    },
+  ],
+};
+
 export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(function* (launch: {
   readonly runtime: Pick<
     ClaudeAdapterRuntime,
@@ -453,7 +484,8 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
       detail: CLAUDE_CODE_NOT_INSTALLED_MESSAGE,
     });
   }
-  const extraArgs = parseCliArgs(claudeSettings.launchArgs).flags;
+  const reviewer = isVibeReviewThreadId(threadId);
+  const extraArgs = reviewer ? {} : parseCliArgs(claudeSettings.launchArgs).flags;
   const modelSelection =
     input.modelSelection?.instanceId === boundInstanceId ? input.modelSelection : undefined;
   const caps = modelCapabilities(modelSelection?.model);
@@ -506,7 +538,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     auto: "auto",
     "full-access": "bypassPermissions",
   };
-  const permissionMode = runtimeModeToPermission[input.runtimeMode];
+  const permissionMode = reviewer ? "dontAsk" : runtimeModeToPermission[input.runtimeMode];
   const settings = {
     ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
@@ -548,10 +580,10 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
   // cached conversation. The agent or side-chat context is fixed for the
   // thread, and ProviderService repeats it on a message if it changes.
   const sessionAgentContext = SessionAgentContext.readSessionAgentContext(input.threadId);
-  const projectCheck = projectCheckStore?.read(input.threadId);
+  const projectCheck = reviewer ? undefined : projectCheckStore?.read(input.threadId);
   // Skills are progressive: only names and descriptions load until used.
   const sollaSkillsPlugin =
-    (sollaSkillsStore?.isEnabled(input.threadId) ?? false)
+    !reviewer && (sollaSkillsStore?.isEnabled(input.threadId) ?? false)
       ? yield* Effect.tryPromise(() =>
           resolveBundledSkillsDir().then((bundledDir) =>
             ensureSollaSkillsPlugin(serverConfig.stateDir, packageJson.version, bundledDir),
@@ -567,7 +599,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
   const systemPromptAppend = [
     CLAUDE_INTERRUPTED_REPLY_NOTE,
     CLAUDE_MONITOR_LIFECYCLE_NOTE,
-    ...(mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
+    ...(reviewer ? [REVIEWER_POLICY] : mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
     AGENT_MODE_RULES,
     LOCAL_SERVER_POLICY,
     WORKSPACE_STORAGE_POLICY,
@@ -585,7 +617,15 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
       preset: "claude_code",
       ...(systemPromptAppend.length > 0 ? { append: systemPromptAppend } : {}),
     },
-    settingSources: [...CLAUDE_SETTING_SOURCES],
+    settingSources: reviewer ? [] : [...CLAUDE_SETTING_SOURCES],
+    ...(reviewer
+      ? {
+          strictMcpConfig: true,
+          tools: reviewerReadTools,
+          allowedTools: reviewerMcpTools,
+          hooks: reviewerHooks,
+        }
+      : {}),
     // `ultracode` is a Claude Code setting, not an API effort level. It is
     // normalized to `xhigh` above and paired with `settings.ultracode`.
     ...(effectiveEffort

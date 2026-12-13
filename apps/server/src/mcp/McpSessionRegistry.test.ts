@@ -5,6 +5,8 @@ import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/unstable/http";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { McpInvocationContext, requireMcpCapability } from "./McpInvocationContext.ts";
+import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -181,4 +183,45 @@ it.effect("refreshes one provider session without extending its sibling", () =>
       second.config.providerSessionId,
     );
   }),
+);
+
+it.effect(
+  "never admits reviewer preview input, even on credential reissue with broader grants",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* makeRegistry(() => 1000);
+      let desktopInputs = 0;
+      for (const id of ["vibe-review:item", "vibe-review:item:2:fresh"]) {
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make(id),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set([
+            ...McpSessionRegistry.DEFAULT_MCP_CAPABILITIES,
+            "vibe",
+            "app-update",
+            "vm",
+          ]),
+        });
+        const scope = yield* registry.resolve(
+          issued.config.authorizationHeader.slice("Bearer ".length),
+        );
+        if (!scope) return yield* Effect.die("expected reviewer credential");
+        expect(scope.capabilities).toEqual(new Set(["artifacts", "history", "vibe"]));
+        const denied = yield* requireMcpCapability("preview").pipe(
+          Effect.provideService(McpInvocationContext, scope),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              desktopInputs++;
+            }),
+          ),
+          Effect.flip,
+        );
+        expect(denied.capability).toBe("preview");
+        const guidance = mcpServerInstructionsForScope(scope);
+        expect(guidance).toContain("authorized read-only evidence");
+        expect(guidance).toContain("report a blocker");
+        expect(guidance).not.toContain("preview_open");
+      }
+      expect(desktopInputs).toBe(0);
+    }),
 );

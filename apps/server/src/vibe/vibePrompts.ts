@@ -273,10 +273,10 @@ export function vibeReviewerPrompt(input: {
     "- `[Blocker]` / `[Major]`: broken acceptance criteria, logic/runtime bugs, security or data-loss flaws, race conditions, regressions, failing tests, broken responsive layouts, or inaccessible core flows. Any unresolved `[Blocker]` or `[Major]` MUST keep that discipline below the target grade.",
     `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
     "",
-    "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and run the applicable tests. Name the exact file, line, and reproduction or code path for every finding.",
+    "Grade every discipline from A+ down to F. Use authorized background evidence for visual and test checks. Name the exact file, line, and reproduction or code path for every finding.",
     "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
-    "Read only. Do not edit, create, delete or commit any file in the project; building and running tests is fine. A review that changes the project's files is thrown away.",
+    "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
     "",
     "When you are done, call the t3-code MCP tool `vibe_submit_review` exactly once with a grade and concrete findings for every discipline you chose, plus a short summary. Then end with AGENT_STOP on its own line.",
   ].join("\n");
@@ -326,8 +326,8 @@ export function vibeReviewerFollowUpPrompt(input: {
         ]
       : [
           diffRef
-            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), re-run targeted verification/tests and visual checks where applicable, and verify all acceptance criteria, including: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
-            : "Inspect the revision delta, re-run targeted verification/tests and visual checks where applicable, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
+            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), repeat permitted background checks, and verify all acceptance criteria, including: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
+            : "Inspect the revision delta, repeat permitted background checks, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
         ]),
     "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
     ...(locked.length > 0

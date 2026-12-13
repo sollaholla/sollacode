@@ -678,7 +678,7 @@ describe("interrupted reviewer", () => {
          command_id, actor_kind, payload_json, metadata_json)
       VALUES (${"event-" + version}, 'thread', ${threadId}, ${version},
         ${messageId ? "thread.turn-start-requested" : "thread.turn-interrupt-requested"},
-        ${now}, ${"command-" + version}, 'client', ${JSON.stringify({ threadId, messageId })}, '{}')
+        ${now}, ${"command-" + version}, 'client', ${yield* encodeUnknownJson({ threadId, messageId })}, '{}')
     `;
   });
 
@@ -719,6 +719,56 @@ describe("interrupted reviewer", () => {
     yield* scheduler.drain;
   });
 
+  it.effect("never nudges a stopped reviewer even if the provider reports completion", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts } = yield* start(world);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* recordEvent(threadId, 3);
+      yield* settleTurn(world, { threadId, messageId: review.promptMessageId, state: "completed" });
+      yield* drainSettled;
+      yield* afterGrace;
+      assert.strictEqual(turnStarts(world).length, starts);
+      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("resumes a verified incomplete review with restricted access", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, starts } = yield* start(world);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* settleTurn(world, {
+        threadId,
+        messageId: review.promptMessageId,
+        state: "incomplete",
+      });
+      yield* drainSettled;
+      yield* afterGrace;
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+      assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
+      assert.include(lastTurnStart(world).message.text, "Never control the desktop");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("honors a stop even when restart marks the reviewer incomplete", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts } = yield* start(world);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* settleTurn(world, {
+        threadId,
+        messageId: review.promptMessageId,
+        state: "incomplete",
+      });
+      yield* drainSettled;
+      yield* recordEvent(threadId, 3);
+      yield* afterGrace;
+      assert.strictEqual(turnStarts(world).length, starts);
+      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect("resumes the same round once per interruption and stops at the retry limit", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -752,6 +802,8 @@ describe("interrupted reviewer", () => {
         assert.strictEqual(turnStarts(world).length, starts + attempt + 1);
         assert.strictEqual(lastTurnStart(world).threadId, threadId);
         assert.strictEqual(lastTurnStart(world).message.messageId, messageId);
+        assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
+        assert.include(lastTurnStart(world).message.text, "Never control the desktop");
         assert.include(lastTurnStart(world).message.text, "vibe_submit_review");
       }
     }).pipe(Effect.provide(makeLayer(world)));
@@ -5696,6 +5748,8 @@ describe("VibeScheduler in a git project", () => {
         NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "grade-c-version\n");
         const review1 = yield* handInAndOpenReview(world, item.itemId);
         assert.ok(review1.reviewedCommit, "startReview records reviewedCommit for worktree");
+        assert.include(lastTurnStart(world).message.text, "+grade-c-version");
+        assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
         yield* gradeAndSettle(world, review1, [
           { discipline: "Quality", grade: "C", findings: "Could be cleaner." },
         ]);
@@ -7209,6 +7263,7 @@ describe("VibeBoards", () => {
         const revSwitch = lastTurnStart(world);
         assert.strictEqual(revSwitch.threadId, review.reviewerThreadId);
         assert.strictEqual(revSwitch.expectedActiveTurnId, revActiveTurn);
+        assert.strictEqual(revSwitch.runtimeMode, "approval-required");
         assert.deepStrictEqual(revSwitch.modelSelection, updatedReviewer);
       }).pipe(Effect.provide(makeLayer(world)));
     },

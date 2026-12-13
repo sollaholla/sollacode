@@ -10,10 +10,13 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
+import { isVibeReviewThreadId } from "@t3tools/contracts";
+import { reviewerTools, reviewRuntimeMode } from "../../../vibe/reviewerPolicy.ts";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { getCodexServiceTierOptionValue } from "../../../codexModelOptions.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
@@ -31,6 +34,7 @@ import {
   type CodexSessionRuntimeOptions,
 } from "../CodexSessionRuntime.ts";
 import { withCodexTurnUsage } from "./eventHelpers.ts";
+import { disabledReviewerFeatures } from "../codexSessionRuntime/reviewerIsolation.ts";
 import { mapToRuntimeEvents } from "./eventTranslation.ts";
 import {
   type CodexAdapterRuntime,
@@ -38,6 +42,11 @@ import {
   isCodexResumeCursorSchema,
   PROVIDER,
 } from "./sessionRuntime.ts";
+
+const encodeEndpoint = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+const enabledReviewerTools = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))(
+  reviewerTools,
+);
 
 export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
   const {
@@ -76,18 +85,28 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
           input.autoCompactionThresholdPercentage,
         );
         const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+        const reviewer = isVibeReviewThreadId(input.threadId);
+        if (reviewer && !mcpSession) {
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "startSession",
+            issue: "Background review requires a scoped Solla tool session.",
+          });
+        }
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
           binaryPath: codexConfig.binaryPath,
-          launchArgs: resolveCodexLaunchArgs(codexConfig.launchArgs, options?.environment),
+          launchArgs: reviewer
+            ? ""
+            : resolveCodexLaunchArgs(codexConfig.launchArgs, options?.environment),
           ...(options?.environment ? { environment: options.environment } : {}),
           ...(codexConfig.homePath ? { homePath: codexConfig.homePath } : {}),
           ...(isCodexResumeCursorSchema(input.resumeCursor)
             ? { resumeCursor: input.resumeCursor }
             : {}),
-          runtimeMode: input.runtimeMode,
+          runtimeMode: reviewRuntimeMode(input.threadId, input.runtimeMode),
           ...(input.modelSelection?.instanceId === boundInstanceId
             ? { model: input.modelSelection.model }
             : {}),
@@ -99,12 +118,32 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
                   ...(options?.environment ?? scrubServerProcessEnv(process.env)),
                   T3_MCP_BEARER_TOKEN: mcpSession.authorizationHeader.replace(/^Bearer\s+/, ""),
                 },
-                appServerArgs: [
-                  "-c",
-                  `mcp_servers.t3-code.url=${mcpSession.endpoint}`,
-                  "-c",
-                  'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
-                ],
+                appServerArgs: reviewer
+                  ? [
+                      // Replace the whole table, including project and user servers.
+                      "-c",
+                      "mcp_servers={}",
+                      "-c",
+                      "mcp_servers.t3-code.url=" + encodeEndpoint(mcpSession.endpoint),
+                      "-c",
+                      'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+                      "-c",
+                      "mcp_servers.t3-code.enabled_tools=" + enabledReviewerTools,
+                      "-c",
+                      "plugins={}",
+                      "-c",
+                      'web_search="disabled"',
+                      ...disabledReviewerFeatures.flatMap((feature) => [
+                        "-c",
+                        "features." + feature + "=false",
+                      ]),
+                    ]
+                  : [
+                      "-c",
+                      `mcp_servers.t3-code.url=${mcpSession.endpoint}`,
+                      "-c",
+                      'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+                    ],
               }
             : {}),
         };

@@ -1095,6 +1095,32 @@ it.effect(
 
 const mcpRouting = makeProviderServiceLayer();
 mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
+  it.effect(
+    "blocks unsupported reviewer providers before launch and constrains every supported turn",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const threadId = asThreadId("vibe-review:item:1");
+        const start = (name: string) =>
+          provider.startSession(threadId, {
+            threadId,
+            providerInstanceId: ProviderInstanceId.make(name),
+            runtimeMode: "full-access",
+          });
+        const before = mcpRouting.cursor.startSession.mock.calls.length;
+        const blocked = yield* start("cursor").pipe(Effect.flip);
+        assert.include(blocked.message, "background-only");
+        assert.equal(mcpRouting.cursor.startSession.mock.calls.length, before);
+        const session = yield* start("codex");
+        assert.equal(session.runtimeMode, "approval-required");
+        for (const input of ["Access denied. Review the logs.", "Stop desktop use.", "Resume."]) {
+          yield* provider.sendTurn({ threadId, input });
+          const sent = mcpRouting.codex.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.include(sent, "Never control the desktop");
+          assert.include(sent, "report a blocker");
+        }
+      }),
+  );
   for (const [providerName, adapter] of [
     ["codex", mcpRouting.codex],
     ["claudeAgent", mcpRouting.claude],
@@ -4689,8 +4715,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.equal(Exit.isFailure(resumeExit), true);
         assert.equal(routing.codex.startSession.mock.calls.length, 1);
         assert.deepEqual(
-          (routing.codex.startSession.mock.calls[0]?.[0] as { resumeCursor?: unknown })
-            .resumeCursor,
+          routing.codex.startSession.mock.calls[0]?.[0].resumeCursor,
           badResumeCursor,
         );
         assert.equal(routing.codex.sendTurn.mock.calls.length, 0);
@@ -4791,10 +4816,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         .pipe(Effect.exit);
 
       assert.equal(Exit.isFailure(startExit), true);
-      assert.deepEqual(
-        (routing.codex.startSession.mock.calls[0]?.[0] as { resumeCursor?: unknown }).resumeCursor,
-        badResumeCursor,
-      );
+      assert.deepEqual(routing.codex.startSession.mock.calls[0]?.[0].resumeCursor, badResumeCursor);
       const invalidated = Option.getOrUndefined(yield* directory.getBinding(threadId));
       assert.notEqual(invalidated, undefined);
       if (!invalidated) return;

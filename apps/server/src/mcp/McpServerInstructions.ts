@@ -1,5 +1,6 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { REVIEWER_POLICY } from "../vibe/reviewerPolicy.ts";
+import { isVibeReviewThreadId, type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
 
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 
@@ -34,6 +35,7 @@ export function mcpServerInstructionsForThread(
   threadId: ThreadId,
   providerInstanceId: ProviderInstanceId,
 ): string {
+  if (isVibeReviewThreadId(threadId)) return REVIEWER_POLICY;
   if (providerInstanceId === TERMINAL_AGENT_PROVIDER_INSTANCE_ID) {
     return SOLLA_TERMINAL_MCP_SERVER_INSTRUCTIONS;
   }

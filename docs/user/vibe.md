@@ -57,6 +57,10 @@ In **Models and board settings**, choose **Codex** to preview GPT-6.3 Astra on t
 
 ## Review rounds & automatic releases
 
+Automated reviewers work in the background. Codex and Claude reviewer chats can inspect the supplied Git diff, read authorized evidence and submit grades. Claude can also search and read files. Vibe blocks other reviewer providers until they can enforce these limits. Builder, Advisor and Release settings are unchanged.
+
+A reviewer cannot use a shell, drive the browser or take over your desktop. A task may tell the builder to open Release History or a Deploy chat. That instruction grants the reviewer no access. If a tool refuses access, the reviewer must respect the denial, use independent evidence already available to it and identify any missing check as a blocker. Retries, model changes and restarts keep these restrictions. Use **Stop** to halt the review itself.
+
 A reviewer must independently rerun every acceptance criterion on the current revision and record the steps, result and artifact reference. Use a **## Acceptance** section with one criterion per line. Nested headings group checks. Vibe combines repeated acceptance sections and blocks an empty section. Without an acceptance section Vibe uses the description lines or the title. A failed, skipped, missing or unavailable check blocks approval. Review notes identify what to retest. If a folder has no verifiable Git snapshot, even a passing grade stops at **Needs you**. Inspect the files and choose **Accept** to finish manually, or initialize Git with a commit and retry. A changed checkout needs fresh verification, even after you choose **Resume anyway**.
 
 For graphics, list assets under **## Assets** with one bullet per piece. The reviewer inventories the full scope and grades each piece and view. 3D work needs scene and close views from multiple angles under different lighting. 2D work needs native and intended scales across the relevant states and backgrounds. Improvement claims require matched before and after captures. Builder screenshots alone cannot pass. The full evidence is available in the board tool's item detail.

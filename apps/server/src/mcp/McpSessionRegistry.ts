@@ -1,4 +1,4 @@
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { isVibeReviewThreadId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -26,16 +26,15 @@ export const DEFAULT_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCap
   "terminals",
 ];
 
-/**
- * A Vibe reviewer's chat: it reads the work and grades it, so it gets no
- * collaboration or terminal tools that could change the work or reach other
- * chats. Its grading tool comes with the "vibe" capability on top.
- */
+/** The maximum scope of a reviewer credential, including grading. */
 export const VIBE_REVIEWER_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
   "artifacts",
   "history",
-  "preview",
+  "vibe",
 ];
+
+export const VIBE_ADVISOR_RELEASE_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> =
+  ["artifacts", "history", "preview"];
 
 /**
  * A Vibe Deploy Agent's chat: it executes configured deploy steps in the project
@@ -168,7 +167,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         threadId: ThreadId.make(request.threadId),
         providerSessionId,
         providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
-        capabilities: new Set(request.capabilities ?? DEFAULT_MCP_CAPABILITIES),
+        capabilities: new Set(
+          isVibeReviewThreadId(request.threadId)
+            ? [...(request.capabilities ?? DEFAULT_MCP_CAPABILITIES)].filter((capability) =>
+                VIBE_REVIEWER_MCP_CAPABILITIES.includes(capability),
+              )
+            : (request.capabilities ?? DEFAULT_MCP_CAPABILITIES),
+        ),
         issuedAt,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {

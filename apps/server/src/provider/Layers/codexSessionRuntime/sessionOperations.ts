@@ -1,4 +1,9 @@
-import { type ProviderSession, type ProviderTurnStartResult, TurnId } from "@t3tools/contracts";
+import {
+  isVibeReviewThreadId,
+  type ProviderSession,
+  type ProviderTurnStartResult,
+  TurnId,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,6 +15,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { buildCodexInitializeParams } from "../CodexProvider.ts";
+import { checkReviewerInventory } from "./reviewerIsolation.ts";
 import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
 import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
 import {
@@ -24,6 +30,7 @@ import {
   updateSession,
 } from "./protocolParams.ts";
 import {
+  ReviewerIsolationError,
   CodexSessionRuntimePendingApprovalNotFoundError,
   CodexSessionRuntimePendingUserInputNotFoundError,
   CodexSessionRuntimeThreadIdMissingError,
@@ -57,6 +64,14 @@ export const createCodexSessionOperations = (
       settlePendingUserInputs,
     } = state;
 
+    const reviewer = isVibeReviewThreadId(options.threadId);
+    const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
+      threadId: string,
+    ) {
+      const servers = yield* client.request("mcpServerStatus/list", { threadId, limit: 2 });
+      const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
+      yield* checkReviewerInventory(servers, features);
+    });
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
       yield* client.request("initialize", buildCodexInitializeParams());
@@ -76,6 +91,16 @@ export const createCodexSessionOperations = (
         forkThread: readResumeCursorFork(options.resumeCursor),
       });
 
+      if (
+        reviewer &&
+        (opened.sandbox.type !== "readOnly" ||
+          opened.sandbox.networkAccess ||
+          opened.approvalPolicy !== "untrusted")
+      ) {
+        return yield* new ReviewerIsolationError({
+          message: "Codex did not apply the read-only review sandbox.",
+        });
+      }
       const providerThreadId = opened.thread.id;
       const session = {
         ...(yield* Ref.get(sessionRef)),
@@ -178,7 +203,9 @@ export const createCodexSessionOperations = (
       sendTurn: (input) =>
         Effect.gen(function* () {
           const providerThreadId = yield* readProviderThreadId;
-          if (hasConfiguredMcpServer(options.appServerArgs)) {
+          if (reviewer) {
+            yield* verifyReviewerTools(providerThreadId);
+          } else if (hasConfiguredMcpServer(options.appServerArgs)) {
             yield* client.request("config/mcpServer/reload", undefined).pipe(
               // Refreshing the catalog is best effort, but a timeout is not a
               // failed refresh — it means the app server has stopped answering,
@@ -198,6 +225,7 @@ export const createCodexSessionOperations = (
           );
           const params = yield* buildTurnStartParams({
             threadId: providerThreadId,
+            reviewer,
             runtimeMode: options.runtimeMode,
             ...(input.input ? { prompt: input.input } : {}),
             ...(input.attachments ? { attachments: input.attachments } : {}),
@@ -235,6 +263,7 @@ export const createCodexSessionOperations = (
       steerTurn: (input) =>
         Effect.gen(function* () {
           const providerThreadId = yield* readProviderThreadId;
+          if (reviewer) yield* verifyReviewerTools(providerThreadId);
           const steerInput: Array<EffectCodexSchema.V2TurnSteerParams__UserInput> = [];
           if (input.input) {
             steerInput.push({ type: "text", text: input.input });

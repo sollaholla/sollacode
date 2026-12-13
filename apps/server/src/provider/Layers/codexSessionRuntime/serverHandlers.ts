@@ -1,5 +1,6 @@
 import {
   ApprovalRequestId,
+  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   ProviderItemId,
   type ProviderRequestKind,
@@ -283,10 +284,12 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
     );
 
     // The runtime mode is fixed for a session: changing it restarts the session.
+    const reviewer = isVibeReviewThreadId(options.threadId);
     const acceptsEveryRequest = options.runtimeMode === "full-access";
 
     yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
       Effect.gen(function* () {
+        if (reviewer) return { decision: "decline" as const };
         if (acceptsEveryRequest) {
           return {
             decision: "accept",
@@ -348,6 +351,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("item/fileChange/requestApproval", (payload) =>
       Effect.gen(function* () {
+        if (reviewer) return { decision: "decline" as const };
         if (acceptsEveryRequest) {
           return {
             decision: "accept",
@@ -461,6 +465,7 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
       Effect.gen(function* () {
+        if (reviewer) return { action: "decline" as const };
         if (acceptsEveryRequest && isMcpToolApproval(payload)) {
           return {
             action: "accept" as const,

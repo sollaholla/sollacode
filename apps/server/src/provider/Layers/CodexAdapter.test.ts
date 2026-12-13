@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import {
   ApprovalRequestId,
   CodexSettings,
+  EnvironmentId,
   EventId,
   MessageId,
   ProviderDriverKind,
@@ -37,6 +38,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
+import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderAdapterValidationError } from "../Errors.ts";
@@ -364,6 +366,53 @@ const sessionErrorLayer = it.layer(
 );
 
 sessionErrorLayer("CodexAdapterLive session errors", (it) => {
+  it.effect("isolates resumed reviewer sessions even with a legacy full-access request", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const threadId = asThreadId("vibe-review:item:1");
+      const input = {
+        threadId,
+        runtimeMode: "full-access",
+        resumeCursor: { threadId: "prior" },
+      } as const;
+      const missing = yield* adapter.startSession(input).pipe(Effect.flip);
+      NodeAssert.match(missing.message, /scoped Solla/);
+      McpProviderSession.setMcpProviderSession({
+        environmentId: EnvironmentId.make("test"),
+        threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerSessionId: "test",
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorizationHeader: "Bearer test",
+      });
+      yield* adapter
+        .startSession(input)
+        .pipe(
+          Effect.ensuring(Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId))),
+        );
+      const options = sessionRuntimeFactory.lastRuntime?.options;
+      NodeAssert.equal(options?.runtimeMode, "approval-required");
+      NodeAssert.equal(options.launchArgs, "");
+      NodeAssert.deepEqual(options.resumeCursor, input.resumeCursor);
+      const args = options.appServerArgs ?? [];
+      NodeAssert.ok(args.includes("mcp_servers={}"));
+      for (const feature of [
+        "shell_tool",
+        "unified_exec",
+        "apps",
+        "plugins",
+        "multi_agent",
+        "node_repl",
+        "computer_use",
+      ]) {
+        NodeAssert.ok(args.includes("features." + feature + "=false"));
+      }
+      const allowed = args.find((arg) => arg.startsWith("mcp_servers.t3-code.enabled_tools="));
+      NodeAssert.ok(allowed && allowed.includes("vibe_submit_review"));
+      NodeAssert.ok(!allowed.includes("preview") && !allowed.includes("vibe_board"));
+    }),
+  );
+
   it.effect("maps missing adapter sessions to ProviderAdapterSessionNotFoundError", () =>
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;

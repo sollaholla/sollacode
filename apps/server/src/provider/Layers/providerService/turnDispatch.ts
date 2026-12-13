@@ -10,6 +10,7 @@ import { buildSollaToolUpdatePrompt } from "@t3tools/shared/sollaToolUpdate";
 import { ADE_BASELINE_INJECTION_CHARS, estimateTokensFromChars } from "@t3tools/shared/turnUsage";
 import {
   EventId,
+  isVibeReviewThreadId,
   ProviderSendTurnInput,
   type ProviderInstanceId,
   type ProviderTurnAdeInjection,
@@ -20,6 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
+import { REVIEWER_POLICY, reviewerProviderError } from "../../../vibe/reviewerPolicy.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../../browserControlPolicy.ts";
 import { ServerConfig } from "../../../config.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
@@ -160,7 +162,9 @@ export function makeProviderTurnDispatch(
         // side-chat context that session was sent. Its first turn as a main
         // chat says the side-chat limits are gone; the binding flag is cleared
         // once that turn is accepted.
+        const reviewer = isVibeReviewThreadId(parsed.threadId);
         const promotedFromSideChat =
+          !reviewer &&
           parsed.isSideChat !== true &&
           (yield* directory.getBinding(parsed.threadId).pipe(
             Effect.map(
@@ -172,10 +176,12 @@ export function makeProviderTurnDispatch(
         // The standing side-chat or agent context goes into the session's
         // instructions where the adapter supports it, and onto the message
         // otherwise; that choice waits for the route below.
-        const sessionContext = SessionAgentContext.sessionAgentContextFor({
-          isSideChat: parsed.isSideChat === true,
-          vmAgentIdentity,
-        });
+        const sessionContext = reviewer
+          ? null
+          : SessionAgentContext.sessionAgentContextFor({
+              isSideChat: parsed.isSideChat === true,
+              vmAgentIdentity,
+            });
         SessionAgentContext.setSessionAgentContext(parsed.threadId, sessionContext);
         const input = {
           ...parsed,
@@ -237,6 +243,16 @@ export function makeProviderTurnDispatch(
                   method: input.liveSteerTarget === undefined ? "session/prompt" : "turn/steer",
                   detail: `Provider binding changed before native dispatch for thread '${input.threadId}'.`,
                 });
+              }
+              const blocker = reviewerProviderError(input.threadId, adapter.provider);
+              if (
+                blocker ||
+                (reviewer && bindingBeforeNativeDispatch.runtimeMode !== "approval-required")
+              ) {
+                return yield* toValidationError(
+                  "ProviderService.sendTurn",
+                  blocker ?? "Restart this reviewer with background-only permissions.",
+                );
               }
               // A SessionNotFound result is known not to have crossed the native
               // admission boundary. Recovery creates a new attempt, so rerun the
@@ -396,7 +412,14 @@ export function makeProviderTurnDispatch(
                     (isHandoffOrFreshBaseline || addedTools.length === 0) &&
                     !sameToolNameList(knownToolNames, currentToolNames)));
               const nativeInput =
-                augmentedInput === input.input ? input : { ...input, input: augmentedInput };
+                reviewer && !augmentedInput?.includes(REVIEWER_POLICY)
+                  ? {
+                      ...input,
+                      input: [augmentedInput, REVIEWER_POLICY].filter(Boolean).join("\n\n"),
+                    }
+                  : augmentedInput === input.input
+                    ? input
+                    : { ...input, input: augmentedInput };
               // What Solla added to the message, by block, so the cost of each
               // injection can be read from the trace and recorded with turn usage.
               const continueRulesChars = Math.max(

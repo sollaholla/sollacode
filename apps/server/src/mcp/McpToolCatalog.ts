@@ -21,6 +21,7 @@ import { ThreadCollaborationToolkit } from "./toolkits/collaboration/tools.ts";
 import { WorkspaceConsultToolkit } from "./toolkits/consult/tools.ts";
 import { ContactsToolkit } from "./toolkits/contacts/tools.ts";
 import { CredentialRequestToolkit } from "./toolkits/credentialRequest/tools.ts";
+import { reviewerTools } from "../vibe/reviewerPolicy.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/preview/tools.ts";
@@ -211,7 +212,10 @@ export function listAllCatalogMcpTools(): ReadonlyArray<McpToolCatalogEntry> {
 export function mcpToolsForThreadScope(
   scope: McpToolCatalogScope,
 ): ReadonlyArray<McpToolCatalogEntry> {
-  return COMPILED_CATALOG.filter((item) => item.isAvailable(scope)).map((item) => item.entry);
+  const reviewer = isVibeReviewThreadId(scope.threadId);
+  return COMPILED_CATALOG.filter(
+    (item) => (!reviewer || reviewerTools.includes(item.entry.name)) && item.isAvailable(scope),
+  ).map((item) => item.entry);
 }
 
 /**

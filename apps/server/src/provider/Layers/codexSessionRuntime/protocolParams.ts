@@ -14,6 +14,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexRpc from "effect-codex-app-server/rpc";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
+import { REVIEWER_POLICY } from "../../../vibe/reviewerPolicy.ts";
 import { buildCodexDeveloperInstructions } from "../../CodexDeveloperInstructions.ts";
 import {
   CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
@@ -188,6 +189,7 @@ function runtimeModeToTurnSandboxPolicy(
 }
 
 function buildCodexCollaborationMode(input: {
+  readonly reviewer?: boolean;
   readonly interactionMode?: ProviderInteractionMode;
   readonly model?: string;
   readonly effort?: EffectCodexSchema.V2TurnStartParams__ReasoningEffort;
@@ -208,16 +210,19 @@ function buildCodexCollaborationMode(input: {
     settings: {
       model,
       reasoning_effort: reasoningEffort,
-      developer_instructions: buildCodexDeveloperInstructions(
-        input.interactionMode,
-        { model, reasoningEffort },
-        input.agentContext,
-      ),
+      developer_instructions: input.reviewer
+        ? REVIEWER_POLICY
+        : buildCodexDeveloperInstructions(
+            input.interactionMode,
+            { model, reasoningEffort },
+            input.agentContext,
+          ),
     },
   };
 }
 
 export function buildTurnStartParams(input: {
+  readonly reviewer?: boolean;
   readonly threadId: string;
   readonly runtimeMode: RuntimeMode;
   readonly prompt?: string;
@@ -253,6 +258,7 @@ export function buildTurnStartParams(input: {
 
   const config = runtimeModeToThreadConfig(input.runtimeMode);
   const collaborationMode = buildCodexCollaborationMode({
+    reviewer: input.reviewer === true,
     ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.effort ? { effort: input.effort } : {}),

@@ -20,6 +20,7 @@ import {
   CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
   CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
 } from "../CodexDeveloperInstructions.ts";
+import { checkReviewerInventory } from "./codexSessionRuntime/reviewerIsolation.ts";
 import { CODEX_APP_SERVER_CONFIG_ARGS, codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import {
   buildTurnStartParams,
@@ -761,8 +762,11 @@ describe("openCodexThread", () => {
         calls.map((call) => call.method),
         ["thread/fork"],
       );
-      NodeAssert.equal((calls[0]?.payload as { threadId?: string }).threadId, "source-thread");
-      NodeAssert.deepStrictEqual((calls[0]?.payload as { config?: unknown }).config, {
+      NodeAssert.equal(
+        (calls[0]?.payload as { threadId?: string } | undefined)?.threadId,
+        "source-thread",
+      );
+      NodeAssert.deepStrictEqual((calls[0]?.payload as { config?: unknown } | undefined)?.config, {
         model_auto_compact_token_limit: 206_720,
         model_auto_compact_token_limit_scope: "total",
       });
@@ -1095,3 +1099,55 @@ describe("Codex retained background task stops", () => {
     }),
   );
 });
+
+it.effect(
+  "admits a scoped reviewer and stops before native dispatch on unsafe or incomplete inventory",
+  () =>
+    Effect.gen(function* () {
+      const server = {
+        name: "t3-code",
+        authStatus: "bearerToken",
+        resourceTemplates: [],
+        resources: [],
+        tools: {},
+      } as const;
+      const features = {
+        data: [{ name: "shell_tool", enabled: false, defaultEnabled: true, stage: "stable" }],
+      } as const;
+      let dispatched = 0;
+      const send = (servers: EffectCodexSchema.V2ListMcpServerStatusResponse, shell = false) =>
+        checkReviewerInventory(servers, { data: [{ ...features.data[0], enabled: shell }] }).pipe(
+          Effect.map(() => {
+            dispatched++;
+          }),
+          Effect.result,
+        );
+      for (const servers of [
+        { data: [] },
+        { data: [server], nextCursor: "more" },
+        { data: [server, { ...server, name: "desktop" }] },
+        { data: [{ ...server, pluginId: "plugin" }] },
+      ]) {
+        NodeAssert.equal((yield* send(servers))._tag, "Failure");
+      }
+      NodeAssert.equal((yield* send({ data: [server] }, true))._tag, "Failure");
+      NodeAssert.equal(
+        (yield* checkReviewerInventory({ data: [server] }, { data: [] }).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      NodeAssert.equal(dispatched, 0);
+      NodeAssert.equal((yield* send({ data: [server] }))._tag, "Success");
+      NodeAssert.equal(dispatched, 1);
+      const params = yield* buildTurnStartParams({
+        threadId: "provider-id",
+        runtimeMode: "approval-required",
+        reviewer: true,
+        interactionMode: "agent",
+      });
+      NodeAssert.equal(params.sandboxPolicy?.type, "readOnly");
+      NodeAssert.equal(params.approvalPolicy, "untrusted");
+      const instructions = params.collaborationMode?.settings.developer_instructions ?? "";
+      NodeAssert.match(instructions, /A denial is final/);
+      NodeAssert.doesNotMatch(instructions, /preview_open/);
+    }),
+);
