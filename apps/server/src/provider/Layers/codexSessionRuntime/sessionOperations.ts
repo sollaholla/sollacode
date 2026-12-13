@@ -15,7 +15,17 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { buildCodexInitializeParams } from "../CodexProvider.ts";
-import { checkReviewerInventory } from "./reviewerIsolation.ts";
+import {
+  checkReviewerInventory,
+  checkReviewerServerNamesUnchanged,
+  MAX_REVIEWER_MCP_SERVERS,
+  MAX_REVIEWER_MCP_STATUS_PAGES,
+  checkReviewerModels,
+  MAX_REVIEWER_MODELS,
+  reviewerIsolationError,
+  reviewerMcpServerOverrides,
+  reviewerUserServerNames,
+} from "./reviewerIsolation.ts";
 import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
 import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
 import {
@@ -65,25 +75,82 @@ export const createCodexSessionOperations = (
     } = state;
 
     const reviewer = isVibeReviewThreadId(options.threadId);
+    // User servers switched off when the review thread opened.
+    let reviewerDisabledServers: ReadonlySet<string> = new Set();
+    // Read raw: only the server table matters, and the rest of the user's
+    // config must not be able to fail schema decoding.
+    const codexCwd = options.codexCwd ?? options.cwd;
+    const readReviewerConfig = client.raw.request("config/read", {
+      cwd: codexCwd,
+      includeLayers: true,
+    });
+    // Thread opens and status requests reload configuration and start any server
+    // they find, so check the names immediately before each one.
+    const checkReviewerServerNames = Effect.flatMap(readReviewerConfig, (read) =>
+      checkReviewerServerNamesUnchanged(read, reviewerDisabledServers),
+    );
+    const listMcpServers = Effect.fn("CodexSessionRuntime.listMcpServers")(function* (
+      threadId: string,
+    ) {
+      const data: Array<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_REVIEWER_MCP_STATUS_PAGES; page++) {
+        yield* checkReviewerServerNames;
+        const response = yield* client.request("mcpServerStatus/list", {
+          threadId,
+          limit: MAX_REVIEWER_MCP_SERVERS,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (response.data.length > MAX_REVIEWER_MCP_SERVERS) return { data, complete: false };
+        data.push(...response.data);
+        if (response.nextCursor == null) return { data, complete: true };
+        cursor = response.nextCursor;
+      }
+      return { data, complete: false };
+    });
     const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
       threadId: string,
     ) {
-      const servers = yield* client.request("mcpServerStatus/list", { threadId, limit: 2 });
+      const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
+      if (options.reviewerCatalogIntact?.() !== true)
+        return yield* reviewerIsolationError("model-catalog");
+      yield* checkReviewerModels(
+        yield* client.raw.request("model/list", {
+          includeHidden: true,
+          limit: MAX_REVIEWER_MODELS,
+        }),
+      );
     });
+    // Models outside the reviewer catalog get Codex's fallback metadata and its
+    // tools, so a review may only run one of the catalog's own models.
+    const requireReviewerModel = (model: string | undefined) =>
+      reviewer && (model === undefined || !(options.reviewerModels ?? []).includes(model))
+        ? Effect.fail(reviewerIsolationError("model-catalog"))
+        : Effect.void;
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
       yield* client.request("initialize", buildCodexInitializeParams());
       yield* client.notify("initialized", undefined);
 
       const requestedModel = normalizeCodexModelSlug(options.model);
+      // Resolve before any thread exists: servers start with the thread, so the
+      // user's own servers are switched off without ever being launched.
+      let configOverrides: Record<string, boolean> | undefined;
+      if (reviewer) {
+        const names = yield* reviewerUserServerNames(yield* readReviewerConfig);
+        reviewerDisabledServers = new Set(names);
+        configOverrides = reviewerMcpServerOverrides(names);
+      }
 
       const opened = yield* openCodexThread({
+        configOverrides,
+        beforeOpen: reviewer ? checkReviewerServerNames : undefined,
         client,
         threadId: options.threadId,
         runtimeMode: options.runtimeMode,
-        cwd: options.cwd,
+        cwd: codexCwd,
         requestedModel,
         serviceTier: options.serviceTier,
         autoCompactionTokenLimit: options.autoCompactionTokenLimit,
@@ -102,11 +169,12 @@ export const createCodexSessionOperations = (
         });
       }
       const providerThreadId = opened.thread.id;
+      yield* requireReviewerModel(opened.model);
       if (reviewer) yield* verifyReviewerTools(providerThreadId);
       const session = {
         ...(yield* Ref.get(sessionRef)),
         status: "ready",
-        cwd: opened.cwd,
+        cwd: options.codexCwd === undefined ? opened.cwd : options.cwd,
         model: opened.model,
         resumeCursor: { threadId: providerThreadId },
         updatedAt: yield* nowIso,
@@ -224,6 +292,7 @@ export const createCodexSessionOperations = (
           const normalizedModel = normalizeCodexModelSlug(
             input.model ?? (yield* Ref.get(sessionRef)).model,
           );
+          yield* requireReviewerModel(normalizedModel);
           const params = yield* buildTurnStartParams({
             threadId: providerThreadId,
             reviewer,
