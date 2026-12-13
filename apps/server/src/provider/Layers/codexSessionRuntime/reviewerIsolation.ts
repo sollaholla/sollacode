@@ -9,7 +9,6 @@ export const disabledReviewerFeatures = [
   "shell_tool",
   "js_repl",
   "code_mode",
-  "code_mode_host",
   "config_tools",
   "multi_agent",
   "multi_agent_v2",
@@ -35,6 +34,9 @@ export const disabledReviewerFeatures = [
   "in_app_local_automation",
   "remote_control",
   "goals",
+  "sleep_tool",
+  "view_image",
+  "image_generation",
 ] as const;
 
 const encodeEndpoint = Schema.encodeSync(Schema.fromJsonString(Schema.String));
@@ -42,8 +44,16 @@ const enabledReviewerTools = Schema.encodeSync(Schema.fromJsonString(Schema.Arra
   reviewerTools,
 );
 
-export function reviewerAppServerArgs(endpoint: string) {
+/**
+ * App-server settings for a review session. `modelCatalog` is the reviewer
+ * copy of the model catalog (see `writeReviewerModelCatalog`): the cached
+ * entries also add delegation, messaging and clock tools that no feature flag
+ * removes. The code-mode host stays on because code-mode-only models reach
+ * every tool, the review tools included, through its `exec` wrapper.
+ */
+export function reviewerAppServerArgs(endpoint: string, modelCatalog: string) {
   return [
+    "model_catalog_json=" + encodeEndpoint(modelCatalog),
     "mcp_servers={}",
     "mcp_servers.t3-code.url=" + encodeEndpoint(endpoint),
     'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
@@ -51,6 +61,8 @@ export function reviewerAppServerArgs(endpoint: string) {
     "mcp_servers.t3-code.enabled_tools=" + enabledReviewerTools,
     "plugins={}",
     'web_search="disabled"',
+    // A background review never reaches the person.
+    "tools.experimental_request_user_input.enabled=false",
     "features.unified_exec=false",
     ...disabledReviewerFeatures.map((feature) => "features." + feature + "=false"),
   ].flatMap((setting) => ["-c", setting]);
@@ -93,13 +105,18 @@ export type ReviewerIsolationReason =
   | "review-server-not-connected"
   | "review-tools-mismatch"
   | "incomplete-feature-list"
-  | "feature-not-disabled";
+  | "feature-not-disabled"
+  | "model-catalog";
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
 const MAX_REVIEWER_CONFIG_LAYERS = 32;
 /** Largest single app-server message a review session will buffer (32 Mi UTF-16 units). */
 export const REVIEWER_MAX_INCOMING_MESSAGE_LENGTH = 32 * 1024 * 1024;
 export const MAX_REVIEWER_MCP_STATUS_PAGES = 8;
+/** Every reviewer catalog entry carries this, so `model/list` proves the catalog is in use. */
+export const REVIEWER_CATALOG_DESCRIPTION = "Solla background review";
+/** Page size for `model/list`; the reviewer catalog never holds more models. */
+export const MAX_REVIEWER_MODELS = 128;
 // Codex `-c` and thread config paths split on dots and do not accept quoted
 // keys, so only names that are valid bare TOML keys can be disabled safely.
 const BARE_SERVER_NAME = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -251,4 +268,25 @@ function reviewerInventoryProblem(
     return "feature-not-disabled";
   }
   return null;
+}
+
+/**
+ * Fails unless a raw `model/list` result shows only reviewer catalog entries
+ * with delegation off, which proves the session did not fall back to the
+ * cached or remote catalog and its extra tools.
+ */
+export function checkReviewerModels(list: unknown): Effect.Effect<void, ReviewerIsolationError> {
+  const ok =
+    isRecord(list) &&
+    list["nextCursor"] == null &&
+    Array.isArray(list["data"]) &&
+    list["data"].length > 0 &&
+    list["data"].length <= MAX_REVIEWER_MODELS &&
+    list["data"].every(
+      (model) =>
+        isRecord(model) &&
+        model["description"] === REVIEWER_CATALOG_DESCRIPTION &&
+        (model["multiAgentVersion"] == null || model["multiAgentVersion"] === "disabled"),
+    );
+  return ok ? Effect.void : Effect.fail(reviewerIsolationError("model-catalog"));
 }

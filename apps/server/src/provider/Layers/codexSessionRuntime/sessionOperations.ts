@@ -20,6 +20,9 @@ import {
   checkReviewerServerNamesUnchanged,
   MAX_REVIEWER_MCP_SERVERS,
   MAX_REVIEWER_MCP_STATUS_PAGES,
+  checkReviewerModels,
+  MAX_REVIEWER_MODELS,
+  reviewerIsolationError,
   reviewerMcpServerOverrides,
   reviewerUserServerNames,
 } from "./reviewerIsolation.ts";
@@ -111,7 +114,19 @@ export const createCodexSessionOperations = (
       const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
+      yield* checkReviewerModels(
+        yield* client.raw.request("model/list", {
+          includeHidden: true,
+          limit: MAX_REVIEWER_MODELS,
+        }),
+      );
     });
+    // Models outside the reviewer catalog get Codex's fallback metadata and its
+    // tools, so a review may only run one of the catalog's own models.
+    const requireReviewerModel = (model: string | undefined) =>
+      reviewer && (model === undefined || !(options.reviewerModels ?? []).includes(model))
+        ? Effect.fail(reviewerIsolationError("model-catalog"))
+        : Effect.void;
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
       yield* client.request("initialize", buildCodexInitializeParams());
@@ -152,6 +167,7 @@ export const createCodexSessionOperations = (
         });
       }
       const providerThreadId = opened.thread.id;
+      yield* requireReviewerModel(opened.model);
       if (reviewer) yield* verifyReviewerTools(providerThreadId);
       const session = {
         ...(yield* Ref.get(sessionRef)),
@@ -274,6 +290,7 @@ export const createCodexSessionOperations = (
           const normalizedModel = normalizeCodexModelSlug(
             input.model ?? (yield* Ref.get(sessionRef)).model,
           );
+          yield* requireReviewerModel(normalizedModel);
           const params = yield* buildTurnStartParams({
             threadId: providerThreadId,
             reviewer,

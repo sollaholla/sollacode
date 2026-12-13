@@ -416,6 +416,9 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("item/tool/requestUserInput", (payload) =>
       Effect.gen(function* () {
+        // A background review never reaches the person: it gets no answers.
+        if (reviewer)
+          return { answers: {} } satisfies EffectCodexSchema.ToolRequestUserInputResponse;
         const requestId = ApprovalRequestId.make(yield* randomUUIDv4("user-input-request"));
         const turnId = TurnId.make(payload.turnId);
         const itemId = ProviderItemId.make(payload.itemId);

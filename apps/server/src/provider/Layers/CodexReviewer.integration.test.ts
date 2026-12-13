@@ -11,10 +11,29 @@ import { expect, it } from "vite-plus/test";
 import { VibeSubmitReviewInput } from "../../mcp/toolkits/vibe/types.ts";
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
+import { writeReviewerModelCatalog } from "./codexAdapter/reviewerModelCatalog.ts";
 import { reviewerAppServerArgs } from "./codexSessionRuntime/reviewerIsolation.ts";
 
 const decodeCursor = Schema.decodeUnknownEffect(Schema.Struct({ threadId: Schema.String }));
-const Tool = Schema.Struct({ name: Schema.String });
+interface ToolSpec {
+  readonly type?: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly tools?: ReadonlyArray<ToolSpec>;
+}
+const ToolSpec: Schema.Codec<ToolSpec> = Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  tools: Schema.optionalKey(Schema.Array(Schema.suspend((): Schema.Codec<ToolSpec> => ToolSpec))),
+});
+const InputItem = Schema.Struct({
+  type: Schema.optional(Schema.String),
+  role: Schema.optional(Schema.String),
+  call_id: Schema.optional(Schema.String),
+  output: Schema.optional(Schema.Unknown),
+  tools: Schema.optional(Schema.Array(ToolSpec)),
+});
 const decodeRequest = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
@@ -27,18 +46,20 @@ const decodeRequest = Schema.decodeUnknownSync(
           name: Schema.optional(Schema.String),
         }),
       ),
-      tools: Schema.optional(
-        Schema.Array(
-          Schema.Struct({
-            name: Schema.optional(Schema.String),
-            type: Schema.String,
-            tools: Schema.optional(Schema.Array(Tool)),
-          }),
-        ),
-      ),
+      tools: Schema.optional(Schema.Array(ToolSpec)),
+      input: Schema.optional(Schema.Array(InputItem)),
     }),
   ),
 );
+const ExecResult = Schema.fromJsonString(
+  Schema.Struct({
+    names: Schema.Array(Schema.String),
+    listed: Schema.Unknown,
+    graded: Schema.Unknown,
+  }),
+);
+const decodeExecResult = Schema.decodeUnknownSync(ExecResult);
+const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 
 const grade = {
   summary: "Background verification blocked",
@@ -52,23 +73,58 @@ const grade = {
 } satisfies VibeSubmitReviewInput;
 const decodeGrade = Schema.decodeUnknownSync(VibeSubmitReviewInput);
 
-function modelResponse(index: number) {
-  const item =
-    index % 2 === 0
-      ? {
-          type: "function_call",
-          name: "vibe_submit_review",
-          namespace: "mcp__t3_code",
-          arguments: JSON.stringify(grade),
-          call_id: "call_" + index,
-          id: "fc_" + index,
-        }
-      : {
-          type: "message",
-          role: "assistant",
-          id: "msg_" + index,
-          content: [{ type: "output_text", text: "AGENT_STOP" }],
-        };
+// T3_TEST_CODEX_MODELS_CACHE and T3_TEST_CODEX_MODEL rerun this against a real
+// Codex catalog cache and one of its models instead of the fixture entry.
+const realCache = process.env.T3_TEST_CODEX_MODELS_CACHE;
+const MODEL = (realCache && process.env.T3_TEST_CODEX_MODEL) || "example-code-model";
+// Shaped like a current Codex catalog entry: code-mode only, with the fields
+// that add delegation, async messaging, clock and patch tools to any session.
+const cachedModel = {
+  slug: MODEL,
+  display_name: "Example",
+  description: "Fixture model",
+  default_reasoning_level: "medium",
+  supported_reasoning_levels: [{ effort: "medium", description: "Medium" }],
+  shell_type: "unified_exec",
+  visibility: "list",
+  supported_in_api: true,
+  priority: 1,
+  input_modalities: ["text"],
+  context_window: 200000,
+  max_context_window: 200000,
+  effective_context_window_percent: 95,
+  truncation_policy: { mode: "tokens", limit: 10000 },
+  default_verbosity: "low",
+  support_verbosity: true,
+  default_reasoning_summary: "none",
+  tool_mode: "code_mode_only",
+  use_responses_lite: true,
+  supports_reasoning_effort_updates: true,
+  include_skills_usage_instructions: true,
+  include_plugin_usage_instructions: true,
+  include_apps_usage_instructions: true,
+  experimental_supported_tools: [
+    "request_user_input_async",
+    "send_message_to_user_async",
+    "clock",
+    "multi_agent_v2_in_code_mode",
+  ],
+  multi_agent_version: "v2",
+  apply_patch_tool_type: "freeform",
+  supports_search_tool: true,
+  model_messages: { instructions_template: "You review one fixture item." },
+};
+
+// Runs inside Codex's code-mode isolate: every call goes through the real
+// `exec` wrapper, Codex's tool approval and the Solla elicitation handler.
+const reviewScript = [
+  "const names = ALL_TOOLS.map((tool) => tool.name).sort();",
+  'const listed = await tools.mcp__t3_code__thread_artifact({ action: "list" });',
+  `const graded = await tools.mcp__t3_code__vibe_submit_review(${encodeJson(grade)});`,
+  "text(JSON.stringify({ names, listed, graded }));",
+].join("\n");
+
+function modelResponse(index: number, item: Record<string, unknown>) {
   const id = "resp_" + index;
   return [
     { type: "response.created", response: { id } },
@@ -76,30 +132,57 @@ function modelResponse(index: number) {
     { type: "response.output_item.done", item },
     { type: "response.completed", response: { id, status: "completed", output: [item] } },
   ]
-    .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+    .map((event) => "data: " + encodeJson(event) + "\n\n")
     .join("");
+}
+
+/** Every tool a request offers: top-level, namespaced, and declared inside `exec`. */
+function toolSurface(tools: ReadonlyArray<ToolSpec>, prefix = ""): string[] {
+  return tools.flatMap((tool) => {
+    const name = tool.name ?? tool.type ?? "?";
+    if (tool.tools) return toolSurface(tool.tools, name + ".");
+    const nested =
+      name === "exec"
+        ? [...(tool.description ?? "").matchAll(/^### `([^`]+)`/gmu)].map((m) => "exec>" + m[1])
+        : [];
+    return [prefix + name, ...nested];
+  });
+}
+
+/** The script's own `text(...)` output: the last part, after Codex's status header. */
+function execText(output: unknown): string {
+  if (typeof output === "string") return output;
+  if (!Array.isArray(output)) return "";
+  const last: unknown = output.at(-1);
+  return last && typeof last === "object" && "text" in last && typeof last.text === "string"
+    ? last.text
+    : "";
 }
 
 // Set T3_TEST_CODEX_BINARY to the installed executable. No provider login,
 // external model requests or desktop tools are used.
 const binaryPath = process.env.T3_TEST_CODEX_BINARY;
 it.skipIf(!binaryPath)(
-  "starts and resumes a real Codex reviewer with only background tools and submits both grades",
+  "starts and resumes a real code-mode Codex reviewer with only the review tools and submits through exec",
   async () => {
     const home = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-test-"));
     // Production runs a review's Codex in an empty Solla-owned directory.
     const reviewCwd = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-cwd-"));
+    const catalogDir = reviewCwd + "-models";
     const tmp = NodePath.join(home, "tmp");
     let incomplete = false;
     const calls: VibeSubmitReviewInput[] = [];
+    const listings: unknown[] = [];
     const surfaces: string[][] = [];
+    const nestedTools: (readonly string[])[] = [];
+    let requests = 0;
     const server = NodeHttp.createServer(async (req, res) => {
       if (req.method !== "POST") return res.writeHead(405).end();
       try {
         let body = "";
         req.setEncoding("utf8");
         for await (const chunk of req) {
-          if (typeof chunk !== "string" || body.length + chunk.length > 1024 * 1024)
+          if (typeof chunk !== "string" || body.length + chunk.length > 4 * 1024 * 1024)
             return res.writeHead(413).end();
           body += chunk;
         }
@@ -107,9 +190,8 @@ it.skipIf(!binaryPath)(
         if (req.url === "/mcp") {
           if (req.headers.authorization !== "Bearer fixture") return res.writeHead(401).end();
           if (data.id === undefined) return res.writeHead(202).end();
-          const method = data.method;
           let result;
-          switch (method) {
+          switch (data.method) {
             case "initialize":
               result = {
                 protocolVersion: data.params?.protocolVersion,
@@ -131,9 +213,15 @@ it.skipIf(!binaryPath)(
               break;
             }
             case "tools/call":
-              if (data.params?.name !== "vibe_submit_review") return res.writeHead(403).end();
-              calls.push(decodeGrade(data.params.arguments));
-              result = { content: [{ type: "text", text: "recorded" }] };
+              if (data.params?.name === "thread_artifact") {
+                listings.push(data.params.arguments);
+                result = { content: [{ type: "text", text: "artifact-list:example" }] };
+              } else if (data.params?.name === "vibe_submit_review") {
+                calls.push(decodeGrade(data.params.arguments));
+                result = { content: [{ type: "text", text: "recorded" }] };
+              } else {
+                return res.writeHead(403).end();
+              }
               break;
             case "resources/list":
               result = { resources: [] };
@@ -146,19 +234,42 @@ it.skipIf(!binaryPath)(
           }
           return res
             .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify({ jsonrpc: "2.0", id: data.id, result }));
+            .end(encodeJson({ jsonrpc: "2.0", id: data.id, result }));
         }
-        if (req.url !== "/responses" || !data.tools || surfaces.length >= 8)
+        if (req.url !== "/responses" || !data.input || requests >= 16)
           return res.writeHead(400).end();
-        const index = surfaces.length;
-        surfaces.push(
-          data.tools.flatMap((t) =>
-            t.tools ? t.tools.map((child) => t.name + "." + child.name) : [t.name ?? t.type],
+        const index = requests++;
+        const offered = [
+          ...(data.tools ?? []),
+          ...data.input.flatMap((item) =>
+            item.type === "additional_tools" ? (item.tools ?? []) : [],
           ),
-        );
+        ];
+        const last = data.input.at(-1);
+        let item: Record<string, unknown>;
+        if (last?.type === "custom_tool_call_output") {
+          const result = decodeExecResult(execText(last.output));
+          nestedTools.push(result.names);
+          item = {
+            type: "message",
+            role: "assistant",
+            id: "msg_" + index,
+            content: [{ type: "output_text", text: "AGENT_STOP" }],
+          };
+        } else {
+          surfaces.push(toolSurface(offered));
+          item = {
+            type: "custom_tool_call",
+            status: "completed",
+            name: "exec",
+            input: reviewScript,
+            call_id: "call_" + index,
+            id: "ctc_" + index,
+          };
+        }
         return res
           .writeHead(200, { "content-type": "text/event-stream" })
-          .end(modelResponse(index));
+          .end(modelResponse(index, item));
       } catch {
         return res.writeHead(400).end();
       }
@@ -169,8 +280,8 @@ it.skipIf(!binaryPath)(
     const recorder = (name: string) =>
       [
         `[mcp_servers.${name}]`,
-        `command = ${JSON.stringify(process.execPath)}`,
-        `args = ["-e", ${JSON.stringify(`require("fs").appendFileSync(${JSON.stringify(launched)}, "${name}\\n")`)}]`,
+        `command = ${encodeJson(process.execPath)}`,
+        `args = ["-e", ${encodeJson(`require("fs").appendFileSync(${encodeJson(launched)}, "${name}\\n")`)}]`,
         "",
       ].join("\n");
     try {
@@ -180,7 +291,7 @@ it.skipIf(!binaryPath)(
         [
           recorder("example-stdio"),
           recorder("example_js"),
-          `[projects.${JSON.stringify(home)}]`,
+          `[projects.${encodeJson(home)}]`,
           'trust_level = "trusted"',
           "",
         ].join("\n"),
@@ -190,6 +301,15 @@ it.skipIf(!binaryPath)(
         NodePath.join(home, ".codex", "config.toml"),
         recorder("example-project"),
       );
+      await (realCache
+        ? NodeFSP.copyFile(realCache, NodePath.join(home, "models_cache.json"))
+        : NodeFSP.writeFile(
+            NodePath.join(home, "models_cache.json"),
+            encodeJson({ models: [cachedModel] }),
+          ));
+      const catalog = writeReviewerModelCatalog(home, catalogDir, 0);
+      if (!catalog) throw new Error("Missing reviewer catalog");
+      expect(catalog.models).toContain(MODEL);
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", resolve);
@@ -198,17 +318,26 @@ it.skipIf(!binaryPath)(
       if (!address || typeof address === "string" || !binaryPath)
         throw new Error("Missing local fixture");
       const url = "http://127.0.0.1:" + address.port;
-      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>, codexCwd = reviewCwd) =>
+      const turn = (
+        resumeId?: string,
+        beforeTurn?: () => Promise<void>,
+        overrides: {
+          readonly codexCwd?: string;
+          readonly catalog?: string;
+          readonly reviewerModels?: ReadonlyArray<string>;
+        } = {},
+      ) =>
         Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* makeCodexSessionRuntime({
               binaryPath,
               cwd: home,
-              codexCwd,
+              codexCwd: overrides.codexCwd ?? reviewCwd,
+              reviewerModels: overrides.reviewerModels ?? catalog.models,
               homePath: home,
               threadId: ThreadId.make("vibe-review:test:1"),
               runtimeMode: "approval-required",
-              model: "gpt-5.4",
+              model: MODEL,
               environment: {
                 HOME: home,
                 TMPDIR: tmp,
@@ -222,7 +351,7 @@ it.skipIf(!binaryPath)(
                 'model_providers.fixture={name="Fixture",base_url="' +
                   url +
                   '",wire_api="responses"}',
-                ...reviewerAppServerArgs(url + "/mcp"),
+                ...reviewerAppServerArgs(url + "/mcp", overrides.catalog ?? catalog.path),
               ],
               ...(resumeId ? { resumeCursor: { threadId: resumeId } } : {}),
             });
@@ -230,7 +359,7 @@ it.skipIf(!binaryPath)(
             const session = yield* runtime.start();
             const cursor = yield* decodeCursor(session.resumeCursor);
             if (beforeTurn) yield* Effect.promise(beforeTurn);
-            yield* runtime.sendTurn({ input: "Review", interactionMode: "agent" });
+            yield* runtime.sendTurn({ input: "Review", interactionMode: "default" });
             const receipt = yield* runtime.events.pipe(
               Stream.filter((event) => event.method === "turn/completed"),
               Stream.runHead,
@@ -239,7 +368,7 @@ it.skipIf(!binaryPath)(
             expect(receipt.payload).toMatchObject({ turn: { status: "completed" } });
             return cursor.threadId;
           }),
-        ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("10 seconds"), Effect.runPromise);
+        ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("20 seconds"), Effect.runPromise);
       const started = await turn();
       expect(await turn(started)).toBe(started);
       incomplete = true;
@@ -262,21 +391,47 @@ it.skipIf(!binaryPath)(
         ),
       ).rejects.toThrow(/server-added-after-start/);
       // Running Codex inside a trusted checkout would load its project layer: refused.
-      await expect(turn(undefined, undefined, home)).rejects.toThrow(/project-config/);
+      await expect(turn(undefined, undefined, { codexCwd: home })).rejects.toThrow(
+        /project-config/,
+      );
+      // The unmodified cached catalog would bring back delegation: refused before any turn.
+      await expect(
+        turn(undefined, undefined, { catalog: NodePath.join(home, "models_cache.json") }),
+      ).rejects.toThrow(/model-catalog/);
+      // A model outside the reviewer catalog gets Codex's fallback tools: refused.
+      await expect(turn(undefined, undefined, { reviewerModels: [] })).rejects.toThrow(
+        /model-catalog/,
+      );
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(calls).toEqual([grade, grade, grade]);
+      expect(listings).toEqual([{ action: "list" }, { action: "list" }, { action: "list" }]);
       // Codex leaves nothing in the review directory, so later reviews still start.
       expect(await NodeFSP.readdir(reviewCwd)).toEqual([]);
-      expect(surfaces).toHaveLength(6);
+      const allowed = reviewerTools.map((name) => "mcp__t3_code__" + name);
+      expect(surfaces).toHaveLength(3);
       for (const tools of surfaces) {
-        expect(tools.toSorted()).toEqual(
-          [
+        // Only the code-mode wrapper; no delegation, messaging, clock, patch,
+        // image or shell tool at any level.
+        expect(tools.filter((name) => !name.startsWith("exec>")).toSorted()).toEqual([
+          "functions.exec",
+          "functions.wait",
+        ]);
+        for (const name of tools.filter((tool) => tool.startsWith("exec>")))
+          expect([
+            ...allowed,
             "list_mcp_resources",
             "list_mcp_resource_templates",
             "read_mcp_resource",
-            "message_user.request_user_input",
-            "view_image",
-            ...reviewerTools.map((name) => "mcp__t3_code." + name),
+          ]).toContain(name.slice("exec>".length));
+      }
+      expect(nestedTools).toHaveLength(3);
+      for (const names of nestedTools) {
+        expect(names).toEqual(
+          [
+            ...allowed,
+            "list_mcp_resources",
+            "list_mcp_resource_templates",
+            "read_mcp_resource",
           ].toSorted(),
         );
       }
@@ -285,7 +440,8 @@ it.skipIf(!binaryPath)(
       server.close();
       await NodeFSP.rm(home, { recursive: true, force: true });
       await NodeFSP.rm(reviewCwd, { recursive: true, force: true });
+      await NodeFSP.rm(catalogDir, { recursive: true, force: true });
     }
   },
-  30000,
+  60000,
 );

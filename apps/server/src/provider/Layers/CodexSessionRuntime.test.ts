@@ -23,6 +23,8 @@ import {
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import {
   checkReviewerInventory,
+  checkReviewerModels,
+  REVIEWER_CATALOG_DESCRIPTION,
   disabledReviewerFeatures,
   isReviewerToolApproval,
   checkReviewerServerNamesUnchanged,
@@ -1393,6 +1395,9 @@ it.effect(
         "plugins",
         "hooks",
         "code_mode",
+        "sleep_tool",
+        "view_image",
+        "image_generation",
       ]) {
         const missing = features.data.filter((feature) => feature.name !== name);
         NodeAssert.equal((yield* check(safe, { data: missing }))._tag, "Failure", name);
@@ -1423,4 +1428,33 @@ it.effect(
       NodeAssert.match(instructions, /A denial is final/);
       NodeAssert.doesNotMatch(instructions, /preview_open/);
     }),
+);
+
+it.effect("accepts only reviewer catalog models with delegation off", () =>
+  Effect.gen(function* () {
+    const model = { id: "example-model", description: REVIEWER_CATALOG_DESCRIPTION };
+    const check = (list: unknown) => checkReviewerModels(list).pipe(Effect.result);
+    NodeAssert.equal((yield* check({ data: [model] }))._tag, "Success");
+    NodeAssert.equal(
+      (yield* check({ data: [{ ...model, multiAgentVersion: "disabled" }], nextCursor: null }))
+        ._tag,
+      "Success",
+    );
+    for (const list of [
+      undefined,
+      {},
+      { data: [] },
+      // The cached or remote catalog: the override did not apply.
+      { data: [{ ...model, description: "Example model" }] },
+      { data: [model, { id: "other-model" }] },
+      { data: [{ ...model, multiAgentVersion: "v2" }] },
+      { data: [model], nextCursor: "more" },
+      { data: Array.from({ length: 129 }, () => model) },
+    ]) {
+      const result = yield* check(list);
+      NodeAssert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        NodeAssert.match(result.failure.message, /\(model-catalog\)\.$/);
+    }
+  }),
 );

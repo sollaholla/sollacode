@@ -92,6 +92,8 @@ export interface CodexSessionRuntimeOptions {
    * Defaults to `cwd`, which is still reported as the session directory.
    */
   readonly codexCwd?: string;
+  /** Models a review session may run: the slugs of its reviewer model catalog. */
+  readonly reviewerModels?: ReadonlyArray<string>;
   readonly runtimeMode: RuntimeMode;
   readonly model?: string;
   readonly serviceTier?: CodexServiceTier | undefined;
