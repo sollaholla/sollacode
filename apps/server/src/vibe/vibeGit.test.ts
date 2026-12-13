@@ -1124,6 +1124,65 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
+  for (const mode of ["clean", "shipped cache", "confirmed discard"]) {
+    it.effect(
+      `keeps an unrelated ignored file created at the final inactivity check (${mode})`,
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+          const head = git(repo, "rev-parse", input.branch);
+          write(repo, ".git/info/exclude", ".cache/\n.env\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "config"));
+          if (mode === "shipped cache") {
+            if (
+              !NodeFS.existsSync("/usr/bin/python3") ||
+              !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
+            )
+              return;
+            NodeFS.mkdirSync(NodePath.join(worktree, ".cache"), { mode: 0o700 });
+            write(
+              worktree,
+              ".cache/state.tsbuildinfo",
+              JSON.stringify({
+                version: "5.7.0",
+                fileNames: ["app.ts"],
+                fileInfos: ["a".repeat(64)],
+              }),
+            );
+          }
+          let checks = 0;
+          const stillInactive = Effect.sync(() => {
+            // This changes neither the root directory nor a reviewed cache.
+            if (++checks === 2) write(worktree, "config/.env", "private settings");
+            return true;
+          });
+          const remove =
+            mode === "confirmed discard"
+              ? Effect.gen(function* () {
+                  write(worktree, "local.tmp", "discard");
+                  const inspected = yield* inspectVibeWorktreeCleanupStatus(runner, {
+                    ...input,
+                    requireMergedAncestor: true,
+                  });
+                  return yield* forceRemoveVibeWorktreeDetailed(runner, {
+                    ...input,
+                    stillInactive,
+                    discardTokens: new Set([inspected.discard!.token]),
+                  });
+                })
+              : cleanUpVibeItemDetailed(runner, { ...input, stillInactive, shippedCommit: head });
+          const result = yield* remove;
+          expect(checks).toBe(2);
+          expect(result.worktreeRemoved).toBe(false);
+          expect(result.branchDeleted).toBe(false);
+          expect(read(worktree, "config/.env")).toBe("private settings");
+          expect(git(repo, "rev-parse", input.branch)).toBe(head);
+        }),
+    );
+  }
+
   it.effect(
     "rechecks shipped caches and activity even when Git reports the same ignored directory",
     () =>

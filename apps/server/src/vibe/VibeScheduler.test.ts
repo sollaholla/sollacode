@@ -9797,8 +9797,8 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isTrue(before.keptDetails?.[0]?.removableCleanly, before.keptDetails?.[0]?.detail);
         assert.strictEqual(before.usage?.[0]?.state, "clean");
         assert.isTrue(NodeFS.existsSync(file));
-        // Admit a real deployment after the initial checks, while the final
-        // status scan is in progress. The checkout must still be protected.
+        // Queue during the last scan before taking the board lock. The
+        // admission check inside the lock must stop removal.
         yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
         let scans = 0;
         beforeStatus = Effect.gen(function* () {
