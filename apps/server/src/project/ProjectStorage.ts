@@ -9,7 +9,7 @@ import {
   type ProjectStorageInput,
   type ProjectStorageResult,
 } from "@t3tools/contracts";
-import { cacheReason, checkCache, type Candidate } from "./ProjectCache.ts";
+import { cacheIdentity, cacheReason, checkCache, type Candidate } from "./ProjectCache.ts";
 
 const day = 86400000;
 const cacheFolder =
@@ -209,7 +209,7 @@ function createScan(root: string, folder: string) {
               info.uid === process.getuid?.()
             ) {
               if (candidates.length >= 10000) candidatesLimited = true;
-              else candidates.push({ entry: { ...item, reason }, identity: identity(info) });
+              else candidates.push({ entry: { ...item, reason }, identity: cacheIdentity(info) });
             }
           }
         } catch {
@@ -283,9 +283,6 @@ function createScan(root: string, folder: string) {
   };
 }
 
-function identity(stat: NodeFS.Stats) {
-  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
-}
 async function available(root: string) {
   try {
     const fs = await NodeFSP.statfs(root);
@@ -407,7 +404,7 @@ export function createProjectStorage() {
 async function validate(root: string, target: Candidate, remove: boolean) {
   try {
     const { stat } = await resolveEntry(root, target.entry.path);
-    if (identity(stat) !== target.identity || stat.mtimeMs > Date.now() - day)
+    if (cacheIdentity(stat) !== target.identity || stat.mtimeMs > Date.now() - day)
       return "File changed or is too recent.";
     return await checkCache(root, target, remove);
   } catch {

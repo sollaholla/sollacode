@@ -9692,6 +9692,120 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
   );
 
   it.effect(
+    "maintenance removes only verified shipped caches and refreshes the measured inventory",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-caches-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      const worktreesDir = NodePath.join(scratch, "worktrees");
+      const path = NodePath.join(worktreesDir, "repo", "vibe-cache");
+      const branch = "vibe/cache";
+      const config = Layer.succeed(ServerConfig, {
+        worktreesDir,
+        stateDir: scratch,
+        baseDir: scratch,
+        attachmentsDir: NodePath.join(scratch, "attachments"),
+      } as never);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Compiler cache",
+          description: "Released",
+        });
+        assert.strictEqual(
+          runGit(repo, ["worktree", "add", "-b", branch, path, "main"]).exitCode,
+          0,
+        );
+        NodeFS.appendFileSync(
+          NodePath.join(repo, ".git/info/exclude"),
+          "\n.cache/\n*.tsbuildinfo\n",
+        );
+        const folder = NodePath.join(path, ".cache");
+        NodeFS.mkdirSync(folder, { mode: 0o700 });
+        const file = NodePath.join(folder, "app.tsbuildinfo");
+        const data = JSON.stringify({
+          version: "5.7.0",
+          fileNames: ["app.ts"],
+          fileInfos: ["a".repeat(64)],
+        });
+        NodeFS.writeFileSync(file, data, { mode: 0o600 });
+        const local = NodePath.join(folder, ".env");
+        NodeFS.writeFileSync(local, "keep");
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(item.itemId)),
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch,
+          baseBranch: "main",
+          worktreePath: path,
+          mergedCommit: runGit(repo, ["rev-parse", "main"]).stdout.trim(),
+          completedAt: "2026-12-10T11:00:00.000Z",
+        });
+        const inventory = boards.cleanupStorage({ projectId, dryRun: true, measureUsage: true });
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual(NodeFS.readFileSync(local, "utf8"), "keep");
+        assert.include((yield* inventory).keptDetails?.[0]?.detail ?? "", "unverified ignored");
+        NodeFS.unlinkSync(local);
+        NodeFS.writeFileSync(file, "private data");
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "private data");
+        NodeFS.writeFileSync(file, data);
+        const release = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("cache-release"),
+          projectId,
+          baseBranch: "main",
+          workspaceRoot: repo,
+          releaseVersion: null,
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [item.itemId],
+          itemTitles: [item.title],
+          landedCommits: [runGit(repo, ["rev-parse", "main"]).stdout.trim()],
+          createdAt: "2026-12-10T11:00:00.000Z",
+          shippedAt: "2026-12-10T11:00:00.000Z",
+        });
+        yield* store.insertRelease({ ...release, deployStatus: "queued" });
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual((yield* inventory).usage?.[0]?.state, "protected");
+        yield* store.saveRelease({ ...release, deployStatus: "running" });
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(file));
+        yield* store.saveRelease({ ...release, deployStatus: "succeeded" });
+        const before = yield* inventory;
+        if (
+          !NodeFS.existsSync("/usr/bin/python3") ||
+          !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
+        ) {
+          assert.isFalse(before.keptDetails?.[0]?.removableCleanly);
+          return;
+        }
+        assert.isTrue(before.keptDetails?.[0]?.removableCleanly, before.keptDetails?.[0]?.detail);
+        assert.strictEqual(before.usage?.[0]?.state, "clean");
+        assert.isTrue(NodeFS.existsSync(file));
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(path));
+        assert.isNull((yield* getItem(item.itemId)).worktreePath);
+        const after = yield* inventory;
+        assert.isEmpty(after.keptDetails ?? []);
+        assert.isEmpty(after.usage ?? []);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(config))),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "cleanupStorage honors deploy holds and unmerged-commit guards identically in dryRun and auto-clean, and keeps orphaned dirty worktrees visible and discardable after clearDone",
     () => {
       const world = newWorld();

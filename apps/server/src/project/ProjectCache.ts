@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Bounded subprocess for descriptor-relative unlink.
 import * as NodeChildProcess from "node:child_process";
+import type * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 import type { ProjectStorageEntry } from "@t3tools/contracts";
 
@@ -213,20 +214,24 @@ const refusalReasons: Record<number, string> = {
   15: "Lock present in the project or cache folder.",
 };
 
+export function cacheIdentity(stat: NodeFS.Stats) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join("/");
+}
+
 export async function checkCache(root: string, target: Candidate, remove: boolean) {
-  if (!cacheReason(target.entry.path)) return "Unsupported cache path.";
+  return verifyCache(root, target.entry.path, target.identity, remove);
+}
+
+export async function reviewCache(root: string, path: string, identity: string) {
+  return verifyCache(root, path, identity, false);
+}
+
+async function verifyCache(root: string, path: string, identity: string, remove: boolean) {
+  if (!cacheReason(path)) return "Unsupported cache path.";
   try {
     await NodeUtil.promisify(NodeChildProcess.execFile)(
       "/usr/bin/python3",
-      [
-        "-IS",
-        "-c",
-        verifyAndRemove,
-        root,
-        target.entry.path,
-        target.identity,
-        remove ? "delete" : "review",
-      ],
+      ["-IS", "-c", verifyAndRemove, root, path, identity, remove ? "delete" : "review"],
       {
         timeout: 10000,
         maxBuffer: 4096,

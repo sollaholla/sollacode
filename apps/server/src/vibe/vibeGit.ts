@@ -24,6 +24,7 @@ import {
   type VibeRefTransaction,
   type VibeRefUpdateError,
 } from "./vibeRefTransaction.ts";
+import { reviewWorktreeCaches } from "./vibeWorktreeCaches.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
 /**
@@ -1759,6 +1760,7 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     readonly worktree: string;
     readonly branch: string | null;
     readonly baseBranch?: string | null;
+    readonly shippedCommit?: string | null;
     readonly stillInactive?: Effect.Effect<boolean>;
   },
 ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
@@ -1818,6 +1820,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       readonly worktree: string;
       readonly baseBranch?: string | null;
       readonly requireMergedAncestor?: boolean;
+      readonly shippedCommit?: string | null;
       readonly stillInactive?: Effect.Effect<boolean>;
       readonly branch?: string | null;
       readonly ownerId?: string;
@@ -1930,7 +1933,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
 
     // Keep this last. Git's own remove checks tracked and untracked changes
     // but will happily discard ignored files written during the checks above.
-    const status = yield* git.run(
+    const readStatus = git.run(
       input.worktree,
       [
         "status",
@@ -1941,6 +1944,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
       ],
       { env: { GIT_OPTIONAL_LOCKS: "0" } },
     );
+    const status = yield* readStatus;
     if (status.exitCode !== 0 || status.stdoutTruncated || status.stderr.trim()) {
       return {
         removableCleanly: false,
@@ -1950,10 +1954,67 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         dirtyFileCount: 0,
       };
     }
-    const dirtyLines = status.stdout
-      .split(/\r?\n/u)
-      .map((line) => line.trimEnd())
-      .filter((line) => line.length > 0);
+    const dirtyLines = status.stdout.split(/\r?\n/u).filter((line) => line.length > 0);
+    let cacheRefusal = "";
+    if (
+      checkout &&
+      initialHead &&
+      input.stillInactive &&
+      input.shippedCommit &&
+      input.requireMergedAncestor &&
+      !unmerged &&
+      dirtyLines.length &&
+      dirtyLines.every((line) => line.startsWith("!! "))
+    ) {
+      const review = yield* Effect.tryPromise(() =>
+        reviewWorktreeCaches(input.worktree, dirtyLines),
+      ).pipe(Effect.orElseSucceed(() => "Ignored paths could not be inspected safely."));
+      if (typeof review === "string") cacheRefusal = review;
+      else {
+        if (!(yield* input.stillInactive)) return uncertain("Could not verify inactivity.");
+        const shipped = input.shippedCommit;
+        const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
+        if (
+          head.exitCode !== 0 ||
+          head.stdoutTruncated ||
+          head.stdout.trim() !== initialHead ||
+          !objectId.test(shipped) ||
+          !input.baseBranch ||
+          (yield* git.run(input.root, ["merge-base", "--is-ancestor", initialHead, shipped]))
+            .exitCode !== 0 ||
+          (yield* git.run(input.root, [
+            "merge-base",
+            "--is-ancestor",
+            shipped,
+            `refs/heads/${input.baseBranch}`,
+          ])).exitCode !== 0
+        )
+          return uncertain("Could not verify the shipped commit against this checkout and target.");
+        const admin = checkout.admin;
+        const current = yield* readStatus;
+        if (
+          current.exitCode !== 0 ||
+          current.stdoutTruncated ||
+          current.stderr.trim() ||
+          current.stdout !== status.stdout ||
+          (yield* checkoutIdentity(input.worktree, admin)) !== checkout.identity ||
+          !(yield* Effect.tryPromise(
+            async () => (await ordinaryAdminDirectory(admin)) && (await review()),
+          ).pipe(Effect.orElseSucceed(() => false)))
+        )
+          return uncertain(
+            "Checkout or ignored files changed during inspection. Cleanup deferred.",
+          );
+        return {
+          removableCleanly: true,
+          reason: null,
+          detail:
+            "Only verified TypeScript or ESLint caches remain. Automatic cleanup retries every 30 minutes.",
+          dirtyFiles: [],
+          dirtyFileCount: 0,
+        };
+      }
+    }
     // A token describes the checkout the user inspected. Recompute it for
     // each target, including the current merge result even if HEAD is unchanged.
     let discard: VibeWorktreeCleanupInspection["discard"];
@@ -2003,7 +2064,9 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
         detail: [
           unmerged,
           dirtyLines.length ? `Local files or directories (${counts.join(", ")}).` : "",
-          ignored ? "Ignored paths may include build output or private settings." : "",
+          ignored
+            ? cacheRefusal || "Ignored paths may include build output or private settings."
+            : "",
         ]
           .filter(Boolean)
           .join(" "),

@@ -886,14 +886,19 @@ export const make = Effect.gen(function* () {
         }),
     );
   const loadWorktreeOwnershipState = Effect.gen(function* () {
-    const [protectedRefs, allTrackedItemPaths, activeThreadPaths] = yield* Effect.all([
+    const [protectedRefs, allTrackedItemPaths, activeThreadPaths, deployments] = yield* Effect.all([
       store.listAllProtectedItemWorktreeRefs(),
       store.listAllTrackedWorktreePaths(),
       store.listActiveThreadWorktreePaths(),
+      store.listActiveDeploys(),
     ]);
+    // Deployment may be queued before its thread has a path. Protect both
+    // the release members and the deployment workspace across boards.
+    const deploying = new Set(deployments.flatMap((release) => release.itemIds));
     const activeItemPaths = new Set<string>([
       ...inFlightWorktreePathCounts.keys(),
       ...activeThreadPaths,
+      ...deployments.flatMap((release) => (release.workspaceRoot ? [release.workspaceRoot] : [])),
     ]);
     const protectedBranches = new Set<string>(inFlightWorktreeBranchCounts.keys());
     const protectedItemIdPrefixes = new Set<string>();
@@ -911,6 +916,7 @@ export const make = Effect.gen(function* () {
     const orphanExcludedPaths = new Set<string>([...activeItemPaths, ...allTrackedItemPaths]);
     return {
       activeItemPaths,
+      deploying,
       orphanExcludedPaths,
       protectedBranches,
       protectedItemIdPrefixes,
@@ -1093,6 +1099,7 @@ export const make = Effect.gen(function* () {
       const ownership = yield* loadWorktreeOwnershipState;
       const deleted = "checkoutId" in item;
       if (
+        ownership.deploying.has(item.itemId) ||
         ownership.protectedBranches.has(branch) ||
         [...ownership.protectedItemIdPrefixes].some((prefix) => branch.endsWith(`-${prefix}`))
       )
@@ -1120,6 +1127,7 @@ export const make = Effect.gen(function* () {
         latest.value.branch === branch &&
         latest.value.repositoryRoot === item.repositoryRoot &&
         latest.value.baseBranch === item.baseBranch &&
+        latest.value.mergedCommit === item.mergedCommit &&
         latest.value.updatedAt === item.updatedAt
       );
     },
@@ -1166,7 +1174,13 @@ export const make = Effect.gen(function* () {
       const result = yield* (
         options?.discardTokens
           ? forceRemoveVibeWorktreeDetailed(git, { ...input, discardTokens: options.discardTokens })
-          : cleanUpVibeItemDetailed(git, input)
+          : cleanUpVibeItemDetailed(git, {
+              ...input,
+              shippedCommit:
+                options?.clearItemRecord && "status" in item && item.status === "done"
+                  ? item.mergedCommit
+                  : null,
+            })
       ).pipe(Effect.orElseSucceed(() => kept));
       if (result.worktreeRemoved) {
         if ("checkoutId" in item) {
@@ -4689,7 +4703,10 @@ export const make = Effect.gen(function* () {
           .listDeployHolds(projectId)
           .pipe(Effect.mapError(storeFailure("listing active deploy holds"))),
       ]);
-      const deployHoldItemIds = new Set(deployHolds.map((hold) => hold.itemId));
+      const deployHoldItemIds = new Set([
+        ...ownership.deploying,
+        ...deployHolds.map((hold) => hold.itemId),
+      ]);
       const protectedRawPaths = new Set<string>(ownership.activeItemPaths);
       for (const item of doneWithWorktrees) {
         if (deployHoldItemIds.has(item.itemId) && item.worktreePath !== null) {
@@ -4751,6 +4768,9 @@ export const make = Effect.gen(function* () {
                 requireMergedAncestor: true,
                 branch: item.branch,
                 ownerId: item.itemId,
+                ...(!deleted && !item.keepWorktree && managedCheckout(item) && item.mergedCommit
+                  ? { shippedCommit: item.mergedCommit, stillInactive: stillInactive(item, true) }
+                  : {}),
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
           const verified =
