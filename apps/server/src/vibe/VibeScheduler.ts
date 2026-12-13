@@ -3531,7 +3531,7 @@ export const make = Effect.gen(function* () {
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
-            const cleanup = yield* boards.retireDoneWorktrees(saved.done);
+            const cleanup = yield* boards.retireDoneWorktrees(saved);
             for (const text of cleanup) yield* note(item, text);
           }
         });

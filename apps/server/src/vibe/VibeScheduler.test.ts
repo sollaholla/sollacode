@@ -7494,7 +7494,9 @@ describe("VibeBoards", () => {
     "auto-deploys after shipping, acknowledges failed deploys, and alerts again when a retry fails",
     () => {
       const world = newWorld();
-      const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
+      const repo = NodePath.join(scratch, "repo");
+      NodeFS.mkdirSync(repo);
       const git = (cwd: string, ...args: Array<string>) => {
         const result = runGit(cwd, args);
         if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -7537,6 +7539,14 @@ describe("VibeBoards", () => {
         assert.ok(runningRelease?.deployThreadId);
         assert.strictEqual(runningRelease.status, "shipped");
         assert.strictEqual(runningRelease.deployStatus, "running");
+
+        const detail = yield* boards.itemDetail(item.itemId);
+        const deferral = detail.notes.find((entry) =>
+          entry.text.includes("Deferred worktree cleanup because deployment was queued"),
+        );
+        assert.ok(deferral);
+        assert.isFalse(runningSnap.notes.some((entry) => entry.noteId === deferral.noteId));
+        assert.isTrue(NodeFS.existsSync(item.worktreePath!));
 
         // Deploy fails -> release remains shipped, error recorded, and retry works cleanly.
         const firstThreadId = runningRelease.deployThreadId;
@@ -7631,7 +7641,9 @@ describe("VibeBoards", () => {
         const newFailure = yield* boards.overview;
         assert.strictEqual(newFailure.boards[0]?.deployFailures?.[0]?.error, "New attempt failed.");
       }).pipe(
-        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(repo, { recursive: true, force: true }))),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
         Effect.provide(makeLayer(world, { realGit: true })),
       );
     },

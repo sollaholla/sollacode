@@ -391,7 +391,10 @@ export interface VibeBoardsShape {
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
   readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
-  readonly retireDoneWorktrees: (item?: VibeItemRecord) => Effect.Effect<ReadonlyArray<string>>;
+  readonly retireDoneWorktrees: (landed?: {
+    readonly done: VibeItemRecord;
+    readonly autoDeployQueued: boolean;
+  }) => Effect.Effect<ReadonlyArray<string>>;
   readonly setWorktreeRetention: (
     input: VibeWorktreeRetentionInput,
   ) => Effect.Effect<void, VibeError>;
@@ -4602,9 +4605,25 @@ export const make = Effect.gen(function* () {
   // Retry only recorded candidates. Never sweep unmatched directories in the background.
   let doneCursor = "";
   let deletedCursor = 0;
-  const retireDoneWorktrees: VibeBoardsShape["retireDoneWorktrees"] = (item) =>
+  const retireDoneWorktrees: VibeBoardsShape["retireDoneWorktrees"] = (landed) =>
     Effect.gen(function* () {
-      if (item) {
+      if (landed) {
+        const item = landed.done;
+        // An automatic deploy reserves the checkout in the landing transaction.
+        // Leave the two Done notes for the merge and release version decision.
+        if (landed.autoDeployQueued) {
+          if (item.worktreePath && !item.keepWorktree) {
+            yield* writeNote(
+              {
+                item,
+                kind: "system",
+                text: "Deferred worktree cleanup because deployment was queued.",
+              },
+              { detailOnly: true },
+            ).pipe(Effect.ignoreCause({ log: true }));
+          }
+          return [];
+        }
         const result = yield* withWorktreeDisk(
           cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true }),
         );
