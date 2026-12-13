@@ -22,6 +22,8 @@ import {
   VibeGitRepoPath,
   VibeBoardStatus,
   VibeDeployMode,
+  VibeDeployQueuePolicy,
+  VibeAutoDeploySettleMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
@@ -396,6 +398,14 @@ export const VibeBoardToolInput = Schema.Struct({
   releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
       "For update_board: set Release Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
+  }),
+  deployQueuePolicy: Schema.optional(Schema.NullOr(VibeDeployQueuePolicy)).annotate({
+    description:
+      "For update_board: every (default) or newest (pin the target commit and hold older queued deploys on failure).",
+  }),
+  autoDeploySettleMinutes: Schema.optional(Schema.NullOr(VibeAutoDeploySettleMinutes)).annotate({
+    description:
+      "For update_board: wait 0 to 240 minutes after shipping before auto-deploying with newest.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

@@ -6825,6 +6825,8 @@ export function VibeBoardPage({
           releaseApproval={releaseApproval}
           releaseModelSelection={board?.releaseModelSelection ?? null}
           fallbackReleaseSelection={effectiveReviewerSelection}
+          deployQueuePolicy={board?.deployQueuePolicy}
+          autoDeploySettleMinutes={board?.autoDeploySettleMinutes}
           deployMode={board?.deployMode ?? "manual"}
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}

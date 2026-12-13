@@ -70,7 +70,7 @@ function deployStatusBadge(
 } | null {
   if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
     return {
-      label: "Deploy approval required",
+      label: entry.deployError?.startsWith("Held:") ? "Deploy held" : "Deploy approval required",
       className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
       icon: "alert",
     };
@@ -416,6 +416,19 @@ export function ReleaseHistoryRow({
         </div>
       ) : null}
 
+      {entry.carriedBy && supersededByDeploy ? (
+        <div className="text-[11px] text-muted-foreground wrap-anywhere">
+          Carried by <RedactedInlineText text={entry.carriedBy} />
+        </div>
+      ) : null}
+      {entry.deployStatus === "queued" && entry.deployNotBefore ? (
+        <div className="text-[11px] text-muted-foreground">
+          Eligible after{" "}
+          <time dateTime={entry.deployNotBefore}>
+            {formatShortTimestamp(entry.deployNotBefore)}
+          </time>
+        </div>
+      ) : null}
       <DeployDetails
         entry={entry}
         showAlert={unacknowledgedFailure}
@@ -478,7 +491,12 @@ export function ReleaseHistoryRow({
 
 type DeployDetailsEntry = Pick<
   VibeReleaseHistoryEntry,
-  "deployStartedAt" | "deployCompletedAt" | "deployStatus" | "deployError" | "deploySummary"
+  | "deployedCommit"
+  | "deployStartedAt"
+  | "deployCompletedAt"
+  | "deployStatus"
+  | "deployError"
+  | "deploySummary"
 > & {
   readonly deployApprovalRequired?: boolean | undefined;
 };
@@ -506,6 +524,11 @@ function DeployDetails({
   const showCompleted = completed !== null && completedLabel !== null;
   return (
     <>
+      {entry.deployedCommit ? (
+        <div className="text-[11px] text-muted-foreground wrap-anywhere">
+          Pinned commit <code>{entry.deployedCommit}</code>
+        </div>
+      ) : null}
       {started || showCompleted ? (
         <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
           {started ? <span>Deploy started {started}</span> : null}

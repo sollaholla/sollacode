@@ -580,6 +580,8 @@ function makeSnapshot(overrides: {
       releaseApproval: overrides.releaseApproval ?? "auto",
       targetBranch: null,
       autoReleaseReview: true,
+      deployQueuePolicy: "every" as const,
+      autoDeploySettleMinutes: 0,
       deployMode: "manual",
       deployWorkflowFiles: [],
       deployPrompt: null,

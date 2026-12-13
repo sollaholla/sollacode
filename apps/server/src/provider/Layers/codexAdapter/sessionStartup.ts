@@ -5,6 +5,7 @@
  * @module codexAdapter/sessionStartup
  */
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -34,6 +35,15 @@ import {
 } from "../CodexSessionRuntime.ts";
 import { withCodexTurnUsage } from "./eventHelpers.ts";
 import { reviewerAppServerArgs } from "../codexSessionRuntime/reviewerIsolation.ts";
+import {
+  defaultReviewWorkingDirectory,
+  prepareReviewWorkingDirectory,
+} from "./reviewWorkingDirectory.ts";
+import {
+  codexHomeFor,
+  reviewerCatalogIntact,
+  writeReviewerModelCatalog,
+} from "./reviewerModelCatalog.ts";
 import { mapToRuntimeEvents } from "./eventTranslation.ts";
 import {
   type CodexAdapterRuntime,
@@ -87,8 +97,48 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
             issue: "Background review requires a scoped Solla tool session.",
           });
         }
+        // Codex reads `.codex/config.toml` from its working directory and its
+        // ancestors, and the reviewed checkout is builder-controlled, so a
+        // review runs Codex in an empty directory with no checkout above it.
+        // Anything found there, or a directory inside the checkout, is refused.
+        const reviewDirectory = options?.reviewWorkingDirectory ?? defaultReviewWorkingDirectory();
+        const codexCwd = reviewer
+          ? prepareReviewWorkingDirectory(reviewDirectory, input.cwd ?? process.cwd())
+          : undefined;
+        if (reviewer && codexCwd === undefined) {
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "startSession",
+            issue: "Background review requires a private, empty Codex working directory.",
+          });
+        }
+        const environment = options?.environment ?? scrubServerProcessEnv(process.env);
+        // Built from Codex's own cached catalog, minus the fields that add
+        // delegation and messaging tools. Without one the review cannot start.
+        const modelCatalog = reviewer
+          ? writeReviewerModelCatalog(
+              codexHomeFor(codexConfig.homePath, environment),
+              reviewDirectory + "-models",
+              yield* Clock.currentTimeMillis,
+            )
+          : undefined;
+        if (reviewer && modelCatalog === undefined) {
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "startSession",
+            issue:
+              "Background review needs Codex's cached model catalog. Open any Codex chat once so Codex refreshes it, then retry.",
+          });
+        }
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
+          ...(codexCwd ? { codexCwd } : {}),
+          ...(modelCatalog
+            ? {
+                reviewerModels: modelCatalog.models,
+                reviewerCatalogIntact: () => reviewerCatalogIntact(modelCatalog),
+              }
+            : {}),
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
           binaryPath: codexConfig.binaryPath,
@@ -109,11 +159,11 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
           ...(mcpSession
             ? {
                 environment: {
-                  ...(options?.environment ?? scrubServerProcessEnv(process.env)),
+                  ...environment,
                   T3_MCP_BEARER_TOKEN: mcpSession.authorizationHeader.replace(/^Bearer\s+/, ""),
                 },
-                appServerArgs: reviewer
-                  ? reviewerAppServerArgs(mcpSession.endpoint)
+                appServerArgs: modelCatalog
+                  ? reviewerAppServerArgs(mcpSession.endpoint, modelCatalog.path)
                   : [
                       "-c",
                       `mcp_servers.t3-code.url=${mcpSession.endpoint}`,

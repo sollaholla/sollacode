@@ -28,6 +28,8 @@ export interface CodexAppServerClientOptions {
   ) => Effect.Effect<void, never>;
   /** See {@link CodexProtocol.CodexAppServerPatchedProtocolOptions.requestTimeout}. */
   readonly requestTimeout?: Duration.Input;
+  /** See {@link CodexProtocol.CodexAppServerPatchedProtocolOptions.maxIncomingMessageLength}. */
+  readonly maxIncomingMessageLength?: number;
   /**
    * Invoked once when the transport terminates — the input stream ended,
    * failed, or the reader defected. This is the only signal a session owner
@@ -240,6 +242,9 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     ...(options.logOutgoing !== undefined ? { logOutgoing: options.logOutgoing } : {}),
     ...(options.logger ? { logger: options.logger } : {}),
     ...(options.requestTimeout !== undefined ? { requestTimeout: options.requestTimeout } : {}),
+    ...(options.maxIncomingMessageLength !== undefined
+      ? { maxIncomingMessageLength: options.maxIncomingMessageLength }
+      : {}),
     ...(options.onTermination !== undefined ? { onTermination: options.onTermination } : {}),
     onNotification: dispatchNotification,
     onRequest: dispatchRequest,

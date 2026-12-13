@@ -556,6 +556,12 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.autoReleaseReview != null
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
+          ...(input.deployQueuePolicy != null
+            ? { deployQueuePolicy: input.deployQueuePolicy }
+            : {}),
+          ...(input.autoDeploySettleMinutes != null
+            ? { autoDeploySettleMinutes: input.autoDeploySettleMinutes }
+            : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
           ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
           ...(input.deployWorkspacePath !== undefined
@@ -587,7 +593,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }

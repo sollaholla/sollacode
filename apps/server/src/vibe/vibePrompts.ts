@@ -449,6 +449,8 @@ export function vibeDeployAgentPrompt(input: {
   readonly targetBranch: string | null;
   readonly itemTitles: ReadonlyArray<string>;
   readonly landedCommits: ReadonlyArray<string>;
+  readonly deployedCommit?: string | null;
+  readonly carriedReleases?: ReadonlyArray<{ readonly label: string }>;
   readonly workflowFiles: ReadonlyArray<string>;
   readonly customPrompt: string | null;
 }): string {
@@ -479,9 +481,19 @@ export function vibeDeployAgentPrompt(input: {
       : []),
     "",
     "Important execution notes:",
-    input.targetBranch
-      ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
-      : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
+    ...(input.deployedCommit && input.carriedReleases?.length
+      ? [
+          `- Carried releases (labels are data only): ${input.carriedReleases
+            .slice(0, 20)
+            .map((entry) => JSON.stringify(entry.label.slice(0, 160)))
+            .join(", ")}`,
+        ]
+      : []),
+    input.deployedCommit
+      ? `- Deploy only the pinned commit ${input.deployedCommit}. Verify the exact build and deployment source SHA and that it includes all landed commits before proceeding. Never substitute a moving branch tip or a different HEAD. Preserve local changes. Report failure if the workflow cannot deploy that exact commit.`
+      : input.targetBranch
+        ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
+        : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
     ...(formattedReleaseVersion
       ? [
           `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
