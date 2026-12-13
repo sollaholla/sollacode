@@ -266,6 +266,12 @@ export type CodexServerNotification = {
 }[CodexRpc.ServerNotificationMethod];
 
 export interface CodexSessionRuntimeState {
+  readonly reviewerLogin:
+    | ((
+        client: CodexClient.CodexAppServerClient["Service"],
+        reportedHome: string,
+      ) => Effect.Effect<void, ReviewerIsolationError>)
+    | undefined;
   readonly options: CodexSessionRuntimeOptions;
   readonly runtimeScope: Scope.Scope;
   readonly child: ChildProcessSpawner.ChildProcessHandle;

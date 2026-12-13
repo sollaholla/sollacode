@@ -75,15 +75,17 @@ export const createCodexSessionOperations = (
     } = state;
 
     const reviewer = isVibeReviewThreadId(options.threadId);
-    // User servers switched off when the review thread opened.
+    // Servers inherited from system configuration in the private home.
     let reviewerDisabledServers: ReadonlySet<string> = new Set();
     // Read raw: only the server table matters, and the rest of the user's
     // config must not be able to fail schema decoding.
     const codexCwd = options.codexCwd ?? options.cwd;
-    const readReviewerConfig = client.raw.request("config/read", {
-      cwd: codexCwd,
-      includeLayers: true,
-    });
+    const readReviewerConfig = client.raw
+      .request("config/read", {
+        cwd: codexCwd,
+        includeLayers: true,
+      })
+      .pipe(Effect.mapError(() => reviewerIsolationError("invalid-server-config")));
     // Thread opens and status requests reload configuration and start any server
     // they find, so check the names immediately before each one.
     const checkReviewerServerNames = Effect.flatMap(readReviewerConfig, (read) =>
@@ -93,18 +95,27 @@ export const createCodexSessionOperations = (
       threadId: string,
     ) {
       const data: Array<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> = [];
+      const seen = new Set<string>();
       let cursor: string | undefined;
       for (let page = 0; page < MAX_REVIEWER_MCP_STATUS_PAGES; page++) {
         yield* checkReviewerServerNames;
-        const response = yield* client.request("mcpServerStatus/list", {
-          threadId,
-          limit: MAX_REVIEWER_MCP_SERVERS,
-          ...(cursor ? { cursor } : {}),
-        });
-        if (response.data.length > MAX_REVIEWER_MCP_SERVERS) return { data, complete: false };
+        const response = yield* client
+          .request("mcpServerStatus/list", {
+            threadId,
+            limit: MAX_REVIEWER_MCP_SERVERS,
+            ...(cursor ? { cursor } : {}),
+          })
+          .pipe(Effect.mapError(() => reviewerIsolationError("incomplete-server-list")));
+        if (
+          response.data.length > MAX_REVIEWER_MCP_SERVERS ||
+          data.length + response.data.length > MAX_REVIEWER_MCP_SERVERS + 1
+        )
+          return { data, complete: false };
         data.push(...response.data);
         if (response.nextCursor == null) return { data, complete: true };
         cursor = response.nextCursor;
+        if (!cursor || cursor.length > 1024 || seen.has(cursor)) return { data, complete: false };
+        seen.add(cursor);
       }
       return { data, complete: false };
     });
@@ -112,15 +123,19 @@ export const createCodexSessionOperations = (
       threadId: string,
     ) {
       const servers = yield* listMcpServers(threadId);
-      const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
+      const features = yield* client
+        .request("experimentalFeature/list", { threadId, limit: 512 })
+        .pipe(Effect.mapError(() => reviewerIsolationError("incomplete-feature-list")));
       yield* checkReviewerInventory(servers, features);
       if (options.reviewerCatalogIntact?.() !== true)
         return yield* reviewerIsolationError("model-catalog");
       yield* checkReviewerModels(
-        yield* client.raw.request("model/list", {
-          includeHidden: true,
-          limit: MAX_REVIEWER_MODELS,
-        }),
+        yield* client.raw
+          .request("model/list", {
+            includeHidden: true,
+            limit: MAX_REVIEWER_MODELS,
+          })
+          .pipe(Effect.mapError(() => reviewerIsolationError("model-catalog"))),
       );
     });
     // Models outside the reviewer catalog get Codex's fallback metadata and its
@@ -131,12 +146,14 @@ export const createCodexSessionOperations = (
         : Effect.void;
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
-      yield* client.request("initialize", buildCodexInitializeParams());
-      yield* client.notify("initialized", undefined);
+      const initialized = yield* client.request("initialize", buildCodexInitializeParams()).pipe(
+        Effect.tap(() => client.notify("initialized", undefined)),
+        Effect.mapError((error) => (reviewer ? reviewerIsolationError("initialization") : error)),
+      );
 
+      if (state.reviewerLogin) yield* state.reviewerLogin(client, initialized.codexHome);
       const requestedModel = normalizeCodexModelSlug(options.model);
-      // Resolve before any thread exists: servers start with the thread, so the
-      // user's own servers are switched off without ever being launched.
+      // Keep the system-layer overrides even though the user home is excluded.
       let configOverrides: Record<string, boolean> | undefined;
       if (reviewer) {
         const names = yield* reviewerUserServerNames(yield* readReviewerConfig);
@@ -156,7 +173,15 @@ export const createCodexSessionOperations = (
         autoCompactionTokenLimit: options.autoCompactionTokenLimit,
         resumeThreadId: readResumeCursorThreadId(options.resumeCursor),
         forkThread: readResumeCursorFork(options.resumeCursor),
-      });
+      }).pipe(
+        Effect.mapError((error) =>
+          reviewer &&
+          error._tag !== "ReviewerIsolationError" &&
+          !isCodexAppServerRequestTimeoutError(error)
+            ? reviewerIsolationError("thread-open")
+            : error,
+        ),
+      );
 
       if (
         reviewer &&

@@ -402,7 +402,12 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;
       const threadId = asThreadId("vibe-review:item:1");
+      // TMPDIR can be inside the source tree. Use sibling directories for
+      // the reviewed checkout and the private Codex process in either case.
+      const checkout = NodePath.join(NodePath.dirname(reviewDirectory), "checkout");
+      NodeFS.mkdirSync(checkout);
       const input = {
+        cwd: checkout,
         threadId,
         runtimeMode: "full-access",
         resumeCursor: { threadId: "prior" },
@@ -427,7 +432,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       NodeAssert.equal(options.launchArgs, "");
       NodeAssert.deepEqual(options.resumeCursor, input.resumeCursor);
       const args = options.appServerArgs ?? [];
-      NodeAssert.ok(args.includes("mcp_servers={}"));
+      NodeAssert.ok(args.includes('cli_auth_credentials_store="ephemeral"'));
       for (const feature of [
         "shell_tool",
         "unified_exec",
@@ -459,7 +464,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       // Codex runs outside the reviewed checkout; Solla still reports the checkout.
       const codexCwd = options.codexCwd ?? "";
       NodeAssert.equal(codexCwd, NodeFS.realpathSync.native(reviewDirectory));
-      NodeAssert.equal(options.cwd, process.cwd());
+      NodeAssert.equal(options.cwd, checkout);
       NodeAssert.deepEqual(NodeFS.readdirSync(codexCwd), []);
       // A file planted in that directory stops the review instead of being read.
       const planted = NodePath.join(codexCwd, ".codex");

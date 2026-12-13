@@ -54,12 +54,11 @@ const enabledReviewerTools = Schema.encodeSync(Schema.fromJsonString(Schema.Arra
 export function reviewerAppServerArgs(endpoint: string, modelCatalog: string) {
   return [
     "model_catalog_json=" + encodeEndpoint(modelCatalog),
-    "mcp_servers={}",
+    'cli_auth_credentials_store="ephemeral"',
     "mcp_servers.t3-code.url=" + encodeEndpoint(endpoint),
     'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
     "mcp_servers.t3-code.required=true",
     "mcp_servers.t3-code.enabled_tools=" + enabledReviewerTools,
-    "plugins={}",
     'web_search="disabled"',
     // A background review never reaches the person.
     "tools.experimental_request_user_input.enabled=false",
@@ -96,6 +95,10 @@ export function isReviewerToolApproval(payload: CodexSchema.McpServerElicitation
 
 /** Short, non-secret reasons shown when reviewer isolation cannot be proven. */
 export type ReviewerIsolationReason =
+  | "bound-account"
+  | "private-home"
+  | "thread-open"
+  | "initialization"
   | "invalid-server-config"
   | "project-config"
   | "reserved-server-name"
@@ -114,7 +117,9 @@ export type ReviewerIsolationReason =
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
 const MAX_REVIEWER_CONFIG_LAYERS = 32;
-/** Largest single app-server message a review session will buffer (32 Mi UTF-16 units). */
+// Transport caps in UTF-16 code units. Discovery is small even when the
+// resumed thread history needs a much larger frame.
+export const REVIEWER_DISCOVERY_LIMIT = 512 * 1024;
 export const REVIEWER_MAX_INCOMING_MESSAGE_LENGTH = 32 * 1024 * 1024;
 export const MAX_REVIEWER_MCP_STATUS_PAGES = 8;
 /** Every reviewer catalog entry carries this, so `model/list` proves the catalog is in use. */
@@ -148,11 +153,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Names of the servers to switch off for a review thread, from a raw
- * `config/read` result. `-c mcp_servers={}` is merged into the user's table
- * rather than replacing it, so user, project and plugin servers stay
- * configured. `config/read` resolves the effective configuration without
- * starting any server.
+ * Inspect the private home before opening a thread. System configuration
+ * can still contribute servers. Stop at the first invalid or excess key.
  */
 export function reviewerUserServerNames(
   read: unknown,
@@ -180,17 +182,22 @@ export function reviewerUserServerNames(
     return Effect.fail(reviewerIsolationError("invalid-server-config"));
   }
   if (!isRecord(table)) return Effect.fail(reviewerIsolationError("invalid-server-config"));
-  const names = Object.keys(table);
-  if (names.length > MAX_REVIEWER_MCP_SERVERS + 1) {
-    return Effect.fail(reviewerIsolationError("too-many-servers"));
+  const others: string[] = [];
+  for (const name in table) {
+    if (!Object.hasOwn(table, name) || name === "t3-code") continue;
+    if (others.length >= MAX_REVIEWER_MCP_SERVERS)
+      return Effect.fail(reviewerIsolationError("too-many-servers"));
+    if (!BARE_SERVER_NAME.test(name))
+      return Effect.fail(reviewerIsolationError("unsupported-server-name"));
+    others.push(name);
   }
   const review = table["t3-code"];
-  if (!isRecord(review) || !Object.entries(review).every(isReviewServerField)) {
-    return Effect.fail(reviewerIsolationError("reserved-server-name"));
-  }
-  const others = names.filter((name) => name !== "t3-code");
-  if (!others.every((name) => BARE_SERVER_NAME.test(name))) {
-    return Effect.fail(reviewerIsolationError("unsupported-server-name"));
+  if (!isRecord(review)) return Effect.fail(reviewerIsolationError("reserved-server-name"));
+  let fields = 0;
+  for (const key in review) {
+    if (!Object.hasOwn(review, key)) continue;
+    if (++fields > 64 || !isReviewServerField([key, review[key]]))
+      return Effect.fail(reviewerIsolationError("reserved-server-name"));
   }
   return Effect.succeed(others);
 }
@@ -238,6 +245,11 @@ function reviewerInventoryProblem(
   features: CodexSchema.V2ExperimentalFeatureListResponse,
 ): ReviewerIsolationReason | null {
   if (!servers.complete) return "incomplete-server-list";
+  if (
+    servers.data.length > MAX_REVIEWER_MCP_SERVERS + 1 ||
+    new Set(servers.data.map((s) => s.name)).size !== servers.data.length
+  )
+    return "unexpected-server";
   const review = servers.data.filter((server) => server.name === "t3-code");
   if (review.length !== 1) return "unexpected-server";
   for (const server of servers.data) {
@@ -247,7 +259,11 @@ function reviewerInventoryProblem(
       return "unexpected-server";
     if (server.name === "t3-code") continue;
     // Any other server must be configured off and must expose nothing.
-    if (server.runtimeStatus !== "disabled" || Object.keys(server.tools).length > 0) {
+    if (
+      server.runtimeStatus !== "disabled" ||
+      server.serverInfo != null ||
+      Object.keys(server.tools).length > 0
+    ) {
       return "unexpected-server";
     }
   }

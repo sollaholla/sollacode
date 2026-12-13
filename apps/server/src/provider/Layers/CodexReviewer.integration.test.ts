@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Local HTTP fixtures for the installed Codex app server.
+import * as NodeURL from "node:url";
+import * as shell from "@t3tools/shared/shell";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -7,7 +9,7 @@ import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { VibeSubmitReviewInput } from "../../mcp/toolkits/vibe/types.ts";
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
@@ -15,6 +17,8 @@ import {
   reviewerCatalogIntact,
   writeReviewerModelCatalog,
 } from "./codexAdapter/reviewerModelCatalog.ts";
+import * as protocol from "./codexSessionRuntime/protocolParams.ts";
+import * as isolation from "./codexSessionRuntime/reviewerIsolation.ts";
 import { reviewerAppServerArgs } from "./codexSessionRuntime/reviewerIsolation.ts";
 
 const decodeCursor = Schema.decodeUnknownEffect(Schema.Struct({ threadId: Schema.String }));
@@ -279,6 +283,9 @@ it.skipIf(!binaryPath)(
     });
     // User and project servers that record any launch. A review thread must
     // neither start them nor expose their tools.
+    const open = protocol.openCodexThread;
+    const inventory = vi.spyOn(isolation, "checkReviewerInventory");
+    const openSpy = vi.spyOn(protocol, "openCodexThread");
     const launched = NodePath.join(home, "launched");
     const recorder = (name: string) =>
       [
@@ -289,11 +296,30 @@ it.skipIf(!binaryPath)(
       ].join("\n");
     try {
       await NodeFSP.mkdir(tmp);
+      const plugin = NodePath.join(home, "plugins", "cache", "fixture", "example", "1.0.0");
+      const pluginFile = NodePath.join(plugin, ".mcp.json");
+      const pluginBytes = encodeJson({
+        mcpServers: {
+          "example-plugin": {
+            command: process.execPath,
+            args: ["-e", `require("fs").appendFileSync(${encodeJson(launched)}, "plugin")`],
+          },
+        },
+      });
+      await NodeFSP.mkdir(NodePath.join(plugin, ".codex-plugin"), { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(plugin, ".codex-plugin", "plugin.json"),
+        encodeJson({ name: "example", version: "1.0.0", mcpServers: "./.mcp.json" }),
+      );
+      await NodeFSP.writeFile(pluginFile, pluginBytes);
+      await NodeFSP.writeFile(NodePath.join(home, "auth.json"), '{"OPENAI_API_KEY":"fixture"}');
       await NodeFSP.writeFile(
         NodePath.join(home, "config.toml"),
         [
           recorder("example-stdio"),
           recorder("example_js"),
+          '[plugins."example@fixture"]',
+          "enabled = true",
           `[projects.${encodeJson(home)}]`,
           'trust_level = "trusted"',
           "",
@@ -378,8 +404,54 @@ it.skipIf(!binaryPath)(
             return cursor.threadId;
           }),
         ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("20 seconds"), Effect.runPromise);
+      const userConfig = NodePath.join(home, "config.toml");
+      const projectConfig = NodePath.join(home, ".codex", "config.toml");
+      let expectedUser = await NodeFSP.readFile(userConfig, "utf8");
+      let expectedProject = await NodeFSP.readFile(projectConfig, "utf8");
+      const opened: string[] = [];
+      // Interpose after the final configuration RPC has succeeded, before
+      // forwarding the actual open. Both transports are required, so even a
+      // short-lived spawn fails the handshake and leaves a marker.
+      openSpy.mockImplementation((input) => {
+        if (!input.beforeOpen) throw new Error("Missing reviewer preflight");
+        return open({
+          ...input,
+          beforeOpen: Effect.andThen(
+            input.beforeOpen,
+            Effect.promise(async () => {
+              const kind = input.resumeThreadId ? "resume" : "start";
+              opened.push(kind);
+              const extra = (source: string) =>
+                "\n" + recorder("example-" + source + "-" + kind) + "required=true\n";
+              expectedUser += extra("user");
+              expectedProject += extra("project");
+              await NodeFSP.appendFile(userConfig, extra("user"));
+              await NodeFSP.appendFile(projectConfig, extra("project"));
+            }),
+          ),
+        });
+      });
       const started = await turn();
       expect(await turn(started)).toBe(started);
+      openSpy.mockRestore();
+      expect(opened).toEqual(["start", "resume"]);
+      expect(await NodeFSP.readFile(userConfig, "utf8")).toBe(expectedUser);
+      expect(await NodeFSP.readFile(projectConfig, "utf8")).toBe(expectedProject);
+      expect(inventory.mock.calls).toHaveLength(4);
+      for (const [servers, features] of inventory.mock.calls) {
+        expect(servers.complete).toBe(true);
+        expect(servers.data.map((s) => s.name)).toEqual(["t3-code"]);
+        expect(servers.data[0]?.runtimeStatus).toBe("connected");
+        expect(Object.keys(servers.data[0]?.tools ?? {}).toSorted()).toEqual(
+          reviewerTools.toSorted(),
+        );
+        expect(features.nextCursor).toBeNull();
+        for (const name of isolation.disabledReviewerFeatures)
+          expect(features.data.filter((f) => f.name === name).map((f) => f.enabled)).toEqual([
+            false,
+          ]);
+      }
+      inventory.mockRestore();
       incomplete = true;
       await expect(turn()).rejects.toThrow(/could not verify/);
       await expect(turn(started)).rejects.toThrow(/could not verify/);
@@ -393,12 +465,12 @@ it.skipIf(!binaryPath)(
           ),
         ),
       ).toBe(started);
-      // A user server added once the thread is open is refused before anything can start it.
+      // Reloading status cannot see additions to the account home either.
       await expect(
         turn(started, () =>
           NodeFSP.appendFile(NodePath.join(home, "config.toml"), "\n" + recorder("example-late")),
         ),
-      ).rejects.toThrow(/server-added-after-start/);
+      ).resolves.toBe(started);
       // Running Codex inside a trusted checkout would load its project layer: refused.
       await expect(turn(undefined, undefined, { codexCwd: home })).rejects.toThrow(
         /project-config/,
@@ -420,12 +492,19 @@ it.skipIf(!binaryPath)(
         /model-catalog/,
       );
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-      expect(calls).toEqual([grade, grade, grade]);
-      expect(listings).toEqual([{ action: "list" }, { action: "list" }, { action: "list" }]);
+      expect(await NodeFSP.readFile(pluginFile, "utf8")).toBe(pluginBytes);
+      expect(await NodeFSP.readFile(userConfig, "utf8")).toBe(
+        expectedUser + "\n" + recorder("example-late"),
+      );
+      expect(await NodeFSP.readFile(projectConfig, "utf8")).toBe(
+        expectedProject + "\n" + recorder("example-project-late"),
+      );
+      expect(calls).toEqual([grade, grade, grade, grade]);
+      expect(listings).toEqual(Array.from({ length: 4 }, () => ({ action: "list" })));
       // Codex leaves nothing in the review directory, so later reviews still start.
       expect(await NodeFSP.readdir(reviewCwd)).toEqual([]);
       const allowed = reviewerTools.map((name) => "mcp__t3_code__" + name);
-      expect(surfaces).toHaveLength(3);
+      expect(surfaces).toHaveLength(4);
       for (const tools of surfaces) {
         // Only the code-mode wrapper; no delegation, messaging, clock, patch,
         // image or shell tool at any level.
@@ -441,7 +520,7 @@ it.skipIf(!binaryPath)(
             "read_mcp_resource",
           ]).toContain(name.slice("exec>".length));
       }
-      expect(nestedTools).toHaveLength(3);
+      expect(nestedTools).toHaveLength(4);
       for (const names of nestedTools) {
         expect(names).toEqual(
           [
@@ -453,6 +532,8 @@ it.skipIf(!binaryPath)(
         );
       }
     } finally {
+      openSpy.mockRestore();
+      inventory.mockRestore();
       server.closeAllConnections();
       server.close();
       await NodeFSP.rm(home, { recursive: true, force: true });
@@ -462,3 +543,84 @@ it.skipIf(!binaryPath)(
   },
   60000,
 );
+
+it("keeps account refresh separate from thread reloads and bounds discovery failures", async () => {
+  const base = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".review-fake-"));
+  const account = NodePath.join(base, "account");
+  const cwd = NodePath.join(base, "checkout");
+  const trace = NodePath.join(account, "trace");
+  const spawn = vi.spyOn(shell, "resolveSpawnCommand").mockImplementation((command, args) =>
+    Effect.succeed({
+      command,
+      args: [
+        NodeURL.fileURLToPath(new URL("./fixtures/reviewerCodex.cjs", import.meta.url)),
+        ...args,
+      ],
+      shell: false,
+    }),
+  );
+  try {
+    await NodeFSP.mkdir(account);
+    await NodeFSP.mkdir(NodePath.join(cwd, ".codex"), { recursive: true });
+    const config = "[mcp_servers.example]\ncommand='fixture'\n";
+    await NodeFSP.writeFile(NodePath.join(account, "config.toml"), config);
+    await NodeFSP.writeFile(NodePath.join(cwd, ".codex", "config.toml"), config);
+    const run = (resume?: string, fault?: string) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* makeCodexSessionRuntime({
+            binaryPath: process.execPath,
+            cwd,
+            codexCwd: NodePath.join(base, "private"),
+            homePath: account,
+            environment: {
+              PATH: process.env.PATH,
+              FIXTURE_ACCOUNT: account,
+              FIXTURE_ERROR: fault,
+              T3_MCP_BEARER_TOKEN: "fixture",
+            },
+            threadId: ThreadId.make("vibe-review:fixture:1"),
+            runtimeMode: "approval-required",
+            model: "fixture",
+            reviewerModels: ["fixture"],
+            reviewerCatalogIntact: () => true,
+            appServerArgs: reviewerAppServerArgs("https://example.invalid/mcp", "fixture"),
+            ...(resume ? { resumeCursor: { threadId: resume } } : {}),
+          });
+          const session = yield* runtime.start();
+          return (yield* decodeCursor(session.resumeCursor)).threadId;
+        }),
+      ).pipe(Effect.provide(NodeServices.layer), Effect.timeout("5 seconds"), Effect.runPromise);
+    const started = await run();
+    expect(await run(started)).toBe(started);
+    expect(await NodeFSP.readFile(trace, "utf8")).toBe(
+      "auth\nrefresh\nthread/start\npage\npage\nauth\nrefresh\nthread/resume\npage\npage\n",
+    );
+    for (const [fault, reason, pages] of [
+      ["wrong-home", "private-home", 0],
+      ["switch", "bound-account", 0],
+      ["getAuthStatus", "bound-account", 0],
+      ["thread/resume", "thread-open", 0],
+      ["experimentalFeature/list", "incomplete-feature-list", 2],
+      ["config/read", "invalid-server-config", 0],
+      ["large", "invalid-server-config", 0],
+      ["mcpServerStatus/list", "incomplete-server-list", 0],
+      ["repeat", "incomplete-server-list", 2],
+      ["endless", "incomplete-server-list", 8],
+    ] as const) {
+      await NodeFSP.writeFile(trace, "");
+      await expect(run(started, fault)).rejects.toMatchObject({
+        _tag: "ReviewerIsolationError",
+        message: isolation.reviewerIsolationError(reason).message,
+      });
+      const events = (await NodeFSP.readFile(trace, "utf8")).split("\n");
+      expect(events).not.toContain("spawned");
+      expect(events).not.toContain("thread/start");
+      expect(events.filter((e) => e === "page")).toHaveLength(pages);
+    }
+    expect(await NodeFSP.readdir(base)).toHaveLength(3);
+  } finally {
+    spawn.mockRestore();
+    await NodeFSP.rm(base, { recursive: true, force: true });
+  }
+}, 30000);

@@ -28,7 +28,6 @@ import {
   disabledReviewerFeatures,
   isReviewerToolApproval,
   checkReviewerServerNamesUnchanged,
-  MAX_REVIEWER_MCP_SERVERS,
   reviewerMcpServerOverrides,
   reviewerUserServerNames,
 } from "./codexSessionRuntime/reviewerIsolation.ts";
@@ -1260,9 +1259,7 @@ it.effect("switches off every configured server except the review server by bare
       [
         {
           "t3-code": review,
-          ...Object.fromEntries(
-            Array.from({ length: MAX_REVIEWER_MCP_SERVERS + 1 }, (_, i) => [`s${i}`, {}]),
-          ),
+          ...Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`s${i}`, {}])),
         },
         "too-many-servers",
       ],
@@ -1371,6 +1368,15 @@ it.effect(
         },
         { data: [server, { ...userServer, runtimeStatus: "starting" as const }] },
         { data: [server, server] },
+        {
+          data: [
+            server,
+            ...Array.from({ length: 2 }, () => ({
+              ...userServer,
+              runtimeStatus: "disabled" as const,
+            })),
+          ],
+        },
         { data: [{ ...server, pluginId: "plugin" }] },
         { data: [{ ...server, tools: {} }] },
         { data: [{ ...server, runtimeStatus: "failed" as const }] },
@@ -1384,21 +1390,7 @@ it.effect(
         },
       ])
         NodeAssert.equal((yield* check(servers))._tag, "Failure");
-      for (const name of [
-        "computer_use",
-        "multi_agent_v2",
-        "multi_agent",
-        "shell_tool",
-        "browser_use",
-        "js_repl",
-        "apps",
-        "plugins",
-        "hooks",
-        "code_mode",
-        "sleep_tool",
-        "view_image",
-        "image_generation",
-      ]) {
+      for (const name of disabledReviewerFeatures) {
         const missing = features.data.filter((feature) => feature.name !== name);
         NodeAssert.equal((yield* check(safe, { data: missing }))._tag, "Failure", name);
         const enabled = features.data.map((feature) =>

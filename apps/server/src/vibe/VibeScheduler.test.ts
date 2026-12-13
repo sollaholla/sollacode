@@ -904,8 +904,13 @@ describe("interrupted reviewer", () => {
           if (signal === "isolation") {
             assert.include(item.attention?.message ?? "", "restricted tools");
             const restarted = yield* makeScheduler;
-            yield* restarted.drain;
-            assert.strictEqual(turnStarts(world).length, starts);
+            for (let interval = 0; interval < 2; interval++) {
+              yield* TestClock.adjust(
+                Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + VIBE_SETTLE_STABLE_MS + 1),
+              );
+              yield* restarted.drain;
+              assert.strictEqual(turnStarts(world).length, starts);
+            }
           }
           if (signal === "quota") {
             assert.include(item.attention?.message ?? "", "usage");

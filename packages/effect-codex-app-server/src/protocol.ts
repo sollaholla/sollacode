@@ -59,6 +59,8 @@ export interface CodexAppServerPatchedProtocolOptions {
    * closed instead of buffering and parsing it. Omit for no limit.
    */
   readonly maxIncomingMessageLength?: number;
+  /** Tighter frame cap while a config/read is pending, before any JSON decoding. */
+  readonly maxConfigReadLength?: number;
 }
 
 export interface CodexAppServerPatchedProtocol {
@@ -380,7 +382,17 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       );
     };
 
-    const maxLength = options.maxIncomingMessageLength ?? Number.POSITIVE_INFINITY;
+    // The response id is inside the JSON, so discovery bounds the whole
+    // transport until that request settles. Other clients pay no scan cost.
+    const frameLimit = () => {
+      const limit = options.maxIncomingMessageLength ?? Number.POSITIVE_INFINITY;
+      if (options.maxConfigReadLength !== undefined) {
+        for (const request of Ref.getUnsafe(pending).values()) {
+          if (request.method === "config/read") return Math.min(limit, options.maxConfigReadLength);
+        }
+      }
+      return limit;
+    };
     let remainderLength = 0;
     const oversized = () =>
       Effect.fail(
@@ -390,6 +402,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       Stream.decodeText(),
       Stream.runForEach((chunk) =>
         Effect.suspend(() => {
+          const maxLength = frameLimit();
           const lines: Array<string> = [];
           let tooLong = false;
           let start = 0;
