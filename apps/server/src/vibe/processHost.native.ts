@@ -20,7 +20,7 @@ const launcher = String.raw`
     for (let i=0; i<11; i++) env["LARGE"+i] = "x".repeat(100*1024);
   }
   Object.assign(env, process.env);
-  const child = spawn(process.execPath, ["-e", "console.log(process.pid);setTimeout(()=>process.exit(2),60000)"],
+  const child = spawn(process.execPath, ["-e", "process.stdout.write(String(process.pid));setTimeout(()=>process.exit(2),60000)"],
     { detached:true, windowsHide:true, env, stdio:["ignore",process.stdout,"inherit"] });
   child.unref();
 `;
