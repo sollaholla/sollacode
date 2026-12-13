@@ -4797,9 +4797,21 @@ describe("VibeBoardPage", () => {
           summary.focus();
           await act(async () => userEvent.keyboard("{Enter}"));
           expect(pending.open).toBe(true);
-          expect(pending.textContent).toContain("Copy path");
+          expect(document.activeElement).toBe(summary);
+          const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+          try {
+            await act(async () => userEvent.tab());
+            expect(document.activeElement?.textContent).toBe("Copy path");
+            await act(async () => userEvent.keyboard("{Enter}"));
+            expect(writeText).toHaveBeenCalledWith("/work/pending");
+            await act(async () => userEvent.tab({ shift: true }));
+          } finally {
+            writeText.mockRestore();
+          }
+          expect(document.activeElement).toBe(summary);
           await act(async () => userEvent.keyboard("{Enter}"));
           expect(pending.open).toBe(false);
+          expect(document.activeElement).toBe(summary);
           expect(rows[0]!.textContent).toContain("Owner unknown");
           expect(rows[0]!.textContent).toContain("17,032 ignored files");
           expect(rows[0]!.open).toBe(false);
