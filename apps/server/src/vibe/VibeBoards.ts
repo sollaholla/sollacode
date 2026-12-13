@@ -294,6 +294,11 @@ export interface VibeBoardsShape {
     item: VibeItemRecord,
     context: VibeProjectContext,
   ) => Effect.Effect<string | null>;
+  /** Called under withLock before moving a paused builder back to working. */
+  readonly canResumeBuilder: (
+    item: VibeItemRecord,
+    requireRunning: boolean,
+  ) => Effect.Effect<boolean, VibeError>;
   readonly activationGate: (projectId: ProjectId) => Effect.Effect<
     {
       readonly blockerId: VibeItemId | null;
@@ -3879,6 +3884,18 @@ export const make = Effect.gen(function* () {
       }
     });
 
+  const canResumeBuilder = Effect.fn("VibeBoards.canResumeBuilder")(function* (
+    item: VibeItemRecord,
+    requireRunning: boolean,
+  ) {
+    const board = yield* ensureBoard(item.projectId);
+    if (requireRunning && board.status !== "running") return false;
+    return yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree").pipe(
+      Effect.as(true),
+      Effect.catchTag("VibeInvalidRequestError", () => Effect.succeed(false)),
+    );
+  });
+
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(
       Effect.gen(function* () {
@@ -6980,6 +6997,7 @@ export const make = Effect.gen(function* () {
     deployDirectoryIdentity,
     itemRepositoryRoot,
     ensureBoard,
+    canResumeBuilder,
     activationGate,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,

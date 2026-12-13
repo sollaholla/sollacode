@@ -6,6 +6,12 @@ Select a project to open its board. The board keeps its project name above statu
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+## When all workers are busy
+
+Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.
+
+**The builder exhausted its provider retries** means delivery of an admitted prompt ended before the provider started its turn. **Retry now** can queue a new prompt that quotes the earlier warning. If that message shows **Not sent**, check the delivery error in the builder chat. The quoted warning describes the previous attempt.
+
 ## When an agent takes time to start
 
 The board keeps an item in progress while its chat is starting or waiting for an automatic retry. Previously, Vibe treated a missing provider turn ID as a lost prompt after two minutes, even when the server was still delivering it. Vibe now checks delivery for that specific message before resending it.

@@ -1243,6 +1243,133 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect("keeps queue order at capacity and starts one builder across concurrent drains", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const active = yield* startItem(world);
+      const first = yield* boards.createItem({ projectId, title: "First", description: "" });
+      const second = yield* boards.createItem({ projectId, title: "Second", description: "" });
+      const waiting = yield* boards.store.listItems(projectId);
+      const burst = Effect.all([scheduler.drain, scheduler.drain, scheduler.drain], {
+        concurrency: "unbounded",
+      });
+      yield* burst;
+      assert.deepStrictEqual(yield* boards.store.listItems(projectId), waiting);
+      assert.lengthOf(turnStarts(world), 1);
+      yield* boards.store.saveItem({ ...active, status: "done" });
+      yield* burst;
+      yield* scheduler.drain;
+      const picked = yield* getItem(first.itemId);
+      assert.strictEqual(picked.status, "working");
+      assert.strictEqual(picked.promptAttempts, 0);
+      assert.strictEqual(lastTurnStart(world).threadId, picked.workerThreadId);
+      assert.lengthOf(turnStarts(world), 2);
+      assert.lengthOf(
+        world.commands.filter((command) => command.type === "thread.create"),
+        2,
+      );
+      assert.deepStrictEqual(
+        yield* getItem(second.itemId),
+        waiting.find((item) => item.itemId === second.itemId),
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "holds a queued retry above and at the limit until a checkout reservation clears",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world);
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* boards.store.saveItem({
+          ...item,
+          status: "needs-you",
+          attention: {
+            kind: "dispatch-failed",
+            at,
+            message: "The builder exhausted its provider retries.",
+          },
+        });
+        const active = yield* startItem(world, "Running");
+        const held = yield* boards.createItem({
+          projectId,
+          title: "Blocked commit",
+          description: "",
+        });
+        const reservation = yield* getItem(held.itemId);
+        yield* boards.store.saveItem({
+          ...reservation,
+          status: "needs-you",
+          attention: { kind: "review-commit-blocked", at, message: "Commit blocked" },
+        });
+        yield* boards.retryItem(item.itemId, "front");
+        const queued = yield* getItem(item.itemId);
+        assert.strictEqual(queued.status, "queued");
+        yield* drainSettled;
+        assert.deepStrictEqual(yield* getItem(item.itemId), queued);
+        yield* boards.store.saveItem({ ...active, status: "done" });
+        yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1_000));
+        yield* drainSettled;
+        assert.deepStrictEqual(yield* getItem(item.itemId), queued);
+        assert.lengthOf(turnStarts(world), 2);
+        yield* boards.store.saveItem({ ...reservation, status: "done" });
+        yield* Effect.all([scheduler.drain, scheduler.drain], { concurrency: "unbounded" });
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.strictEqual(resumed.promptAttempts, 0);
+        assert.notStrictEqual(resumed.promptMessageId, item.promptMessageId);
+        assert.strictEqual(lastTurnStart(world).message.messageId, resumed.promptMessageId);
+        assert.include(
+          lastTurnStart(world).message.text,
+          "It stopped because: The builder exhausted",
+        );
+        assert.lengthOf(turnStarts(world), 3);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("waits for capacity before resuming an exhausted builder on a new model", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world);
+      const { workerThreadId: threadId, promptMessageId: messageId } = item;
+      assert.ok(threadId && messageId);
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO thread_work_obligations
+          (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+           blocked_reason, created_at, updated_at)
+        VALUES ('delivery', ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+          'cancelled', 'codex', 'Gave up after 8 failed attempts: private diagnostic', ${now}, ${now})
+      `;
+      yield* drainSettled;
+      const paused = yield* getItem(item.itemId);
+      assert.include(paused.attention?.message ?? "", "exhausted its provider retries");
+      const active = yield* startItem(world, "Occupies the slot");
+      const nextModel = { instanceId: ProviderInstanceId.make("codex"), model: "replacement" };
+      yield* boards.updateBoard({ projectId, modelSelection: nextModel });
+      const burst = Effect.all([scheduler.drain, scheduler.drain], { concurrency: "unbounded" });
+      yield* burst;
+      const starts = () => turnStarts(world).filter((turn) => turn.threadId === threadId);
+      assert.lengthOf(starts(), 1);
+      assert.deepStrictEqual(yield* getItem(item.itemId), paused);
+      yield* boards.store.saveItem({ ...active, status: "done" });
+      yield* burst;
+      yield* scheduler.drain;
+      assert.lengthOf(starts(), 2);
+      assert.deepStrictEqual(starts()[1]?.modelSelection, nextModel);
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect("runs one item at a time in a folder, whatever the board allows", () => {
     const world = newWorld();
     return Effect.gen(function* () {

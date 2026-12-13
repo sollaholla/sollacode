@@ -48,6 +48,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
@@ -297,6 +298,7 @@ export const make = Effect.gen(function* () {
   const providers = yield* Effect.serviceOption(ProviderService);
   const store = boards.store;
   const started = yield* Ref.make(false);
+  const drainLock = yield* Semaphore.make(1);
   const minWorktreeFreeDiskBytes = () =>
     parsePositiveIntEnv(
       process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES,
@@ -710,9 +712,17 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (!vibeCanActivate(gate, item.itemId)) {
+            if (!vibeCanActivate(gate, item.itemId)) return null;
+            const newPrompt = next.promptMessageId === null;
+            if (!(yield* boards.canResumeBuilder(current.value, newPrompt))) return null;
+            // The original prompt can bind while model recovery is waiting for the lock.
+            if (
+              newPrompt &&
+              (yield* hasBuilderDelivery(store, current.value).pipe(
+                Effect.mapError(storeFailure("checking builder delivery")),
+              ))
+            )
               return null;
-            }
           }
           yield* (
             next.status === "done"
@@ -727,7 +737,7 @@ export const make = Effect.gen(function* () {
           return next;
         }),
       )
-      .pipe(Effect.tap(() => boards.changed(item.projectId)));
+      .pipe(Effect.tap((saved) => (saved === null ? Effect.void : boards.changed(item.projectId))));
 
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
@@ -4589,52 +4599,30 @@ export const make = Effect.gen(function* () {
           desiredBuilderModel !== null &&
           !sameModelSelection(shell.value.modelSelection, desiredBuilderModel)
         ) {
-          const metaUpdated = yield* engine
-            .dispatch({
-              type: "thread.meta.update",
-              commandId: CommandId.make(
-                `vibe-needs-you-sync:${item.workerThreadId}:${randomSuffix()}`,
-              ),
-              threadId: item.workerThreadId,
-              modelSelection: desiredBuilderModel,
-            })
-            .pipe(Effect.result);
-          if (metaUpdated._tag === "Failure") continue;
-
+          // Reserve the slot before touching the chat. The normal working step syncs
+          // the model and sends this prompt with the usual durable message identity.
           const description = describeModelSelection(desiredBuilderModel);
-          const resumeMessageId = MessageId.make(
-            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}switch:${item.workerThreadId}:${randomSuffix()}`,
+          const saved = yield* patchItem(item, (latest, now) =>
+            canReconcileNeedsYou(latest) &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.promptMessageId === item.promptMessageId &&
+            latest.attention?.at === item.attention?.at &&
+            latest.attention?.kind === item.attention?.kind
+              ? {
+                  ...latest,
+                  status: "working",
+                  attention: null,
+                  promptMessageId: null,
+                  promptText: buildSettingsUpdatePrompt(description),
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  updatedAt: now,
+                }
+              : null,
           );
-          const resumeText = buildSettingsUpdatePrompt(description);
-          const dispatched = yield* dispatchTurn({
-            commandId: `vibe-needs-you-resume:${item.workerThreadId}:${randomSuffix()}`,
-            threadId: item.workerThreadId,
-            messageId: resumeMessageId,
-            text: resumeText,
-            modelSelection: desiredBuilderModel,
-          }).pipe(Effect.result);
-          if (dispatched._tag === "Success") {
-            const saved = yield* patchItem(item, (latest, now) =>
-              canReconcileNeedsYou(latest) && latest.workerThreadId === item.workerThreadId
-                ? {
-                    ...latest,
-                    status: "working",
-                    attention: null,
-                    promptMessageId: resumeMessageId,
-                    promptText: resumeText,
-                    promptDispatchedAt: now,
-                    promptAttempts: 0,
-                    updatedAt: now,
-                  }
-                : null,
-            );
-            if (saved !== null) {
-              settleSeen.delete(item.workerThreadId);
-              yield* note(
-                saved,
-                `Switched builder model to ${description} and resumed automatically.`,
-              );
-            }
+          if (saved !== null) {
+            settleSeen.delete(item.workerThreadId);
+            yield* note(saved, `Resuming automatically with builder model ${description}.`);
           }
         }
       }
@@ -5142,6 +5130,8 @@ export const make = Effect.gen(function* () {
     }
     yield* settleRemainingDoneThreads;
   }).pipe(
+    // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
+    Semaphore.withPermits(drainLock, 1),
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
   );
 
