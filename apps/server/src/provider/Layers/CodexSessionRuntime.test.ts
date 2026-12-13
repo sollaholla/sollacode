@@ -1339,9 +1339,9 @@ it.effect(
         ),
       } as const;
       const features: EffectCodexSchema.V2ExperimentalFeatureListResponse = {
-        data: [...disabledReviewerFeatures, "unified_exec"].map((name) => ({
+        data: [...disabledReviewerFeatures, "unified_exec", "code_mode_host"].map((name) => ({
           name,
-          enabled: name === "unified_exec",
+          enabled: name === "unified_exec" || name === "code_mode_host",
           defaultEnabled: true,
           stage: "stable",
         })),
@@ -1407,6 +1407,23 @@ it.effect(
         NodeAssert.equal((yield* check(safe, { data: enabled }))._tag, "Failure", name);
       }
       NodeAssert.equal((yield* check(safe, { ...features, nextCursor: "more" }))._tag, "Failure");
+      // Without the code-mode host a code-mode model cannot reach the review tools.
+      const hostOff = yield* check(safe, {
+        data: features.data.map((feature) =>
+          feature.name === "code_mode_host" ? { ...feature, enabled: false } : feature,
+        ),
+      });
+      NodeAssert.equal(hostOff._tag, "Failure");
+      if (hostOff._tag === "Failure")
+        NodeAssert.match(hostOff.failure.message, /\(code-mode-host\)\.$/);
+      // Codex's MCP resource helpers must find nothing to read on any server.
+      const withResources: ReadonlyArray<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> =
+        [
+          { ...server, resources: [{ name: "example", uri: "example://one" }] },
+          { ...server, resourceTemplates: [{ name: "example", uriTemplate: "example://{id}" }] },
+        ];
+      for (const exposed of withResources)
+        NodeAssert.equal((yield* check({ data: [exposed] }))._tag, "Failure");
       NodeAssert.equal(
         (yield* check(safe, { data: [...features.data, ...features.data] }))._tag,
         "Failure",

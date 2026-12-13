@@ -64,6 +64,9 @@ export function reviewerAppServerArgs(endpoint: string, modelCatalog: string) {
     // A background review never reaches the person.
     "tools.experimental_request_user_input.enabled=false",
     "features.unified_exec=false",
+    // Code-mode-only models reach every tool, the review tools included,
+    // through this host; a user config that switched it off is overridden.
+    "features.code_mode_host=true",
     ...disabledReviewerFeatures.map((feature) => "features." + feature + "=false"),
   ].flatMap((setting) => ["-c", setting]);
 }
@@ -106,6 +109,7 @@ export type ReviewerIsolationReason =
   | "review-tools-mismatch"
   | "incomplete-feature-list"
   | "feature-not-disabled"
+  | "code-mode-host"
   | "model-catalog";
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
@@ -238,6 +242,9 @@ function reviewerInventoryProblem(
   if (review.length !== 1) return "unexpected-server";
   for (const server of servers.data) {
     if (server.pluginId != null) return "plugin-server";
+    // Codex always offers its MCP resource helpers; they must find nothing to read.
+    if (server.resources.length > 0 || server.resourceTemplates.length > 0)
+      return "unexpected-server";
     if (server.name === "t3-code") continue;
     // Any other server must be configured off and must expose nothing.
     if (server.runtimeStatus !== "disabled" || Object.keys(server.tools).length > 0) {
@@ -267,6 +274,7 @@ function reviewerInventoryProblem(
   ) {
     return "feature-not-disabled";
   }
+  if (states.get("code_mode_host")?.enabled !== true) return "code-mode-host";
   return null;
 }
 

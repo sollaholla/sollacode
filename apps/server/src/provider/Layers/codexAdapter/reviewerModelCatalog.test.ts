@@ -6,8 +6,10 @@ import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 
 import { REVIEWER_CATALOG_DESCRIPTION } from "../codexSessionRuntime/reviewerIsolation.ts";
+import * as NodeChildProcess from "node:child_process";
 import {
   codexHomeFor,
+  reviewerCatalogIntact,
   reviewerModelCatalog,
   writeReviewerModelCatalog,
 } from "./reviewerModelCatalog.ts";
@@ -129,6 +131,34 @@ describe("writeReviewerModelCatalog", () => {
     }
     NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 0), first);
     NodeAssert.deepEqual(NodeFS.readdirSync(directory), [NodePath.basename(first.path)]);
+  });
+
+  it("reports a catalog changed after it was written", () => {
+    const written = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(written);
+    NodeAssert.equal(reviewerCatalogIntact(written), true);
+    NodeFS.appendFileSync(written.path, " ");
+    NodeAssert.equal(reviewerCatalogIntact(written), false);
+    NodeFS.rmSync(written.path);
+    NodeAssert.equal(reviewerCatalogIntact(written), false);
+  });
+
+  it.skipIf(!posixModes)("never blocks on a FIFO or follows a link in place of a file", () => {
+    const cache = NodePath.join(home, "models_cache.json");
+    NodeFS.rmSync(cache);
+    NodeChildProcess.execFileSync("mkfifo", [cache]);
+    NodeAssert.equal(writeReviewerModelCatalog(home, directory, 0), undefined);
+    NodeFS.rmSync(cache);
+    NodeFS.writeFileSync(NodePath.join(root, "real.json"), JSON.stringify({ models: [cached] }));
+    NodeFS.symlinkSync(NodePath.join(root, "real.json"), cache);
+    NodeAssert.equal(writeReviewerModelCatalog(home, directory, 0), undefined);
+    NodeFS.rmSync(cache);
+    NodeFS.writeFileSync(cache, JSON.stringify({ models: [cached] }));
+    const written = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(written);
+    NodeFS.rmSync(written.path);
+    NodeChildProcess.execFileSync("mkfifo", [written.path]);
+    NodeAssert.equal(reviewerCatalogIntact(written), false);
   });
 
   it("rewrites a tampered copy instead of trusting it", () => {

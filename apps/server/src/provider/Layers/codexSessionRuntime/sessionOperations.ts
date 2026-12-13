@@ -114,6 +114,8 @@ export const createCodexSessionOperations = (
       const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
+      if (options.reviewerCatalogIntact?.() !== true)
+        return yield* reviewerIsolationError("model-catalog");
       yield* checkReviewerModels(
         yield* client.raw.request("model/list", {
           includeHidden: true,

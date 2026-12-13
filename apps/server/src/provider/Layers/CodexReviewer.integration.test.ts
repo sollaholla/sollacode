@@ -11,7 +11,10 @@ import { expect, it } from "vite-plus/test";
 import { VibeSubmitReviewInput } from "../../mcp/toolkits/vibe/types.ts";
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
-import { writeReviewerModelCatalog } from "./codexAdapter/reviewerModelCatalog.ts";
+import {
+  reviewerCatalogIntact,
+  writeReviewerModelCatalog,
+} from "./codexAdapter/reviewerModelCatalog.ts";
 import { reviewerAppServerArgs } from "./codexSessionRuntime/reviewerIsolation.ts";
 
 const decodeCursor = Schema.decodeUnknownEffect(Schema.Struct({ threadId: Schema.String }));
@@ -294,6 +297,10 @@ it.skipIf(!binaryPath)(
           `[projects.${encodeJson(home)}]`,
           'trust_level = "trusted"',
           "",
+          // Review sessions turn the code-mode host back on.
+          "[features]",
+          "code_mode_host = false",
+          "",
         ].join("\n"),
       );
       await NodeFSP.mkdir(NodePath.join(home, ".codex"));
@@ -334,6 +341,7 @@ it.skipIf(!binaryPath)(
               cwd: home,
               codexCwd: overrides.codexCwd ?? reviewCwd,
               reviewerModels: overrides.reviewerModels ?? catalog.models,
+              reviewerCatalogIntact: () => reviewerCatalogIntact(catalog),
               homePath: home,
               threadId: ThreadId.make("vibe-review:test:1"),
               runtimeMode: "approval-required",
@@ -398,6 +406,11 @@ it.skipIf(!binaryPath)(
       await expect(
         turn(undefined, undefined, { catalog: NodePath.join(home, "models_cache.json") }),
       ).rejects.toThrow(/model-catalog/);
+      // A catalog changed after Solla wrote it is refused before the turn.
+      await expect(turn(undefined, () => NodeFSP.appendFile(catalog.path, " "))).rejects.toThrow(
+        /model-catalog/,
+      );
+      expect(writeReviewerModelCatalog(home, catalogDir, 0)).toEqual(catalog);
       // A model outside the reviewer catalog gets Codex's fallback tools: refused.
       await expect(turn(undefined, undefined, { reviewerModels: [] })).rejects.toThrow(
         /model-catalog/,

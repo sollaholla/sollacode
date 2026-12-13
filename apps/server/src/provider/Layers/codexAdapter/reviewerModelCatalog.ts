@@ -88,14 +88,60 @@ export function reviewerModelCatalog(
   return { models };
 }
 
-function readCache(codexHome: string): unknown {
-  const fd = NodeFS.openSync(NodePath.join(codexHome, "models_cache.json"), "r");
+/**
+ * Reads at most `max` bytes of a regular file. The path is opened without
+ * following a final link and without blocking on a FIFO, then checked on the
+ * descriptor, so a swapped path can neither stall the server nor be read
+ * past its bound.
+ */
+function readBounded(path: string, max: number): string | undefined {
+  const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = NodeFS.constants;
+  let fd: number;
+  try {
+    fd = NodeFS.openSync(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+  } catch {
+    return undefined;
+  }
   try {
     const stat = NodeFS.fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_CACHE_BYTES) return undefined;
-    return JSON.parse(NodeFS.readFileSync(fd, "utf8"));
+    if (!stat.isFile() || stat.size > max) return undefined;
+    // One spare byte shows a file that grew while it was read.
+    const buffer = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = NodeFS.readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return length === stat.size ? buffer.toString("utf8", 0, length) : undefined;
   } finally {
     NodeFS.closeSync(fd);
+  }
+}
+
+function readCache(codexHome: string): unknown {
+  const text = readBounded(NodePath.join(codexHome, "models_cache.json"), MAX_CACHE_BYTES);
+  return text === undefined ? undefined : JSON.parse(text);
+}
+
+const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+
+export interface ReviewerModelCatalogFile {
+  readonly path: string;
+  readonly sha256: string;
+  readonly models: ReadonlyArray<string>;
+}
+
+/**
+ * True while the catalog file still holds exactly what Solla wrote. Checked
+ * before every review turn, after Codex has loaded it.
+ */
+export function reviewerCatalogIntact(catalog: ReviewerModelCatalogFile): boolean {
+  try {
+    const text = readBounded(catalog.path, MAX_CACHE_BYTES);
+    return text !== undefined && sha256(text) === catalog.sha256;
+  } catch {
+    return false;
   }
 }
 
@@ -109,13 +155,14 @@ export function writeReviewerModelCatalog(
   codexHome: string,
   directory: string,
   now: number,
-): { readonly path: string; readonly models: ReadonlyArray<string> } | undefined {
+): ReviewerModelCatalogFile | undefined {
   try {
     const catalog = reviewerModelCatalog(readCache(codexHome));
     const root = catalog ? preparePrivateDirectory(directory) : undefined;
     if (!catalog || !root) return undefined;
     const text = JSON.stringify(catalog);
-    const name = NodeCrypto.createHash("sha256").update(text).digest("hex").slice(0, 32) + ".json";
+    const hash = sha256(text);
+    const name = hash.slice(0, 32) + ".json";
     const target = NodePath.join(root, name);
     // Old catalogs from earlier cache refreshes; another review may still be
     // starting on a recent one, so only day-old files go.
@@ -125,14 +172,16 @@ export function writeReviewerModelCatalog(
       if (entry !== name && stat && now - stat.mtimeMs > STALE_CATALOG_MS)
         NodeFS.rmSync(path, { force: true, recursive: stat.isDirectory() });
     }
-    const current = NodeFS.lstatSync(target, { throwIfNoEntry: false });
-    const models = catalog.models.map((model) => String(model.slug));
-    if (current?.isFile() && NodeFS.readFileSync(target, "utf8") === text)
-      return { path: target, models };
+    const file = {
+      path: target,
+      sha256: hash,
+      models: catalog.models.map((model) => String(model.slug)),
+    };
+    if (reviewerCatalogIntact(file)) return file;
     const temporary = target + "." + NodeCrypto.randomBytes(8).toString("hex") + ".tmp";
     NodeFS.writeFileSync(temporary, text, { flag: "wx", mode: 0o600 });
     NodeFS.renameSync(temporary, target);
-    return { path: target, models };
+    return file;
   } catch {
     return undefined;
   }

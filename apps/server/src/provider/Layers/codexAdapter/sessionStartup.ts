@@ -39,7 +39,11 @@ import {
   defaultReviewWorkingDirectory,
   prepareReviewWorkingDirectory,
 } from "./reviewWorkingDirectory.ts";
-import { codexHomeFor, writeReviewerModelCatalog } from "./reviewerModelCatalog.ts";
+import {
+  codexHomeFor,
+  reviewerCatalogIntact,
+  writeReviewerModelCatalog,
+} from "./reviewerModelCatalog.ts";
 import { mapToRuntimeEvents } from "./eventTranslation.ts";
 import {
   type CodexAdapterRuntime,
@@ -129,7 +133,12 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
           ...(codexCwd ? { codexCwd } : {}),
-          ...(modelCatalog ? { reviewerModels: modelCatalog.models } : {}),
+          ...(modelCatalog
+            ? {
+                reviewerModels: modelCatalog.models,
+                reviewerCatalogIntact: () => reviewerCatalogIntact(modelCatalog),
+              }
+            : {}),
           providerInstanceId: boundInstanceId,
           cwd: input.cwd ?? process.cwd(),
           binaryPath: codexConfig.binaryPath,
