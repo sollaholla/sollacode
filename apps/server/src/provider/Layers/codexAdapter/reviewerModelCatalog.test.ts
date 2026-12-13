@@ -191,6 +191,26 @@ describe("writeReviewerModelCatalog", () => {
     );
   });
 
+  it("keeps a day-old catalog that a review just reused", () => {
+    const day = 24 * 3600_000;
+    const reused = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(reused);
+    // Written two days ago, reused by a review starting now.
+    NodeFS.utimesSync(reused.path, 0, 0);
+    NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 2 * day), reused);
+    // Another Codex home with a different catalog starts a moment later.
+    const other = NodePath.join(root, "other-home");
+    NodeFS.mkdirSync(other);
+    NodeFS.writeFileSync(
+      NodePath.join(other, "models_cache.json"),
+      JSON.stringify({ models: [{ ...cached, slug: "example-other" }] }),
+    );
+    const second = writeReviewerModelCatalog(other, directory, 2 * day + 1000);
+    NodeAssert.ok(second);
+    NodeAssert.notEqual(second.path, reused.path);
+    NodeAssert.equal(reviewerCatalogIntact(reused), true);
+  });
+
   it("refuses a missing, oversized or unusable cache", () => {
     const cache = NodePath.join(home, "models_cache.json");
     NodeFS.writeFileSync(cache, "not json");

@@ -164,8 +164,8 @@ export function writeReviewerModelCatalog(
     const hash = sha256(text);
     const name = hash.slice(0, 32) + ".json";
     const target = NodePath.join(root, name);
-    // Old catalogs from earlier cache refreshes; another review may still be
-    // starting on a recent one, so only day-old files go.
+    // Old catalogs from earlier cache refreshes. Every start refreshes the
+    // timestamp of the catalog it uses, so only ones unused for a day go.
     for (const entry of NodeFS.readdirSync(root)) {
       const path = NodePath.join(root, entry);
       const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
@@ -177,7 +177,11 @@ export function writeReviewerModelCatalog(
       sha256: hash,
       models: catalog.models.map((model) => String(model.slug)),
     };
-    if (reviewerCatalogIntact(file)) return file;
+    if (reviewerCatalogIntact(file)) {
+      // Reuse counts as use: another review's cleanup must not take it.
+      NodeFS.utimesSync(target, now / 1000, now / 1000);
+      return file;
+    }
     const temporary = target + "." + NodeCrypto.randomBytes(8).toString("hex") + ".tmp";
     NodeFS.writeFileSync(temporary, text, { flag: "wx", mode: 0o600 });
     NodeFS.renameSync(temporary, target);
