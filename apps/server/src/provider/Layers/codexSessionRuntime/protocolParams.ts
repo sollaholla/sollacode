@@ -133,8 +133,18 @@ function buildThreadStartParams(input: {
   readonly model: string | undefined;
   readonly serviceTier: CodexServiceTier | undefined;
   readonly autoCompactionTokenLimit?: number | undefined;
+  readonly configOverrides?: Readonly<Record<string, boolean>> | undefined;
 }): EffectCodexSchema.V2ThreadStartParams {
   const config = runtimeModeToThreadConfig(input.runtimeMode);
+  const threadConfig = {
+    ...(input.autoCompactionTokenLimit !== undefined
+      ? {
+          model_auto_compact_token_limit: input.autoCompactionTokenLimit,
+          model_auto_compact_token_limit_scope: "total",
+        }
+      : {}),
+    ...input.configOverrides,
+  };
   return {
     cwd: input.cwd,
     approvalPolicy: config.approvalPolicy,
@@ -142,14 +152,7 @@ function buildThreadStartParams(input: {
     approvalsReviewer: config.approvalsReviewer,
     ...(input.model ? { model: input.model } : {}),
     ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
-    ...(input.autoCompactionTokenLimit !== undefined
-      ? {
-          config: {
-            model_auto_compact_token_limit: input.autoCompactionTokenLimit,
-            model_auto_compact_token_limit_scope: "total",
-          },
-        }
-      : {}),
+    ...(Object.keys(threadConfig).length > 0 ? { config: threadConfig } : {}),
   };
 }
 
@@ -338,6 +341,8 @@ export const openCodexThread = (input: {
   readonly autoCompactionTokenLimit?: number | undefined;
   readonly resumeThreadId: string | undefined;
   readonly forkThread: boolean;
+  /** Thread-scoped config paths; applied identically on start, resume and fork. */
+  readonly configOverrides?: Readonly<Record<string, boolean>> | undefined;
 }): Effect.Effect<CodexThreadOpenResponse, CodexErrors.CodexAppServerError> => {
   const resumeThreadId = input.resumeThreadId;
   const startParams = buildThreadStartParams({
@@ -346,6 +351,7 @@ export const openCodexThread = (input: {
     model: input.requestedModel,
     serviceTier: input.serviceTier,
     autoCompactionTokenLimit: input.autoCompactionTokenLimit,
+    configOverrides: input.configOverrides,
   });
 
   if (resumeThreadId === undefined) {

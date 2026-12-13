@@ -25,6 +25,8 @@ import {
   checkReviewerInventory,
   disabledReviewerFeatures,
   isReviewerToolApproval,
+  MAX_REVIEWER_MCP_SERVERS,
+  reviewerMcpServerOverrides,
 } from "./codexSessionRuntime/reviewerIsolation.ts";
 import { CODEX_APP_SERVER_CONFIG_ARGS, codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import {
@@ -652,6 +654,61 @@ describe("openCodexThread", () => {
     }),
   );
 
+  it.effect("applies thread config overrides on start, resume, fork and fallback", () =>
+    Effect.gen(function* () {
+      const configs: Array<[string, unknown]> = [];
+      const client = {
+        request: <M extends "thread/start" | "thread/resume" | "thread/fork">(
+          method: M,
+          payload: CodexRpc.ClientRequestParamsByMethod[M],
+        ) => {
+          configs.push([method, (payload as { config?: unknown }).config]);
+          if (method === "thread/fork") {
+            return Effect.fail(
+              new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                errorMessage: "thread not found",
+              }),
+            );
+          }
+          return Effect.succeed(
+            makeThreadOpenResponse("thread") as CodexRpc.ClientRequestResponsesByMethod[M],
+          );
+        },
+      };
+      const configOverrides = { "mcp_servers.example-stdio.enabled": false };
+      for (const [resumeThreadId, forkThread] of [
+        [undefined, false],
+        ["prior", false],
+        ["prior", true],
+      ] as const) {
+        yield* openCodexThread({
+          client,
+          threadId: ThreadId.make("vibe-review:item:1"),
+          runtimeMode: "approval-required",
+          cwd: "/tmp/project",
+          requestedModel: undefined,
+          serviceTier: undefined,
+          autoCompactionTokenLimit: 206_720,
+          resumeThreadId,
+          forkThread,
+          configOverrides,
+        });
+      }
+      NodeAssert.deepStrictEqual(
+        configs.map(([method]) => method),
+        ["thread/start", "thread/resume", "thread/fork", "thread/start"],
+      );
+      for (const [, config] of configs) {
+        NodeAssert.deepStrictEqual(config, {
+          model_auto_compact_token_limit: 206_720,
+          model_auto_compact_token_limit_scope: "total",
+          "mcp_servers.example-stdio.enabled": false,
+        });
+      }
+    }),
+  );
+
   it.effect("propagates non-recoverable resume failures", () =>
     Effect.gen(function* () {
       const client = {
@@ -1130,6 +1187,42 @@ it("only approves scoped background calls, including read-only artifact actions"
     NodeAssert.equal(approval(name), false);
 });
 
+it.effect("switches off every configured server except the review server by bare name", () =>
+  Effect.gen(function* () {
+    const read = (mcp_servers: unknown) =>
+      reviewerMcpServerOverrides({
+        config: { mcp_servers } as EffectCodexSchema.V2ConfigReadResponse["config"],
+        origins: {},
+      }).pipe(Effect.result);
+    const ok = yield* read({ "example-stdio": {}, example_js: {}, "t3-code": {} });
+    NodeAssert.equal(ok._tag, "Success");
+    if (ok._tag === "Success")
+      NodeAssert.deepEqual(ok.success, {
+        "mcp_servers.example-stdio.enabled": false,
+        "mcp_servers.example_js.enabled": false,
+      });
+    NodeAssert.deepEqual(yield* reviewerMcpServerOverrides({ config: {}, origins: {} }), {});
+    for (const [table, reason] of [
+      [["list"], "invalid-server-config"],
+      ["text", "invalid-server-config"],
+      [{ "dotted.name": {} }, "unsupported-server-name"],
+      [{ 'quoted"name': {} }, "unsupported-server-name"],
+      [{ "": {} }, "unsupported-server-name"],
+      [
+        Object.fromEntries(
+          Array.from({ length: MAX_REVIEWER_MCP_SERVERS + 1 }, (_, i) => [`s${i}`, {}]),
+        ),
+        "too-many-servers",
+      ],
+    ] as const) {
+      const result = yield* read(table);
+      NodeAssert.equal(result._tag, "Failure", reason);
+      if (result._tag === "Failure")
+        NodeAssert.match(result.failure.message, new RegExp(`\\(${reason}\\)\\.$`));
+    }
+  }),
+);
+
 it.effect(
   "requires a complete disabled feature set and connected review tools before dispatch",
   () =>
@@ -1153,12 +1246,30 @@ it.effect(
         })),
       };
       const safe = { data: [server] };
-      const check = (servers: EffectCodexSchema.V2ListMcpServerStatusResponse, flags = features) =>
-        checkReviewerInventory(servers, flags).pipe(Effect.result);
+      const check = (
+        servers: {
+          readonly data: ReadonlyArray<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus>;
+          readonly complete?: boolean;
+        },
+        flags = features,
+      ) => checkReviewerInventory({ complete: true, ...servers }, flags).pipe(Effect.result);
+      const userServer = { ...server, name: "example-stdio", tools: {} };
+      // A user server switched off for the review thread exposes nothing and is allowed.
+      NodeAssert.equal(
+        (yield* check({ data: [{ ...userServer, runtimeStatus: "disabled" as const }, server] }))
+          ._tag,
+        "Success",
+      );
       for (const servers of [
         { data: [] },
-        { data: [server], nextCursor: "more" },
+        { data: [server], complete: false },
         { data: [server, { ...server, name: "desktop" }] },
+        { data: [server, userServer] },
+        {
+          data: [server, { ...server, name: "example-stdio", runtimeStatus: "disabled" as const }],
+        },
+        { data: [server, { ...userServer, runtimeStatus: "starting" as const }] },
+        { data: [server, server] },
         { data: [{ ...server, pluginId: "plugin" }] },
         { data: [{ ...server, tools: {} }] },
         { data: [{ ...server, runtimeStatus: "failed" as const }] },
@@ -1197,6 +1308,10 @@ it.effect(
         "Failure",
       );
       NodeAssert.equal((yield* check(safe))._tag, "Success");
+      const failure = yield* check({ data: [server, userServer] });
+      NodeAssert.equal(failure._tag, "Failure");
+      if (failure._tag === "Failure")
+        NodeAssert.match(failure.failure.message, /\(unexpected-server\)\.$/);
       const params = yield* buildTurnStartParams({
         threadId: "provider-id",
         runtimeMode: "approval-required",

@@ -15,7 +15,12 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { buildCodexInitializeParams } from "../CodexProvider.ts";
-import { checkReviewerInventory } from "./reviewerIsolation.ts";
+import {
+  checkReviewerInventory,
+  MAX_REVIEWER_MCP_SERVERS,
+  MAX_REVIEWER_MCP_STATUS_PAGES,
+  reviewerMcpServerOverrides,
+} from "./reviewerIsolation.ts";
 import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
 import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
 import {
@@ -65,10 +70,27 @@ export const createCodexSessionOperations = (
     } = state;
 
     const reviewer = isVibeReviewThreadId(options.threadId);
+    const listMcpServers = Effect.fn("CodexSessionRuntime.listMcpServers")(function* (
+      threadId: string,
+    ) {
+      const data: Array<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MAX_REVIEWER_MCP_STATUS_PAGES; page++) {
+        const response = yield* client.request("mcpServerStatus/list", {
+          threadId,
+          limit: MAX_REVIEWER_MCP_SERVERS,
+          ...(cursor ? { cursor } : {}),
+        });
+        data.push(...response.data);
+        if (response.nextCursor == null) return { data, complete: true };
+        cursor = response.nextCursor;
+      }
+      return { data, complete: false };
+    });
     const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
       threadId: string,
     ) {
-      const servers = yield* client.request("mcpServerStatus/list", { threadId, limit: 2 });
+      const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
     });
@@ -78,8 +100,16 @@ export const createCodexSessionOperations = (
       yield* client.notify("initialized", undefined);
 
       const requestedModel = normalizeCodexModelSlug(options.model);
+      // Resolve before any thread exists: servers start with the thread, so the
+      // user's own servers are switched off without ever being launched.
+      const configOverrides = reviewer
+        ? yield* client
+            .request("config/read", { cwd: options.cwd })
+            .pipe(Effect.flatMap(reviewerMcpServerOverrides))
+        : undefined;
 
       const opened = yield* openCodexThread({
+        configOverrides,
         client,
         threadId: options.threadId,
         runtimeMode: options.runtimeMode,

@@ -161,8 +161,33 @@ it.skipIf(!binaryPath)(
         return res.writeHead(400).end();
       }
     });
+    // User and project servers that record any launch. A review thread must
+    // neither start them nor expose their tools.
+    const launched = NodePath.join(home, "launched");
+    const recorder = (name: string) =>
+      [
+        `[mcp_servers.${name}]`,
+        `command = ${JSON.stringify(process.execPath)}`,
+        `args = ["-e", ${JSON.stringify(`require("fs").appendFileSync(${JSON.stringify(launched)}, "${name}\\n")`)}]`,
+        "",
+      ].join("\n");
     try {
       await NodeFSP.mkdir(tmp);
+      await NodeFSP.writeFile(
+        NodePath.join(home, "config.toml"),
+        [
+          recorder("example-stdio"),
+          recorder("example_js"),
+          `[projects.${JSON.stringify(home)}]`,
+          'trust_level = "trusted"',
+          "",
+        ].join("\n"),
+      );
+      await NodeFSP.mkdir(NodePath.join(home, ".codex"));
+      await NodeFSP.writeFile(
+        NodePath.join(home, ".codex", "config.toml"),
+        recorder("example-project"),
+      );
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", resolve);
@@ -217,6 +242,7 @@ it.skipIf(!binaryPath)(
       await expect(turn()).rejects.toThrow(/could not verify/);
       await expect(turn(started)).rejects.toThrow(/could not verify/);
       expect(calls).toEqual([grade, grade]);
+      await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(surfaces).toHaveLength(4);
       for (const tools of surfaces) {
         expect(tools.toSorted()).toEqual(
