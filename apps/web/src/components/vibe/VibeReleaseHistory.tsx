@@ -659,12 +659,32 @@ export function VibeReleaseHistoryPages({
       );
     }
     // Pin live deployments without changing the server page or its chronological cursor.
-    const active = initialReleases.filter(isActiveDeploy);
-    const pinned = new Set(active.map((entry) => entry.releaseId));
-    return [
-      ...active,
-      ...entries.filter((entry) => !pinned.has(entry.releaseId) && !isActiveDeploy(entry)),
-    ];
+    const pinned = new Map(
+      initialReleases.filter(isActiveDeploy).map((entry) => [entry.releaseId, entry]),
+    );
+    const history: VibeReleaseHistoryEntry[] = [];
+    for (const entry of entries) {
+      const live = pinned.get(entry.releaseId);
+      if (!live) {
+        if (!isActiveDeploy(entry)) history.push(entry);
+        continue;
+      }
+      // Overflow snapshots omit release contents. Only restore those fields since
+      // the page may describe an earlier deployment attempt.
+      if (
+        live.itemIds.length === 0 &&
+        live.itemTitles.length === 0 &&
+        live.landedCommits.length === 0
+      ) {
+        pinned.set(entry.releaseId, {
+          ...live,
+          itemIds: entry.itemIds,
+          itemTitles: entry.itemTitles,
+          landedCommits: entry.landedCommits,
+        });
+      }
+    }
+    return [...pinned.values(), ...history];
   }, [before, failuresOnly, fallbackReleases, initialReleases, page]);
   const next = page?.next;
   const pageFallback = useMemo(() => {

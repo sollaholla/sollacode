@@ -943,7 +943,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       autoApproved: false,
       itemIds: ["item-1" as VibeItemId],
       itemTitles: ["Check with work@example.com", "Check https://staging.acme.internal"],
-      landedCommits: [],
+      landedCommits: ["abc123456789"],
       createdAt: "2026-01-01T00:00:00.000Z",
       shippedAt: "2026-01-01T00:00:00.000Z",
       deployStatus: "failed",
@@ -960,6 +960,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ...olderFailure,
       releaseId: "recent-release" as VibeReleaseId,
       releaseVersion: "v2.0.0",
+      landedCommits: [],
       itemIds: [],
       itemTitles: [],
       deployStatus: null,
@@ -1010,7 +1011,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     const inspectItem = vi.fn();
-    const render = (failed: number, active: number) =>
+    const render = (failed: number, active: number, retry?: VibeReleaseHistoryEntry) =>
       act(async () => {
         root.render(
           <RegistryContext.Provider value={registry}>
@@ -1024,7 +1025,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                 releaseApproval="manual"
                 deployMode="manual"
                 deployPrompt="Verify the release."
-                recentReleases={[newest]}
+                recentReleases={retry ? [newest, retry] : [newest]}
                 failedDeployTotal={failed}
                 activeDeployTotal={active}
                 onInspectItem={inspectItem}
@@ -1115,10 +1116,37 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () =>
         registry.set(failurePage, AsyncResult.success({ releases: [], next: null })),
       );
-      await render(0, 2);
+      const retry: VibeReleaseHistoryEntry = {
+        ...olderFailure,
+        itemIds: [],
+        itemTitles: [],
+        landedCommits: [],
+        deployStatus: "running",
+        deployError: null,
+      };
+      await render(0, 2, retry);
       expect(tab("Deploy").textContent).toContain("In progress: 2");
       expect(tab("Deploy").textContent).not.toContain("Failed:");
       expect(document.body.textContent).not.toContain("Latest deploy timed out");
+
+      // The older page still reports the failure when the live retry is pinned.
+      await activate(tab("History"));
+      expect(document.body.textContent).not.toContain("abc12345");
+      await activate(button("Older releases"));
+      const rows = document.querySelectorAll('[data-slot="release-history-row"]');
+      expect(rows).toHaveLength(1);
+      const pinned = rows[0]!;
+      expect(pinned.textContent).toContain("Deploying…");
+      expect(pinned.textContent).not.toContain("Latest deploy timed out");
+      expect(pinned.textContent).toContain("abc12345");
+      expect(pinned.textContent).not.toContain("work@example.com");
+      const itemLink = [...pinned.querySelectorAll("button")].find((element) =>
+        element.textContent?.startsWith("Check with"),
+      );
+      expect(itemLink).toBeDefined();
+      inspectItem.mockClear();
+      await activate(itemLink!);
+      expect(inspectItem).toHaveBeenCalledWith("item-1");
     } finally {
       await act(async () => root.unmount());
       registry.dispose();
