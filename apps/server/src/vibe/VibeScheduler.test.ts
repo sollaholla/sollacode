@@ -147,10 +147,12 @@ const makeRepository = (root: string) => {
 };
 
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
-const gitLayer = (real: boolean, worktreesDir?: string) =>
+const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Effect<void>) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        if (beforeStatus && input.args[0] === "status" && input.args.includes("--ignored=matching"))
+          yield* beforeStatus;
         if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
         const result = runGit(input.cwd, input.args, input.env);
         if (input.consumeStdout) {
@@ -183,7 +185,11 @@ const gitLayer = (real: boolean, worktreesDir?: string) =>
 
 const makeLayer = (
   world: World,
-  options: { readonly worktreesDir?: string; readonly realGit?: boolean } = {},
+  options: {
+    readonly worktreesDir?: string;
+    readonly realGit?: boolean;
+    readonly beforeStatus?: Effect.Effect<void>;
+  } = {},
 ) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
     getProjectShellById: (id) =>
@@ -357,7 +363,7 @@ const makeLayer = (
         ),
     }),
     engine,
-    gitLayer(options.realGit ?? false, options.worktreesDir),
+    gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus),
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };
@@ -7628,7 +7634,9 @@ describe("VibeBoards", () => {
     "auto-deploys after shipping, acknowledges failed deploys, and alerts again when a retry fails",
     () => {
       const world = newWorld();
-      const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
+      const repo = NodePath.join(scratch, "repo");
+      NodeFS.mkdirSync(repo);
       const git = (cwd: string, ...args: Array<string>) => {
         const result = runGit(cwd, args);
         if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -7671,6 +7679,14 @@ describe("VibeBoards", () => {
         assert.ok(runningRelease?.deployThreadId);
         assert.strictEqual(runningRelease.status, "shipped");
         assert.strictEqual(runningRelease.deployStatus, "running");
+
+        const detail = yield* boards.itemDetail(item.itemId);
+        const deferral = detail.notes.find((entry) =>
+          entry.text.includes("Deferred worktree cleanup because deployment was queued"),
+        );
+        assert.ok(deferral);
+        assert.isFalse(runningSnap.notes.some((entry) => entry.noteId === deferral.noteId));
+        assert.isTrue(NodeFS.existsSync(item.worktreePath!));
 
         // Deploy fails -> release remains shipped, error recorded, and retry works cleanly.
         const firstThreadId = runningRelease.deployThreadId;
@@ -7765,7 +7781,9 @@ describe("VibeBoards", () => {
         const newFailure = yield* boards.overview;
         assert.strictEqual(newFailure.boards[0]?.deployFailures?.[0]?.error, "New attempt failed.");
       }).pipe(
-        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(repo, { recursive: true, force: true }))),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
         Effect.provide(makeLayer(world, { realGit: true })),
       );
     },
@@ -10033,6 +10051,143 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual((yield* getItem(targetQueued.itemId)).status, "working");
         assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
       }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "maintenance removes only verified shipped caches and refreshes the measured inventory",
+    () => {
+      const world = newWorld();
+      let beforeStatus: Effect.Effect<void> = Effect.void;
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-caches-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      const worktreesDir = NodePath.join(scratch, "worktrees");
+      const path = NodePath.join(worktreesDir, "repo", "vibe-cache");
+      const branch = "vibe/cache";
+      const config = Layer.succeed(ServerConfig, {
+        worktreesDir,
+        stateDir: NodePath.join(scratch, "state"),
+        baseDir: NodePath.join(scratch, "state"),
+        attachmentsDir: NodePath.join(scratch, "attachments"),
+      } as never);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Compiler cache",
+          description: "Released",
+        });
+        assert.strictEqual(
+          runGit(repo, ["worktree", "add", "-b", branch, path, "main"]).exitCode,
+          0,
+        );
+        NodeFS.appendFileSync(
+          NodePath.join(repo, ".git/info/exclude"),
+          "\n.cache/\n*.tsbuildinfo\n",
+        );
+        const folder = NodePath.join(path, ".cache");
+        NodeFS.mkdirSync(folder, { mode: 0o700 });
+        const file = NodePath.join(folder, "app.tsbuildinfo");
+        const data = JSON.stringify({
+          version: "5.7.0",
+          fileNames: ["app.ts"],
+          fileInfos: ["a".repeat(64)],
+        });
+        NodeFS.writeFileSync(file, data, { mode: 0o600 });
+        const local = NodePath.join(folder, ".env");
+        NodeFS.writeFileSync(local, "keep");
+        yield* store.saveItem({
+          ...Option.getOrThrow(yield* store.getItem(item.itemId)),
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch,
+          baseBranch: "main",
+          worktreePath: path,
+          mergedCommit: runGit(repo, ["rev-parse", "main"]).stdout.trim(),
+          completedAt: "2026-12-10T11:00:00.000Z",
+        });
+        const inventory = boards.cleanupStorage({ projectId, dryRun: true, measureUsage: true });
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual(NodeFS.readFileSync(local, "utf8"), "keep");
+        assert.include((yield* inventory).keptDetails?.[0]?.detail ?? "", "unverified ignored");
+        NodeFS.unlinkSync(local);
+        NodeFS.writeFileSync(file, "private data");
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual(NodeFS.readFileSync(file, "utf8"), "private data");
+        NodeFS.writeFileSync(file, data);
+        const release = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("cache-release"),
+          projectId,
+          baseBranch: "main",
+          workspaceRoot: repo,
+          releaseVersion: null,
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [item.itemId],
+          itemTitles: [item.title],
+          landedCommits: [runGit(repo, ["rev-parse", "main"]).stdout.trim()],
+          createdAt: "2026-12-10T11:00:00.000Z",
+          shippedAt: "2026-12-10T11:00:00.000Z",
+        });
+        yield* store.insertRelease({ ...release, deployStatus: "queued" });
+        yield* scheduler.runStorageMaintenance;
+        assert.strictEqual((yield* inventory).usage?.[0]?.state, "protected");
+        yield* store.saveRelease({ ...release, deployStatus: "running" });
+        yield* scheduler.runStorageMaintenance;
+        assert.isTrue(NodeFS.existsSync(file));
+        yield* store.saveRelease({ ...release, deployStatus: "succeeded" });
+        const before = yield* inventory;
+        if (
+          !NodeFS.existsSync("/usr/bin/python3") ||
+          !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
+        ) {
+          assert.isFalse(before.keptDetails?.[0]?.removableCleanly);
+          return;
+        }
+        assert.isTrue(before.keptDetails?.[0]?.removableCleanly, before.keptDetails?.[0]?.detail);
+        assert.strictEqual(before.usage?.[0]?.state, "clean");
+        assert.isTrue(NodeFS.existsSync(file));
+        // Queue during the last scan before taking the board lock. The
+        // admission check inside the lock must stop removal.
+        yield* boards.updateBoard({ projectId, deployPrompt: "Run deploy verification." });
+        let scans = 0;
+        beforeStatus = Effect.gen(function* () {
+          if (++scans !== 2) return;
+          const queued = yield* boards
+            .deployRelease({ releaseId: release.releaseId })
+            .pipe(Effect.orDie);
+          assert.strictEqual(queued.deployStatus, "queued");
+        });
+        yield* scheduler.runStorageMaintenance;
+        beforeStatus = Effect.void;
+        assert.strictEqual(scans, 2);
+        assert.isTrue(NodeFS.existsSync(file));
+        assert.strictEqual((yield* inventory).usage?.[0]?.state, "protected");
+        yield* store.saveRelease({ ...release, deployStatus: "succeeded" });
+        yield* scheduler.runStorageMaintenance;
+        assert.isFalse(NodeFS.existsSync(path));
+        assert.isNull((yield* getItem(item.itemId)).worktreePath);
+        const after = yield* inventory;
+        assert.isEmpty(after.keptDetails ?? []);
+        assert.isEmpty(after.usage ?? []);
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, {
+            realGit: true,
+            beforeStatus: Effect.suspend(() => beforeStatus),
+          }).pipe(Layer.provideMerge(config)),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
     },
   );
 

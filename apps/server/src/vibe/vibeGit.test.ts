@@ -1124,6 +1124,138 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
+  for (const mode of ["clean", "shipped cache", "confirmed discard"]) {
+    it.effect(
+      `keeps an unrelated ignored file created at the final inactivity check (${mode})`,
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          const input = { root: repo, worktree, branch: "vibe/item-1", baseBranch: "main" };
+          const head = git(repo, "rev-parse", input.branch);
+          write(repo, ".git/info/exclude", ".cache/\n.env\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "config"));
+          if (mode === "shipped cache") {
+            if (
+              !NodeFS.existsSync("/usr/bin/python3") ||
+              !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
+            )
+              return;
+            NodeFS.mkdirSync(NodePath.join(worktree, ".cache"), { mode: 0o700 });
+            write(
+              worktree,
+              ".cache/state.tsbuildinfo",
+              JSON.stringify({
+                version: "5.7.0",
+                fileNames: ["app.ts"],
+                fileInfos: ["a".repeat(64)],
+              }),
+            );
+          }
+          let checks = 0;
+          const stillInactive = Effect.sync(() => {
+            // This changes neither the root directory nor a reviewed cache.
+            if (++checks === 2) write(worktree, "config/.env", "private settings");
+            return true;
+          });
+          const remove =
+            mode === "confirmed discard"
+              ? Effect.gen(function* () {
+                  write(worktree, "local.tmp", "discard");
+                  const inspected = yield* inspectVibeWorktreeCleanupStatus(runner, {
+                    ...input,
+                    requireMergedAncestor: true,
+                  });
+                  return yield* forceRemoveVibeWorktreeDetailed(runner, {
+                    ...input,
+                    stillInactive,
+                    discardTokens: new Set([inspected.discard!.token]),
+                  });
+                })
+              : cleanUpVibeItemDetailed(runner, { ...input, stillInactive, shippedCommit: head });
+          const result = yield* remove;
+          expect(checks).toBe(2);
+          expect(result.worktreeRemoved).toBe(false);
+          expect(result.branchDeleted).toBe(false);
+          expect(read(worktree, "config/.env")).toBe("private settings");
+          expect(git(repo, "rev-parse", input.branch)).toBe(head);
+        }),
+    );
+  }
+
+  it.effect(
+    "rechecks shipped caches and activity even when Git reports the same ignored directory",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(repo, ".git/info/exclude", ".cache/\n");
+        NodeFS.mkdirSync(NodePath.join(worktree, ".cache"), { mode: 0o700 });
+        const cache = ".cache/state.tsbuildinfo";
+        const data = JSON.stringify({
+          version: "5.7.0",
+          fileNames: ["app.ts"],
+          fileInfos: ["a".repeat(64)],
+        });
+        write(worktree, cache, data);
+        const input = {
+          root: repo,
+          worktree,
+          branch: "vibe/item-1",
+          baseBranch: "main",
+          stillInactive: Effect.succeed(true),
+        };
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        const shipped = { ...input, shippedCommit: git(repo, "rev-parse", "HEAD") };
+        write(worktree, ".cache/notes", "keep");
+        expect((yield* cleanUpVibeItemDetailed(runner, shipped)).worktreeRemoved).toBe(false);
+        NodeFS.unlinkSync(NodePath.join(worktree, ".cache/notes"));
+        NodeFS.linkSync(NodePath.join(worktree, cache), NodePath.join(scratch, "alias"));
+        expect((yield* cleanUpVibeItemDetailed(runner, shipped)).worktreeRemoved).toBe(false);
+        NodeFS.unlinkSync(NodePath.join(scratch, "alias"));
+        if (
+          !NodeFS.existsSync("/usr/bin/python3") ||
+          !(NodeFS.existsSync("/usr/sbin/lsof") || NodeFS.existsSync("/usr/bin/lsof"))
+        )
+          return;
+        let checks = 0;
+        let handle: number | undefined;
+        try {
+          const result = yield* cleanUpVibeItemDetailed(runner, {
+            ...shipped,
+            stillInactive: Effect.sync(() => {
+              if (++checks === 2) handle = NodeFS.openSync(NodePath.join(worktree, cache), "r+");
+              return true;
+            }),
+          });
+          expect(handle).toBeDefined();
+          expect(result.worktreeRemoved).toBe(false);
+          expect(read(worktree, cache)).toBe(data);
+        } finally {
+          if (handle !== undefined) NodeFS.closeSync(handle);
+        }
+        for (const change of ["active", "new file", "overwrite"]) {
+          let calls = 0;
+          const result = yield* cleanUpVibeItemDetailed(runner, {
+            ...shipped,
+            stillInactive: Effect.sync(() => {
+              if (++calls === 1) return true;
+              if (change === "active") return false;
+              write(worktree, change === "overwrite" ? cache : ".cache/notes", "keep");
+              return true;
+            }),
+          });
+          expect(result.worktreeRemoved).toBe(false);
+          expect(calls, result.notes.join(" ")).toBe(2);
+          if (change === "new file") {
+            expect(read(worktree, ".cache/notes")).toBe("keep");
+            NodeFS.unlinkSync(NodePath.join(worktree, ".cache/notes"));
+          }
+        }
+        expect(read(worktree, cache)).toBe("keep");
+      }),
+  );
+
   it.effect("keeps a changed checkout identity after checking inactivity", () =>
     Effect.gen(function* () {
       initRepo();
