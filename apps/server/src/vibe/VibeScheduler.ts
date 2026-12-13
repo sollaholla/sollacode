@@ -1,4 +1,5 @@
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 
 import {
   CommandId,
@@ -9,12 +10,14 @@ import {
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
+  VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeDeployedCommit,
   VibeReleaseId,
   VibeReviewId,
   type ChatAttachment,
@@ -58,6 +61,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -91,6 +95,7 @@ import {
   startQueuedItem,
   storeFailure,
   VibeBoards,
+  displayDeployRef,
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
   type VibeProjectContext,
@@ -104,6 +109,7 @@ import {
   ensureLocalBranch,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
+  resolveVibeDeployCommit,
   headCommit,
   isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
@@ -339,6 +345,8 @@ const itemIdOfVibeThread = (threadId: string) =>
       ).split(":", 1)[0] ?? "");
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+
+const isCommit = Schema.is(VibeDeployedCommit);
 
 export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
@@ -5339,6 +5347,56 @@ export const make = Effect.gen(function* () {
   const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
     boards.failDeploy(release, reason, detail).pipe(Effect.ignoreCause({ log: true }));
 
+  const pinDeploy = Effect.fn("VibeScheduler.pinDeploy")(function* (
+    release: VibeReleaseRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) {
+    const deployedCommit = yield* resolveVibeDeployCommit(
+      boards.git,
+      workspaceRoot,
+      release.baseBranch,
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (
+      !deployedCommit ||
+      release.landedCommits.length > VIBE_MAX_ITEMS_PER_BOARD ||
+      !release.landedCommits.every(isCommit)
+    )
+      return null;
+    const carriedReleases = [];
+    let remaining = 64;
+    for (const candidate of yield* boards.carryCandidates(release, board, context)) {
+      if (remaining === 0 || carriedReleases.length === 20) break;
+      const commits = candidate.landedCommits;
+      if (!commits.length || commits.length > remaining || !commits.every(isCommit)) continue;
+      let included = true;
+      for (const sha of commits) {
+        remaining--;
+        const ancestor = yield* boards.git
+          .run(workspaceRoot, ["merge-base", "--is-ancestor", sha, deployedCommit], {
+            maxOutputBytes: 1024,
+          })
+          .pipe(
+            Effect.map((result) => result.exitCode === 0),
+            Effect.orElseSucceed(() => false),
+          );
+        if (!ancestor) {
+          included = false;
+          break;
+        }
+      }
+      if (included)
+        carriedReleases.push({
+          releaseId: candidate.releaseId,
+          label:
+            displayDeployRef((candidate.releaseVersion ?? candidate.releaseId).slice(0, 160)) ??
+            "release",
+        });
+    }
+    return { deployedCommit, carriedReleases };
+  });
+
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
@@ -5358,7 +5416,11 @@ export const make = Effect.gen(function* () {
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
-      releaseVersion: release.releaseVersion ?? null,
+      releaseVersion: release.deployedCommit
+        ? displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null)
+        : (release.releaseVersion ?? null),
+      deployedCommit: release.deployedCommit ?? null,
+      carriedReleases: execution.carriedReleases ?? [],
       targetBranch: release.baseBranch,
       itemTitles: landedItemTitles,
       landedCommits: release.landedCommits,
@@ -5447,7 +5509,9 @@ export const make = Effect.gen(function* () {
       }
       const context = contextOpt.value;
       const deployModel = execution.modelSelection;
-      const validateExecution = Effect.gen(function* () {
+      const validateExecution = Effect.fn("VibeScheduler.validateExecution")(function* (
+        observed: VibeReleaseRecord,
+      ) {
         const detail = yield* validateVibeDeployExecution(
           workspaceRoot,
           execution,
@@ -5455,7 +5519,7 @@ export const make = Effect.gen(function* () {
         );
         if (detail) {
           yield* failDeploy(
-            release,
+            observed,
             "The approved deployment directory or workflow paths failed verification.",
             detail,
           );
@@ -5476,8 +5540,24 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (order === "deferred") return;
+        if (
+          release.deployNotBefore &&
+          (yield* Clock.currentTimeMillis) < Date.parse(release.deployNotBefore)
+        )
+          return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
-        if (!(yield* validateExecution)) return;
+        if (!(yield* validateExecution(release))) return;
+        const pin =
+          execution.deployQueuePolicy === "newest"
+            ? yield* pinDeploy(release, board, context, workspaceRoot)
+            : null;
+        if (execution.deployQueuePolicy === "newest" && !pin) {
+          yield* failDeploy(
+            release,
+            "Cannot verify the target Git commit or landed commit IDs for this deployment.",
+          );
+          return;
+        }
         const deployThreadId = ThreadId.make(
           `${VIBE_DEPLOY_THREAD_ID_PREFIX}${release.releaseId}:${randomSuffix()}`,
         );
@@ -5509,7 +5589,7 @@ export const make = Effect.gen(function* () {
         const promptMessageId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy:${release.releaseId}:${randomSuffix()}`,
         );
-        const prompt = buildDeployPrompt(release, execution, context, workspaceRoot);
+
         const saved = yield* boards.withLock(
           Effect.gen(function* () {
             const current = yield* store
@@ -5542,10 +5622,28 @@ export const make = Effect.gen(function* () {
               return null;
             }
             if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            if (
+              latest.deployNotBefore &&
+              (yield* Clock.currentTimeMillis) < Date.parse(latest.deployNotBefore)
+            )
+              return null;
+            if (
+              latest.workspaceRoot !== workspaceRoot ||
+              latest.baseBranch !== release.baseBranch ||
+              !NodeUtil.isDeepStrictEqual(latest.deployExecution, execution)
+            )
+              return null;
             const ts = yield* nowIso;
             const next: VibeReleaseRecord = {
               ...latest,
               deployStatus: "running",
+              deployNotBefore: null,
+              ...(pin
+                ? {
+                    deployedCommit: pin.deployedCommit,
+                    deployExecution: { ...execution, carriedReleases: pin.carriedReleases },
+                  }
+                : {}),
               workspaceRoot,
               deployThreadId,
               deploySummary: null,
@@ -5576,7 +5674,13 @@ export const make = Effect.gen(function* () {
         }
         runningDeployProjects.add(release.projectId);
         settleSeen.delete(deployThreadId);
-        if (!(yield* validateExecution)) return;
+        const prompt = buildDeployPrompt(
+          saved,
+          saved.deployExecution ?? execution,
+          context,
+          workspaceRoot,
+        );
+        if (!(yield* validateExecution(saved))) return;
         const dispatched = yield* dispatchTurn({
           commandId: `vibe-deploy-send:${deployThreadId}:${randomSuffix()}`,
           threadId: deployThreadId,
@@ -5623,7 +5727,7 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        if (!(yield* validateExecution)) return;
+        if (!(yield* validateExecution(release))) return;
         const retryMsgId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-retry:${release.releaseId}:${randomSuffix()}`,
         );
@@ -5690,7 +5794,7 @@ export const make = Effect.gen(function* () {
         if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
         const turnKey = observed.shell.latestTurn?.turnId ?? "incomplete";
         if (resumedIncompleteTurns.get(deployThreadId) !== turnKey) {
-          if (!(yield* validateExecution)) return;
+          if (!(yield* validateExecution(release))) return;
           resumedIncompleteTurns.set(deployThreadId, turnKey);
           const resumeMsgId = MessageId.make(
             `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
@@ -5724,7 +5828,7 @@ export const make = Effect.gen(function* () {
 
       // Completed without calling `vibe_submit_deploy_result`: nudge once, then mark failed.
       if (release.deployNudgedAt === null) {
-        if (!(yield* validateExecution)) return;
+        if (!(yield* validateExecution(release))) return;
         const nudgeId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-nudge:${release.releaseId}:${randomSuffix()}`,
         );

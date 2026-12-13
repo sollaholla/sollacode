@@ -23,7 +23,7 @@ import {
   type VibeItemId,
   type VibeWorktreeRetentionInput,
   type VibeItemStatus,
-  type VibeReleaseId,
+  VibeReleaseId,
   type VibeWorkspaceKind,
   type VibeReviewId,
 } from "@t3tools/contracts";
@@ -114,6 +114,8 @@ export type VibeReviewRecord = typeof VibeReviewRecord.Type;
 export const VibeWorkspaceSettings = Schema.Struct({
   deployIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   targetBranch: VibeBoard.fields.targetBranch,
+  deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
+  autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   deployMode: VibeBoard.fields.deployMode,
   deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
   deployPrompt: VibeBoard.fields.deployPrompt,
@@ -123,6 +125,16 @@ export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
 export type VibeStoredBoard = VibeBoard & { readonly scopedSettings?: boolean };
 
 export const VibeDeployExecution = Schema.Struct({
+  carriedReleases: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        releaseId: VibeReleaseId,
+        label: Schema.String.check(Schema.isMaxLength(160)),
+      }),
+    ).check(Schema.isMaxLength(20)),
+  ),
+  deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
+  autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
   identity: Schema.String,
   workflowFiles: Schema.Array(VibeDeployWorkflowFile),
   customPrompt: Schema.NullOr(Schema.String),
@@ -235,6 +247,13 @@ export interface VibeLatestDeployedRelease {
   readonly deployStatus: VibeReleaseHistoryEntry["deployStatus"];
   readonly hasSucceededDeploy: true;
 }
+
+export type VibeCarryCandidate = Pick<
+  VibeReleaseRecord,
+  "releaseId" | "workspaceRoot" | "baseBranch" | "createdAt" | "shippedAt" | "landedCommits"
+> & {
+  readonly releaseVersion: string | null;
+};
 
 export interface VibeActiveDeploySummary {
   readonly releaseId: VibeReleaseId;
@@ -684,6 +703,18 @@ export interface VibeStoreShape {
   readonly listLatestDeployedReleases: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeLatestDeployedRelease>, ProjectionRepositoryError>;
+  readonly listCarryCandidates: (
+    projectId: ProjectId,
+    baseBranch: string | null,
+  ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, ProjectionRepositoryError>;
+  readonly holdQueuedDeploy: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly recordCarrier: (
+    projectId: ProjectId,
+    releaseId: VibeReleaseId,
+    label: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Releases for one project whose deploy is currently queued or running (narrow projection). */
   readonly listProjectActiveDeploys: (
     projectId: ProjectId,

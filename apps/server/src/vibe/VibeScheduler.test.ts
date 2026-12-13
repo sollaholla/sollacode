@@ -22,6 +22,8 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeBoardUpdateInput,
+  VibeDeployedCommit,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -57,6 +59,7 @@ import {
   type VibeItemRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { resolveVibeDeployCommit } from "./vibeGit.ts";
 import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
@@ -68,8 +71,12 @@ import {
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
   VibeSchedulerLive,
+  make as makeScheduler,
 } from "./VibeScheduler.ts";
 
+const decodeBoardUpdate = Schema.decodeUnknownEffect(VibeBoardUpdateInput);
+const isDeployedCommit = Schema.is(VibeDeployedCommit);
+const isBoardUpdate = Schema.is(VibeBoardUpdateInput);
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 const projectId = ProjectId.make("project-vibe");
 const model: ModelSelection = {
@@ -2348,6 +2355,7 @@ describe("Vibe repository selection", () => {
           [130, "VibeDeletedWorktrees"],
           [131, "VibeWorktreeRetention"],
           [132, "VibeReviewEvidence"],
+          [133, "VibeDeployQueuePolicy"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -2905,7 +2913,16 @@ describe("Vibe repository selection", () => {
 const deployRecoveryFixture = <A, E>(
   test: (
     world: World,
-  ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+  ) => Effect.Effect<
+    A,
+    E,
+    | VibeBoards
+    | VibeScheduler
+    | VibeStore
+    | SqlClient.SqlClient
+    | OrchestrationEngineService
+    | ProjectionSnapshotQuery
+  >,
 ) => {
   const world = newWorld();
   const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-"));
@@ -2975,6 +2992,336 @@ const launchTestDeploy = (
   });
 
 describe("VibeScheduler deploy failure recovery", () => {
+  const ship = Effect.fn("shipQueueFixture")(function* (
+    world: World,
+    version: string,
+    commit: string,
+  ) {
+    const boards = yield* VibeBoards;
+    const board = yield* boards.ensureBoard(projectId);
+    const context = Option.getOrThrow(
+      yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
+    );
+    const { itemId } = yield* boards.createItem({ projectId, title: version, description: "" });
+    const item = yield* getItem(itemId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const releaseId = VibeReleaseId.make(`batch-${version}`);
+    yield* boards.recordRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        workspaceRoot: world.workspaceRoot,
+        baseBranch: "main",
+        releaseVersion: version as NonNullable<typeof item.releaseVersion>,
+        status: "shipping",
+        autoApproved: true,
+        itemIds: [itemId],
+        itemTitles: [version],
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: null,
+      }),
+      context,
+      board,
+    );
+    yield* boards.recordReleaseMember(item, { itemId, status: "landed", commit }, now);
+    return releaseId;
+  });
+  for (const policy of ["every", "newest"] as const) {
+    it.effect(`${policy} handles an older queued deploy after failure`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const initial = yield* boards.snapshot(projectId);
+          assert.strictEqual(initial.board.deployQueuePolicy, "every");
+          assert.strictEqual(initial.board.autoDeploySettleMinutes, 0);
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: policy,
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const older = yield* ship(world, "v1.0.0", sha);
+          yield* TestClock.adjust(1000);
+          const newer = yield* ship(world, "v1.0.1", sha);
+          yield* scheduler.drain;
+          const current = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.ok(current.deployThreadId);
+          assert.strictEqual(current.deployedCommit, policy === "every" ? null : sha);
+          assert.strictEqual(
+            lastTurnStart(world).message.text.includes("Deploy only the pinned commit"),
+            policy === "newest",
+          );
+          const prior = Option.getOrThrow(yield* store.getRelease(older));
+          assert.strictEqual(prior.deployStatus, "queued");
+          const runningId = VibeReleaseId.make("already-running");
+          const otherId = VibeReleaseId.make("other-target");
+          if (policy === "newest") {
+            yield* store.insertRelease({
+              ...prior,
+              releaseId: runningId,
+              deployStatus: "running",
+              deployThreadId: ThreadId.make("existing"),
+            });
+            yield* store.insertRelease({ ...prior, releaseId: otherId, baseBranch: "staging" });
+            yield* boards.updateBoard({ projectId, deployQueuePolicy: "every" });
+          }
+          yield* boards.submitDeployResult({
+            threadId: current.deployThreadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Unavailable",
+            error: "Offline",
+          });
+          if (policy === "newest") {
+            const held = Option.getOrThrow(yield* store.getRelease(older));
+            assert.strictEqual(held.deployStatus, "approval-required");
+            assert.include(held.deployError ?? "", "Held:");
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(runningId)).deployStatus,
+              "running",
+            );
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(otherId)).deployStatus,
+              "queued",
+            );
+            for (const id of [runningId, otherId]) {
+              const row = Option.getOrThrow(yield* store.getRelease(id));
+              yield* store.saveRelease({ ...row, deployStatus: null });
+            }
+            yield* scheduler.drain;
+            assert.lengthOf(turnStarts(world), 1);
+            yield* boards.deployRelease({ releaseId: older });
+          }
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
+            "running",
+          );
+        }),
+      ),
+    );
+  }
+
+  it.effect(
+    "settles across restart and pins the target with verified carried releases and archived attempts",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const config = yield* decodeBoardUpdate({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: "newest",
+            autoDeploySettleMinutes: 30,
+          });
+          yield* boards.updateBoard(config);
+          assert.strictEqual((yield* boards.snapshot(projectId)).board.autoDeploySettleMinutes, 30);
+          const git = (...args: string[]) => {
+            const result = runGit(world.workspaceRoot, args);
+            assert.strictEqual(result.exitCode, 0, result.stderr);
+            return result.stdout.trim();
+          };
+          const sha = git("rev-parse", "main");
+          const older = yield* ship(world, "v2.0.0", sha);
+          yield* TestClock.adjust(60_000);
+          const newer = yield* ship(world, "v2.0.1", sha);
+          yield* boards.updateBoard({
+            projectId,
+            deployQueuePolicy: "every",
+            autoDeploySettleMinutes: 0,
+          });
+          const row = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(
+            Date.parse(row.deployNotBefore!) - Date.parse(row.shippedAt!),
+            1_800_000,
+          );
+          yield* TestClock.adjust(1_799_999);
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          const restarted = yield* makeScheduler;
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          git("checkout", "-b", "different");
+          git("commit", "--allow-empty", "-m", "other");
+          const other = git("rev-parse", "HEAD");
+          yield* store.insertRelease({
+            ...row,
+            releaseId: VibeReleaseId.make("a"),
+            deployStatus: null,
+            landedCommits: [other],
+            releaseVersion: null,
+          });
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          yield* TestClock.adjust(1);
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          yield* boards.updateBoard({ projectId, status: "running" });
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 1);
+          const running = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.ok(running.deployThreadId);
+          assert.strictEqual(running.deployedCommit, sha);
+          assert.deepStrictEqual(running.deployExecution?.carriedReleases, [
+            { releaseId: older, label: "v2.0.0" },
+          ]);
+          const text = lastTurnStart(world).message.text;
+          assert.include(text, sha);
+          assert.include(text, "v2.0.0");
+          assert.notInclude(text, other);
+          git("branch", "-f", "main", other);
+          yield* TestClock.adjust(VIBE_PROMPT_START_STALL_MS + 1000);
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 2);
+          assert.strictEqual(lastTurnStart(world).message.text, text);
+          yield* boards.submitDeployResult({
+            threadId: running.deployThreadId,
+            status: "succeeded",
+            summary: "Done",
+          });
+          const history = (yield* boards.releaseHistory({ projectId })).releases;
+          const carried = history.find((entry) => entry.releaseId === older);
+          assert.isTrue(carried?.supersededByDeploy);
+          assert.strictEqual(carried?.carriedBy, "v2.0.1");
+          assert.isUndefined(history.find((entry) => entry.releaseId === "a")?.carriedBy);
+          yield* boards.updateBoard(config);
+          const manual = yield* boards.deployRelease({ releaseId: newer });
+          assert.isUndefined(manual.deployNotBefore);
+          assert.isUndefined(manual.deployedCommit);
+          assert.strictEqual(
+            (yield* boards.deployAttempts({ projectId, releaseId: newer })).attempts[0]
+              ?.deployedCommit,
+            sha,
+          );
+          yield* restarted.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(newer)).deployStatus,
+            "running",
+          );
+        }),
+      ),
+  );
+
+  it.effect("keeps archived attempts and the first verified carrier after a held retry", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+        });
+        const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+        const finish = Effect.fn("finishQueueFixture")(function* (
+          releaseId: VibeReleaseId,
+          status: "failed" | "succeeded",
+        ) {
+          yield* scheduler.drain;
+          const running = Option.getOrThrow(yield* store.getRelease(releaseId));
+          assert.ok(running.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: running.deployThreadId,
+            status,
+            summary: status,
+            ...(status === "failed"
+              ? { failureCategory: "configuration" as const, error: "Offline" }
+              : {}),
+          });
+        });
+        const first = yield* ship(world, "v3.0.0", sha);
+        yield* finish(first, "failed");
+        yield* boards.deployRelease({ releaseId: first });
+        const attempts = yield* boards.deployAttempts({ projectId, releaseId: first });
+        assert.strictEqual(attempts.attempts[0]?.deployedCommit, sha);
+        yield* TestClock.adjust(1000);
+        const second = yield* ship(world, "v3.0.1", sha);
+        yield* finish(second, "failed");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(first)).deployStatus,
+          "approval-required",
+        );
+        yield* boards.deployRelease({ releaseId: second });
+        yield* finish(second, "succeeded");
+        yield* TestClock.adjust(1000);
+        const third = yield* ship(world, "v3.0.2", sha);
+        yield* finish(third, "succeeded");
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        const held = history.find((entry) => entry.releaseId === first);
+        assert.isTrue(held?.supersededByDeploy);
+        assert.strictEqual(held?.carriedBy, "v3.0.1");
+        assert.isNull(held?.deployStatus);
+        assert.isUndefined(history.find((entry) => entry.releaseId === second)?.carriedBy);
+        assert.deepStrictEqual(
+          yield* boards.deployAttempts({ projectId, releaseId: first }),
+          attempts,
+        );
+      }),
+    ),
+  );
+
+  it.effect("rejects a malformed landed SHA before creating a pinned deploy thread", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+        });
+        const releaseId = yield* ship(world, "v4.0.0", "--invalid");
+        yield* scheduler.drain;
+        const failed = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(failed.deployStatus, "failed");
+        assert.isNull(failed.deployedCommit);
+        assert.isNull(failed.deployThreadId);
+        assert.lengthOf(turnStarts(world), 0);
+      }),
+    ),
+  );
+
+  it.effect("never accepts truncated or multi-line Git output as a deploy pin", () =>
+    Effect.gen(function* () {
+      const sha = "a".repeat(64);
+      for (const [stdout, stdoutTruncated, expected] of [
+        [sha + "\n", false, sha],
+        [sha, true, null],
+        [sha + "\nextra", false, null],
+        ["bad", false, null],
+      ] as const) {
+        const actual = yield* resolveVibeDeployCommit(
+          {
+            run: (_cwd, args) => {
+              assert.strictEqual(args.at(-1), "HEAD^{commit}");
+              return Effect.succeed({ exitCode: 0, stdout, stdoutTruncated, stderr: "" });
+            },
+            createWorktree: () => Effect.die("unexpected worktree"),
+          },
+          "/workspace",
+          null,
+        );
+        assert.strictEqual(actual, expected);
+      }
+    }),
+  );
+
+  it("rejects malformed pins and out-of-range delays", () => {
+    for (const value of ["deadbeef", "z".repeat(40), "a".repeat(41), "a".repeat(40) + "\nextra"])
+      assert.isFalse(isDeployedCommit(value));
+    for (const minutes of [-1, 241, 1.5])
+      assert.isFalse(isBoardUpdate({ projectId, autoDeploySettleMinutes: minutes }));
+  });
   for (const cleared of [false, true]) {
     for (const outcome of ["failed", "succeeded"] as const) {
       it.effect(
@@ -8457,6 +8804,8 @@ describe("VibeBoards", () => {
       yield* store.saveRelease({
         ...replacement,
         deployExecution: {
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
           identity: "test",
           modelSelection: model,
           workflowFiles: [],

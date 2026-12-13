@@ -170,6 +170,8 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     deployWorkspaceRoot: "/Users/me/acme",
     releaseApproval: "manual",
     autoReleaseReview: true,
+    deployQueuePolicy: "every" as const,
+    autoDeploySettleMinutes: 0,
     deployMode: "manual",
     deployWorkflowFiles: [],
     deployPrompt: null,
@@ -607,7 +609,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
   it("configures Deploy mode, workflow files, custom prompt, and triggers manual deploy on shipped releases", async () => {
     fixture.noopCommand.mockClear();
-    const shippedRelease = FAILED_RELEASE;
+    const shippedRelease = { ...FAILED_RELEASE, deployedCommit: "a".repeat(40) };
     const pendingHistory = Atom.make(AsyncResult.initial<VibeReleaseHistoryPage>());
     fixture.releaseHistoryAtom.mockReturnValue(pendingHistory);
     const onOpenThread = vi.fn();
@@ -628,6 +630,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               workspaceRoot="/Users/me/acme"
               releaseApproval="manual"
               deployMode="manual"
+              deployQueuePolicy="newest"
+              autoDeploySettleMinutes={30}
               deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
               deployPrompt="Run production smoke check."
               recentReleases={[
@@ -710,6 +714,36 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         },
       });
 
+      const queue = tabPanel!.querySelector<HTMLSelectElement>("select")!;
+      expect(queue.value).toBe("newest");
+      const delay = tabPanel!.querySelector<HTMLInputElement>('input[name="minutes"]')!;
+      expect(delay.value).toBe("30");
+      expect(delay.min).toBe("0");
+      expect(delay.max).toBe("240");
+      await act(async () => {
+        delay.value = "0";
+        delay.form!.requestSubmit();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
+          autoDeploySettleMinutes: 0,
+        },
+      });
+      await act(async () => {
+        queue.value = "every";
+        queue.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
+          deployQueuePolicy: "every",
+        },
+      });
       // Invalid workflow path announces alert & sets aria-invalid.
       const workflowInput = document.body.querySelector<HTMLInputElement>(
         "input[placeholder*='deploy.yml']",
@@ -777,6 +811,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         input: {
           projectId: PROJECT_ID,
           expectedWorkspaceRoot: "/Users/me/acme",
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
           deployMode: "manual",
           deployWorkflowFiles: [],
           deployPrompt: null,
@@ -792,6 +828,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const clearAlert = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Clear deploy alert for release v2.0.0"]',
       )!;
+      expect(document.body.textContent).toContain("a".repeat(40));
       const otherControls = [...document.querySelectorAll("button")];
       expect(clearAlert.className).not.toMatch(/\b(min-h-11|h-11|pointer-coarse:min-h-11)\b/);
       let finishAcknowledge!: (result: { _tag: string }) => void;

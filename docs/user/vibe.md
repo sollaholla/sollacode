@@ -89,6 +89,14 @@ The brief states the structured failure reason and identifies the latest failed 
 
 A release containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass, or run **Retry Deploy** from **Release History** to clear the hold automatically on success. If you handle the failure separately, delete the recovery item to clear its hold. At the 500-item limit, Vibe uses one shared manual hold for additional failures; select **View unresolved releases** to inspect every held release (including older failures beyond the 20 most recent releases). Once every held release succeeds on retry, the shared hold clears automatically, or you can delete the hold after resolving any remaining failures separately.
 
+## Choose a deploy queue
+
+In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** holds those older releases for explicit approval if a newer deployment fails in the same directory and branch. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+
+For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
+
+At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
+
 ## Clear a failed deploy alert
 
 When a newer deploy for the same project, workspace, and branch is pending, queued, running, or complete, Vibe removes the older alert from the board and its failure count. If the replacement fails, only its alert appears for that target. A retry takes over as soon as it queues, even when you retry an earlier eligible release. **History** keeps the original outcome and logs. Clearing an alert leaves recovery items and holds unchanged.
