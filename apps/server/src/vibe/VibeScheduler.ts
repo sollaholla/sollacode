@@ -132,6 +132,7 @@ import {
   vibeDeployAgentPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
+  reviewSubmissionPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
   vibeReviewerPrompt,
@@ -4020,7 +4021,7 @@ export const make = Effect.gen(function* () {
                 (interrupted
                   ? "Your review was interrupted."
                   : "Solla restarted while your review was in progress.") +
-                " Pick up right where you left off, call `vibe_submit_review` once with your grades and findings, and end with AGENT_STOP on its own line.\n" +
+                ` Pick up right where you left off.\n${reviewSubmissionPrompt}\n` +
                 evidencePrompt(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.orElseSucceed(() => false));

@@ -1,6 +1,7 @@
-import { VibeReviewId, type VibeReviewEvidence } from "@t3tools/contracts";
+import { VibeReviewId, VibeReviewEvidence } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  evidencePrompt,
   releaseBlockers,
   reviewBlockers,
   reviewRevision,
@@ -81,6 +82,17 @@ const pieces = (entries: typeof graphics.pieces) =>
   blockers({ ...complete, graphics: { ...graphics, pieces: entries } }).join(" ");
 
 describe("review evidence", () => {
+  it("names the check fields and separates accepted values from passing evidence", () => {
+    const prompt = evidencePrompt(item, round);
+    const check = VibeReviewEvidence.fields.checks.value.fields;
+    expect(prompt).toContain(`evidence.revision = ${reviewRevision(item, round)}`);
+    for (const field of Object.keys(check)) expect(prompt).toContain(field);
+    expect(prompt).toContain(check.source.literals.join("|"));
+    expect(prompt).toContain(check.status.literals.join("|"));
+    expect(prompt).toContain("Use status unavailable");
+    expect(prompt).toContain("Only source reviewer and status passed");
+  });
+
   it("requires each listed criterion exactly once on this revision", () => {
     expect(checks.map((c) => c.criterion)).toEqual(["C1", "C2"]);
     expect(blockers({ ...complete, revision: "old" }).join(" ")).toContain("stale");

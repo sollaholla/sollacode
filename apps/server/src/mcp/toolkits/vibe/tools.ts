@@ -3,6 +3,7 @@ import { Tool, Toolkit } from "effect/unstable/ai";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import { reviewRetry } from "../../../vibe/reviewSubmission.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   VibeBoardToolInput,
@@ -53,8 +54,7 @@ export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
   .annotate(Tool.OpenWorld, false);
 
 export const VibeSubmitReviewTool = Tool.make("vibe_submit_review", {
-  description:
-    "Submit your grades for the Vibe board item this chat is reviewing. Only the reviewer of the open review can submit, and only once; then end your turn with AGENT_STOP.",
+  description: `Only the reviewer of the open Vibe review can submit grades. ${reviewRetry}`,
   parameters: VibeSubmitReviewInput,
   success: VibeToolResult,
   failure: VibeToolError,

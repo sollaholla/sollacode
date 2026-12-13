@@ -1,3 +1,4 @@
+import { reviewChoices, reviewRetry, reviewShape } from "./reviewSubmission.ts";
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import { isVibeWorkerThreadId, type VibeDisciplineGrade, type VibeGrade } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
@@ -246,6 +247,13 @@ export function vibeAdvisorStuckPrompt(input: {
   ].join("\n");
 }
 
+export const reviewSubmissionPrompt = [
+  "Call the t3-code MCP tool `vibe_submit_review` with current grades and concrete findings for every reviewed discipline and a short summary.",
+  `Use ${reviewShape}. All leaf values are strings. Use an empty findings string only when there is nothing to fix.`,
+  `Allowed values: grade ${reviewChoices.grade}, source ${reviewChoices.source}, status ${reviewChoices.status}.`,
+  reviewRetry,
+].join("\n");
+
 /**
  * The initial (or fresh-mode) independent reviewer prompt. It names the item
  * and the worker's own account without earlier grades or rounds so each fresh
@@ -278,7 +286,7 @@ export function vibeReviewerPrompt(input: {
     "",
     "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
     "",
-    "When you are done, call the t3-code MCP tool `vibe_submit_review` exactly once with a grade and concrete findings for every discipline you chose, plus a short summary. Then end with AGENT_STOP on its own line.",
+    reviewSubmissionPrompt,
   ].join("\n");
 }
 
@@ -337,16 +345,13 @@ export function vibeReviewerFollowUpPrompt(input: {
       : []),
     "Read only. Do not edit, create, delete, or commit any file in the project.",
     "",
-    "When done, call the t3-code MCP tool `vibe_submit_review` exactly once with updated grades and concrete findings for every discipline you reviewed, plus a short summary. Then end with AGENT_STOP on its own line.",
+    reviewSubmissionPrompt,
   ].join("\n");
 }
 
 /** Reminds a reviewer that stopped without grading to submit. */
 export function vibeReviewerNudgePrompt(): string {
-  return [
-    "Your review has not been submitted yet.",
-    "Call the t3-code MCP tool `vibe_submit_review` now with a grade and findings for every discipline you reviewed, then end with AGENT_STOP on its own line.",
-  ].join("\n");
+  return ["Your review has not been submitted yet.", reviewSubmissionPrompt].join("\n");
 }
 
 /** Final Release Agent prompt: audits candidate merge commit, conflicts, prior reviews, and release version. */

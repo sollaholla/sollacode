@@ -1,3 +1,4 @@
+import { reviewChoices } from "./reviewSubmission.ts";
 import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as NodeCrypto from "node:crypto";
 import {
@@ -101,10 +102,10 @@ const missing = (value: string) =>
 export function evidencePrompt(item: Brief, review: Round) {
   return [
     REVIEWER_POLICY,
-    "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Mark checks requiring unavailable client or provider access as blocked. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
-    `Submit evidence.revision = ${reviewRevision(item, review)} and evidence.checks with criterion IDs below, source reviewer, status, steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
+    "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
+    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), status (${reviewChoices.status}), steps, result and artifact. Only source reviewer and status passed can satisfy the gate. Verify HEAD and the checkout before and after testing.`,
     ...reviewCriteria(item).map(({ id, text }) => `${id} ${text}`),
-    "For graphics, require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.",
+    `For graphics, use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
   ].join("\n");
 }

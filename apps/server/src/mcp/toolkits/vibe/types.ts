@@ -46,7 +46,11 @@ import {
   VibeTag,
   VibeTagColor,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
+import { reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
 
 import { ProviderUsageSummary } from "../workspace/types.ts";
 
@@ -68,6 +72,41 @@ export const VibeSubmitWorkInput = Schema.Struct({
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
+const reviewFieldValues = new Map([
+  ...Object.entries(reviewChoices),
+  ["criterion", "a listed criterion ID such as C1"],
+]);
+
+// MCP returns the decoder message verbatim. Keep the first field path without
+// rendering the submitted value, which may contain an entire artifact or log.
+function reviewFormatError(issue: SchemaIssue.Issue) {
+  const path: PropertyKey[] = [];
+  while (issue._tag === "Composite" || issue._tag === "Pointer" || issue._tag === "Encoding") {
+    if (issue._tag === "Pointer") path.push(...issue.path);
+    issue = issue._tag === "Composite" ? issue.issues[0] : issue.issue;
+  }
+  const field = path.at(-1);
+  const location =
+    path
+      .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
+      .join("")
+      .replace(/^\./, "") || "arguments";
+  let expected = reviewFieldValues.get(String(field));
+  if (issue._tag === "Filter") expected = issue.filter.annotations?.expected;
+  if (!expected && issue._tag === "MissingKey") expected = "a required field";
+  if (!expected && issue._tag === "InvalidType") {
+    const type = issue.ast._tag;
+    expected = type === "Objects" ? "object" : type === "Arrays" ? "array" : type.toLowerCase();
+  }
+  return new SchemaIssue.InvalidValue(Option.none(), {
+    message:
+      `Invalid ${location}${expected ? `: expected ${expected}` : ""}. Use ${reviewShape}. Nothing recorded. Correct and resubmit in the same turn.`.slice(
+        0,
+        600,
+      ),
+  });
+}
+
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewEvidence).annotate({
     description:
@@ -82,7 +121,7 @@ export const VibeSubmitReviewInput = Schema.Struct({
   summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
     description: "A short overall verdict.",
   }),
-});
+}).pipe(Schema.middlewareDecoding(Effect.mapError(reviewFormatError)));
 export type VibeSubmitReviewInput = typeof VibeSubmitReviewInput.Type;
 
 export const VibeSubmitReleaseDecisionInput = Schema.Struct({
