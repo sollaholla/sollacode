@@ -139,7 +139,11 @@ describe("writeReviewerModelCatalog", () => {
     NodeAssert.equal(reviewerCatalogIntact(written), true);
     NodeFS.appendFileSync(written.path, " ");
     NodeAssert.equal(reviewerCatalogIntact(written), false);
+    // Removed by another process's cleanup: nothing left for Codex to read.
     NodeFS.rmSync(written.path);
+    NodeAssert.equal(reviewerCatalogIntact(written), true);
+    // Recreated with other content: refused.
+    NodeFS.writeFileSync(written.path, JSON.stringify({ models: [cached] }));
     NodeAssert.equal(reviewerCatalogIntact(written), false);
   });
 
@@ -189,6 +193,18 @@ describe("writeReviewerModelCatalog", () => {
       NodeFS.readdirSync(directory).toSorted(),
       [NodePath.basename(written.path), "recent.json"].toSorted(),
     );
+  });
+
+  it("lets a review continue when another process's cleanup removes its catalog", () => {
+    const day = 24 * 3600_000;
+    const reused = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(reused);
+    NodeFS.utimesSync(reused.path, 0, 0);
+    // The other process read the old timestamp before this reuse refreshed it,
+    // then deletes the file after the reuse returned.
+    NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 2 * day), reused);
+    NodeFS.rmSync(reused.path);
+    NodeAssert.equal(reviewerCatalogIntact(reused), true);
   });
 
   it("keeps a day-old catalog that a review just reused", () => {

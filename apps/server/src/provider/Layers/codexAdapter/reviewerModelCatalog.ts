@@ -133,16 +133,24 @@ export interface ReviewerModelCatalogFile {
 }
 
 /**
- * True while the catalog file still holds exactly what Solla wrote. Checked
- * before every review turn, after Codex has loaded it.
+ * False once the catalog file holds anything other than what Solla wrote.
+ * Checked before every review turn, after Codex has loaded it. A file that is
+ * gone cannot feed Codex anything: cleanup by another Solla process may remove
+ * it, and `model/list`, checked on the same turn, still proves the session runs
+ * the reviewer catalog.
  */
 export function reviewerCatalogIntact(catalog: ReviewerModelCatalogFile): boolean {
   try {
-    const text = readBounded(catalog.path, MAX_CACHE_BYTES);
-    return text !== undefined && sha256(text) === catalog.sha256;
+    if (!NodeFS.lstatSync(catalog.path, { throwIfNoEntry: false })) return true;
+    return catalogMatches(catalog);
   } catch {
     return false;
   }
+}
+
+function catalogMatches(catalog: ReviewerModelCatalogFile): boolean {
+  const text = readBounded(catalog.path, MAX_CACHE_BYTES);
+  return text !== undefined && sha256(text) === catalog.sha256;
 }
 
 /**
@@ -177,7 +185,7 @@ export function writeReviewerModelCatalog(
       sha256: hash,
       models: catalog.models.map((model) => String(model.slug)),
     };
-    if (reviewerCatalogIntact(file)) {
+    if (catalogMatches(file)) {
       // Reuse counts as use: another review's cleanup must not take it.
       NodeFS.utimesSync(target, now / 1000, now / 1000);
       return file;
