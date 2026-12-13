@@ -463,6 +463,24 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       });
       const adapter = yield* registry.getByInstance(resolvedInstanceId);
       yield* validateDeployAdmission(threadId, effectiveCwd);
+      const ownerChanged =
+        persistedBinding !== undefined &&
+        (persistedBinding.providerInstanceId !== resolvedInstanceId ||
+          persistedBinding.provider !== resolvedProvider);
+      // Record the outgoing job while the lifecycle lock still protects
+      // the old binding, even if preparing the replacement later fails.
+      if (ownerChanged) {
+        yield* runtime
+          .stopProcesses(threadId)
+          .pipe(
+            Effect.mapError(() =>
+              toValidationError(
+                "ProviderService.startSession",
+                "Cannot record the outgoing Vibe session stop.",
+              ),
+            ),
+          );
+      }
       // Stop the previous provider first. If both are live, listSessions used
       // to treat that as fatal and every thread's turn start died with it.
       yield* stopStaleSessionsForThread({
@@ -528,10 +546,6 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         effectiveResumeCursor !== undefined &&
         effectiveResumeCursor !== null &&
         !resumeChangedSessionId(effectiveResumeCursor, session.resumeCursor);
-      const ownerChanged =
-        persistedBinding !== undefined &&
-        (persistedBinding.providerInstanceId !== resolvedInstanceId ||
-          persistedBinding.provider !== resolvedProvider);
       // `provider_session_runtime` holds one active resume cursor per thread.
       // A fresh unresumed session (including an adapter-internal fallback that
       // returns a different native session ID) starts with an empty model
@@ -747,7 +761,9 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
             "provider.kind": routed.adapter.provider,
             "provider.thread_id": input.threadId,
           });
-          yield* runtime.stopProcesses(input.threadId);
+          yield* runtime
+            .stopProcesses(input.threadId)
+            .pipe(Effect.catchCause(() => Effect.logWarning("Could not record Vibe process stop")));
           if (routed.isActive) {
             yield* routed.adapter.stopSession(routed.threadId);
           }

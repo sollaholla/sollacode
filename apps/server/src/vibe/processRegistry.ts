@@ -273,6 +273,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     `;
     return entry;
   });
+  const stop = Effect.fn("VibeProcess.stop")(function* (thread: string) {
+    if (!trackedThread(thread)) return;
+    // The startup reaper also calls stopSession to clear a stale binding.
+    // Only the board can retire a previous server's surviving jobs.
+    yield* sql`UPDATE vibe_process_sessions SET stopping=1 WHERE thread_id=${thread} AND epoch=${epoch} AND settled=0 AND stopping=0`;
+  });
   const start = Effect.fn("VibeProcess.start")(function* (thread: string, cwd: string | undefined) {
     if (!trackedThread(thread)) return;
     yield* exclusive(
@@ -288,6 +294,10 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             if (!entry || !worktree || !NodePath.isAbsolute(worktree) || worktree.length > 4096)
               return yield* Effect.fail(new Error("Inactive Vibe owner"));
             const checkout = entry.dedicated && entry.worktree === cwd ? root : null;
+            // Reconnects and failed resume fallbacks can rotate the token
+            // without a live adapter. Retire this epoch's prior jobs in the
+            // same transaction, before inserting the replacement.
+            if (currentSession(thread)) yield* stop(thread);
             yield* sql`
               INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,release_id,worktree,started,checkout)
               VALUES(${token},${epoch},${thread},${entry.item_id},${entry.release_id},${worktree},${started},${checkout})
@@ -304,12 +314,6 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       const token = currentSession(thread);
       if (token) launching.delete(token);
     });
-  const stop = Effect.fn("VibeProcess.stop")(function* (thread: string) {
-    if (!trackedThread(thread)) return;
-    // The startup reaper also calls stopSession to clear a stale binding.
-    // Only the board can retire a previous server's surviving jobs.
-    yield* sql`UPDATE vibe_process_sessions SET stopping=1 WHERE thread_id=${thread} AND epoch=${epoch} AND settled=0`;
-  });
   const recovery = Effect.fn("VibeProcess.recovery")(function* (thread: string) {
     if (!trackedThread(thread)) return;
     const entry = yield* owner(thread);

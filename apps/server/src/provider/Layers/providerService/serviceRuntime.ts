@@ -822,11 +822,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ) ?? Effect.void,
     finishProcessLaunch: (thread: ThreadId) =>
       vibeStore?.processes?.finishLaunch(thread) ?? Effect.void,
-    stopProcesses: (thread: ThreadId) =>
-      vibeStore?.processes
-        ?.stop(thread)
-        .pipe(Effect.catchCause(() => Effect.logWarning("Could not record Vibe process stop"))) ??
-      Effect.void,
+    stopProcesses: (thread: ThreadId) => vibeStore?.processes?.stop(thread) ?? Effect.void,
     processRecovery: (thread: ThreadId) =>
       vibeStore?.processes
         ?.recovery(thread)

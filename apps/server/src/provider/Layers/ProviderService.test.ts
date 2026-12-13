@@ -73,7 +73,12 @@ import {
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
 import { makeInitialReleaseRecord } from "../../vibe/VibeBoards.ts";
-import { processHost } from "../../vibe/processHost.ts";
+import {
+  currentSession,
+  forgetProcessSession,
+  processHost,
+  type JobProcess,
+} from "../../vibe/processHost.ts";
 import { vibeDirectoryIdentity } from "../../vibe/vibeRepository.ts";
 import { isProviderRequestValidationFailure } from "../../orchestration/Layers/ProviderCommandReactor.logic.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -2930,6 +2935,125 @@ routing.layer("ProviderServiceLive routing", (it) => {
         ["claudeAgent"],
       );
     }),
+  );
+
+  it.effect(
+    "retires only the outgoing Vibe job before provider replacement and warns until exit",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const sql = yield* SqlClient.SqlClient;
+        const { processes } = yield* VibeStore;
+        assert.isDefined(processes);
+        const cwd = NodePath.resolve("switch-fixture");
+        const thread = asThreadId("vibe-item:switch");
+        const peer = asThreadId("vibe-item:peer");
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('switch','running',2,'A',4,'now','now')`;
+        for (const id of ["switch", "peer"]) {
+          yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES(${id},'switch','Fixture','','working',1,${"vibe-item:" + id},${cwd},4,'now','now')`;
+        }
+        const live = new Map<string, JobProcess[]>();
+        const launch = Effect.fnUntraced(function* (
+          threadId: ThreadId,
+          pid: number,
+          providerInstanceId: ProviderInstanceId,
+        ) {
+          yield* provider.startSession(threadId, {
+            threadId,
+            providerInstanceId,
+            cwd,
+            runtimeMode: "full-access",
+          });
+          const token = currentSession(threadId);
+          assert.isDefined(token);
+          live.set(token, [
+            { pid, group: pid, session: pid, executable: "validator", started: String(pid) },
+          ]);
+          return token;
+        });
+        const inspect = vi
+          .spyOn(processHost, "inspect")
+          .mockImplementation(
+            async (owners) =>
+              new Map(owners.map((owner) => [owner.token, live.get(owner.token) ?? []])),
+          );
+        let allowExit = false;
+        const stop = vi.spyOn(processHost, "stop").mockImplementation(async (owner) => {
+          if (allowExit) live.delete(owner.token);
+        });
+        try {
+          const outgoing = yield* launch(thread, 901, codexInstanceId);
+          const other = yield* launch(peer, 902, codexInstanceId);
+          // Failure to persist the outgoing stop must abort the switch
+          // before either provider can change the active binding.
+          yield* sql`CREATE TEMP TRIGGER reject_switch BEFORE UPDATE OF stopping ON vibe_process_sessions
+            WHEN NEW.thread_id='vibe-item:switch' BEGIN SELECT RAISE(ABORT,'fixture'); END`;
+          try {
+            const failed = yield* provider
+              .startSession(thread, {
+                threadId: thread,
+                providerInstanceId: claudeAgentInstanceId,
+                cwd,
+                runtimeMode: "full-access",
+              })
+              .pipe(Effect.flip);
+            assert.include(failed.message, "outgoing Vibe session stop");
+            assert.equal(currentSession(thread), outgoing);
+            assert.isTrue(yield* routing.codex.adapter.hasSession(thread));
+            assert.isFalse(yield* routing.claude.adapter.hasSession(thread));
+          } finally {
+            yield* sql`DROP TRIGGER reject_switch`;
+          }
+          const normalStop = routing.codex.stopSession.getMockImplementation();
+          assert.isDefined(normalStop);
+          let stoppingAtTeardown: number | undefined;
+          routing.codex.stopSession.mockImplementationOnce((id) =>
+            Effect.gen(function* () {
+              const [old] = yield* sql<{
+                stopping: number;
+              }>`SELECT stopping FROM vibe_process_sessions WHERE token=${outgoing}`.pipe(
+                Effect.orDie,
+              );
+              stoppingAtTeardown = old?.stopping;
+              yield* normalStop(id);
+            }),
+          );
+          const replacement = yield* launch(thread, 903, claudeAgentInstanceId);
+          assert.equal(stoppingAtTeardown, 1);
+          assert.notEqual(outgoing, replacement);
+          const dispatch = Effect.fnUntraced(function* () {
+            yield* provider.sendTurn({ threadId: thread, input: "Continue." });
+            return routing.claude.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          });
+          const warning = yield* dispatch();
+          assert.include(warning, "validator (901)");
+          assert.include(warning, "Wait for survivors");
+          assert.notInclude(warning, "Rerun interrupted checks");
+          assert.isTrue(live.has(outgoing));
+          allowExit = true;
+          yield* processes.sweep;
+          assert.deepEqual([...live.keys()], [other, replacement]);
+          assert.deepEqual(
+            stop.mock.calls.map(([owner]) => owner.token),
+            [outgoing, outgoing],
+          );
+          assert.include(yield* dispatch(), "Rerun interrupted checks");
+          assert.notInclude(yield* dispatch(), "Rerun interrupted checks");
+          assert.equal(currentSession(thread), replacement);
+          assert.equal(currentSession(peer), other);
+          assert.isTrue(yield* routing.claude.adapter.hasSession(thread));
+          assert.isTrue(yield* routing.codex.adapter.hasSession(peer));
+        } finally {
+          for (const id of [thread, peer]) {
+            const token = currentSession(id);
+            if (token) forgetProcessSession(id, token);
+          }
+          inspect.mockRestore();
+          stop.mockRestore();
+        }
+      }),
   );
 
   it.effect("recovers stale sessions for sendTurn using persisted cwd", () =>

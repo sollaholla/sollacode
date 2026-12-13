@@ -338,6 +338,32 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         ]);
       }),
   );
+  it.effect("rotates a reconnect token without stopping a survivor from the prior server", () =>
+    Effect.gen(function* () {
+      const { start, live, stopped, registry } = yield* fixture;
+      const thread = "vibe-item:a";
+      const survivor = yield* start(thread, 110);
+      const next = registry("next");
+      const connect = Effect.fnUntraced(function* (pid: number) {
+        yield* next.start(thread, NodePath.resolve("fixture"));
+        yield* next.finishLaunch(thread);
+        const token = currentSession(thread);
+        assert.isDefined(token);
+        live.set(token, [{ ...job, pid, group: pid, session: pid }]);
+        return token;
+      });
+      const outgoing = yield* connect(111);
+      const replacement = yield* connect(112);
+      yield* next.sweep;
+      const resume = yield* next.recovery(thread);
+      assert.deepEqual(stopped, [outgoing]);
+      assert.deepEqual([...live.keys()], [survivor, replacement]);
+      assert.equal(currentSession(thread), replacement);
+      assert.include(resume?.text, "Surviving processes runner (110)");
+      assert.include(resume?.text, "Wait for survivors");
+      assert.notInclude(resume?.text, "runner (112)");
+    }),
+  );
   it.effect("never stops a recycled pid and reports the original job as interrupted", () =>
     Effect.gen(function* () {
       const { sql, first, registry, start, live, stopped } = yield* fixture;
