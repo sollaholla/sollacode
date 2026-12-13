@@ -1,0 +1,671 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Streams git objects straight to disk under a process deadline.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { ensurePrivateDirectory, hashFile, isWindows, systemRoot } from "./files.ts";
+import {
+  PathCollisions,
+  abortsWindowsPath,
+  foldedPath,
+  isUnderRoot,
+  repoPathProblem,
+} from "./repoPaths.ts";
+
+/**
+ * Materializes one commit's tracked files from git objects. Nothing comes from
+ * a working tree, so uncommitted edits, ignored files, `.gitattributes`
+ * filters, export rules and hooks never reach the snapshot, and every byte is
+ * checked against the blob id it claims to be.
+ */
+
+const GIT_TIMEOUT_MS = 120_000;
+const MAX_GIT_OUTPUT = 64 * 1024 * 1024;
+
+export class SnapshotRefused extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+export type ObjectFormat = "sha1" | "sha256";
+
+/** The object format an exact commit id implies. */
+export const formatOf = (oid: string): ObjectFormat | undefined =>
+  /^[0-9a-f]{40}$/u.test(oid) ? "sha1" : /^[0-9a-f]{64}$/u.test(oid) ? "sha256" : undefined;
+
+/** Largest commit or tree object git may load for planning. */
+const MAX_TREE_OBJECT_BYTES = 16 * 1024 * 1024;
+/**
+ * Largest single allocation any git call may make unless it sets its own.
+ * Metadata lookups can loop on a malformed pack (a delta whose base is
+ * itself), growing memory until this cap stops them.
+ */
+const DEFAULT_ALLOC_LIMIT = MAX_TREE_OBJECT_BYTES + 1024 * 1024;
+/** Smallest single allocation git may make while extracting blobs. */
+const BLOB_ALLOC_FLOOR = 256 * 1024 * 1024;
+
+/**
+ * Plumbing only: no replace refs, no system or global config, no prompts or
+ * locks, and no transport of any kind. Git also never reads the repository's
+ * own config, hooks or refs: `GIT_DIR` is a runner-owned directory and only
+ * the object store is borrowed, so includes, partial-clone remotes and other
+ * repository settings cannot reach the host. `allocLimit` caps any single
+ * allocation, so a small compressed object cannot expand without bound.
+ * `PATH` is only git's own folder and the system folders: Windows also looks
+ * for DLLs on `PATH`, and the server's could name a checkout.
+ */
+export function gitEnv(
+  source: { readonly git: string; readonly gitDir: string; readonly objects: string },
+  allocLimit: number,
+  windows = isWindows,
+): NodeJS.ProcessEnv {
+  const system = systemRoot();
+  return {
+    PATH: windows
+      ? [NodePath.win32.dirname(source.git), NodePath.win32.join(system, "System32"), system].join(
+          ";",
+        )
+      : "/usr/bin:/bin",
+    ...(windows ? { SystemRoot: system, SystemDrive: system.slice(0, 2) } : {}),
+    GIT_DIR: source.gitDir,
+    GIT_OBJECT_DIRECTORY: source.objects,
+    GIT_ALLOC_LIMIT: String(allocLimit),
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_PROTOCOL_FROM_USER: "0",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: NodeOS.devNull,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_OPTIONAL_LOCKS: "0",
+    LC_ALL: "C",
+  };
+}
+
+const gitArgs = (args: ReadonlyArray<string>) => [
+  "--literal-pathspecs",
+  "--no-lazy-fetch",
+  "-c",
+  "protocol.allow=never",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=" + NodeOS.devNull,
+  ...args,
+];
+
+const realDirectory = (path: string) => {
+  const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isDirectory() === true && !stat.isSymbolicLink();
+};
+
+const realDirectoryAsync = (path: string) =>
+  NodeFS.promises.lstat(path).then(
+    (stat) => stat.isDirectory() && !stat.isSymbolicLink(),
+    () => false,
+  );
+
+/** Entries an object store may hold; a larger one needs `git gc` first. */
+export const MAX_STORE_ENTRIES = 500_000;
+
+/**
+ * A repository's object store that has been checked for this operation. Only
+ * `openObjectStore` makes one, so git never reads an unchecked store.
+ */
+export class ObjectStore {
+  readonly objects: string;
+  /** The owner's git executable, whose hash matched for this operation. */
+  readonly git: string;
+  private constructor(objects: string, git: string) {
+    this.objects = objects;
+    this.git = git;
+  }
+  /** @internal */
+  static checked(objects: string, git: string) {
+    return new ObjectStore(objects, git);
+  }
+}
+
+/** Where objects come from and which git reads them; an owner project fits. */
+export interface GitSource {
+  readonly repositoryRoot: string;
+  readonly git: { readonly path: string; readonly sha256: string };
+}
+
+const MAX_GIT_BINARY_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Checks `<repository>/.git/objects` before each operation reads it. Git opens
+ * objects by path, so a link anywhere in the store could lead it to another
+ * folder or a network share. Everything in the store must be a plain
+ * directory or file, alternate stores are refused, and the walk is bounded,
+ * asynchronous and stoppable. Git itself is the owner's pinned executable,
+ * never one found on PATH, which could sit inside a repository.
+ */
+export async function openObjectStore(
+  source: GitSource,
+  signal?: AbortSignal,
+  maxEntries = MAX_STORE_ENTRIES,
+): Promise<ObjectStore> {
+  if ((await hashFile(source.git.path, MAX_GIT_BINARY_BYTES, signal)) !== source.git.sha256)
+    throw new SnapshotRefused(
+      signal?.aborted ? "stopped" : "git does not match the owner's pinned hash",
+    );
+  const dotGit = NodePath.join(source.repositoryRoot, ".git");
+  const objects = NodePath.join(dotGit, "objects");
+  if (!(await realDirectoryAsync(dotGit)) || !(await realDirectoryAsync(objects)))
+    throw new SnapshotRefused("the repository has no plain .git object store");
+  let entries = 0;
+  const walk = async (directory: string, depth: number): Promise<void> => {
+    for await (const entry of await NodeFS.promises.opendir(directory, { bufferSize: 256 })) {
+      if (signal?.aborted) throw new SnapshotRefused("stopped");
+      if (++entries > maxEntries)
+        throw new SnapshotRefused("the object store holds too many files; run git gc");
+      // Checked before the name reaches any filesystem call.
+      if (abortsWindowsPath(entry.name))
+        throw new SnapshotRefused("the object store contains an unusable file name");
+      const path = NodePath.join(directory, entry.name);
+      // Checked here, after `info` itself proved to be a real directory.
+      // Windows matches names regardless of case and trailing dots or spaces.
+      // Folded like snapshot paths: `alternateſ` is `ALTERNATES` on NTFS.
+      const name = foldedPath(entry.name)
+        .toLowerCase()
+        .replace(/[. ]+$/u, "");
+      if (depth === 1 && (name === "alternates" || name === "http-alternates"))
+        throw new SnapshotRefused("repositories with alternate object stores are not supported");
+      // Directory entries report links and reparse points as links; an
+      // unknown type is resolved with lstat.
+      const kind = entry.isFile()
+        ? "file"
+        : entry.isDirectory()
+          ? "directory"
+          : entry.isSymbolicLink()
+            ? "link"
+            : await NodeFS.promises.lstat(path).then(
+                (stat) => (stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "link"),
+                () => "link",
+              );
+      if (kind === "file") continue;
+      if (kind === "directory" && depth < 3 && (await realDirectoryAsync(path))) {
+        await walk(path, depth + 1);
+        continue;
+      }
+      throw new SnapshotRefused("the object store contains a link or special file");
+    }
+  };
+  try {
+    await walk(objects, 0);
+  } catch (error) {
+    throw error instanceof SnapshotRefused
+      ? error
+      : new SnapshotRefused("the object store cannot be read");
+  }
+  return ObjectStore.checked(objects, source.git.path);
+}
+
+const gitDirectories = new Map<ObjectFormat, string>();
+
+/** A private, empty bare git directory with a fixed config, made once per process. */
+function runnerGitDirectory(format: ObjectFormat) {
+  const existing = gitDirectories.get(format);
+  if (existing && realDirectory(existing)) return existing;
+  const directory = ensurePrivateDirectory(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-verify-git-")),
+  );
+  if (!directory) throw new SnapshotRefused("a private git directory could not be made");
+  NodeFS.mkdirSync(NodePath.join(directory, "refs"), { mode: 0o700 });
+  NodeFS.writeFileSync(NodePath.join(directory, "HEAD"), "ref: refs/heads/main\n", { flag: "wx" });
+  NodeFS.writeFileSync(
+    NodePath.join(directory, "config"),
+    [
+      "[core]",
+      "\trepositoryformatversion = 1",
+      "\tbare = true",
+      "\tcommitGraph = false",
+      "[extensions]",
+      `\tobjectformat = ${format}`,
+      "",
+    ].join("\n"),
+    { flag: "wx", mode: 0o600 },
+  );
+  gitDirectories.set(format, directory);
+  return directory;
+}
+
+interface GitOptions {
+  /** The checked object store, and with it the git that may read it. */
+  readonly store: ObjectStore;
+  readonly format?: ObjectFormat;
+  readonly input?: string;
+  readonly signal?: AbortSignal;
+  /** Overrides the default cap, which every git call gets. */
+  readonly allocLimit?: number;
+}
+
+function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
+  const gitDir = runnerGitDirectory(options.format ?? "sha1");
+  return NodeChildProcess.spawn(options.store.git, gitArgs(args), {
+    cwd: gitDir,
+    env: gitEnv(
+      { git: options.store.git, gitDir, objects: options.store.objects },
+      options.allocLimit ?? DEFAULT_ALLOC_LIMIT,
+    ),
+    stdio: ["pipe", "pipe", "ignore"],
+    windowsHide: true,
+  });
+}
+
+/**
+ * Runs a git plumbing command and returns its bounded stdout. Aborting kills
+ * git and settles only once it has exited.
+ */
+export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<Buffer> {
+  const { signal } = options;
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new SnapshotRefused("stopped"));
+    const child = spawnGit(args, options);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timer = setTimeout(() => child.kill("SIGKILL"), GIT_TIMEOUT_MS);
+    const onAbort = () => child.kill("SIGKILL");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdout.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_GIT_OUTPUT) child.kill("SIGKILL");
+      else chunks.push(chunk);
+    });
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(options.input ?? "");
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) reject(new SnapshotRefused("stopped"));
+      else if (code === 0 && size <= MAX_GIT_OUTPUT) resolve(Buffer.concat(chunks));
+      else reject(new SnapshotRefused(`git ${args[0]} failed`));
+    });
+  });
+}
+
+export interface CommitIdentity {
+  readonly commit: string;
+  readonly tree: string;
+  readonly objectFormat: ObjectFormat;
+}
+
+/** Git older than 2.44 lacks `--no-lazy-fetch`; such hosts are unsupported. */
+async function requireGit(store: ObjectStore, signal?: AbortSignal) {
+  const version = /git version (\d+)\.(\d+)/u.exec(
+    (
+      await git(["--version"], { store, ...(signal ? { signal } : {}) }).catch(() =>
+        Buffer.alloc(0),
+      )
+    ).toString("utf8"),
+  );
+  if (signal?.aborted) throw new SnapshotRefused("stopped");
+  const [major, minor] = [Number(version?.[1] ?? 0), Number(version?.[2] ?? 0)];
+  if (major < 2 || (major === 2 && minor < 44))
+    throw new SnapshotRefused("git 2.44 or newer is required");
+}
+
+const MAX_OBJECT_BATCH_BYTES = 48 * 1024 * 1024;
+
+/**
+ * Reads commit or tree objects and checks every one against its id and
+ * expected type. Sizes are checked from object headers first, and git runs
+ * under an allocation cap, so an object that inflates past the limit is
+ * refused before git materializes it. Git does not hash loose objects when it
+ * reads them, so a rewritten commit or tree file would otherwise go unnoticed.
+ */
+async function readVerifiedObjects(
+  store: ObjectStore,
+  format: ObjectFormat,
+  oids: ReadonlyArray<string>,
+  type: "commit" | "tree",
+  signal?: AbortSignal,
+): Promise<Map<string, Buffer>> {
+  const request = {
+    store,
+    format,
+    input: oids.map((oid) => oid + "\n").join(""),
+    allocLimit: DEFAULT_ALLOC_LIMIT,
+    ...(signal ? { signal } : {}),
+  };
+  const headers = (await git(["cat-file", "--batch-check"], request)).toString("utf8").split("\n");
+  let total = 0;
+  for (const [index, oid] of oids.entries()) {
+    const header = /^([0-9a-f]+) (\w+) (\d{1,12})$/u.exec(headers[index] ?? "");
+    if (!header || header[1] !== oid) throw new SnapshotRefused(`${type} not found`);
+    if (header[2] !== type) throw new SnapshotRefused(`unreadable ${type} object`);
+    const size = Number(header[3]);
+    total += size;
+    if (size > MAX_TREE_OBJECT_BYTES || total > MAX_OBJECT_BATCH_BYTES)
+      throw new SnapshotRefused(`${type} objects too large`);
+  }
+  const output = await git(["cat-file", "--batch"], request);
+  const objects = new Map<string, Buffer>();
+  let offset = 0;
+  for (const oid of oids) {
+    const newline = output.indexOf(0x0a, offset);
+    const header = /^([0-9a-f]+) (\w+) (\d{1,12})$/u.exec(output.toString("utf8", offset, newline));
+    if (newline < 0 || !header || header[1] !== oid || header[2] !== type)
+      throw new SnapshotRefused(`unreadable ${type} object`);
+    const size = Number(header[3]);
+    const body = output.subarray(newline + 1, newline + 1 + size);
+    if (body.length !== size || output[newline + 1 + size] !== 0x0a)
+      throw new SnapshotRefused(`truncated ${type} object`);
+    const hash = NodeCrypto.createHash(format)
+      .update(`${type} ${size}\0`)
+      .update(body)
+      .digest("hex");
+    if (hash !== oid) throw new SnapshotRefused(`${type} object does not match its id`);
+    objects.set(oid, body);
+    offset = newline + 2 + size;
+  }
+  return objects;
+}
+
+/** Resolves an exact commit id and its verified root tree. Abbreviations and refs are refused. */
+export async function resolveCommit(
+  source: GitSource,
+  commit: string,
+  signal?: AbortSignal,
+): Promise<CommitIdentity> {
+  const format = formatOf(commit);
+  if (!format) throw new SnapshotRefused("not a full commit id");
+  const store = await openObjectStore(source, signal);
+  await requireGit(store, signal);
+  const body = (await readVerifiedObjects(store, format, [commit], "commit", signal)).get(commit);
+  const tree = /^tree ([0-9a-f]+)\n/u.exec(body?.toString("utf8", 0, 200) ?? "")?.[1];
+  if (!tree || tree.length !== commit.length) throw new SnapshotRefused("unreadable commit");
+  return { commit, tree, objectFormat: format };
+}
+
+export interface SnapshotEntry {
+  readonly path: string;
+  readonly oid: string;
+  readonly size: number;
+  readonly executable: boolean;
+}
+
+export interface SnapshotPlan {
+  readonly entries: ReadonlyArray<SnapshotEntry>;
+  readonly bytes: number;
+  /** Undefined for the whole tree; otherwise the owner's include roots. */
+  readonly roots: ReadonlyArray<string> | undefined;
+}
+
+export interface SnapshotLimits {
+  readonly maxFiles: number;
+  readonly maxSnapshotBytes: number;
+}
+
+// `ignoreBOM` keeps a leading U+FEFF: names must stay exactly as committed.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const MAX_TREE_DEPTH = 64;
+
+/** Entries of a verified tree object: `<mode> <name>\0<raw id>` repeated. */
+function* parseTree(body: Buffer, oidBytes: number) {
+  let offset = 0;
+  while (offset < body.length) {
+    const space = body.indexOf(0x20, offset);
+    const nul = space < 0 ? -1 : body.indexOf(0x00, space);
+    if (space < 0 || nul < 0 || nul + 1 + oidBytes > body.length)
+      throw new SnapshotRefused("unreadable tree object");
+    let name: string;
+    try {
+      name = utf8.decode(body.subarray(space + 1, nul));
+    } catch {
+      throw new SnapshotRefused("a path is not valid UTF-8");
+    }
+    yield {
+      mode: body.toString("ascii", offset, space),
+      name,
+      oid: body.toString("hex", nul + 1, nul + 1 + oidBytes),
+    };
+    offset = nul + 1 + oidBytes;
+  }
+}
+
+/**
+ * Lists what a snapshot would write, from the verified commit and trees, and
+ * refuses it before anything is written: links, submodules, unsafe or
+ * colliding paths, and anything over the limits.
+ */
+export async function planSnapshot(
+  source: GitSource,
+  identity: CommitIdentity,
+  roots: ReadonlyArray<string> | undefined,
+  limits: SnapshotLimits,
+  signal?: AbortSignal,
+): Promise<SnapshotPlan> {
+  const store = await openObjectStore(source, signal);
+  const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
+  const wanted = (path: string) => !roots || roots.some((root) => isUnderRoot(path, root));
+  const onTheWay = (directory: string) =>
+    !roots ||
+    roots.some((root) => isUnderRoot(directory, root) || root.startsWith(directory + "/"));
+  const blobs: { path: string; oid: string; executable: boolean }[] = [];
+  const collisions = new PathCollisions();
+  let level: { path: string; oid: string }[] = [{ path: "", oid: identity.tree }];
+  let treeBytes = 0;
+  // Every entry of every tree reference counts, directories included: a small
+  // tree can name the same subtree thousands of times.
+  const maxEntries = limits.maxFiles * 2;
+  let expanded = 0;
+  for (let depth = 0; level.length > 0; depth++) {
+    if (depth > MAX_TREE_DEPTH) throw new SnapshotRefused("tree nested too deeply");
+    const trees = await readVerifiedObjects(
+      store,
+      identity.objectFormat,
+      [...new Set(level.map((tree) => tree.oid))],
+      "tree",
+      signal,
+    );
+    const next: { path: string; oid: string }[] = [];
+    for (const tree of level) {
+      const body = trees.get(tree.oid)!;
+      treeBytes += body.length;
+      if (treeBytes > MAX_OBJECT_BATCH_BYTES * 4) throw new SnapshotRefused("trees too large");
+      for (const entry of parseTree(body, oidBytes)) {
+        if (++expanded > maxEntries) throw new SnapshotRefused("too many entries");
+        const path = tree.path ? `${tree.path}/${entry.name}` : entry.name;
+        if (entry.mode === "40000") {
+          if (onTheWay(path)) {
+            const problem = repoPathProblem(path);
+            if (problem)
+              throw new SnapshotRefused(`unsafe path (${problem}): ${path.slice(0, 200)}`);
+            next.push({ path, oid: entry.oid });
+          }
+          continue;
+        }
+        if (!wanted(path)) continue;
+        if (entry.mode === "120000")
+          throw new SnapshotRefused(`symbolic link: ${path.slice(0, 200)}`);
+        if (entry.mode === "160000") throw new SnapshotRefused(`submodule: ${path.slice(0, 200)}`);
+        if (entry.mode !== "100644" && entry.mode !== "100755")
+          throw new SnapshotRefused(`unsupported entry: ${path.slice(0, 200)}`);
+        const problem = repoPathProblem(path);
+        if (problem) throw new SnapshotRefused(`unsafe path (${problem}): ${path.slice(0, 200)}`);
+        if (!collisions.add(path))
+          throw new SnapshotRefused(`colliding path: ${path.slice(0, 200)}`);
+        blobs.push({ path, oid: entry.oid, executable: entry.mode === "100755" });
+        if (blobs.length > limits.maxFiles) throw new SnapshotRefused("too many files");
+      }
+    }
+    level = next;
+  }
+  for (const root of roots ?? [])
+    if (!blobs.some((blob) => isUnderRoot(blob.path, root)))
+      throw new SnapshotRefused(`include root not in the commit: ${root}`);
+  if (blobs.length === 0) throw new SnapshotRefused("empty snapshot");
+  // Sizes come from object headers; each blob's content and size are
+  // verified against its id when it is written.
+  const checks = await git(["cat-file", "--batch-check"], {
+    store,
+    format: identity.objectFormat,
+    input: blobs.map((blob) => blob.oid + "\n").join(""),
+    ...(signal ? { signal } : {}),
+  });
+  const lines = checks.toString("utf8").split("\n");
+  const entries: SnapshotEntry[] = [];
+  let bytes = 0;
+  for (const [index, blob] of blobs.entries()) {
+    const match = /^([0-9a-f]+) blob (\d+)$/u.exec(lines[index] ?? "");
+    if (!match || match[1] !== blob.oid) throw new SnapshotRefused("missing blob");
+    const size = Number(match[2]);
+    bytes += size;
+    if (bytes > limits.maxSnapshotBytes)
+      throw new SnapshotRefused("snapshot larger than its limit");
+    entries.push({ ...blob, size });
+  }
+  return { entries, bytes, roots };
+}
+
+/** Refuses a snapshot that would leave less than `reserve` bytes free. */
+export function checkDiskBudget(directory: string, plan: SnapshotPlan, reserve: number) {
+  const stats = NodeFS.statfsSync(directory);
+  const free = stats.bavail * stats.bsize;
+  // Allocation slack: a block per file is charged on top of the content.
+  const needed = plan.bytes + plan.entries.length * stats.bsize;
+  if (free - needed < reserve) throw new SnapshotRefused("not enough free disk space");
+}
+
+/**
+ * Streams every planned blob from `git cat-file --batch` into `root`, which
+ * must be a new empty directory the runner created. Files are created
+ * exclusively, so nothing can be written through an existing name.
+ */
+export async function writeSnapshot(
+  source: GitSource,
+  identity: CommitIdentity,
+  plan: SnapshotPlan,
+  root: string,
+  signal?: AbortSignal,
+  /** Smallest blob allocation cap; lowered only by tests. */
+  allocFloor = BLOB_ALLOC_FLOOR,
+): Promise<void> {
+  if (signal?.aborted) throw new SnapshotRefused("stopped");
+  const store = await openObjectStore(source, signal);
+  // A packed blob can be a delta against a far larger base that git must
+  // inflate first, so blob reads are capped too, at twice the largest blob.
+  const largest = plan.entries.reduce((max, entry) => Math.max(max, entry.size), 0);
+  const child = spawnGit(["cat-file", "--batch"], {
+    store,
+    format: identity.objectFormat,
+    allocLimit: Math.max(allocFloor, 2 * largest + 1024 * 1024),
+  });
+  // A stalled object stream must not hold the runner forever: one minute,
+  // plus a minute per GiB copied.
+  const deadline = setTimeout(
+    () => child.kill("SIGKILL"),
+    60_000 * (1 + Math.ceil(plan.bytes / 1024 ** 3)),
+  );
+  const onAbort = () => child.kill("SIGKILL");
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  child.stdin.on("error", () => undefined);
+  child.stdin.end(plan.entries.map((entry) => entry.oid + "\n").join(""));
+  const directories = new Set<string>();
+  let current:
+    | { entry: SnapshotEntry; fd: number; hash: NodeCrypto.Hash; remaining: number }
+    | undefined;
+  try {
+    let pending: Buffer = Buffer.alloc(0);
+    let index = 0;
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      while (pending.length) {
+        if (!current) {
+          const newline = pending.indexOf(0x0a);
+          if (newline < 0) {
+            if (pending.length > 256) throw new SnapshotRefused("unreadable object header");
+            break;
+          }
+          const header = pending.subarray(0, newline).toString("utf8");
+          pending = pending.subarray(newline + 1);
+          const entry = plan.entries[index++];
+          const parsed = /^([0-9a-f]+) blob (\d+)$/u.exec(header);
+          if (!entry || !parsed || parsed[1] !== entry.oid || Number(parsed[2]) !== entry.size)
+            throw new SnapshotRefused("object does not match the tree");
+          const path = NodePath.join(root, ...entry.path.split("/"));
+          const parent = NodePath.dirname(path);
+          if (!directories.has(parent)) {
+            NodeFS.mkdirSync(parent, { recursive: true, mode: 0o755 });
+            directories.add(parent);
+          }
+          const hash = NodeCrypto.createHash(identity.objectFormat);
+          hash.update(`blob ${entry.size}\0`);
+          const fd = NodeFS.openSync(path, "wx", entry.executable ? 0o755 : 0o644);
+          current = { entry, fd, hash, remaining: entry.size };
+        }
+        if (current.remaining > 0) {
+          const take = Math.min(current.remaining, pending.length);
+          const part = pending.subarray(0, take);
+          current.hash.update(part);
+          for (let written = 0; written < part.length; )
+            written += NodeFS.writeSync(current.fd, part, written, part.length - written);
+          current.remaining -= take;
+          pending = pending.subarray(take);
+          if (current.remaining > 0) break;
+        }
+        // Each object is followed by one newline.
+        if (pending.length === 0) break;
+        if (pending[0] !== 0x0a) throw new SnapshotRefused("unreadable object stream");
+        pending = pending.subarray(1);
+        const done = current;
+        current = undefined;
+        NodeFS.closeSync(done.fd);
+        if (done.hash.digest("hex") !== done.entry.oid)
+          throw new SnapshotRefused(
+            `content does not match its id: ${done.entry.path.slice(0, 200)}`,
+          );
+      }
+    }
+    if (current || index !== plan.entries.length || pending.length)
+      throw new SnapshotRefused("incomplete object stream");
+    if ((await exited) !== 0) throw new SnapshotRefused("git cat-file failed");
+  } catch (error) {
+    if (current) NodeFS.closeSync(current.fd);
+    child.kill("SIGKILL");
+    throw error instanceof SnapshotRefused ? error : new SnapshotRefused("snapshot write failed");
+  } finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** Paths that differ between two commits, tree to tree, at most `limit`. */
+export async function changedPaths(
+  source: GitSource,
+  from: string,
+  to: string,
+  limit: number,
+): Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean } | undefined> {
+  const format = formatOf(from);
+  if (!format || formatOf(to) !== format) return undefined;
+  try {
+    const store = await openObjectStore(source);
+    const output = await git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to], {
+      store,
+      format,
+      allocLimit: DEFAULT_ALLOC_LIMIT,
+    });
+    const paths = output.toString("utf8").split("\0").filter(Boolean);
+    return { paths: paths.slice(0, limit), truncated: paths.length > limit };
+  } catch {
+    return undefined;
+  }
+}

@@ -425,6 +425,7 @@ export type VibeReviewStatus = typeof VibeReviewStatus.Type;
 const EvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(1200));
 const EvidenceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128));
+/** Who captured a graphics view. */
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
@@ -433,7 +434,8 @@ export const VibeReviewSubmission = Schema.Struct({
   checks: Schema.Array(
     Schema.Struct({
       criterion: EvidenceLabel,
-      source: Schema.Literals([...EvidenceSource.literals, "attested-ci"]),
+      // `runner` checks name a verification runner receipt that Solla itself checks.
+      source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
       status: EvidenceStatus,
       steps: EvidenceText,
       result: EvidenceText,

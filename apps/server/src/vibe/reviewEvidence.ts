@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
+import { noRunnerGate, type RunnerGate } from "./verification/VibeVerification.ts";
 
 export const evidenceBytes = (evidence: VibeReviewEvidence) =>
   Buffer.byteLength(JSON.stringify(evidence));
@@ -106,11 +107,12 @@ export function attachCi(
 export function releaseBlockers(
   item: Brief,
   review: (Submission & Pick<VibeReviewRecord, "status">) | null,
+  runner: RunnerGate = noRunnerGate,
 ) {
   if (review && !review.workspaceFingerprint && !review.reviewedCommit)
     return ["No verifiable revision. Inspect the folder and accept manually."];
   return review?.status === "passed"
-    ? reviewBlockers(item, review)
+    ? reviewBlockers(item, review, runner)
     : ["No passing review for this revision"];
 }
 
@@ -129,15 +131,29 @@ export function evidencePrompt(item: Brief, review: Round) {
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
     `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
-    "Only passed reviewer checks or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
+    "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, status passed, suite steps, counts as result and digest as artifact.",
     ...reviewCriteria(item).map(({ id, text }) => `${id} ${text}`),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
+    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
   ].join("\n");
 }
 
-export function reviewBlockers(item: Brief, review: Submission): string[] {
+/** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
+const receiptIdOf = (artifact: string) =>
+  /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
+
+/**
+ * Why a review cannot approve its item yet. `runner` holds the receipts Solla
+ * verified for the reviewed commit; a reviewer's text can never stand in for
+ * one, and required runner checks block until they pass.
+ */
+export function reviewBlockers(
+  item: Brief,
+  review: Submission,
+  runner: RunnerGate = noRunnerGate,
+): string[] {
   const evidence = review.evidence;
   const criteria = reviewCriteria(item);
   if (!criteria.length)
@@ -149,7 +165,7 @@ export function reviewBlockers(item: Brief, review: Submission): string[] {
       `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
     ];
   }
-  const issues: string[] = [];
+  const issues: string[] = [...runner.blockers];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
     issues.push("Discipline grades are missing or below target");
   const pending = new Map(criteria.map((c) => [c.id, c.text]));
@@ -187,6 +203,14 @@ export function reviewBlockers(item: Brief, review: Submission): string[] {
         block("missing or changed CI provenance");
         continue;
       }
+    }
+    if (check.source === "runner") {
+      const receiptId = receiptIdOf(check.artifact);
+      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
+        issues.push(
+          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
+        );
+      continue;
     }
     if (
       (check.source !== "reviewer" && check.source !== "attested-ci") ||

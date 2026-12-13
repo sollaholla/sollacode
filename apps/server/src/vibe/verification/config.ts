@@ -1,0 +1,355 @@
+// @effect-diagnostics nodeBuiltinImport:off - The owner file is read with descriptor checks.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as Schema from "effect/Schema";
+
+import { isWindows, readBoundedFile, sha256Hex } from "./files.ts";
+import { repoPathProblem } from "./repoPaths.ts";
+
+/**
+ * Owner configuration for the Vibe verification runner. It lives in the Solla
+ * state directory, outside every checkout, and only the person who owns the
+ * install edits it. Nothing a builder, reviewer or item brief writes can add
+ * or change a command. Absent means the runner is off.
+ */
+export const VERIFICATION_CONFIG_FILE = "vibe-verification.json";
+
+const MAX_CONFIG_BYTES = 256 * 1024;
+const GiB = 1024 * 1024 * 1024;
+const MiB = 1024 * 1024;
+
+export const DEFAULT_LIMITS = {
+  maxFiles: 200_000,
+  maxSnapshotBytes: 4 * GiB,
+  diskReserveBytes: 8 * GiB,
+  /**
+   * Host memory kept free while a command runs. This is a guard checked
+   * twice a second, not a hard cap: a run is stopped once free memory falls
+   * below it. 0 turns the guard off.
+   */
+  memoryReserveBytes: 2 * GiB,
+  maxOutputBytes: 8 * MiB,
+  maxResultBytes: 8 * MiB,
+} as const;
+
+// Any control character, or a quote that would end the TOML literal string the
+// sandbox profile is written with.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_PATH = /[\u0000-\u001f\u007f']/u;
+/**
+ * A path that names one place whatever the current directory or drive: on
+ * Windows a drive letter and separator (`C:/Tools`), never `\Tools`, which
+ * resolves against whichever drive a process starts on, nor a UNC or device
+ * path; elsewhere a leading `/`.
+ */
+export function fullyQualified(path: string, windows = isWindows): boolean {
+  if (UNSAFE_PATH.test(path)) return false;
+  return windows ? /^[A-Za-z]:[\\/](?![\\/])/u.test(path) : path.startsWith("/");
+}
+
+const AbsolutePath = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(1024),
+  Schema.makeFilter((value) => fullyQualified(value), {
+    expected:
+      "a fully qualified path (with a drive letter on Windows) without quotes or control characters",
+  }),
+);
+const RepoPath = Schema.String.check(
+  Schema.makeFilter((value) => repoPathProblem(value) === undefined, {
+    expected: "a relative repository path",
+  }),
+);
+// NUL ends a native argument early; line breaks would forge log lines.
+// eslint-disable-next-line no-control-regex
+const ARGUMENT_BREAK = /[\u0000\r\n]/u;
+const Argument = Schema.String.check(
+  Schema.isMaxLength(4096),
+  Schema.makeFilter((value) => !ARGUMENT_BREAK.test(value), {
+    expected: "an argument without NUL or line breaks",
+  }),
+);
+const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+const unique = <T>(values: ReadonlyArray<T>) => new Set(values).size === values.length;
+
+// Shells and script hosts would turn one argument into a program. Interpreters
+// that run a repository file with an argument list (python, node) are allowed:
+// the sandbox, not the argv, contains what that code does.
+const SHELLS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "csh",
+  "tcsh",
+  "cmd",
+  "powershell",
+  "pwsh",
+  "wsl",
+  "env",
+  "wscript",
+  "cscript",
+  "mshta",
+  "rundll32",
+]);
+const SCRIPT_EXTENSIONS = new Set([".cmd", ".bat", ".ps1", ".sh", ".vbs", ".vbe", ".js", ".wsf"]);
+
+export function programProblem(program: string): string | undefined {
+  if (!fullyQualified(program)) return "not-absolute";
+  const base = NodePath.basename(program).toLowerCase();
+  const extension = NodePath.extname(base);
+  if (SCRIPT_EXTENSIONS.has(extension)) return "script";
+  const stem = extension === ".exe" || extension === ".com" ? base.slice(0, -4) : base;
+  return SHELLS.has(stem) ? "shell" : undefined;
+}
+
+export const OUTPUT_PLACEHOLDER = "{output}";
+export const TMP_PLACEHOLDER = "{tmp}";
+
+/**
+ * Variables the runner sets for every command. Windows matches names
+ * regardless of case, so owner variables may not use these in any case.
+ */
+export const RUNNER_ENV = new Set([
+  "PATH",
+  "SYSTEMROOT",
+  "WINDIR",
+  "SYSTEMDRIVE",
+  "HOME",
+  "USERPROFILE",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "CODEX_HOME",
+  "LOCALAPPDATA",
+]);
+
+/** Artifact names captured output takes. */
+const RESERVED_RESULTS = new Set(["stdout.txt", "stderr.txt"]);
+
+export const VerificationCommand = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/u)),
+  argv: Schema.Array(Argument).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(64),
+    Schema.makeFilter((argv) => programProblem(argv[0] ?? "") === undefined, {
+      expected: "an absolute native program as the first argument, not a shell or script",
+    }),
+  ),
+  /** Repository paths to copy. Absent copies the whole tree; present is a partial snapshot. */
+  includeRoots: Schema.optionalKey(
+    Schema.Array(RepoPath).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(64),
+      Schema.makeFilter(unique),
+    ),
+  ),
+  timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 3600 })),
+  resultFiles: Schema.Array(
+    Schema.String.check(
+      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
+      Schema.makeFilter((name) => repoPathProblem(name) === undefined, {
+        expected: "a file name that is safe on every host",
+      }),
+      Schema.makeFilter((name) => !RESERVED_RESULTS.has(name.toLowerCase()), {
+        expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
+      }),
+    ),
+  ).check(
+    Schema.isMaxLength(16),
+    Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
+      expected: "result file names that differ by more than letter case",
+    }),
+  ),
+  /** Keep standard output as an artifact; a bounded tail is always kept. */
+  captureStdout: Schema.optionalKey(Schema.Boolean),
+  /** Parse the final Python unittest line into run, failure, error and skip counts. */
+  summary: Schema.optionalKey(Schema.Literal("python-unittest")),
+  /** Approval needs a passed receipt of this command for the reviewed commit. */
+  required: Schema.optionalKey(Schema.Boolean),
+  /** Owner-declared reason this command cannot run here, such as a licensed GPU. */
+  unsupported: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  ),
+});
+export type VerificationCommand = typeof VerificationCommand.Type;
+
+const Limits = Schema.Struct({
+  maxFiles: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1_000_000 })),
+  ),
+  maxSnapshotBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 * GiB })),
+  ),
+  diskReserveBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1024 * GiB })),
+  ),
+  memoryReserveBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1024 * GiB })),
+  ),
+  maxOutputBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 * MiB })),
+  ),
+  maxResultBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 * MiB })),
+  ),
+});
+
+export const VerificationProject = Schema.Struct({
+  repositoryRoot: AbsolutePath,
+  /** The Codex executable that provides the sandbox, pinned by hash. */
+  codex: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  /**
+   * The native git executable that reads the repository's objects, pinned by
+   * hash. On Windows use Git's `mingw64/bin/git.exe`, not the `cmd` launcher.
+   */
+  git: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  /** Owner directories commands may read, such as an interpreter or toolchain. */
+  readRoots: Schema.optionalKey(
+    Schema.Array(AbsolutePath).check(Schema.isMaxLength(16), Schema.makeFilter(unique)),
+  ),
+  /** The only environment variables commands get besides the runner's own. */
+  env: Schema.optionalKey(
+    Schema.Record(
+      Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u)),
+      Argument,
+    ).check(
+      Schema.isMaxProperties(32),
+      Schema.makeFilter(
+        (env) => Object.keys(env).every((name) => !RUNNER_ENV.has(name.toUpperCase())),
+        { expected: "no variable the runner sets itself (PATH, SystemRoot, TEMP, …) in any case" },
+      ),
+      Schema.makeFilter((env) => unique(Object.keys(env).map((name) => name.toUpperCase())), {
+        expected: "variable names that differ by more than letter case",
+      }),
+    ),
+  ),
+  limits: Schema.optionalKey(Limits),
+  commands: Schema.Array(VerificationCommand).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(32),
+    Schema.makeFilter((commands) => unique(commands.map((command) => command.id)), {
+      expected: "unique command ids",
+    }),
+  ),
+});
+export type VerificationProject = typeof VerificationProject.Type;
+
+export const VerificationConfig = Schema.Struct({
+  version: Schema.Literal(1),
+  projects: Schema.Array(VerificationProject).check(Schema.isMaxLength(32)),
+});
+export type VerificationConfig = typeof VerificationConfig.Type;
+
+const decodeConfig = Schema.decodeUnknownExit(Schema.fromJsonString(VerificationConfig));
+
+export type LoadedVerificationConfig =
+  | { readonly status: "absent" }
+  | { readonly status: "invalid"; readonly reason: string }
+  | { readonly status: "ok"; readonly config: VerificationConfig };
+
+/** Reads the owner file. Unknown keys, oversized files and links are refused. */
+export function loadVerificationConfig(stateDir: string): LoadedVerificationConfig {
+  const path = NodePath.join(stateDir, VERIFICATION_CONFIG_FILE);
+  if (!NodeFS.existsSync(path)) return { status: "absent" };
+  const data = readBoundedFile(path, MAX_CONFIG_BYTES);
+  if (!data) return { status: "invalid", reason: "unreadable or larger than 256 KiB" };
+  const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error" });
+  return decoded._tag === "Success"
+    ? { status: "ok", config: decoded.value }
+    : { status: "invalid", reason: "does not match the verification schema" };
+}
+
+const comparePath = (path: string) => (isWindows ? path.toLowerCase() : path);
+
+const realPath = (path: string) => {
+  try {
+    return comparePath(NodeFS.realpathSync.native(path));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Whether `path` lies inside `checkout`, by real path. Anything there could be
+ * the repository's own files. An unresolvable path counts as inside.
+ */
+export function insideCheckout(path: string, checkout: string): boolean {
+  const child = realPath(path);
+  const parent = realPath(checkout);
+  if (child === undefined || parent === undefined) return true;
+  return (
+    child === parent ||
+    child.startsWith(parent.endsWith(NodePath.sep) ? parent : parent + NodePath.sep)
+  );
+}
+
+/** Whether the Solla state folder lies inside a checkout. */
+export const stateOverlaps = (stateDir: string, checkout: string) =>
+  insideCheckout(stateDir, checkout);
+
+/**
+ * The owner's entry for a repository, matched by real path. `unresolved`
+ * when an entry names this repository but either side cannot be resolved
+ * right now (renamed, unmounted or unreadable): required checks must then
+ * fail closed instead of looking unconfigured.
+ */
+export function projectFor(
+  config: VerificationConfig,
+  repositoryRoot: string,
+): VerificationProject | "unresolved" | undefined {
+  const raw = comparePath(NodePath.resolve(repositoryRoot));
+  const real = realPath(repositoryRoot);
+  let unresolved = false;
+  for (const project of config.projects) {
+    const projectReal = realPath(project.repositoryRoot);
+    if (real !== undefined && real === projectReal) return project;
+    const projectRaw = comparePath(NodePath.resolve(project.repositoryRoot));
+    if (
+      projectRaw === raw ||
+      projectRaw === real ||
+      (projectReal !== undefined && projectReal === raw)
+    )
+      unresolved = true;
+  }
+  return unresolved ? "unresolved" : undefined;
+}
+
+export const limitsFor = (project: VerificationProject) => ({
+  ...DEFAULT_LIMITS,
+  ...project.limits,
+});
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.keys(value)
+        .toSorted()
+        .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
+    );
+  return value;
+}
+
+/**
+ * Identifies everything about a command that can change its result: the
+ * command itself, its environment, readable roots, limits and the pinned
+ * sandbox. A receipt only counts for the hash it was produced under.
+ */
+export function commandHash(project: VerificationProject, command: VerificationCommand): string {
+  return sha256Hex(
+    JSON.stringify(
+      canonical({
+        command,
+        codex: project.codex.sha256,
+        git: project.git.sha256,
+        readRoots: project.readRoots ?? [],
+        env: project.env ?? {},
+        limits: limitsFor(project),
+        platform: isWindows ? "windows" : "posix",
+      }),
+    ),
+  );
+}
