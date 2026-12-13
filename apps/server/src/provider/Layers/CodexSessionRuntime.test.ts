@@ -25,8 +25,10 @@ import {
   checkReviewerInventory,
   disabledReviewerFeatures,
   isReviewerToolApproval,
+  checkReviewerServerNamesUnchanged,
   MAX_REVIEWER_MCP_SERVERS,
   reviewerMcpServerOverrides,
+  reviewerUserServerNames,
 } from "./codexSessionRuntime/reviewerIsolation.ts";
 import { CODEX_APP_SERVER_CONFIG_ARGS, codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import {
@@ -1189,37 +1191,77 @@ it("only approves scoped background calls, including read-only artifact actions"
 
 it.effect("switches off every configured server except the review server by bare name", () =>
   Effect.gen(function* () {
-    const read = (mcp_servers: unknown) =>
-      reviewerMcpServerOverrides({
-        config: { mcp_servers } as EffectCodexSchema.V2ConfigReadResponse["config"],
-        origins: {},
-      }).pipe(Effect.result);
-    const ok = yield* read({ "example-stdio": {}, example_js: {}, "t3-code": {} });
+    const review = {
+      url: "http://127.0.0.1:1/mcp",
+      bearer_token_env_var: "T3_MCP_BEARER_TOKEN",
+      required: true,
+      enabled_tools: [],
+      environment_id: "local",
+      enabled: true,
+      tool_timeout_sec: null,
+    };
+    const config = (table: unknown) => ({ config: { mcp_servers: table }, origins: {} });
+    const names = (table: unknown) => reviewerUserServerNames(config(table)).pipe(Effect.result);
+    const ok = yield* names({ "example-stdio": {}, example_js: {}, "t3-code": review });
     NodeAssert.equal(ok._tag, "Success");
-    if (ok._tag === "Success")
-      NodeAssert.deepEqual(ok.success, {
+    if (ok._tag === "Success") {
+      NodeAssert.deepEqual(ok.success, ["example-stdio", "example_js"]);
+      NodeAssert.deepEqual(reviewerMcpServerOverrides(ok.success), {
         "mcp_servers.example-stdio.enabled": false,
         "mcp_servers.example_js.enabled": false,
       });
-    NodeAssert.deepEqual(yield* reviewerMcpServerOverrides({ config: {}, origins: {} }), {});
+    }
+    const failsWith = (
+      result: { readonly _tag: string; readonly failure?: { readonly message: string } },
+      reason: string,
+    ) => {
+      NodeAssert.equal(result._tag, "Failure", reason);
+      NodeAssert.match(result.failure?.message ?? "", new RegExp(`\\(${reason}\\)\\.$`));
+    };
     for (const [table, reason] of [
+      [undefined, "invalid-server-config"],
       [["list"], "invalid-server-config"],
       ["text", "invalid-server-config"],
-      [{ "dotted.name": {} }, "unsupported-server-name"],
-      [{ 'quoted"name': {} }, "unsupported-server-name"],
-      [{ "": {} }, "unsupported-server-name"],
+      [{}, "reserved-server-name"],
+      [{ "t3-code": { ...review, http_headers_helper: "run-me" } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, command: "node" } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, enabled: false } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, tool_timeout_sec: 5 } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, environment_id: "remote" } }, "reserved-server-name"],
+      [{ "t3-code": review, "dotted.name": {} }, "unsupported-server-name"],
+      [{ "t3-code": review, 'quoted"name': {} }, "unsupported-server-name"],
+      [{ "t3-code": review, "": {} }, "unsupported-server-name"],
       [
-        Object.fromEntries(
-          Array.from({ length: MAX_REVIEWER_MCP_SERVERS + 1 }, (_, i) => [`s${i}`, {}]),
-        ),
+        {
+          "t3-code": review,
+          ...Object.fromEntries(
+            Array.from({ length: MAX_REVIEWER_MCP_SERVERS + 1 }, (_, i) => [`s${i}`, {}]),
+          ),
+        },
         "too-many-servers",
       ],
-    ] as const) {
-      const result = yield* read(table);
-      NodeAssert.equal(result._tag, "Failure", reason);
-      if (result._tag === "Failure")
-        NodeAssert.match(result.failure.message, new RegExp(`\\(${reason}\\)\\.$`));
-    }
+    ] as const)
+      failsWith(yield* names(table), reason);
+    failsWith(
+      yield* reviewerUserServerNames({ config: "not-an-object" }).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    // A server added after the thread opened is refused before any status request.
+    const disabled = new Set(["example-stdio"]);
+    NodeAssert.equal(
+      (yield* checkReviewerServerNamesUnchanged(
+        config({ "example-stdio": {}, "t3-code": review }),
+        disabled,
+      ).pipe(Effect.result))._tag,
+      "Success",
+    );
+    failsWith(
+      yield* checkReviewerServerNamesUnchanged(
+        config({ "example-stdio": {}, added: {}, "t3-code": review }),
+        disabled,
+      ).pipe(Effect.result),
+      "server-added-after-start",
+    );
   }),
 );
 

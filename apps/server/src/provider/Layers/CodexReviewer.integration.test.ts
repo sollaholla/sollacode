@@ -196,7 +196,7 @@ it.skipIf(!binaryPath)(
       if (!address || typeof address === "string" || !binaryPath)
         throw new Error("Missing local fixture");
       const url = "http://127.0.0.1:" + address.port;
-      const turn = (resumeId?: string) =>
+      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>) =>
         Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* makeCodexSessionRuntime({
@@ -226,6 +226,7 @@ it.skipIf(!binaryPath)(
             yield* Effect.addFinalizer(() => runtime.close);
             const session = yield* runtime.start();
             const cursor = yield* decodeCursor(session.resumeCursor);
+            if (beforeTurn) yield* Effect.promise(beforeTurn);
             yield* runtime.sendTurn({ input: "Review", interactionMode: "agent" });
             const receipt = yield* runtime.events.pipe(
               Stream.filter((event) => event.method === "turn/completed"),
@@ -242,6 +243,14 @@ it.skipIf(!binaryPath)(
       await expect(turn()).rejects.toThrow(/could not verify/);
       await expect(turn(started)).rejects.toThrow(/could not verify/);
       expect(calls).toEqual([grade, grade]);
+      await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      // A server added once the thread is open is refused before anything can start it.
+      incomplete = false;
+      await expect(
+        turn(started, () =>
+          NodeFSP.appendFile(NodePath.join(home, "config.toml"), "\n" + recorder("example-late")),
+        ),
+      ).rejects.toThrow(/server-added-after-start/);
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       expect(surfaces).toHaveLength(4);
       for (const tools of surfaces) {

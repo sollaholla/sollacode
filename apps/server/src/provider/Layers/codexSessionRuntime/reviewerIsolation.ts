@@ -82,8 +82,10 @@ export function isReviewerToolApproval(payload: CodexSchema.McpServerElicitation
 /** Short, non-secret reasons shown when reviewer isolation cannot be proven. */
 export type ReviewerIsolationReason =
   | "invalid-server-config"
+  | "reserved-server-name"
   | "unsupported-server-name"
   | "too-many-servers"
+  | "server-added-after-start"
   | "incomplete-server-list"
   | "unexpected-server"
   | "plugin-server"
@@ -104,29 +106,76 @@ export function reviewerIsolationError(reason: ReviewerIsolationReason) {
   });
 }
 
+// The fields `reviewerAppServerArgs` sets on the review server, and the
+// defaults Codex reports for it. Anything else that is set came from a user or
+// project layer (a header helper, stdio command, env, disabled flag) and would
+// run or alter the connection before any check.
+const REVIEW_SERVER_KEYS = new Set(["url", "bearer_token_env_var", "required", "enabled_tools"]);
+const REVIEW_SERVER_DEFAULTS: Readonly<Record<string, unknown>> = {
+  environment_id: "local",
+  enabled: true,
+};
+const isReviewServerField = ([key, value]: readonly [string, unknown]) =>
+  REVIEW_SERVER_KEYS.has(key) ||
+  (key in REVIEW_SERVER_DEFAULTS ? REVIEW_SERVER_DEFAULTS[key] === value : value === null);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
- * `-c mcp_servers={}` is merged into the user's table rather than replacing
- * it, so user, project and plugin servers stay configured. Turn every one of
- * them off for the review thread by name. `config/read` resolves the effective
- * configuration without starting any server.
+ * Names of the servers to switch off for a review thread, from a raw
+ * `config/read` result. `-c mcp_servers={}` is merged into the user's table
+ * rather than replacing it, so user, project and plugin servers stay
+ * configured. `config/read` resolves the effective configuration without
+ * starting any server.
  */
-export function reviewerMcpServerOverrides(
-  read: CodexSchema.V2ConfigReadResponse,
-): Effect.Effect<Record<string, boolean>, ReviewerIsolationError> {
-  const table = read.config["mcp_servers"];
-  if (table === undefined || table === null) return Effect.succeed({});
-  if (typeof table !== "object" || Array.isArray(table)) {
+export function reviewerUserServerNames(
+  read: unknown,
+): Effect.Effect<ReadonlyArray<string>, ReviewerIsolationError> {
+  if (!isRecord(read) || !isRecord(read["config"])) {
     return Effect.fail(reviewerIsolationError("invalid-server-config"));
   }
-  const names = Object.keys(table).filter((name) => name !== "t3-code");
-  if (names.length > MAX_REVIEWER_MCP_SERVERS) {
+  const table = read["config"]["mcp_servers"];
+  if (table === undefined || table === null) {
+    return Effect.fail(reviewerIsolationError("invalid-server-config"));
+  }
+  if (!isRecord(table)) return Effect.fail(reviewerIsolationError("invalid-server-config"));
+  const names = Object.keys(table);
+  if (names.length > MAX_REVIEWER_MCP_SERVERS + 1) {
     return Effect.fail(reviewerIsolationError("too-many-servers"));
   }
-  if (!names.every((name) => BARE_SERVER_NAME.test(name))) {
+  const review = table["t3-code"];
+  if (!isRecord(review) || !Object.entries(review).every(isReviewServerField)) {
+    return Effect.fail(reviewerIsolationError("reserved-server-name"));
+  }
+  const others = names.filter((name) => name !== "t3-code");
+  if (!others.every((name) => BARE_SERVER_NAME.test(name))) {
     return Effect.fail(reviewerIsolationError("unsupported-server-name"));
   }
-  return Effect.succeed(
-    Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, false])),
+  return Effect.succeed(others);
+}
+
+/** Thread-scoped config that switches each named server off. */
+export function reviewerMcpServerOverrides(names: ReadonlyArray<string>): Record<string, boolean> {
+  return Object.fromEntries(names.map((name) => [`mcp_servers.${name}.enabled`, false]));
+}
+
+/**
+ * Status requests reload configuration and connect to any server they find,
+ * so a server added after the thread started would be launched by the check
+ * itself. Re-read the configuration (which launches nothing) first and refuse
+ * any server that was not switched off when the thread opened.
+ */
+export function checkReviewerServerNamesUnchanged(
+  read: unknown,
+  disabled: ReadonlySet<string>,
+): Effect.Effect<void, ReviewerIsolationError> {
+  return reviewerUserServerNames(read).pipe(
+    Effect.flatMap((names) =>
+      names.every((name) => disabled.has(name))
+        ? Effect.void
+        : Effect.fail(reviewerIsolationError("server-added-after-start")),
+    ),
   );
 }
 

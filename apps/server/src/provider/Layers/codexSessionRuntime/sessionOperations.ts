@@ -17,9 +17,11 @@ import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 import { buildCodexInitializeParams } from "../CodexProvider.ts";
 import {
   checkReviewerInventory,
+  checkReviewerServerNamesUnchanged,
   MAX_REVIEWER_MCP_SERVERS,
   MAX_REVIEWER_MCP_STATUS_PAGES,
   reviewerMcpServerOverrides,
+  reviewerUserServerNames,
 } from "./reviewerIsolation.ts";
 import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
 import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
@@ -70,6 +72,11 @@ export const createCodexSessionOperations = (
     } = state;
 
     const reviewer = isVibeReviewThreadId(options.threadId);
+    // User servers switched off when the review thread opened.
+    let reviewerDisabledServers: ReadonlySet<string> = new Set();
+    // Read raw: only the server table matters, and the rest of the user's
+    // config must not be able to fail schema decoding.
+    const readReviewerConfig = client.raw.request("config/read", { cwd: options.cwd });
     const listMcpServers = Effect.fn("CodexSessionRuntime.listMcpServers")(function* (
       threadId: string,
     ) {
@@ -81,6 +88,7 @@ export const createCodexSessionOperations = (
           limit: MAX_REVIEWER_MCP_SERVERS,
           ...(cursor ? { cursor } : {}),
         });
+        if (response.data.length > MAX_REVIEWER_MCP_SERVERS) return { data, complete: false };
         data.push(...response.data);
         if (response.nextCursor == null) return { data, complete: true };
         cursor = response.nextCursor;
@@ -90,6 +98,8 @@ export const createCodexSessionOperations = (
     const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
       threadId: string,
     ) {
+      // Must precede the status request, which launches any server it finds.
+      yield* checkReviewerServerNamesUnchanged(yield* readReviewerConfig, reviewerDisabledServers);
       const servers = yield* listMcpServers(threadId);
       const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
       yield* checkReviewerInventory(servers, features);
@@ -102,11 +112,12 @@ export const createCodexSessionOperations = (
       const requestedModel = normalizeCodexModelSlug(options.model);
       // Resolve before any thread exists: servers start with the thread, so the
       // user's own servers are switched off without ever being launched.
-      const configOverrides = reviewer
-        ? yield* client
-            .request("config/read", { cwd: options.cwd })
-            .pipe(Effect.flatMap(reviewerMcpServerOverrides))
-        : undefined;
+      let configOverrides: Record<string, boolean> | undefined;
+      if (reviewer) {
+        const names = yield* reviewerUserServerNames(yield* readReviewerConfig);
+        reviewerDisabledServers = new Set(names);
+        configOverrides = reviewerMcpServerOverrides(names);
+      }
 
       const opened = yield* openCodexThread({
         configOverrides,
