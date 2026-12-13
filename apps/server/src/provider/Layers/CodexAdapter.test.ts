@@ -395,7 +395,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       NodeAssert.equal(options.launchArgs, "");
       NodeAssert.deepEqual(options.resumeCursor, input.resumeCursor);
       const args = options.appServerArgs ?? [];
-      NodeAssert.ok(args.includes("mcp_servers={}"));
+      NodeAssert.ok(!args.includes("mcp_servers={}"));
       for (const feature of [
         "shell_tool",
         "unified_exec",

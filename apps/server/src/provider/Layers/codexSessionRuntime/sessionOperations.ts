@@ -15,7 +15,12 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { buildCodexInitializeParams } from "../CodexProvider.ts";
-import { checkReviewerInventory } from "./reviewerIsolation.ts";
+import {
+  checkReviewerConfig,
+  checkReviewerInventory,
+  reviewerIsolationError,
+  reviewerPages,
+} from "./reviewerIsolation.ts";
 import { stopCodexBackgroundTask } from "./backgroundTasks.ts";
 import { toCodexUserInputAnswers } from "./mcpElicitation.ts";
 import {
@@ -30,7 +35,6 @@ import {
   updateSession,
 } from "./protocolParams.ts";
 import {
-  ReviewerIsolationError,
   CodexSessionRuntimePendingApprovalNotFoundError,
   CodexSessionRuntimePendingUserInputNotFoundError,
   CodexSessionRuntimeThreadIdMissingError,
@@ -68,14 +72,25 @@ export const createCodexSessionOperations = (
     const verifyReviewerTools = Effect.fn("CodexSessionRuntime.verifyReviewerTools")(function* (
       threadId: string,
     ) {
-      const servers = yield* client.request("mcpServerStatus/list", { threadId, limit: 2 });
-      const features = yield* client.request("experimentalFeature/list", { threadId, limit: 512 });
+      const servers = yield* reviewerPages("MCP", (page) =>
+        client.request("mcpServerStatus/list", { threadId, ...page }),
+      );
+      const features = yield* reviewerPages("feature", (page) =>
+        client.request("experimentalFeature/list", { threadId, ...page }),
+      );
       yield* checkReviewerInventory(servers, features);
     });
     const start = Effect.fn("CodexSessionRuntime.start")(function* () {
       yield* emitSessionEvent("session/connecting", "Starting Codex App Server session.");
       yield* client.request("initialize", buildCodexInitializeParams());
       yield* client.notify("initialized", undefined);
+
+      if (reviewer) {
+        const config = yield* client.raw
+          .request("config/read", { cwd: options.cwd })
+          .pipe(Effect.mapError(() => reviewerIsolationError("effective configuration response")));
+        yield* checkReviewerConfig(config);
+      }
 
       const requestedModel = normalizeCodexModelSlug(options.model);
 
@@ -97,9 +112,7 @@ export const createCodexSessionOperations = (
           opened.sandbox.networkAccess ||
           opened.approvalPolicy !== "untrusted")
       ) {
-        return yield* new ReviewerIsolationError({
-          message: "Codex did not apply the read-only review sandbox.",
-        });
+        return yield* reviewerIsolationError("read-only sandbox and untrusted approval policy");
       }
       const providerThreadId = opened.thread.id;
       if (reviewer) yield* verifyReviewerTools(providerThreadId);

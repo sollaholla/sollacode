@@ -1,6 +1,7 @@
 import {
   type ApprovalRequestId,
   EventId,
+  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   type ProviderEvent,
   type ProviderSession,
@@ -25,10 +26,12 @@ import { expandHomePath } from "../../pathExpansion.ts";
 import { SOLLA_THREAD_ENV } from "../sollaThreadTag.ts";
 import type { CodexBackgroundTask } from "./CodexSubagentRouting.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
+import { reviewerServerOverrides } from "./codexSessionRuntime/reviewerIsolation.ts";
 import { registerCodexSessionHandlers } from "./codexSessionRuntime/serverHandlers.ts";
 import { createCodexSessionOperations } from "./codexSessionRuntime/sessionOperations.ts";
 import {
   PROVIDER,
+  type ReviewerIsolationError,
   type ApprovalCorrelation,
   type CodexServerNotification,
   type CodexSessionRuntimeOptions,
@@ -91,7 +94,7 @@ export const makeCodexSessionRuntime = (
   options: CodexSessionRuntimeOptions,
 ): Effect.Effect<
   CodexSessionRuntimeShape,
-  CodexErrors.CodexAppServerError,
+  CodexErrors.CodexAppServerError | ReviewerIsolationError,
   ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | Scope.Scope
 > =>
   Effect.gen(function* () {
@@ -117,6 +120,9 @@ export const makeCodexSessionRuntime = (
       [SOLLA_THREAD_ENV]: options.threadId,
     };
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
+    if (isVibeReviewThreadId(options.threadId)) {
+      appServerArgs.push(...(yield* reviewerServerOverrides(options.binaryPath, options.cwd, env)));
+    }
     const spawnCommand = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
       env,
       extendEnv: false,
