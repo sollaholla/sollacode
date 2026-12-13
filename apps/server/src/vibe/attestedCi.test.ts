@@ -2,9 +2,11 @@ import * as NodeCrypto from "node:crypto";
 import { VibeReviewEvidence, VibeReviewId, VibeReviewSubmission } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { reviewerTools, REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as ci from "./attestedCi.ts";
 import {
   attachCi,
+  evidencePrompt,
   inspectCi,
   reviewBlockers,
   releaseBlockers,
@@ -62,7 +64,7 @@ function signed(fields: Record<string, unknown> = {}, signer = keys.privateKey) 
   };
 }
 const receipt = signed();
-const sha = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+const sha = (text: string) => NodeCrypto.hash("sha256", text);
 const check = {
   criterion: "C1",
   source: "attested-ci" as const,
@@ -98,9 +100,8 @@ vi.mock("node:fs", async (importOriginal) => {
     },
     openSync: (path: string) => {
       const prefix = sha(item.projectId);
-      if (!path.includes("solla-vibe-ci")) throw new Error("unexpected directory");
-      if (path.endsWith(prefix + ".json") && trust !== null) return 1;
-      if (path.endsWith(prefix + "-" + revision + ".json")) return 2;
+      if (path === `/etc/solla-vibe-ci/${prefix}.json` && trust !== null) return 1;
+      if (path === `/etc/solla-vibe-ci/${prefix}-${revision}.json`) return 2;
       throw new Error("missing");
     },
     fstatSync: (fd: number) => ({ ...file, ino: redirected ? 2 : 1, size: bytes(fd).length }),
@@ -127,10 +128,19 @@ describe("attested CI", () => {
     vi.spyOn(ci, "readCi").mockImplementation((context) => original(context, now));
   });
   afterEach(() => vi.restoreAllMocks());
-  it("refuses Windows before consulting any directory or file", () => {
-    platform = "win32";
-    expect(blockers()).toContain("unsupported");
+  it.each(["win32", "darwin"] as const)("refuses %s before file access", (os) => {
+    platform = os;
+    expect(blockers()).toContain("unsupported: attested CI requires a Linux server");
     expect(fileChecks).toBe(0);
+  });
+  it("explains the restricted CI exception on every review", () => {
+    const prompt = evidencePrompt(item, round);
+    expect(prompt).toContain(REVIEWER_POLICY);
+    expect(prompt).not.toContain("IDs below, source reviewer");
+    expect(reviewerTools).toContain("vibe_ci_receipts");
+    expect(prompt).toMatch(/vibe_ci_receipts.*attested-ci.*digest as artifact/);
+    expect(prompt).toContain("Graphics require reviewer captures");
+    expect(prompt).toContain("unavailable verification");
   });
   it("bounds nesting before parsing even with quoted delimiters", () => {
     let value = "0";

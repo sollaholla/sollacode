@@ -1,12 +1,12 @@
 # Vibe boards on a phone
 
+For licensed suites, see [optional attested CI evidence](vibe-attested-ci.md).
+
 Open **Vibe** in the sidebar. When space is tight, the project count, token total and computer storage controls move below the title. Refresh stays in the header.
 
 Select a project to open its board. The board keeps its project name above status and primary actions. Scroll the board vertically to reach its notices, column tabs, and items.
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
-
-In expanded reviews, **Attested CI** marks the [owner-enabled exception to reviewer reruns for licensed suites](vibe-attested-ci.md). It is off by default.
 
 ## When all workers are busy
 

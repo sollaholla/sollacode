@@ -472,14 +472,16 @@ export const VibeReviewSubmission = Schema.Struct({
     }),
   ),
 });
-// Only the server attaches the exact signed envelopes to the stored review.
+const CiReceipt = Schema.Struct({
+  criterion: Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)),
+  keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
 export const VibeReviewEvidence = Schema.Struct({
   ...VibeReviewSubmission.fields,
   attestations: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
-        criterion: EvidenceLabel,
-        keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+        ...CiReceipt.fields,
         envelope: Schema.String.check(Schema.isMaxLength(8192)),
       }),
     ).check(Schema.isMaxLength(32)),
@@ -488,14 +490,7 @@ export const VibeReviewEvidence = Schema.Struct({
 export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
 
 export const VibeReview = Schema.Struct({
-  ciReceipts: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        criterion: Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)),
-        keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
-      }),
-    ).check(Schema.isMaxLength(32)),
-  ),
+  ciReceipts: Schema.optionalKey(Schema.Array(CiReceipt).check(Schema.isMaxLength(32))),
   evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,
   itemId: VibeItemId,

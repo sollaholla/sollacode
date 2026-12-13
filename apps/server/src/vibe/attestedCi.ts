@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Verify ownership and inode on the open descriptor with O_NOFOLLOW.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { DateTime, Schema } from "effect";
 import type { VibeReviewEvidence } from "@t3tools/contracts";
@@ -46,21 +45,18 @@ type Context = { project: string; commit: string | null; revision: string };
 type Attestation = NonNullable<VibeReviewEvidence["attestations"]>[number];
 type Receipt = Attestation & { digest: string; blocker: string | null };
 export type CiReport = { error: string } | { receipts: readonly Receipt[] };
-const sha = (data: string | Buffer) => NodeCrypto.createHash("sha256").update(data).digest("hex");
+const sha = (data: string | Buffer) => NodeCrypto.hash("sha256", data);
 const unsupported = "unsupported: attested CI disabled or attester unconfigured";
 
-// Fixed system location, independent of HOME, dotenv, Solla home and repository settings.
-// The administrator publishes complete files by atomic rename.
+// Only server-derived names under this fixed Linux directory.
 function readSystemFile(name: string, limit: number) {
-  const platform = HostProcessPlatform.defaultValue();
-  const parent = platform === "darwin" ? "/private/etc" : "/etc";
-  const root = NodePath.join(parent, "solla-vibe-ci");
-  for (const path of [parent, root]) {
+  const root = "/etc/solla-vibe-ci";
+  for (const path of ["/etc", root]) {
     const stat = NodeFS.lstatSync(path);
     if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022) !== 0)
       throw new Error(unsupported);
   }
-  const path = NodePath.join(root, name);
+  const path = root + "/" + name;
   const before = NodeFS.lstatSync(path);
   if (!before.isFile() || before.nlink !== 1) throw new Error(unsupported);
   const fd = NodeFS.openSync(
@@ -95,8 +91,7 @@ function readSystemFile(name: string, limit: number) {
   }
 }
 
-// Compact round-trip rejects repeated keys, escaped aliases and ambiguous numbers.
-// Reject excessive nesting before JSON.parse or recursive serialization.
+// Bound depth first. Compact round-trip rejects duplicate keys and number aliases.
 function parse(text: string) {
   let depth = 0;
   let quoted = false;
@@ -134,15 +129,16 @@ function resultBlocker(payload: typeof Envelope.Type.payload, ageMs: number) {
 }
 
 export function readCi(context: Context, now = DateTime.nowUnsafe().epochMilliseconds): CiReport {
-  if (HostProcessPlatform.defaultValue() === "win32")
-    return { error: "unsupported: cannot verify Windows ACLs" };
+  // Extended ACLs on macOS and Windows can grant writes invisible to mode checks.
+  if (HostProcessPlatform.defaultValue() !== "linux")
+    return { error: "unsupported: attested CI requires a Linux server" };
   if (!context.commit) return { error: "unsupported: no reviewed Git commit" };
   if (!/^[a-f0-9]{24}$/u.test(context.revision)) return { error: "invalid CI review revision" };
   const projectHash = sha(context.project);
   let trust, key, keySha256;
   try {
     const config = readSystemFile(projectHash + ".json", 1024);
-    if (!config || Buffer.byteLength(config) > 1024) return { error: unsupported };
+    if (!config) return { error: unsupported };
     trust = decodeTrust(parse(config), strict);
     if (trust.project !== context.project) return { error: unsupported };
     const raw = decode64(trust.publicKey, 32);
@@ -161,8 +157,7 @@ export function readCi(context: Context, now = DateTime.nowUnsafe().epochMillise
   } catch {
     return { error: "missing or unreadable CI receipt bundle (check UTF-8)" };
   }
-  if (text === null || Buffer.byteLength(text) > 49152)
-    return { error: "oversized CI receipt bundle" };
+  if (text === null) return { error: "oversized CI receipt bundle" };
   try {
     const values = parse(text);
     if (!Array.isArray(values) || !values.length || values.length > 32)
