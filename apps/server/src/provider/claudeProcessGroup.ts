@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - The Claude SDK's spawn hook is a synchronous Node API.
+import { ownedCommand, windowsJobHost } from "../vibe/processHost.ts";
 import * as NodeChildProcess from "node:child_process";
 
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -13,7 +14,7 @@ const CLAUDE_GROUP_WATCH_SCRIPT = [
 
 /**
  * Spawns the Claude CLI in its own process group, for the SDK's
- * `spawnClaudeCodeProcess` option. POSIX only: Windows has no process groups.
+ * `spawnClaudeCodeProcess` option. Windows Vibe sessions use a job instead.
  *
  * Two leaks it closes:
  * - When the CLI exits it stops the MCP servers it started, but not their
@@ -24,6 +25,19 @@ const CLAUDE_GROUP_WATCH_SCRIPT = [
  *   resumes. The watcher stops it instead.
  */
 export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
+  const launch = ownedCommand(
+    { command: options.command, args: options.args, shell: false },
+    options.env,
+  );
+  if (windowsJobHost) {
+    return NodeChildProcess.spawn(launch.command, launch.args, {
+      cwd: options.cwd,
+      env: options.env,
+      signal: options.signal,
+      windowsHide: true,
+      stdio: "pipe",
+    });
+  }
   const child = NodeChildProcess.spawn(
     "/bin/sh",
     ["-c", CLAUDE_GROUP_WATCH_SCRIPT, "solla-claude", options.command, ...options.args],

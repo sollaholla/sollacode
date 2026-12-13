@@ -10,6 +10,7 @@ import {
   type ToolLifecycleItemType,
 } from "@t3tools/contracts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import { ownedCommand } from "../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
@@ -683,7 +684,10 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
         const runAttempt = Effect.fn("DeepCodeAdapter.runAttempt")(function* () {
           previousIndex = yield* readSessionIndex(cwd);
           const args = buildDeepCodeExecArgs({ resumeSessionId });
-          const command = yield* resolveSpawnCommand(config.binaryPath, args, { env: environment });
+          const resolvedLaunch = yield* resolveSpawnCommand(config.binaryPath, args, {
+            env: environment,
+          });
+          const command = ownedCommand(resolvedLaunch, environment);
           const handle = yield* spawner.spawn(
             ChildProcess.make(command.command, command.args, {
               shell: command.shell,

@@ -5863,6 +5863,10 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      if (store.processes)
+        yield* Effect.forkScoped(
+          store.processes.sweep.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
+        );
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
         const monitor = makeWorktreePressureCheck(
           serverConfig.value.worktreesDir,

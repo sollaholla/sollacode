@@ -1,3 +1,4 @@
+import { ownedCommand } from "../../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -157,9 +158,10 @@ export function makeProcessLifecycle(
     const closedDone = yield* Deferred.make<void>();
 
     const handle = yield* Effect.gen(function* () {
-      const command = yield* resolveSpawnCommand(config.binaryPath, args, {
+      const resolvedLaunch = yield* resolveSpawnCommand(config.binaryPath, args, {
         env: turnEnvironment,
       });
+      const command = ownedCommand(resolvedLaunch, turnEnvironment);
       return yield* spawner
         .spawn(
           ChildProcess.make(command.command, command.args, {

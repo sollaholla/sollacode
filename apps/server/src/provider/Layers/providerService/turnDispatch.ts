@@ -479,6 +479,7 @@ export function makeProviderTurnDispatch(
                 adeInjection,
                 ...(autoChip !== null ? { automatedKind: autoChip.kind } : {}),
               };
+              const recovery = yield* runtime.processRecovery(input.threadId);
               yield* validateDeployAdmission(
                 input.threadId,
                 readPersistedCwd(bindingBeforeNativeDispatch.runtimePayload),
@@ -488,7 +489,12 @@ export function makeProviderTurnDispatch(
               recordPendingTurnAnalytics(input.threadId, undefined, pendingAnalyticsEntry);
               const turn = yield* adapter
                 .sendTurn(
-                  nativeInput,
+                  recovery
+                    ? {
+                        ...nativeInput,
+                        input: [nativeInput.input, recovery.text].filter(Boolean).join("\n\n"),
+                      }
+                    : nativeInput,
                   acknowledgeNativeDispatch === undefined
                     ? undefined
                     : { onNativeDispatch: acknowledgeNativeDispatch },
@@ -500,6 +506,7 @@ export function makeProviderTurnDispatch(
                     ),
                   ),
                 );
+              if (recovery) yield* recovery.acknowledge.pipe(Effect.ignore);
               attachPendingTurnAnalyticsTurnId(input.threadId, turn.turnId, pendingAnalyticsEntry);
               if (
                 adapter.capabilities.messageDeliveryReceipts === true &&

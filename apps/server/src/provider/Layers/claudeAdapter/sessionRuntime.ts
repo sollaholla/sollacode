@@ -29,6 +29,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 
 import { ServerConfig } from "../../../config.ts";
+import { ownsProcessSession } from "../../../vibe/processHost.ts";
 import { spawnClaudeProcessGroup } from "../../claudeProcessGroup.ts";
 import { resolveClaudeSdkExecutablePath } from "../../Drivers/ClaudeExecutable.ts";
 import { makeClaudeEnvironment } from "../../Drivers/ClaudeHome.ts";
@@ -104,7 +105,7 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
   const managedNativeEventLogger =
     options?.nativeEventLogger === undefined ? nativeEventLogger : undefined;
 
-  // Windows has no process groups, so there the SDK spawns the CLI itself.
+  // On Windows only Vibe needs the hook to launch in a kernel job.
   const groupClaudeProcesses = (yield* HostProcessPlatform) !== "win32";
   const createQuery =
     options?.createQuery ??
@@ -120,7 +121,9 @@ export const makeClaudeAdapterRuntime = Effect.fnUntraced(function* (
       // MCP servers) before releasing the first prompt to Claude.
       const warmQuery = await startup({
         options:
-          !groupClaudeProcesses || input.options.spawnClaudeCodeProcess !== undefined
+          (!groupClaudeProcesses &&
+            !ownsProcessSession(input.options.env?.SOLLA_THREAD_ID ?? "")) ||
+          input.options.spawnClaudeCodeProcess !== undefined
             ? input.options
             : { ...input.options, spawnClaudeCodeProcess: spawnClaudeProcessGroup },
       });

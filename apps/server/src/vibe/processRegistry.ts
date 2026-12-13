@@ -1,0 +1,304 @@
+// @effect-diagnostics nodeBuiltinImport:off - Per-launch OS ownership capabilities.
+import * as NodeCrypto from "node:crypto";
+import { checkoutIdentity, partialEvidence } from "./processEvidence.ts";
+import * as NodePath from "node:path";
+import {
+  isVibeWorkerThreadId,
+  isVibeReviewThreadId,
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  VIBE_MAX_NOTES_PER_ITEM,
+} from "@t3tools/contracts";
+import { Clock, DateTime, Effect, Semaphore, Schema, Option } from "effect";
+import type { SqlClient } from "effect/unstable/sql/SqlClient";
+import {
+  bindProcessSession,
+  currentSession,
+  forgetProcessSession,
+  processHost,
+  validToken,
+  sameProcess,
+  type JobProcess,
+} from "./processHost.ts";
+
+interface Session {
+  token: string;
+  epoch: string;
+  thread_id: string;
+  item_id: string | null;
+  release_id: string | null;
+  stopping: number;
+  retiring: number;
+  notice: string | null;
+  snapshot: string;
+  worktree: string;
+  started: number;
+  checkout: string | null;
+}
+
+export function trackedThread(id: string) {
+  return (
+    isVibeWorkerThreadId(id) ||
+    isVibeAdvisorThreadId(id) ||
+    isVibeReviewThreadId(id) ||
+    isVibeDeployThreadId(id)
+  );
+}
+function role(id: string) {
+  return isVibeReviewThreadId(id)
+    ? "Reviewer"
+    : isVibeAdvisorThreadId(id)
+      ? "Advisor"
+      : isVibeDeployThreadId(id)
+        ? "Deploy"
+        : "Builder";
+}
+
+const decodeSnapshot = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        pid: Schema.Int,
+        started: Schema.String,
+        executable: Schema.String,
+        group: Schema.Int,
+      }),
+    ).check(Schema.isMaxLength(128)),
+  ),
+);
+
+function summary(live: readonly JobProcess[]) {
+  return (
+    live
+      .slice(0, 16)
+      .map((p) => {
+        const name = NodePath.basename(p.executable);
+        return /^[A-Za-z][A-Za-z0-9_-]{0,19}(?:\.exe)?$/iu.test(name)
+          ? name + " (" + p.pid + ")"
+          : String(p.pid);
+      })
+      .join(", ") + (live.length > 16 ? " and " + (live.length - 16) + " more" : "")
+  );
+}
+
+// SQL owns the stop intent and restart receipt. OS enumeration and signaling
+// always run outside the transaction, including when a provider is hung.
+export function makeProcessRegistry(sql: SqlClient, epoch: string, host = processHost) {
+  const lock = Semaphore.makeUnsafe(1);
+  const exclusive = Semaphore.withPermits(lock, 1);
+  let nextSample = 0;
+  const launching = new Set<string>();
+  let cursor = 0;
+  const reconcile = Effect.fn("VibeProcess.reconcile")(function* (target?: {
+    item_id: string | null;
+    release_id: string | null;
+  }) {
+    const now = yield* Clock.currentTimeMillis;
+    const sample = !target && now >= nextSample;
+    const due = target
+      ? sql`(item_id=${target.item_id} OR release_id=${target.release_id}) AND (stopping=1 OR epoch<>${epoch})`
+      : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1)`;
+    const rows = yield* sql<Session & { rowid: number }>`
+      SELECT rowid, token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
+        worktree, started, checkout, substr(snapshot,1,65536) AS snapshot
+      FROM vibe_process_sessions WHERE settled=0 AND (${due})
+      ORDER BY rowid LIMIT 256
+    `;
+    if (!target) cursor = rows.length === 256 ? (rows.at(-1)?.rowid ?? 0) : 0;
+    if (!rows.length) return;
+    const valid = rows.filter((r) => validToken(r.token));
+    if (target && (valid.length !== rows.length || rows.length === 256))
+      return yield* Effect.fail(new Error("Cannot verify all Vibe jobs"));
+    const results = yield* Effect.tryPromise(() => host.inspect(valid.map((r) => r.token)));
+    if (sample && !cursor) nextSample = now + 15000;
+    for (const row of valid) {
+      const token = row.token;
+      const previous = Option.getOrElse(decodeSnapshot(row.snapshot), () => []);
+      const saved = new Map(previous.map((p) => [p.pid, p]));
+      // The OS job or launch tag also identifies descendants created after
+      // our last sample. Never carry a recycled numeric identity forward.
+      const live = (results.get(token) ?? []).filter((p) => {
+        const old = saved.get(p.pid);
+        return !old || sameProcess(old, p);
+      });
+      if (!live.length && launching.has(token)) continue;
+      const snapshot = JSON.stringify(live.slice(0, 128));
+      let bounded = snapshot;
+      for (let count = 64; bounded.length > 65536; count = Math.floor(count / 2)) {
+        bounded = JSON.stringify(live.slice(0, count));
+      }
+      if (!row.stopping && row.epoch === epoch) {
+        if (bounded !== row.snapshot)
+          yield* sql`UPDATE vibe_process_sessions SET snapshot=${bounded} WHERE token=${token}`;
+        continue;
+      }
+      const liveIds = new Set(live.map((p) => p.pid));
+      const missing = previous.filter((p) => !liveIds.has(p.pid));
+      const evidence =
+        row.notice === null && !row.retiring
+          ? yield* Effect.promise(() => partialEvidence(row.worktree, row.checkout, row.started))
+          : [];
+      const note =
+        role(row.thread_id) +
+        (row.retiring ? " session retired. " : " session interrupted. ") +
+        (missing.length ? "Interrupted jobs last observed as " + summary(missing) + ". " : "") +
+        (live.length
+          ? (row.stopping ? "Stopping owned processes " : "Surviving processes ") +
+            summary(live) +
+            ". "
+          : "No surviving processes. ") +
+        "Partial logs and reports are evidence only. No pass or failure was inferred." +
+        (evidence.length ? " Saved " + evidence.length + " partial file(s) in Vibe storage." : "");
+      const settled = live.length === 0;
+      if (!row.stopping && !settled && row.notice !== null && bounded === row.snapshot) continue;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if (row.notice === null && !row.retiring) {
+            const created = DateTime.formatIso(yield* DateTime.now);
+            const items = yield* sql<{ item_id: string }>`
+              SELECT item_id FROM vibe_items WHERE item_id=${row.item_id}
+              OR item_id IN (
+                SELECT value FROM vibe_releases, json_each(
+                  CASE WHEN length(item_ids_json)<=65536 THEN CASE WHEN json_valid(item_ids_json) THEN item_ids_json END END
+                ) WHERE release_id=${row.release_id} AND type='text' LIMIT 512
+              )
+            `;
+            for (const item of items) {
+              const noteId = NodeCrypto.createHash("sha256")
+                .update(token)
+                .update(item.item_id)
+                .digest("hex");
+              yield* sql`
+                INSERT OR IGNORE INTO vibe_item_notes(note_id,item_id,kind,text,created_at,detail_only)
+                VALUES (${noteId},${item.item_id},'system',${note},${created},0)
+              `;
+              yield* sql`
+                DELETE FROM vibe_item_notes WHERE item_id=${item.item_id} AND note_id NOT IN (
+                  SELECT note_id FROM vibe_item_notes WHERE item_id=${item.item_id}
+                  ORDER BY created_at DESC,rowid DESC LIMIT ${VIBE_MAX_NOTES_PER_ITEM}
+                )
+              `;
+            }
+          }
+          yield* sql`
+            UPDATE vibe_process_sessions SET evidence=coalesce(evidence,${JSON.stringify(evidence)}),
+              notice=${note}, snapshot=CASE WHEN ${live.length}>0 THEN ${bounded} ELSE snapshot END,
+              settled=${settled ? 1 : 0} WHERE token=${token}
+          `;
+          if (settled) {
+            yield* sql`
+              DELETE FROM vibe_process_sessions WHERE rowid IN (
+                SELECT rowid FROM vibe_process_sessions
+                WHERE settled=1 AND (item_id=${row.item_id} OR release_id=${row.release_id})
+                ORDER BY rowid DESC LIMIT -1 OFFSET 8
+              )
+            `;
+          }
+        }),
+      );
+      if (row.stopping && live.length) {
+        yield* Effect.tryPromise(() => host.stop(token, live)).pipe(
+          Effect.catch(() => Effect.logWarning("Vibe job stop failed, retrying")),
+        );
+      }
+      if (settled) forgetProcessSession(row.thread_id, token);
+    }
+  });
+  const sweep = exclusive(reconcile()).pipe(
+    Effect.catchCause(() =>
+      Effect.logWarning("Could not reconcile Vibe process ownership. Will retry."),
+    ),
+  );
+
+  const owner = Effect.fn("VibeProcess.owner")(function* (thread: string) {
+    const [entry] = yield* sql<{
+      item_id: string | null;
+      release_id: string | null;
+      worktree: string | null;
+      dedicated: number;
+    }>`
+      SELECT i.item_id, NULL AS release_id, i.worktree_path AS worktree,
+        i.workspace_kind='worktree' AS dedicated
+      FROM vibe_items i
+      WHERE i.item_id=${thread.split(":")[1] ?? ""}
+        AND (i.status IN ('working','reviewing') OR (
+          i.status='needs-you' AND i.worker_thread_id=${thread}
+          AND i.attention_kind IN ('usage-limit','turn-failed','no-submit','dispatch-failed','stopped')
+        ))
+        AND (i.worker_thread_id=${thread} OR i.advisor_thread_id=${thread} OR EXISTS(
+          SELECT 1 FROM vibe_reviews r WHERE r.review_id=i.active_review_id
+            AND r.item_id=i.item_id AND r.reviewer_thread_id=${thread} AND r.status='running'
+        ))
+      UNION ALL
+      SELECT NULL, release_id, workspace_root, 0 FROM vibe_releases
+      WHERE deploy_thread_id=${thread} AND deploy_status='running' LIMIT 1
+    `;
+    return entry;
+  });
+  const start = Effect.fn("VibeProcess.start")(function* (thread: string, cwd: string | undefined) {
+    if (!trackedThread(thread)) return;
+    yield* exclusive(
+      Effect.gen(function* () {
+        const token = NodeCrypto.randomBytes(16).toString("hex");
+        const started = yield* Clock.currentTimeMillis;
+        const root =
+          cwd && cwd.length <= 4096 ? yield* Effect.promise(() => checkoutIdentity(cwd)) : null;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const entry = yield* owner(thread);
+            const worktree = entry?.worktree ?? cwd;
+            if (!entry || !worktree || !NodePath.isAbsolute(worktree) || worktree.length > 4096)
+              return yield* Effect.fail(new Error("Inactive Vibe owner"));
+            const checkout = entry.dedicated && entry.worktree === cwd ? root : null;
+            yield* sql`
+              INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,release_id,worktree,started,checkout)
+              VALUES(${token},${epoch},${thread},${entry.item_id},${entry.release_id},${worktree},${started},${checkout})
+            `;
+          }),
+        );
+        bindProcessSession(thread, token);
+        launching.add(token);
+      }),
+    );
+  });
+  const finishLaunch = (thread: string) =>
+    Effect.sync(() => {
+      const token = currentSession(thread);
+      if (token) launching.delete(token);
+    });
+  const stop = Effect.fn("VibeProcess.stop")(function* (thread: string) {
+    if (!trackedThread(thread)) return;
+    // The startup reaper also calls stopSession to clear a stale binding.
+    // Only the board can retire a previous server's surviving jobs.
+    yield* sql`UPDATE vibe_process_sessions SET stopping=1 WHERE thread_id=${thread} AND epoch=${epoch} AND settled=0`;
+  });
+  const recovery = Effect.fn("VibeProcess.recovery")(function* (thread: string) {
+    if (!trackedThread(thread)) return;
+    const entry = yield* owner(thread);
+    if (!entry) return yield* Effect.fail(new Error("Inactive Vibe session"));
+    const pending =
+      yield* sql`SELECT 1 FROM vibe_process_sessions WHERE settled=0 AND (epoch<>${epoch} OR stopping=1)
+ AND (item_id=${entry.item_id} OR release_id=${entry.release_id}) LIMIT 1`;
+    if (pending.length) {
+      yield* exclusive(reconcile(entry));
+      if (!(yield* owner(thread)))
+        return yield* Effect.fail(new Error("Vibe session paused during recovery"));
+    }
+    const rows =
+      yield* sql<Session>`SELECT token,notice,settled,stopping,thread_id FROM vibe_process_sessions
+ WHERE (item_id=${entry.item_id} OR release_id=${entry.release_id}) AND retiring=0 AND notice IS NOT NULL AND (settled=0 OR delivered=0)
+ ORDER BY settled,rowid DESC LIMIT 8`;
+    if (!rows.length) return;
+    return {
+      text:
+        rows.map((row) => row.notice).join("\n") +
+        "\nDo not duplicate live jobs. Verify which jobs are still running before starting anything. Wait for survivors to finish. Rerun interrupted checks that lack a complete result. Preserve partial outputs and use fresh output paths. Verify external deploy state and existing approvals before any retry.",
+      acknowledge: Effect.forEach(
+        rows.filter((row) => role(row.thread_id) === role(thread)),
+        (row) => sql`UPDATE vibe_process_sessions SET delivered=1 WHERE token=${row.token}`,
+        { discard: true },
+      ),
+    };
+  });
+  return { start, finishLaunch, stop, sweep, recovery };
+}

@@ -372,7 +372,7 @@ function makeProviderServiceLayer() {
   );
   const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
 
-  const vibeLayer = VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory));
+  const vibeLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
 
   const layer = it.layer(
     Layer.mergeAll(
@@ -1101,6 +1101,16 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
       Effect.gen(function* () {
         const provider = yield* ProviderService.ProviderService;
         const threadId = asThreadId("vibe-review:item:1");
+        const sql = yield* SqlClient.SqlClient;
+        const root = NodePath.resolve("fixture");
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES('p','running',2,'A',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worktree_path,active_review_id,review_round_limit,created_at,updated_at)
+          VALUES('item','p','Example','','reviewing',1,${root},'r',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+          VALUES('r','item',1,${threadId},'running','A','[]','prompt','now')`;
+        yield* sql`INSERT INTO vibe_process_sessions(token,epoch,thread_id,item_id,worktree,started,notice,settled)
+          VALUES('0123456789abcdef0123456789abcdef','previous',${threadId},'item',${root},1,'Reviewer session interrupted.',1)`;
         const start = (name: string) =>
           provider.startSession(threadId, {
             threadId,
@@ -1116,6 +1126,10 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
         for (const input of ["Access denied. Review the logs.", "Stop desktop use.", "Resume."]) {
           yield* provider.sendTurn({ threadId, input });
           const sent = mcpRouting.codex.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
+          assert.equal(
+            sent.includes("Reviewer session interrupted."),
+            input === "Access denied. Review the logs.",
+          );
           assert.include(sent, "Never control the desktop");
           assert.include(sent, "report a blocker");
         }

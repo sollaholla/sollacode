@@ -142,6 +142,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         yield* prepareSessionAgentContext(input.binding.threadId);
         yield* boundAgentRules(persistedCwd);
         return yield* validateDeployAdmission(input.binding.threadId, persistedCwd).pipe(
+          Effect.andThen(runtime.startProcesses(input.binding.threadId, persistedCwd)),
           Effect.andThen(() =>
             adapter.startSession({
               threadId: input.binding.threadId,
@@ -156,6 +157,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
               ),
             }),
           ),
+          Effect.ensuring(runtime.finishProcessLaunch(input.binding.threadId)),
           Effect.onError(() => clearMcpSession(input.binding.threadId)),
         );
       });
@@ -474,6 +476,9 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       yield* validateDeployAdmission(threadId, effectiveCwd).pipe(
         Effect.onError(() => clearMcpSession(threadId)),
       );
+      yield* runtime
+        .startProcesses(threadId, effectiveCwd)
+        .pipe(Effect.onError(() => clearMcpSession(threadId)));
       const session = yield* adapter
         .startSession({
           ...adapterInput,
@@ -484,6 +489,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
             : {}),
         })
         .pipe(
+          Effect.ensuring(runtime.finishProcessLaunch(threadId)),
           Effect.tapError((error) =>
             isLocalProviderResumeTimeout(error)
               ? persistPendingContextRecovery({
@@ -741,6 +747,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
             "provider.kind": routed.adapter.provider,
             "provider.thread_id": input.threadId,
           });
+          yield* runtime.stopProcesses(input.threadId);
           if (routed.isActive) {
             yield* routed.adapter.stopSession(routed.threadId);
           }

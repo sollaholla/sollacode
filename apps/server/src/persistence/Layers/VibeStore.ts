@@ -1,3 +1,4 @@
+import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
@@ -2083,6 +2084,7 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(mapStoreError("VibeStore.claimInterruptAttempt")),
       ),
+    processes: makeProcessRegistry(sql, runtimeEpoch),
     interruptChanges,
     interruptPreviouslyFailed: (commandId) =>
       sql`SELECT 1 FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND failed = 1 AND failed_epoch = ${runtimeEpoch} LIMIT 1`.pipe(

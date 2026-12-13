@@ -7,6 +7,7 @@ import {
   type ProviderUserInputAnswers,
 } from "@t3tools/contracts";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { ownedCommand } from "../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
@@ -117,7 +118,7 @@ export const makeCodexSessionRuntime = (
       [SOLLA_THREAD_ENV]: options.threadId,
     };
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
-    const spawnCommand = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
+    const resolvedLaunch = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
       env,
       extendEnv: false,
     }).pipe(
@@ -129,6 +130,7 @@ export const makeCodexSessionRuntime = (
           }),
       ),
     );
+    const spawnCommand = ownedCommand(resolvedLaunch, env);
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
