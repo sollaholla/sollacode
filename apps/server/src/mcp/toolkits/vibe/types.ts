@@ -41,7 +41,7 @@ import {
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
-  VibeReviewEvidence,
+  VibeReviewSubmission,
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
@@ -68,8 +68,14 @@ export const VibeSubmitWorkInput = Schema.Struct({
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
+export const CiLookup = Schema.Struct({
+  criterion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u))),
+});
+export type CiLookup = typeof CiLookup.Type;
+export const CiLookupResult = Schema.Struct({ detail: Schema.String });
+
 export const VibeSubmitReviewInput = Schema.Struct({
-  evidence: Schema.optionalKey(VibeReviewEvidence).annotate({
+  evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
       "Required to pass. Use the current revision token and one independent check per criterion. Include reviewer captures for graphics.",
   }),

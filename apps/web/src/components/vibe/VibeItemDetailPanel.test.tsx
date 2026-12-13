@@ -2529,6 +2529,19 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
 });
 
 describe("VibeItemDetailPanel review cards", () => {
+  it("labels external evidence separately from reviewer findings", async () => {
+    const { container, unmount } = await renderPanel({
+      reviews: [makeReview({ ciReceipts: [{ criterion: "C1", keySha256: "a".repeat(64) }] })],
+    });
+    try {
+      const list = container.querySelector('[aria-label="Attested CI receipts"]');
+      expect(list?.textContent).toContain("Attested CI · C1");
+      expect(list?.textContent).toContain("Ed25519 key aaaaaaaaaaaa");
+    } finally {
+      await unmount();
+    }
+  });
+
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   });

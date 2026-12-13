@@ -5,6 +5,8 @@ import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
+  CiLookup,
+  CiLookupResult,
   VibeBoardToolInput,
   VibeBoardToolResult,
   VibeReportProgressInput,
@@ -94,7 +96,22 @@ export const VibeSubmitDeployResultTool = Tool.make("vibe_submit_deploy_result",
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
+  description:
+    "List verified CI receipt digests and blockers for this open review. Supply criterion (e.g. C1) to inspect the signed envelope and key fingerprint.",
+  parameters: CiLookup,
+  success: CiLookupResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect attested CI")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
 export const VibeToolkit = Toolkit.make(
+  CiReceiptsTool,
   VibeReportProgressTool,
   VibeSubmitWorkTool,
   VibeSubmitReviewTool,

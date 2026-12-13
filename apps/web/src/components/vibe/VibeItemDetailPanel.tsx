@@ -442,7 +442,7 @@ function VibeReviewCard({
   const bodyId = useId();
   const hasSummary = (review.summary?.trim().length ?? 0) > 0;
   const hasGrades = review.grades.length > 0;
-  const hasBodyContent = hasSummary || hasGrades;
+  const hasBodyContent = hasSummary || hasGrades || Boolean(review.ciReceipts?.length);
   const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
@@ -554,6 +554,21 @@ function VibeReviewCard({
 
       {isExpanded ? (
         <div id={bodyId} className="flex flex-col gap-2.5 border-t border-border/60 p-3">
+          {review.ciReceipts?.length ? (
+            <ul aria-label="Attested CI receipts" className="min-w-0 space-y-1 text-xs">
+              {review.ciReceipts.map(({ criterion, keySha256 }) => (
+                <li
+                  key={criterion}
+                  className="flex flex-wrap items-baseline gap-x-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 wrap-anywhere"
+                >
+                  <strong className="font-medium text-foreground">Attested CI · {criterion}</strong>
+                  <span className="text-muted-foreground">
+                    Ed25519 key <code>{keySha256.slice(0, 12)}</code>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {hasSummary && review.summary ? (
             <div className="min-w-0 rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
               <ChatMarkdown

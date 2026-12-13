@@ -428,12 +428,12 @@ const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128)
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
-export const VibeReviewEvidence = Schema.Struct({
+export const VibeReviewSubmission = Schema.Struct({
   revision: EvidenceLabel,
   checks: Schema.Array(
     Schema.Struct({
       criterion: EvidenceLabel,
-      source: EvidenceSource,
+      source: Schema.Literals([...EvidenceSource.literals, "attested-ci"]),
       status: EvidenceStatus,
       steps: EvidenceText,
       result: EvidenceText,
@@ -472,9 +472,30 @@ export const VibeReviewEvidence = Schema.Struct({
     }),
   ),
 });
+// Only the server attaches the exact signed envelopes to the stored review.
+export const VibeReviewEvidence = Schema.Struct({
+  ...VibeReviewSubmission.fields,
+  attestations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        criterion: EvidenceLabel,
+        keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+        envelope: Schema.String.check(Schema.isMaxLength(8192)),
+      }),
+    ).check(Schema.isMaxLength(32)),
+  ),
+});
 export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
 
 export const VibeReview = Schema.Struct({
+  ciReceipts: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        criterion: Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)),
+        keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+      }),
+    ).check(Schema.isMaxLength(32)),
+  ),
   evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,
   itemId: VibeItemId,
