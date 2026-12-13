@@ -24,6 +24,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { resolveModelSwitch, summarizeProviderUsage } from "../workspace/providerUsage.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./tools.ts";
 import {
+  type CiLookup,
   VibeToolError,
   type VibeBoardRoleModelInput,
   type VibeBoardToolAction,
@@ -165,6 +166,14 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
 });
 
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
+  vibe_ci_receipts: Effect.fn("VibeToolkit.ciReceipts")(function* (input: CiLookup) {
+    const { threadId, boards } = yield* invokingVibeChat;
+    return {
+      detail: yield* boards
+        .ciReceipts(threadId, input.criterion)
+        .pipe(Effect.mapError(toToolError(threadId))),
+    };
+  }),
   vibe_report_progress: handleVibeReportProgress,
   vibe_submit_work: handleVibeSubmitWork,
   vibe_submit_review: handleVibeSubmitReview,

@@ -250,7 +250,7 @@ export function vibeAdvisorStuckPrompt(input: {
 export const reviewSubmissionPrompt = [
   "Call the t3-code MCP tool `vibe_submit_review` with current grades and concrete findings for every reviewed discipline and a short summary.",
   `Use ${reviewShape}. All leaf values are strings. Use an empty findings string only when there is nothing to fix.`,
-  `Allowed values: grade ${reviewChoices.grade}, source ${reviewChoices.source}, status ${reviewChoices.status}.`,
+  `Allowed values: grade ${reviewChoices.grade}, check source ${reviewChoices.source}, status ${reviewChoices.status}.`,
   reviewRetry,
 ].join("\n");
 

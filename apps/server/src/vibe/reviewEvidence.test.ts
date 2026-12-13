@@ -1,4 +1,6 @@
-import { VibeReviewId, VibeReviewEvidence } from "@t3tools/contracts";
+import { VibeReviewId, VibeReviewSubmission, type VibeReviewEvidence } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   evidencePrompt,
@@ -84,13 +86,36 @@ const pieces = (entries: typeof graphics.pieces) =>
 describe("review evidence", () => {
   it("names the check fields and separates accepted values from passing evidence", () => {
     const prompt = evidencePrompt(item, round);
-    const check = VibeReviewEvidence.fields.checks.value.fields;
+    const check = VibeReviewSubmission.fields.checks.value.fields;
     expect(prompt).toContain(`evidence.revision = ${reviewRevision(item, round)}`);
     for (const field of Object.keys(check)) expect(prompt).toContain(field);
     expect(prompt).toContain(check.source.literals.join("|"));
     expect(prompt).toContain(check.status.literals.join("|"));
     expect(prompt).toContain("Use status unavailable");
-    expect(prompt).toContain("Only source reviewer and status passed");
+    expect(prompt).toContain("reviewer|builder|attested-ci");
+    expect(prompt).toContain(
+      "Only passed reviewer checks or verified, eligible attested-ci passes count",
+    );
+    expect(prompt).toContain("Builder reports never count");
+    expect(prompt).toContain("vibe_ci_receipts to list receipts, then inspect each by criterion");
+    expect(prompt).toContain("suite steps, counts as result and digest as artifact");
+    expect(prompt).toContain("Graphics require reviewer captures");
+  });
+
+  it("keeps attested CI out of the allowed sources for graphics views", () => {
+    const decode = Schema.decodeUnknownSync(VibeSubmitReviewInput);
+    const view = { ...fountain.views[0], source: "attested-ci" };
+    const input = {
+      grades: round.grades,
+      summary: "Checked the fountain",
+      evidence: {
+        ...complete,
+        graphics: { ...graphics, pieces: [{ ...fountain, views: [view] }] },
+      },
+    };
+    expect(() => decode(input)).toThrow(
+      "evidence.graphics.pieces[0].views[0].source: expected reviewer|builder.",
+    );
   });
 
   it("requires each listed criterion exactly once on this revision", () => {

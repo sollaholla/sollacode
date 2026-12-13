@@ -1,7 +1,9 @@
-import { VibeDisciplineGrade, VibeReviewEvidence } from "@t3tools/contracts";
+import { VibeDisciplineGrade, VibeReviewSubmission } from "@t3tools/contracts";
 
-const checks = VibeReviewEvidence.fields.checks.value.fields;
-const pieces = VibeReviewEvidence.fields.graphics.schema.fields.pieces.value.fields;
+const checks = VibeReviewSubmission.fields.checks.value.fields;
+const pieces = VibeReviewSubmission.fields.graphics.schema.fields.pieces.value.fields;
+
+export const graphicsSources = pieces.views.value.fields.source.literals.join("|");
 
 export const reviewChoices = {
   grade: VibeDisciplineGrade.fields.grade.literals.join("|"),

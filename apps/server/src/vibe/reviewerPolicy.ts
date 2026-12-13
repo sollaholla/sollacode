@@ -6,6 +6,7 @@ export const REVIEWER_POLICY =
 export const reviewerTools: readonly string[] = [
   "thread_history_query",
   "thread_artifact",
+  "vibe_ci_receipts",
   "vibe_report_progress",
   "vibe_submit_review",
 ];

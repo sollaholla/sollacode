@@ -38,8 +38,11 @@ search. `claudeSessionProxyEnvironment` (`packages/shared/src/claudeEnvironment.
 `_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1` when the relay's upstream is unset or
 `https://api.anthropic.com`. It is never set for gateways or when any `CLAUDE_CODE_USE_*` provider
 mode is on; those flags are read with the CLI's own boolean rules.
-`restoreInheritedClaudeEnvironment` strips it with the rest of the relay tags, so descendant launches
-start from the configured upstream. The relay passes `defer_loading` tools and non-text
+On server startup and before applying provider overrides, `restoreInheritedClaudeEnvironment`
+strips the relay tags and first-party flag. When `ANTHROPIC_BASE_URL` matches the tagged relay,
+it restores the original upstream or unsets the URL for the default API. An untagged URL can
+be a user-configured gateway, so a loopback address alone is insufficient to discard it.
+The relay passes `defer_loading` tools and non-text
 `tool_result` blocks, such as `tool_reference`, through unchanged. The window applies to resumed
 sessions too, but Claude Code latches a resumed conversation's declared tools, so a session that
 started without tool search keeps sending every MCP schema; only new sessions defer them.

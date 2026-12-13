@@ -194,7 +194,10 @@ const COMPILED_CATALOG: ReadonlyArray<CompiledCatalogEntry> = (() => {
           description,
           summary: summarizeMcpToolDescription(description),
         },
-        isAvailable: spec.isAvailable,
+        isAvailable:
+          tool.name === "vibe_ci_receipts"
+            ? (scope) => isVibeReviewThreadId(scope.threadId) && spec.isAvailable(scope)
+            : spec.isAvailable,
       });
     }
   }

@@ -1,4 +1,4 @@
-import { VibeDisciplineGrade, VibeReviewEvidence } from "@t3tools/contracts";
+import { VibeDisciplineGrade, VibeReviewSubmission } from "@t3tools/contracts";
 import { Tool } from "effect/unstable/ai";
 import { VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
@@ -98,7 +98,8 @@ describe("vibeReviewerPrompt & vibeReviewerFollowUpPrompt", () => {
     expect(Object.keys(schema.properties ?? {})).toEqual(
       expect.arrayContaining(["grades", "summary", "evidence"]),
     );
-    const check = VibeReviewEvidence.fields.checks.value.fields;
+    expect(JSON.stringify(schema)).not.toContain('"attestations"');
+    const check = VibeReviewSubmission.fields.checks.value.fields;
     const input = { item: sampleItem, workerSummary: null };
     for (const prompt of [
       vibeReviewerPrompt(input),

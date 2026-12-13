@@ -41,7 +41,7 @@ import {
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
-  VibeReviewEvidence,
+  VibeReviewSubmission,
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
@@ -50,7 +50,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
-import { reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
+import { graphicsSources, reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
 
 import { ProviderUsageSummary } from "../workspace/types.ts";
 
@@ -72,6 +72,12 @@ export const VibeSubmitWorkInput = Schema.Struct({
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
+export const CiLookup = Schema.Struct({
+  criterion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u))),
+});
+export type CiLookup = typeof CiLookup.Type;
+export const CiLookupResult = Schema.Struct({ detail: Schema.String });
+
 const reviewFieldValues = new Map([
   ...Object.entries(reviewChoices),
   ["criterion", "a listed criterion ID such as C1"],
@@ -91,7 +97,10 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
       .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
       .join("")
       .replace(/^\./, "") || "arguments";
-  let expected = reviewFieldValues.get(String(field));
+  let expected =
+    field === "source" && path.includes("views")
+      ? graphicsSources
+      : reviewFieldValues.get(String(field));
   if (issue._tag === "Filter") expected = issue.filter.annotations?.expected;
   if (!expected && issue._tag === "MissingKey") expected = "a required field";
   if (!expected && issue._tag === "InvalidType") {
@@ -108,9 +117,9 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
 }
 
 export const VibeSubmitReviewInput = Schema.Struct({
-  evidence: Schema.optionalKey(VibeReviewEvidence).annotate({
+  evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Include reviewer captures for graphics.",
+      "Required to pass. Use the current revision token and one independent check per criterion. For licensed CI use vibe_ci_receipts and source attested-ci. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
