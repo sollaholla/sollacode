@@ -18,6 +18,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Group } from "~/components/ui/group";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import {
+  COMPACT_PROJECT_TRIGGER,
   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
   ToolbarControl,
   ToolbarControlSeparator,
@@ -783,7 +784,7 @@ export default function GitActionsControl({
                 aria-label="Git actions"
                 className={
                   compact
-                    ? "h-7 w-7 min-h-7 min-w-7 max-md:h-7 max-md:w-7 max-md:min-w-7 max-sm:h-7 max-sm:w-7 max-sm:min-w-7 pointer-coarse:min-h-7 pointer-coarse:min-w-7 border-0 bg-transparent px-0"
+                    ? COMPACT_PROJECT_TRIGGER
                     : cn(
                         TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
                         "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
@@ -796,7 +797,7 @@ export default function GitActionsControl({
             <span
               className={
                 compact
-                  ? "inline-flex size-7 items-center justify-center rounded-[8px] border border-[var(--line-strong)]"
+                  ? "contents"
                   : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
               }
             >

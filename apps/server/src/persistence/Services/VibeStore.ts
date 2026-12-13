@@ -683,7 +683,7 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeReleaseRecord>,
     ProjectionRepositoryError
   >;
-  readonly listReleases: (
+  readonly listRecentAndActiveReleases: (
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;

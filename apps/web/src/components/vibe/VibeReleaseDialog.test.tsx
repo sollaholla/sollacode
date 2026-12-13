@@ -21,7 +21,9 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+
+import { inBrowser } from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   previewAtom: { _tag: "vibe-release-preview" },
@@ -206,6 +208,7 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
 }
 
 describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
+  const it = defineTest.skipIf(inBrowser);
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     if (!Element.prototype.getAnimations) {
@@ -222,7 +225,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    document.body.innerHTML = "";
+    if (!inBrowser) document.body.innerHTML = "";
   });
 
   it("links a suggested repo, shows host validation, and clears the override from a folder board", async () => {
@@ -1747,7 +1750,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
     const historyAtom = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage, never>>(
       AsyncResult.success({
-        releases: [redeployingLatest, page2SupersededAwaiting, page2SupersededFailed],
+        releases: [page2SupersededAwaiting, page2SupersededFailed, redeployingLatest],
         next: null,
       }),
     );
@@ -1812,6 +1815,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           (button) => button.textContent?.trim() ?? "",
         );
 
+      expect(rows).toHaveLength(3);
+      expect(rows[0]?.textContent).toContain("v2.0.0");
       // Even though redeployingLatest is "running" (not "succeeded"), server supersededByDeploy: true prevents flicker!
       const awaitingRow = rowFor("v1.2.0");
       expect(awaitingRow.textContent).not.toContain("Awaiting deploy");
@@ -2286,6 +2291,115 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "pins older retries once above failures and five completed rows as live status changes",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      const running: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "running" as VibeReleaseId,
+        releaseVersion: "v1.0.0",
+        deployStatus: "running",
+        deployError: null,
+        deploySummary: null,
+      };
+      const queued: VibeReleaseHistoryEntry = {
+        ...running,
+        releaseId: "queued" as VibeReleaseId,
+        releaseVersion: "v1.1.0",
+        deployStatus: "queued",
+      };
+      const completed = Array.from(
+        { length: 6 },
+        (_, i): VibeReleaseHistoryEntry => ({
+          ...running,
+          releaseId: `complete-${i}` as VibeReleaseId,
+          releaseVersion: `v3.0.${i}`,
+          deployStatus: "succeeded",
+        }),
+      );
+      fixture.previewResult = AsyncResult.success({
+        ...makePreview(""),
+        recentReleases: [running],
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const render = async (entries?: VibeReleaseHistoryEntry[], total?: number) => {
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+                recentReleases={entries}
+                activeDeployTotal={total}
+              />
+            </TooltipProvider>,
+          ),
+        );
+      };
+      const active = () => document.querySelector('section[aria-label="Active deployments"]');
+      try {
+        await render();
+        expect(active()?.textContent).toContain("v1.0.0");
+        await render([...completed, FAILED_RELEASE, running, queued, running]);
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          for (const width of [320, 360, 375, 390, 402, 430, 680, 767, 768, 1280]) {
+            await act(async () => page.viewport(width, 800));
+            const tabs = document.querySelectorAll<HTMLElement>('[role="tab"]');
+            expect(tabs).toHaveLength(3);
+            for (const tab of tabs) {
+              expect(tab.scrollWidth).toBeLessThanOrEqual(tab.clientWidth);
+              const rect = tab.getBoundingClientRect();
+              for (const child of tab.children) {
+                const box = child.getBoundingClientRect();
+                if (!box.width) continue;
+                expect(box.left).toBeGreaterThanOrEqual(rect.left);
+                expect(box.right).toBeLessThanOrEqual(rect.right);
+              }
+            }
+            expect(active()!.scrollWidth).toBeLessThanOrEqual(active()!.clientWidth);
+          }
+        }
+        expect(active()?.textContent?.match(/v1\.0\.0/g)).toHaveLength(1);
+        expect(active()?.textContent).toContain("v1.1.0");
+        expect(active()?.nextElementSibling?.getAttribute("aria-label")).toBe("Deploy failures");
+        const recent = document.querySelector(
+          'section[aria-label="Recent deployments and releases"]',
+        )!;
+        expect(recent.textContent).toContain("v3.0.4");
+        expect(recent.textContent).not.toContain("v3.0.5");
+        expect(recent.textContent).not.toContain("v1.0.0");
+        await render([{ ...running, deployStatus: "succeeded" }, queued]);
+        expect(active()?.textContent).not.toContain("v1.0.0");
+        expect(recent.textContent).toContain("v1.0.0");
+        for (const deployStatus of ["failed", null, "succeeded"] as const) {
+          await render([queued]);
+          expect(active()).not.toBeNull();
+          expect(document.body.textContent).not.toContain("No deployments yet");
+          await render([{ ...queued, deployStatus }]);
+          expect(active()).toBeNull();
+        }
+        await render([running], 0);
+        expect(active()).toBeNull();
+        await render([]);
+        expect(active()).toBeNull();
+        expect(document.body.textContent).toContain("No deployments yet");
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 
   it("uses activeDeployTotal override on the Deploy tab and falls back to recentReleases when omitted", async () => {
     const runningRelease: VibeReleaseHistoryEntry = {

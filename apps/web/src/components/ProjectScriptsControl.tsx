@@ -64,6 +64,7 @@ import {
 import { Group } from "./ui/group";
 import { handleRovingTabListKeyDown } from "./ui/rovingTablist";
 import {
+  COMPACT_PROJECT_TRIGGER,
   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
   ToolbarControl,
   ToolbarControlSeparator,
@@ -539,7 +540,7 @@ export default function ProjectScriptsControl({
                 aria-label="Actions"
                 className={
                   compact
-                    ? "h-7 w-7 min-h-7 min-w-7 max-md:h-7 max-md:w-7 max-md:min-w-7 max-sm:h-7 max-sm:w-7 max-sm:min-w-7 pointer-coarse:min-h-7 pointer-coarse:min-w-7 border-0 bg-transparent px-0"
+                    ? COMPACT_PROJECT_TRIGGER
                     : cn(
                         TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
                         "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
@@ -551,7 +552,7 @@ export default function ProjectScriptsControl({
             <span
               className={
                 compact
-                  ? "inline-flex size-7 items-center justify-center rounded-[8px] border border-[var(--line-strong)]"
+                  ? "contents"
                   : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
               }
             >
@@ -573,7 +574,7 @@ export default function ProjectScriptsControl({
                 title={compact ? "Project actions" : undefined}
                 className={
                   compact
-                    ? "max-md:h-7 max-md:w-7 max-md:min-h-7 max-md:min-w-7 max-md:border-0 max-md:bg-transparent max-md:px-0 max-2xl:w-7 max-2xl:px-0 pointer-coarse:max-md:min-h-7 pointer-coarse:max-md:min-w-7"
+                    ? cn(COMPACT_PROJECT_TRIGGER, "max-2xl:w-7 max-2xl:px-0")
                     : cn(
                         "max-md:w-8 max-md:px-0 max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
                       )
@@ -584,7 +585,7 @@ export default function ProjectScriptsControl({
             <span
               className={
                 compact
-                  ? "max-md:inline-flex max-md:size-7 max-md:items-center max-md:justify-center max-md:rounded-[8px] max-md:border max-md:border-[var(--line-strong)] md:contents"
+                  ? "contents"
                   : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
               }
             >

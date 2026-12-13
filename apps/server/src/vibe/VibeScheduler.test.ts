@@ -6348,6 +6348,56 @@ describe("VibeBoards", () => {
 
         const snap = yield* boards.snapshot(projectId);
         assert.strictEqual(snap.activeDeployCount, 2);
+
+        for (let index = 0; index < 20; index++) {
+          yield* store.insertRelease({
+            ...baseRelease,
+            releaseId: VibeReleaseId.make(`newer-${index}`),
+            createdAt: "2026-06-02T11:55:00.000Z",
+            deployStatus: "succeeded",
+          });
+        }
+        const runningId = VibeReleaseId.make("rel-running");
+        const recovery = yield* getItem(reviewingItem.itemId);
+        yield* store.saveItem({
+          ...recovery,
+          deployRecovery: {
+            releaseId: runningId,
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: baseRelease.shippedAt,
+            manual: true,
+          },
+        });
+        yield* store.saveDeployHold(runningId, recovery.itemId);
+        yield* store.insertRelease({
+          ...baseRelease,
+          projectId: ProjectId.make("other-project"),
+          releaseId: VibeReleaseId.make("other-running"),
+          deployStatus: "running",
+        });
+        const live = yield* boards.snapshot(projectId);
+        assert.strictEqual(live.activeDeployCount, 2);
+        for (const view of [live, yield* boards.releasePreview(projectId)]) {
+          assert.strictEqual(view.recentReleases.length, 22);
+          assert.deepStrictEqual(
+            view.recentReleases.slice(20).map((r) => [r.releaseId, r.deployStatus, r.itemTitles]),
+            [
+              [runningId, "running", []],
+              [VibeReleaseId.make("rel-queued"), "queued", []],
+            ],
+          );
+        }
+        yield* store.saveRelease({ ...baseRelease, releaseId: runningId, deployStatus: "failed" });
+        assert.strictEqual((yield* boards.snapshot(projectId)).activeDeployCount, 1);
+        yield* store.saveRelease({
+          ...baseRelease,
+          releaseId: VibeReleaseId.make("rel-queued"),
+          deployStatus: null,
+        });
+        const ended = yield* boards.snapshot(projectId);
+        assert.strictEqual(ended.activeDeployCount, 0);
+        assert.strictEqual(ended.recentReleases.length, 21);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );

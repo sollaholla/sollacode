@@ -485,16 +485,24 @@ vi.mock("./VibeReleaseDialog", () => ({
   VibeReleaseDialog: ({
     open,
     initialTab,
+    onCloseComplete,
     onOpenChange,
   }: {
     open: boolean;
     initialTab?: string;
+    onCloseComplete?: () => void;
     onOpenChange: (open: boolean) => void;
   }) =>
     open ? (
       <div role="dialog" aria-label="Release & Deploy">
         <div data-testid="release-tab">{initialTab}</div>
-        <button type="button" onClick={() => onOpenChange(false)}>
+        <button
+          type="button"
+          onClick={() => {
+            onOpenChange(false);
+            onCloseComplete?.();
+          }}
+        >
           Close
         </button>
       </div>
@@ -717,6 +725,74 @@ describe("VibeBoardPage", () => {
     vi.unstubAllGlobals();
   });
 
+  defineTest(
+    "keeps active deployments above Done and opens Deploy even with staged work",
+    async () => {
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const banner = () =>
+        [...container.querySelectorAll("button")].find(
+          (button) => button.textContent === "Open deployments",
+        );
+      try {
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await import("../../index.css");
+          await page.viewport(320, 760);
+        }
+        const empty = makeSnapshot({ status: "paused" });
+        fixture.boardResult = AsyncResult.success({ ...empty, activeDeployCount: 2 });
+        await render();
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+          const panel = banner()!.parentElement!;
+          expect(panel.offsetWidth).toBeGreaterThan(0);
+          expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+        }
+        expect(banner()?.parentElement?.textContent).toContain("2 active deployments");
+        expect(banner()?.parentElement?.nextElementSibling?.textContent).toContain(
+          "Nothing done yet",
+        );
+        const staged = makeSnapshot({
+          status: "paused",
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [{ ...makeItem("staged", "ready-to-release"), workspaceKind: "worktree" }],
+        });
+        fixture.boardResult = AsyncResult.success({ ...staged, activeDeployCount: 1 });
+        await render();
+        expect(banner()?.parentElement?.textContent).toContain("1 active deployment");
+        expect(banner()?.parentElement?.nextElementSibling?.textContent).toContain("Item staged");
+        if (inBrowser) {
+          const { page, userEvent } = await import("vite-plus/test/browser");
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          expect(banner()!.offsetWidth).toBeGreaterThan(0);
+          banner()!.focus();
+          await act(async () => userEvent.keyboard("{Enter}"));
+        } else {
+          await act(async () => banner()!.click());
+        }
+        expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+        fixture.boardResult = AsyncResult.success({ ...staged, activeDeployCount: 0 });
+        await render();
+        expect(banner()).toBeUndefined();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Release & Deploy"] button')!
+            .click(),
+        );
+        if (inBrowser) expect(document.activeElement?.textContent).toContain("Release");
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("opens Release from desktop and mobile controls on a folder board and exposes the Deploy model", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
     const container = document.createElement("div");
@@ -892,9 +968,7 @@ describe("VibeBoardPage", () => {
       await act(async () => reset.click());
       expect(models.textContent).toMatch(/2× · A\s*1/);
       expect(findButton("Filter1")).toBeDefined();
-      expect(
-        header.querySelector('button[aria-label="Auto-apply tags to untagged items"]'),
-      ).not.toBeNull();
+      expect(header.querySelector('button[aria-label="Auto-tag untagged items"]')).not.toBeNull();
       const columns = container.querySelector('[aria-label="Board columns"]')!;
       expect(columns.textContent).toContain("Needs you");
       expect(columns.classList.contains("flex-wrap")).toBe(true);
@@ -924,6 +998,26 @@ describe("VibeBoardPage", () => {
       });
       await render();
       expect(releaseAlertButtons()).toHaveLength(0);
+
+      const active = { ...firstFailure, deployStatus: "running" as const };
+      for (const deployStatus of ["failed", "succeeded", null] as const) {
+        fixture.boardResult = AsyncResult.success({ ...failedSnapshot, recentReleases: [active] });
+        await render();
+        expect(container.textContent).toContain("Open deployments");
+        fixture.boardResult = AsyncResult.success({
+          ...failedSnapshot,
+          recentReleases: [{ ...active, deployStatus }],
+        });
+        await render();
+        expect(container.textContent).not.toContain("Open deployments");
+      }
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        activeDeployCount: 0,
+        recentReleases: [active],
+      });
+      await render();
+      expect(container.textContent).not.toContain("Open deployments");
 
       fixture.boardResult = AsyncResult.success({
         ...failedSnapshot,
@@ -1733,7 +1827,7 @@ describe("VibeBoardPage", () => {
       await render();
 
       const autoTagBtn = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-apply tags to untagged items"]',
+        'button[aria-label="Auto-tag untagged items"]',
       );
       expect(autoTagBtn).not.toBeNull();
       expect(autoTagBtn?.disabled).toBe(false);
@@ -1756,7 +1850,7 @@ describe("VibeBoardPage", () => {
       await render();
 
       const runningAutoTagBtn = container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-apply tags is already running"]',
+        'button[aria-label="Auto-tag is already running"]',
       );
       expect(runningAutoTagBtn).not.toBeNull();
       expect(runningAutoTagBtn?.disabled).toBe(true);
@@ -1783,7 +1877,7 @@ describe("VibeBoardPage", () => {
       await render();
       expect(
         container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Auto-apply tags is already running"]',
+          'button[aria-label="Auto-tag is already running"]',
         )?.disabled,
       ).toBe(true);
 
@@ -1791,9 +1885,8 @@ describe("VibeBoardPage", () => {
       fixture.nowMs = Date.parse("2026-12-10T13:00:00.000Z");
       await render();
       expect(
-        container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Auto-apply tags to untagged items"]',
-        )?.disabled,
+        container.querySelector<HTMLButtonElement>('button[aria-label="Auto-tag untagged items"]')
+          ?.disabled,
       ).toBe(false);
     } finally {
       await unmount();
@@ -5057,7 +5150,7 @@ describe("VibeBoardPage", () => {
           (b) => b.getAttribute("aria-label") === "Models and board settings",
         )!;
         const autoTagBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+          (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
         )!;
 
         // Accessible text stays intact even when the Release label is visually sr-only at narrow widths.
@@ -5093,19 +5186,36 @@ describe("VibeBoardPage", () => {
           expect(modelsBtn.getAttribute("aria-expanded")).toBe("false");
           expect(modelsBtn.getAttribute("aria-controls")).toBe("vibe-board-model-settings");
           expect(modelsBtn.lastElementChild?.textContent).toBe("1");
-          for (const width of [320, 360, 375, 390]) {
+          for (const width of [320, 360, 375, 390, 402, 430, 680, 767]) {
             await page.viewport(width, 812);
             await render();
             expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
             expect(heading.offsetWidth).toBeGreaterThan(24);
-            expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+            if (width <= 430) expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
             expect(header.innerText).toContain("100%");
             expect(header.innerText).toContain("8.8 GB");
+
             expect(header.offsetHeight).toBeLessThanOrEqual(112);
             expect(heading.title).toBe("Acme Monorepo Workspace With Long Name");
             const terminal = header.querySelector('button[aria-label="Show project terminal"]')!;
             const projectActions = header.querySelector('button[aria-label="Actions"]')!;
             const git = header.querySelector('button[aria-label="Git actions"]')!;
+            expect(autoTagBtn.innerText).toContain("Auto-tag");
+            const battery = header.querySelector('[data-slot="host-vitals-chip"] > span')!;
+            for (const control of [status, battery, ...visibleButtons(header)]) {
+              const style = getComputedStyle(control);
+              expect(style.borderRadius).toBe("8px");
+              expect(style.borderWidth).toBe("1px");
+              expect(style.borderColor).toBe(getComputedStyle(projectActions).borderColor);
+            }
+            for (const trigger of [projectActions, terminal, git]) {
+              expect(getComputedStyle(trigger).boxShadow).toBe(
+                getComputedStyle(projectActions).boxShadow,
+              );
+              for (const child of trigger.querySelectorAll(":scope > span")) {
+                expect(getComputedStyle(child).borderWidth).toBe("0px");
+              }
+            }
             expect(
               distinctRowCenters([heading, projectActions, terminal, git, resumeBtn, newBtn]),
             ).toHaveLength(1);
@@ -5114,6 +5224,13 @@ describe("VibeBoardPage", () => {
             );
             for (const button of visibleButtons(header)) {
               const rect = button.getBoundingClientRect();
+              expect(rect.height, button.getAttribute("aria-label") ?? button.innerText).toBe(28);
+              const icon = button.querySelector("svg");
+              if (icon?.getBoundingClientRect().width)
+                expect(icon.getBoundingClientRect().width).toBe(14);
+              for (const x of [rect.left + 1, rect.right - 1]) {
+                expect(document.elementFromPoint(x, rect.top + 14)?.closest("button")).toBe(button);
+              }
               expect(rect.right).toBeLessThanOrEqual(width);
               expect(
                 document
@@ -5155,7 +5272,7 @@ describe("VibeBoardPage", () => {
         expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
 
         // Status and actions share a consistent gap across the row.
-        const row2Controls = [status, releaseBtn, filterBtn, modelsBtn, autoTagBtn];
+        const row2Controls = [status, releaseBtn, modelsBtn, filterBtn, autoTagBtn];
         const row2Rows = distinctRowCenters(row2Controls);
         expect(row2Rows).toHaveLength(1);
         for (const el of row2Controls) {
@@ -5198,7 +5315,7 @@ describe("VibeBoardPage", () => {
           (b) => b.getAttribute("aria-label") === "Models and board settings",
         )!;
         const autoTag375Deploy = buttons375Deploy.find(
-          (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+          (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
         )!;
         const row2Deploy375 = [
           status375Deploy,
@@ -5251,9 +5368,7 @@ describe("VibeBoardPage", () => {
           buttons390.find((b) => b.textContent?.includes("Deploy failed"))!,
           buttons390.find((b) => b.textContent?.trim() === "Filter1")!,
           buttons390.find((b) => b.getAttribute("aria-label") === "Models and board settings")!,
-          buttons390.find(
-            (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
-          )!,
+          buttons390.find((b) => b.getAttribute("aria-label") === "Auto-tag untagged items")!,
         ];
         expect(distinctRowCenters([heading, resumeBtn, newBtn, ...row2Controls390])).toHaveLength(
           2,
@@ -5278,7 +5393,7 @@ describe("VibeBoardPage", () => {
         expect(releaseLabel430.getBoundingClientRect().width).toBeGreaterThan(20);
         const activeFilter = buttons430.find((b) => b.textContent?.trim() === "Filter1")!;
         const autoTagBtn430 = buttons430.find(
-          (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+          (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
         )!;
         const models430 = buttons430.find(
           (b) => b.getAttribute("aria-label") === "Models and board settings",
@@ -5307,9 +5422,7 @@ describe("VibeBoardPage", () => {
           buttons320.find((b) => b.textContent?.trim() === "Release")!,
           buttons320.find((b) => b.textContent?.trim() === "Filter1")!,
           buttons320.find((b) => b.getAttribute("aria-label") === "Models and board settings")!,
-          buttons320.find(
-            (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
-          )!,
+          buttons320.find((b) => b.getAttribute("aria-label") === "Auto-tag untagged items")!,
         ];
         for (const el of row2Controls320) {
           const rect = el.getBoundingClientRect();
@@ -6490,8 +6603,8 @@ describe("VibeBoardPage", () => {
             vitals.querySelector("span")!,
             vitals.querySelector("button")!,
             byText("Release"),
-            byText("Filter"),
             byLabel("Models and board settings"),
+            byText("Filter"),
           ];
 
           expect(heading.previousElementSibling!.getBoundingClientRect().width).toBe(16);
@@ -6499,7 +6612,7 @@ describe("VibeBoardPage", () => {
             secondary.map(
               (el) => el.querySelector("span[aria-hidden]")?.textContent ?? el.innerText.trim(),
             ),
-          ).toEqual(["Running", "100%", "8.8 GB", "Release", "Filter", "2× · A+"]);
+          ).toEqual(["Running", "100%", "8.8 GB", "Release", "2× · A+", "Filter"]);
           expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
           expect(header.offsetHeight).toBeLessThanOrEqual(92);
           expect(distinctRowCenters([heading, ...primary, ...secondary])).toHaveLength(2);
@@ -6508,8 +6621,11 @@ describe("VibeBoardPage", () => {
             expect(distinctRowCenters(row)).toHaveLength(1);
             for (const [index, el] of row.entries()) {
               const rect = el.getBoundingClientRect();
-              expect(rect.height).toBe(row === primary ? 28 : 26);
-              expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+              expect(rect.height).toBe(28);
+              // scrollWidth includes the right half of the coarse-pointer hit area.
+              const hitWidth = Number.parseFloat(getComputedStyle(el, "::after").width) || 0;
+              const overhang = Math.max(0, Math.ceil((hitWidth - el.clientWidth) / 2));
+              expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth + overhang);
               if (index)
                 expect(rect.left - row[index - 1]!.getBoundingClientRect().right).toBeCloseTo(4);
               if (el instanceof HTMLButtonElement) {
@@ -7157,7 +7273,7 @@ describe("VibeBoardPage", () => {
       const agentsSelect = header.querySelector<HTMLElement>('[aria-label="Concurrent agents"]')!;
       const gradeSelect = header.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
       const autoTagBtn = header.querySelector<HTMLButtonElement>(
-        'button[aria-label="Auto-apply tags to untagged items"]',
+        'button[aria-label="Auto-tag untagged items"]',
       )!;
       const gitInfoChip = header.querySelector<HTMLElement>('[data-slot="vibe-git-info-chip"]')!;
       const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -7180,7 +7296,7 @@ describe("VibeBoardPage", () => {
         expect(select.className).not.toContain("border-zinc-500");
       }
 
-      expect(autoTagBtn.className).toContain("md:size-7");
+      expect(autoTagBtn.classList.contains("md:size-7")).toBe(true);
       expect(autoTagBtn.className).toContain("md:rounded-[10px]");
       expect(autoTagBtn.className).toContain("border-[var(--line-strong)]");
       expect(autoTagBtn.className).not.toContain("md:size-8");
@@ -7296,7 +7412,7 @@ describe("VibeBoardPage", () => {
             '[aria-label="Git actions"] [data-slot="separator"]',
           )!;
           const autoTagBtn = header.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-apply tags to untagged items"]',
+            'button[aria-label="Auto-tag untagged items"]',
           )!;
           const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
             (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
@@ -7497,10 +7613,10 @@ describe("VibeBoardPage", () => {
           'button[aria-label="Models and board settings"]',
         )!;
         const mobileAutoTagBtn = mobileHeader.querySelector<HTMLButtonElement>(
-          'button[aria-label="Auto-apply tags to untagged items"]',
+          'button[aria-label="Auto-tag untagged items"]',
         )!;
         for (const control of [mobileReleaseBtn, mobileModelsBtn, mobileAutoTagBtn]) {
-          expect(Math.abs(control.getBoundingClientRect().height - 26)).toBeLessThanOrEqual(0.5);
+          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
         }
 
         // Open mobile settings drawer and confirm selects + switch share height and border color.

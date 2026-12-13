@@ -22,6 +22,12 @@ import {
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
 
+export function isActiveDeploy(entry: {
+  readonly deployStatus: string | null;
+}): entry is { deployStatus: "queued" | "running" } {
+  return entry.deployStatus === "queued" || entry.deployStatus === "running";
+}
+
 export function hasUnacknowledgedDeployFailure(
   entry: Pick<
     VibeReleaseHistoryEntry,
@@ -297,7 +303,7 @@ export function buildLatestActiveDeployByScope<T extends VibeReleaseDeployOrderE
   const latestByScope = new Map<string, T>();
   for (const candidate of releases) {
     if (candidate.status !== "shipped") continue;
-    if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
+    if (!isActiveDeploy(candidate)) continue;
     const key = vibeReleaseDeployScopeKey(candidate, scope);
     const existing = latestByScope.get(key);
     if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {

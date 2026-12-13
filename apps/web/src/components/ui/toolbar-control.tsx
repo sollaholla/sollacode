@@ -11,6 +11,10 @@ import { GroupSeparator } from "./group";
 export const TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL =
   "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0 max-sm:w-8";
 
+/** Compact project menus and the terminal own a single outline on the trigger. */
+export const COMPACT_PROJECT_TRIGGER =
+  "max-md:size-7 max-md:min-h-7 max-md:min-w-7 max-md:rounded-[8px] max-md:px-0 max-sm:size-7 max-sm:min-w-7 max-md:pointer-coarse:min-h-7 max-md:pointer-coarse:min-w-7";
+
 /**
  * Shared 1px outlined surface for compact header controls (buttons, selects,
  * and split-action groups) so borders and hover/focus states stay uniform in
