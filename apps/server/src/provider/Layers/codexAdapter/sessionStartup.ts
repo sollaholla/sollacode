@@ -34,7 +34,10 @@ import {
 } from "../CodexSessionRuntime.ts";
 import { withCodexTurnUsage } from "./eventHelpers.ts";
 import { reviewerAppServerArgs } from "../codexSessionRuntime/reviewerIsolation.ts";
-import { defaultReviewWorkingDirectory, isSameOrInside } from "./reviewWorkingDirectory.ts";
+import {
+  defaultReviewWorkingDirectory,
+  prepareReviewWorkingDirectory,
+} from "./reviewWorkingDirectory.ts";
 import { mapToRuntimeEvents } from "./eventTranslation.ts";
 import {
   type CodexAdapterRuntime,
@@ -50,7 +53,6 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
     boundInstanceId,
     childProcessSpawner,
     crypto,
-    fileSystem,
     runtimeEventQueue,
     sessions,
     writeNativeEvent,
@@ -93,16 +95,12 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
         // ancestors, and the reviewed checkout is builder-controlled, so a
         // review runs Codex in an empty directory with no checkout above it.
         // Anything found there, or a directory inside the checkout, is refused.
-        const reviewDirectory = options?.reviewWorkingDirectory ?? defaultReviewWorkingDirectory();
-        const codexCwd =
-          reviewer && !isSameOrInside(reviewDirectory, input.cwd ?? process.cwd())
-            ? yield* Effect.gen(function* () {
-                yield* fileSystem.makeDirectory(reviewDirectory, { recursive: true });
-                return (yield* fileSystem.readDirectory(reviewDirectory)).length === 0
-                  ? reviewDirectory
-                  : undefined;
-              }).pipe(Effect.orElseSucceed(() => undefined))
-            : undefined;
+        const codexCwd = reviewer
+          ? prepareReviewWorkingDirectory(
+              options?.reviewWorkingDirectory ?? defaultReviewWorkingDirectory(),
+              input.cwd ?? process.cwd(),
+            )
+          : undefined;
         if (reviewer && codexCwd === undefined) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,

@@ -421,7 +421,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       NodeAssert.ok(!allowed.includes("preview") && !allowed.includes("vibe_board"));
       // Codex runs outside the reviewed checkout; Solla still reports the checkout.
       const codexCwd = options.codexCwd ?? "";
-      NodeAssert.equal(codexCwd, reviewDirectory);
+      NodeAssert.equal(codexCwd, NodeFS.realpathSync.native(reviewDirectory));
       NodeAssert.equal(options.cwd, process.cwd());
       NodeAssert.deepEqual(NodeFS.readdirSync(codexCwd), []);
       // A file planted in that directory stops the review instead of being read.
