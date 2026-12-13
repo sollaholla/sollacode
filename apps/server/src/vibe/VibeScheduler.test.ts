@@ -854,6 +854,90 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  for (const hops of [1, 2]) {
+    it.effect(
+      `accepts the hand-in after ${hops} linked Agent continuation${hops === 1 ? "" : "s"}`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const item = yield* startItem(world);
+          const { workerThreadId: threadId, promptMessageId } = item;
+          assert.ok(threadId && promptMessageId);
+          let messageId: string = promptMessageId;
+          yield* settleTurn(world, {
+            threadId,
+            messageId,
+            state: "completed",
+            reply: "Working on it.",
+          });
+          for (let hop = 1; hop <= hops; hop++) {
+            messageId = `agent-auto-resume-message:${threadId}:turn-${messageId}`;
+            yield* settleTurn(world, {
+              threadId,
+              messageId,
+              state: "completed",
+              reply: hop === hops ? "Verified the change.\nAGENT_STOP" : "Running tests.",
+            });
+          }
+          if (hops === 2) {
+            yield* TestClock.adjust(Duration.millis(1));
+            yield* settleTurn(world, {
+              threadId,
+              messageId: `agent-auto-resume-message:${threadId}:turn-unrelated`,
+              state: "completed",
+              reply: "Different task.\nAGENT_STOP",
+            });
+          }
+          yield* drainSettled;
+          yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
+          yield* (yield* VibeScheduler).drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.strictEqual(reviewing.submittedSummary, "Verified the change.");
+          assert.lengthOf(
+            turnStarts(world).filter((start) => start.threadId === threadId),
+            1,
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  }
+
+  it.effect(
+    "keeps the outcome of an interrupted Agent continuation across unrelated messages",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(world);
+        const { workerThreadId: threadId, promptMessageId } = item;
+        assert.ok(threadId && promptMessageId);
+        yield* settleTurn(world, {
+          threadId,
+          messageId: promptMessageId,
+          state: "completed",
+          reply: "Checking.",
+        });
+        yield* settleTurn(world, {
+          threadId,
+          messageId: `agent-auto-resume-message:${threadId}:turn-${promptMessageId}`,
+          state: "interrupted",
+        });
+        yield* settleTurn(world, {
+          threadId,
+          messageId: "unrelated",
+          state: "completed",
+          reply: "Another task.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        const stopped = yield* getItem(item.itemId);
+        assert.strictEqual(stopped.attention?.kind, "stopped");
+        assert.lengthOf(turnStarts(world), 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("needs the person when the agent stops without handing in", () => {
     const world = newWorld();
     return Effect.gen(function* () {

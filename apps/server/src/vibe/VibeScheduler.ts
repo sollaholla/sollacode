@@ -232,7 +232,7 @@ type ChatObservation =
       readonly kind: "settled";
       readonly state: string;
       readonly settledForMs: number;
-      readonly completedBuilderTurnId?: TurnId;
+      readonly builderTurnId?: TurnId;
       readonly shell: OrchestrationThreadShell;
     };
 
@@ -912,18 +912,34 @@ export const make = Effect.gen(function* () {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
       }
-      // A later message can change the chat's status and last reply while
-      // the board is offline. Keep a completed builder's own hand-in.
-      const completedBuilderTurnId =
+      // Agent continuations belong to the original prompt. Later independent
+      // messages in the same chat must not supply its outcome or hand-in.
+      let builderTurn: { readonly turnId: TurnId; readonly state: string } | undefined;
+      if (
         input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX) &&
         turn.state === "completed" &&
+        turn.turnId !== null &&
         turn.turnId !== latest.turnId
-          ? turn.turnId
-          : null;
-      const key =
-        completedBuilderTurnId !== null
-          ? `${completedBuilderTurnId}:completed`
-          : `${latest.turnId}:${latest.state}`;
+      ) {
+        const continuation = yield* store
+          .getBuilderContinuation({
+            threadId: input.threadId,
+            turnId: turn.turnId,
+            since: turn.requestedAt,
+          })
+          .pipe(Effect.result);
+        if (continuation._tag === "Failure") return { kind: "busy" };
+        builderTurn = Option.getOrUndefined(continuation.success) ?? {
+          turnId: turn.turnId,
+          state: turn.state,
+        };
+        if (!TERMINAL_TURN_STATES.has(builderTurn.state)) {
+          settleSeen.delete(input.threadId);
+          return { kind: "busy" };
+        }
+      }
+      const settled = builderTurn ?? latest;
+      const key = `${settled.turnId}:${settled.state}`;
       const seen = settleSeen.get(input.threadId);
       if (!seen || seen.key !== key) {
         settleSeen.set(input.threadId, { key, since: now });
@@ -931,8 +947,8 @@ export const make = Effect.gen(function* () {
       }
       return {
         kind: "settled",
-        ...(completedBuilderTurnId !== null ? { completedBuilderTurnId } : {}),
-        state: completedBuilderTurnId !== null ? "completed" : latest.state,
+        ...(builderTurn ? { builderTurnId: builderTurn.turnId } : {}),
+        state: settled.state,
         settledForMs: now - seen.since,
         shell: chat,
       };
@@ -2302,7 +2318,10 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "error") {
-            const lastError = observed.shell.session?.lastError ?? null;
+            const lastError =
+              observed.builderTurnId && observed.builderTurnId !== observed.shell.latestTurn?.turnId
+                ? null
+                : (observed.shell.session?.lastError ?? null);
             if (isUsageLockedError(lastError)) {
               yield* needsYou(
                 item,
@@ -2316,7 +2335,8 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "incomplete") {
-            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            const latestTurnId =
+              observed.builderTurnId ?? observed.shell.latestTurn?.turnId ?? null;
             if (
               latestTurnId !== null &&
               resumedIncompleteTurns.get(item.workerThreadId) !== latestTurnId &&
@@ -2359,9 +2379,7 @@ export const make = Effect.gen(function* () {
             .latestAssistantMessage({
               threadId: item.workerThreadId,
               since: item.promptDispatchedAt ?? item.createdAt,
-              ...(observed.completedBuilderTurnId
-                ? { turnId: observed.completedBuilderTurnId }
-                : {}),
+              ...(observed.builderTurnId ? { turnId: observed.builderTurnId } : {}),
             })
             .pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isSome(last) && emittedAgentStop(last.value.text)) {

@@ -594,6 +594,15 @@ export interface VibeStoreShape {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** Follow only Agent continuations rooted at this builder turn. */
+  readonly getBuilderContinuation: (input: {
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+    readonly since: string;
+  }) => Effect.Effect<
+    Option.Option<{ readonly turnId: TurnId; readonly state: string }>,
+    ProjectionRepositoryError
+  >;
   /** The newest finished assistant message in the thread at or after `since`. */
   readonly latestAssistantMessage: (input: {
     readonly turnId?: TurnId;

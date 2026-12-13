@@ -1630,6 +1630,28 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  // agentAutoResumeIds embeds the parent turn ID in the next prompt.
+  // Read just the suffix of this chat once, even for a long continuation chain.
+  const builderContinuationRow = SqlSchema.findOneOption({
+    Request: Schema.Struct({ threadId: ThreadId, turnId: TurnId, since: IsoDateTime }),
+    Result: Schema.Struct({ turnId: TurnId, state: Schema.String }),
+    execute: ({ threadId, turnId, since }) => sql`
+      WITH RECURSIVE candidates AS MATERIALIZED (
+        SELECT row_id, turn_id, pending_message_id, state, requested_at
+        FROM projection_turns
+        WHERE thread_id = ${threadId} AND requested_at >= ${since}
+          AND turn_id IS NOT NULL AND pending_message_id LIKE 'agent-auto-resume-message:%'
+      ), chain(turn_id) AS (
+        SELECT ${turnId}
+        UNION
+        SELECT child.turn_id FROM candidates child JOIN chain parent
+          ON child.pending_message_id = 'agent-auto-resume-message:' || ${threadId} || ':' || parent.turn_id
+      )
+      SELECT turn_id AS "turnId", state FROM candidates JOIN chain USING (turn_id)
+      ORDER BY requested_at DESC, row_id DESC LIMIT 1
+    `,
+  });
+
   const unsettledAdvisorThreadRows = SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ threadId: ThreadId }),
@@ -2549,6 +2571,10 @@ const makeVibeStore = Effect.gen(function* () {
     getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
+    getBuilderContinuation: (input) =>
+      builderContinuationRow(input).pipe(
+        Effect.mapError(mapStoreError("VibeStore.getBuilderContinuation")),
+      ),
     latestAssistantMessage: (input) =>
       latestAssistantRow(input).pipe(
         Effect.mapError(mapStoreError("VibeStore.latestAssistantMessage")),
