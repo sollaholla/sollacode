@@ -603,16 +603,27 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
     shell.latestTurn?.state === "running" ||
     (shell.pendingWork ?? null) !== null);
 
+const isBuilderDispatchFailure = (
+  item: VibeItemRecord,
+): item is VibeItemRecord & { workerThreadId: ThreadId; promptMessageId: MessageId } =>
+  item.attention?.kind === "dispatch-failed" &&
+  item.activeReviewId === null &&
+  item.releaseThreadId === null &&
+  item.workerThreadId !== null &&
+  item.promptMessageId !== null;
+
+/** Keep a queued retry's original delivery until the scheduler checks it under the board lock. */
+export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemRecord => ({
+  ...item,
+  status: "working",
+  startedAt: item.startedAt ?? now,
+  promptMessageId: item.resumeNote ? item.promptMessageId : null,
+  updatedAt: now,
+});
+
 /** A startup warning can outlive its delivery. Reuse only this builder prompt's receipt. */
 export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) => {
-  if (
-    item.attention?.kind !== "dispatch-failed" ||
-    item.activeReviewId !== null ||
-    item.releaseThreadId !== null ||
-    item.workerThreadId === null ||
-    item.promptMessageId === null
-  )
-    return Effect.succeed(false);
+  if (!isBuilderDispatchFailure(item)) return Effect.succeed(false);
   return store
     .getPromptTurn({ threadId: item.workerThreadId, messageId: item.promptMessageId })
     .pipe(Effect.map(Option.exists((turn) => turn.turnId !== null || turn.state !== "cancelled")));
@@ -4072,7 +4083,9 @@ export const make = Effect.gen(function* () {
               : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
-          ...CLEARED_PROMPT_FIELDS,
+          // Keep the failed prompt through queueing. A resume note alongside a
+          // prompt ID tells pickup to reconcile that delivery before sending.
+          ...(isBuilderDispatchFailure(item) ? {} : CLEARED_PROMPT_FIELDS),
           ...CLEARED_ADVISOR_FIELDS,
           status: "queued",
           position,
@@ -4233,13 +4246,7 @@ export const make = Effect.gen(function* () {
                         : "Returned to the queue while in progress. Pick up right where you left off.",
                     updatedAt: now,
                   };
-                  const started: VibeItemRecord = {
-                    ...item,
-                    status: "working",
-                    startedAt: item.startedAt ?? now,
-                    promptMessageId: null,
-                    updatedAt: now,
-                  };
+                  const started = startQueuedItem(item, now);
                   yield* store.saveItem(returnedReplace);
                   yield* store.saveItem(started);
                   return { started, returnedReplace };
@@ -4264,13 +4271,7 @@ export const make = Effect.gen(function* () {
           }
 
           yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
-          const started: VibeItemRecord = {
-            ...item,
-            status: "working",
-            startedAt: item.startedAt ?? now,
-            promptMessageId: null,
-            updatedAt: now,
-          };
+          const started = startQueuedItem(item, now);
           yield* store.saveItem(started).pipe(Effect.mapError(storeFailure("starting the item")));
           yield* addNote({
             item: started,

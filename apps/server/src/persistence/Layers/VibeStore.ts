@@ -1639,7 +1639,15 @@ const makeVibeStore = Effect.gen(function* () {
       SELECT turn_id AS "turnId", state, requested_at AS "requestedAt",
         NULL AS "blockedReason", NULL AS "deliveryUpdatedAt" FROM started
       UNION ALL
-      SELECT NULL, state, created_at, blocked_reason, updated_at FROM thread_work_obligations
+      -- A steer into an existing turn can have a provider receipt without
+      -- its own turn row. A late receipt takes precedence over cancellation.
+      SELECT NULL, CASE WHEN state = 'cancelled' AND EXISTS (
+        SELECT 1 FROM projection_thread_activities AS receipt
+        WHERE receipt.thread_id = ${threadId} AND receipt.kind = 'message.delivered'
+          AND receipt.created_at >= work.created_at
+          AND json_extract(receipt.payload_json, '$.messageId') = ${messageId}
+      ) THEN 'completed' ELSE state END, created_at, blocked_reason, updated_at
+      FROM thread_work_obligations AS work
       WHERE thread_id = ${threadId} AND source_turn_id = ${activeTurnWorkSourceId(MessageId.make(messageId))}
         AND kind = 'active-turn-recovery' AND NOT EXISTS (SELECT 1 FROM started)
     `,
