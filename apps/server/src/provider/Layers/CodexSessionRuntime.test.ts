@@ -1220,7 +1220,11 @@ it.effect("switches off every configured server except the review server by bare
       enabled: true,
       tool_timeout_sec: null,
     };
-    const config = (table: unknown) => ({ config: { mcp_servers: table }, origins: {} });
+    const config = (table: unknown, layers: ReadonlyArray<unknown> = []) => ({
+      config: { mcp_servers: table },
+      layers,
+      origins: {},
+    });
     const names = (table: unknown) => reviewerUserServerNames(config(table)).pipe(Effect.result);
     const ok = yield* names({ "example-stdio": {}, example_js: {}, "t3-code": review });
     NodeAssert.equal(ok._tag, "Success");
@@ -1263,7 +1267,40 @@ it.effect("switches off every configured server except the review server by bare
     ] as const)
       failsWith(yield* names(table), reason);
     failsWith(
-      yield* reviewerUserServerNames({ config: "not-an-object" }).pipe(Effect.result),
+      yield* reviewerUserServerNames({ config: "not-an-object", layers: [] }).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    const table = { "t3-code": review };
+    failsWith(
+      yield* reviewerUserServerNames({ config: { mcp_servers: table } }).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    const layer = (type: string, disabledReason?: string) => ({
+      name: { type, dotCodexFolder: "/tmp/checkout/.codex", file: "/tmp/config.toml" },
+      version: "1",
+      config: {},
+      ...(disabledReason ? { disabledReason } : {}),
+    });
+    failsWith(
+      yield* reviewerUserServerNames(config(table, [layer("user"), layer("project")])).pipe(
+        Effect.result,
+      ),
+      "project-config",
+    );
+    // An untrusted project layer is reported but not applied.
+    NodeAssert.equal(
+      (yield* reviewerUserServerNames(config(table, [layer("project", "untrusted")])).pipe(
+        Effect.result,
+      ))._tag,
+      "Success",
+    );
+    failsWith(
+      yield* reviewerUserServerNames(
+        config(
+          table,
+          Array.from({ length: 33 }, () => layer("user")),
+        ),
+      ).pipe(Effect.result),
       "invalid-server-config",
     );
     // A server added after the thread opened is refused before any status request.

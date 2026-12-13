@@ -82,6 +82,7 @@ export function isReviewerToolApproval(payload: CodexSchema.McpServerElicitation
 /** Short, non-secret reasons shown when reviewer isolation cannot be proven. */
 export type ReviewerIsolationReason =
   | "invalid-server-config"
+  | "project-config"
   | "reserved-server-name"
   | "unsupported-server-name"
   | "too-many-servers"
@@ -95,6 +96,7 @@ export type ReviewerIsolationReason =
   | "feature-not-disabled";
 
 export const MAX_REVIEWER_MCP_SERVERS = 64;
+const MAX_REVIEWER_CONFIG_LAYERS = 32;
 /** Largest single app-server message a review session will buffer (32 Mi UTF-16 units). */
 export const REVIEWER_MAX_INCOMING_MESSAGE_LENGTH = 32 * 1024 * 1024;
 export const MAX_REVIEWER_MCP_STATUS_PAGES = 8;
@@ -134,8 +136,23 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export function reviewerUserServerNames(
   read: unknown,
 ): Effect.Effect<ReadonlyArray<string>, ReviewerIsolationError> {
-  if (!isRecord(read) || !isRecord(read["config"])) {
+  if (!isRecord(read) || !isRecord(read["config"]) || !Array.isArray(read["layers"])) {
     return Effect.fail(reviewerIsolationError("invalid-server-config"));
+  }
+  // Codex also loads `.codex/config.toml` from the review directory's
+  // ancestors. Any active project layer means review configuration may come
+  // from a checkout, so refuse it rather than reason about its contents.
+  const layers: ReadonlyArray<unknown> = read["layers"];
+  if (layers.length > MAX_REVIEWER_CONFIG_LAYERS) {
+    return Effect.fail(reviewerIsolationError("invalid-server-config"));
+  }
+  for (const layer of layers) {
+    if (!isRecord(layer) || !isRecord(layer["name"])) {
+      return Effect.fail(reviewerIsolationError("invalid-server-config"));
+    }
+    if (layer["name"]["type"] === "project" && layer["disabledReason"] == null) {
+      return Effect.fail(reviewerIsolationError("project-config"));
+    }
   }
   const table = read["config"]["mcp_servers"];
   if (table === undefined || table === null) {

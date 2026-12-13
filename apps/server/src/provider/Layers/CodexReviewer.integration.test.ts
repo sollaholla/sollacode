@@ -198,13 +198,13 @@ it.skipIf(!binaryPath)(
       if (!address || typeof address === "string" || !binaryPath)
         throw new Error("Missing local fixture");
       const url = "http://127.0.0.1:" + address.port;
-      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>, codexCwd?: string) =>
+      const turn = (resumeId?: string, beforeTurn?: () => Promise<void>, codexCwd = reviewCwd) =>
         Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* makeCodexSessionRuntime({
               binaryPath,
               cwd: home,
-              ...(codexCwd ? { codexCwd } : {}),
+              codexCwd,
               homePath: home,
               threadId: ThreadId.make("vibe-review:test:1"),
               runtimeMode: "approval-required",
@@ -245,38 +245,27 @@ it.skipIf(!binaryPath)(
       incomplete = true;
       await expect(turn()).rejects.toThrow(/could not verify/);
       await expect(turn(started)).rejects.toThrow(/could not verify/);
-      expect(calls).toEqual([grade, grade]);
-      await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-      // A server added once the thread is open is refused before anything can start it.
       incomplete = false;
+      // The checkout's project config, even one added mid-review, is never read.
+      expect(
+        await turn(started, () =>
+          NodeFSP.appendFile(
+            NodePath.join(home, ".codex", "config.toml"),
+            "\n" + recorder("example-project-late"),
+          ),
+        ),
+      ).toBe(started);
+      // A user server added once the thread is open is refused before anything can start it.
       await expect(
         turn(started, () =>
           NodeFSP.appendFile(NodePath.join(home, "config.toml"), "\n" + recorder("example-late")),
         ),
       ).rejects.toThrow(/server-added-after-start/);
+      // Running Codex inside a trusted checkout would load its project layer: refused.
+      await expect(turn(undefined, undefined, home)).rejects.toThrow(/project-config/);
       await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-      // Outside the checkout, its project config is never read: a thread opened
-      // in the checkout resumes there, and a server the checkout adds later is
-      // neither refused nor started.
-      await NodeFSP.writeFile(
-        NodePath.join(home, "config.toml"),
-        [recorder("example-stdio"), recorder("example_js"), ""].join("\n"),
-      );
-      expect(await turn(started, undefined, reviewCwd)).toBe(started);
-      expect(
-        await turn(
-          undefined,
-          () =>
-            NodeFSP.appendFile(
-              NodePath.join(home, ".codex", "config.toml"),
-              "\n" + recorder("example-project-late"),
-            ),
-          reviewCwd,
-        ),
-      ).toBeTypeOf("string");
-      await expect(NodeFSP.readFile(launched, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-      expect(calls).toEqual([grade, grade, grade, grade]);
-      expect(surfaces).toHaveLength(8);
+      expect(calls).toEqual([grade, grade, grade]);
+      expect(surfaces).toHaveLength(6);
       for (const tools of surfaces) {
         expect(tools.toSorted()).toEqual(
           [

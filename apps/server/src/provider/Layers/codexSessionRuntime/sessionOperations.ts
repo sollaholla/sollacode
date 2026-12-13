@@ -77,7 +77,10 @@ export const createCodexSessionOperations = (
     // Read raw: only the server table matters, and the rest of the user's
     // config must not be able to fail schema decoding.
     const codexCwd = options.codexCwd ?? options.cwd;
-    const readReviewerConfig = client.raw.request("config/read", { cwd: codexCwd });
+    const readReviewerConfig = client.raw.request("config/read", {
+      cwd: codexCwd,
+      includeLayers: true,
+    });
     // Thread opens and status requests reload configuration and start any server
     // they find, so check the names immediately before each one.
     const checkReviewerServerNames = Effect.flatMap(readReviewerConfig, (read) =>
