@@ -34,6 +34,7 @@ import {
 } from "../CodexSessionRuntime.ts";
 import { withCodexTurnUsage } from "./eventHelpers.ts";
 import { reviewerAppServerArgs } from "../codexSessionRuntime/reviewerIsolation.ts";
+import { defaultReviewWorkingDirectory, isSameOrInside } from "./reviewWorkingDirectory.ts";
 import { mapToRuntimeEvents } from "./eventTranslation.ts";
 import {
   type CodexAdapterRuntime,
@@ -50,7 +51,6 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
     childProcessSpawner,
     crypto,
     fileSystem,
-    serverConfig,
     runtimeEventQueue,
     sessions,
     writeNativeEvent,
@@ -89,18 +89,20 @@ export function makeCodexSessionStartup(runtime: CodexAdapterRuntime) {
             issue: "Background review requires a scoped Solla tool session.",
           });
         }
-        // Codex reads `.codex/config.toml` from its working directory and the
-        // reviewed checkout is builder-controlled, so a review runs Codex in an
-        // empty Solla-owned directory instead. Anything found there is refused.
-        const codexCwd = reviewer
-          ? yield* Effect.gen(function* () {
-              const directory = `${serverConfig.stateDir}/codex-review`;
-              yield* fileSystem.makeDirectory(directory, { recursive: true });
-              return (yield* fileSystem.readDirectory(directory)).length === 0
-                ? directory
-                : undefined;
-            }).pipe(Effect.orElseSucceed(() => undefined))
-          : undefined;
+        // Codex reads `.codex/config.toml` from its working directory and its
+        // ancestors, and the reviewed checkout is builder-controlled, so a
+        // review runs Codex in an empty directory with no checkout above it.
+        // Anything found there, or a directory inside the checkout, is refused.
+        const reviewDirectory = options?.reviewWorkingDirectory ?? defaultReviewWorkingDirectory();
+        const codexCwd =
+          reviewer && !isSameOrInside(reviewDirectory, input.cwd ?? process.cwd())
+            ? yield* Effect.gen(function* () {
+                yield* fileSystem.makeDirectory(reviewDirectory, { recursive: true });
+                return (yield* fileSystem.readDirectory(reviewDirectory)).length === 0
+                  ? reviewDirectory
+                  : undefined;
+              }).pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
         if (reviewer && codexCwd === undefined) {
           return yield* new ProviderAdapterValidationError({
             provider: PROVIDER,

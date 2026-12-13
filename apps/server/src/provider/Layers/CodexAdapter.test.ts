@@ -348,6 +348,12 @@ validationLayer("CodexAdapterLive validation", (it) => {
 });
 
 const sessionRuntimeFactory = makeRuntimeFactory();
+// A private stand-in for the per-user review directory, so tests never touch
+// the one a running Solla uses.
+const reviewDirectory = NodePath.join(
+  NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "codex-adapter-review-")),
+  "review",
+);
 const sessionErrorLayer = it.layer(
   Layer.effect(
     CodexAdapter,
@@ -355,6 +361,7 @@ const sessionErrorLayer = it.layer(
       const codexConfig = decodeCodexSettings({});
       return yield* makeCodexAdapter(codexConfig, {
         makeRuntime: sessionRuntimeFactory.factory,
+        reviewWorkingDirectory: reviewDirectory,
       });
     }),
   ).pipe(
@@ -414,7 +421,7 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
       NodeAssert.ok(!allowed.includes("preview") && !allowed.includes("vibe_board"));
       // Codex runs outside the reviewed checkout; Solla still reports the checkout.
       const codexCwd = options.codexCwd ?? "";
-      NodeAssert.equal(NodePath.basename(codexCwd), "codex-review");
+      NodeAssert.equal(codexCwd, reviewDirectory);
       NodeAssert.equal(options.cwd, process.cwd());
       NodeAssert.deepEqual(NodeFS.readdirSync(codexCwd), []);
       // A file planted in that directory stops the review instead of being read.
@@ -438,6 +445,23 @@ sessionErrorLayer("CodexAdapterLive session errors", (it) => {
         ),
       );
       NodeAssert.match(refused.message, /empty Codex working directory/);
+      // A review directory inside the reviewed checkout is refused too.
+      McpProviderSession.setMcpProviderSession({
+        environmentId: EnvironmentId.make("test"),
+        threadId,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerSessionId: "test",
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorizationHeader: "Bearer test",
+      });
+      const inside = yield* adapter
+        .startSession({ ...input, cwd: NodePath.dirname(reviewDirectory) })
+        .pipe(
+          Effect.flip,
+          Effect.ensuring(Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId))),
+        );
+      NodeAssert.match(inside.message, /empty Codex working directory/);
+      NodeFS.rmSync(NodePath.dirname(reviewDirectory), { recursive: true, force: true });
     }),
   );
 
