@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { VibeReleaseId } from "@t3tools/contracts";
+import { ProjectId, VibeReleaseId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -67,6 +67,11 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
             CASE WHEN n=1 THEN 'queued' WHEN n=4096 THEN 'running' END,
             json_array(printf('work-%d',CASE WHEN n=4096 THEN 1 ELSE n END)),json_array(${sha})
           FROM numbers`;
+        yield* sql`INSERT INTO vibe_deploy_attempts (release_id,deploy_status,deployed_commit)
+          VALUES ('batch-00001','failed',${sha})`;
+        const archived = sql`SELECT * FROM vibe_deploy_attempts WHERE release_id='batch-00001'`;
+        const priorAttempts = yield* archived;
+        assert.lengthOf(priorAttempts, 1);
         yield* runMigrations({ toMigrationInclusive: 134 });
         assert.lengthOf(before, 2);
         assert.deepStrictEqual(
@@ -108,10 +113,31 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           2,
         );
         assert.isTrue(rows.every((row) => row.ever_deployed === 0));
-        const attempts = yield* sql`SELECT * FROM vibe_deploy_attempts`;
+        const attempts = yield* sql`SELECT * FROM vibe_deploy_attempts WHERE release_id='older'`;
         assert.lengthOf(attempts, 1);
         assert.strictEqual(attempts[0]?.deploy_status, "failed");
         assert.strictEqual(attempts[0]?.deployed_commit, other);
+
+        // Remove the running protection and advance the retention window past
+        // both twins. Only the supersession link should keep these rows alive.
+        yield* sql`UPDATE vibe_releases SET deploy_status=NULL WHERE release_id='batch-04096'`;
+        yield* sql`INSERT INTO vibe_releases (release_id,project_id,status,created_at,shipped_at)
+          SELECT 'recent-' || release_id, project_id, status, '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z'
+          FROM vibe_releases WHERE project_id='large' ORDER BY release_id LIMIT 200`;
+        const project = ProjectId.make("large");
+        const pruned = yield* store.pruneOldReleases(project, 200);
+        assert.deepStrictEqual(yield* archived, priorAttempts);
+        assert.deepStrictEqual(Option.getOrThrow(yield* store.getRelease(first.releaseId)), first);
+        const canonical = Option.getOrThrow(
+          yield* store.getRelease(VibeReleaseId.make("batch-04096")),
+        );
+        assert.deepStrictEqual(canonical.landedCommits, [sha]);
+        assert.strictEqual(first.duplicateOf, canonical.releaseId);
+        assert.strictEqual(pruned, 4094);
+        const retained = yield* sql`SELECT count(*) AS total, count(duplicate_of) AS duplicates,
+          count(*) FILTER (WHERE release_id LIKE 'recent-%') AS recent FROM vibe_releases WHERE project_id='large'`;
+        assert.deepStrictEqual({ ...retained[0] }, { total: 202, duplicates: 1, recent: 200 });
+        assert.strictEqual(yield* store.pruneOldReleases(project, 200), 0);
       }),
     );
   },

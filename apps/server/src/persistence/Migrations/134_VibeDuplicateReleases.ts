@@ -93,4 +93,6 @@ export default Effect.gen(function* () {
     ) AS twins
     WHERE r.release_id = twins.release_id AND r.release_id <> twins.newest AND r.deploy_status = 'queued'`;
   yield* sql`DROP TABLE temp.vibe_landing_order`;
+  yield* sql`CREATE INDEX idx_vibe_releases_duplicate_of ON vibe_releases(project_id, duplicate_of)
+    WHERE duplicate_of IS NOT NULL`;
 });

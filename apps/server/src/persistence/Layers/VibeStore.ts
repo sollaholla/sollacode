@@ -3035,10 +3035,17 @@ const makeVibeStore = Effect.gen(function* () {
         // Pruning an acknowledged replacement could expose an older, unacknowledged
         // failure again. Keep the latest attempt per target on boards with failures.
         for (const row of yield* deployAlertRows(projectId)) protectedIds.add(row.releaseId);
+        // Keep both ends of a supersession link. Deleting either release
+        // would also cascade to its archived deploy attempts.
         const rows = yield* sql<{ readonly releaseId: VibeReleaseId }>`
           SELECT release_id AS "releaseId"
           FROM vibe_releases
           WHERE project_id = ${projectId}
+            AND duplicate_of IS NULL
+            AND release_id NOT IN (
+              SELECT duplicate_of FROM vibe_releases
+              WHERE project_id = ${projectId} AND duplicate_of IS NOT NULL
+            )
             AND status = 'shipped'
             AND COALESCE(deploy_status, '') NOT IN ('queued', 'running')
             AND NOT (COALESCE(deploy_status, '') = 'approval-required' AND deploy_execution_json IS NOT NULL)
