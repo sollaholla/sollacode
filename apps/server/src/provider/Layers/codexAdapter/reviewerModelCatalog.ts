@@ -142,22 +142,19 @@ export interface ReviewerModelCatalogFile {
 export function reviewerCatalogIntact(catalog: ReviewerModelCatalogFile): boolean {
   try {
     if (!NodeFS.lstatSync(catalog.path, { throwIfNoEntry: false })) return true;
-    return catalogMatches(catalog);
+    const text = readBounded(catalog.path, MAX_CACHE_BYTES);
+    return text !== undefined && sha256(text) === catalog.sha256;
   } catch {
     return false;
   }
 }
 
-function catalogMatches(catalog: ReviewerModelCatalogFile): boolean {
-  const text = readBounded(catalog.path, MAX_CACHE_BYTES);
-  return text !== undefined && sha256(text) === catalog.sha256;
-}
-
 /**
  * Writes the reviewer catalog for `codexHome` into a private directory and
- * returns its path and model slugs, or undefined when Codex has no usable cached catalog or
- * the directory cannot be proven private. Files are content-addressed, so
- * concurrent reviews never overwrite one another.
+ * returns its path, hash and model slugs, or undefined when Codex has no
+ * usable cached catalog or the directory cannot be proven private. Every start
+ * gets its own file, so cleanup by another Solla process can only remove
+ * catalogs that sessions loaded long ago.
  */
 export function writeReviewerModelCatalog(
   codexHome: string,
@@ -168,32 +165,22 @@ export function writeReviewerModelCatalog(
     const catalog = reviewerModelCatalog(readCache(codexHome));
     const root = catalog ? preparePrivateDirectory(directory) : undefined;
     if (!catalog || !root) return undefined;
-    const text = JSON.stringify(catalog);
-    const hash = sha256(text);
-    const name = hash.slice(0, 32) + ".json";
-    const target = NodePath.join(root, name);
-    // Old catalogs from earlier cache refreshes. Every start refreshes the
-    // timestamp of the catalog it uses, so only ones unused for a day go.
+    // Catalogs written more than a day ago were loaded by sessions long since
+    // started; a running one tolerates its file going (see reviewerCatalogIntact).
     for (const entry of NodeFS.readdirSync(root)) {
       const path = NodePath.join(root, entry);
       const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
-      if (entry !== name && stat && now - stat.mtimeMs > STALE_CATALOG_MS)
+      if (stat && now - stat.mtimeMs > STALE_CATALOG_MS)
         NodeFS.rmSync(path, { force: true, recursive: stat.isDirectory() });
     }
-    const file = {
-      path: target,
-      sha256: hash,
-      models: catalog.models.map((model) => String(model.slug)),
-    };
-    if (catalogMatches(file)) {
-      // Reuse counts as use: another review's cleanup must not take it.
-      NodeFS.utimesSync(target, now / 1000, now / 1000);
-      return file;
-    }
-    const temporary = target + "." + NodeCrypto.randomBytes(8).toString("hex") + ".tmp";
-    NodeFS.writeFileSync(temporary, text, { flag: "wx", mode: 0o600 });
-    NodeFS.renameSync(temporary, target);
-    return file;
+    const text = JSON.stringify(catalog);
+    const hash = sha256(text);
+    const path = NodePath.join(
+      root,
+      `${hash.slice(0, 16)}-${NodeCrypto.randomBytes(8).toString("hex")}.json`,
+    );
+    NodeFS.writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+    return { path, sha256: hash, models: catalog.models.map((model) => String(model.slug)) };
   } catch {
     return undefined;
   }

@@ -314,8 +314,9 @@ it.skipIf(!binaryPath)(
             NodePath.join(home, "models_cache.json"),
             encodeJson({ models: [cachedModel] }),
           ));
-      const catalog = writeReviewerModelCatalog(home, catalogDir, 0);
-      if (!catalog) throw new Error("Missing reviewer catalog");
+      const written = writeReviewerModelCatalog(home, catalogDir, 0);
+      if (!written) throw new Error("Missing reviewer catalog");
+      let catalog = written;
       expect(catalog.models).toContain(MODEL);
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -410,7 +411,10 @@ it.skipIf(!binaryPath)(
       await expect(turn(undefined, () => NodeFSP.appendFile(catalog.path, " "))).rejects.toThrow(
         /model-catalog/,
       );
-      expect(writeReviewerModelCatalog(home, catalogDir, 0)).toEqual(catalog);
+      const fresh = writeReviewerModelCatalog(home, catalogDir, 0);
+      if (!fresh) throw new Error("Missing reviewer catalog");
+      expect(fresh.sha256).toBe(catalog.sha256);
+      catalog = fresh;
       // A model outside the reviewer catalog gets Codex's fallback tools: refused.
       await expect(turn(undefined, undefined, { reviewerModels: [] })).rejects.toThrow(
         /model-catalog/,

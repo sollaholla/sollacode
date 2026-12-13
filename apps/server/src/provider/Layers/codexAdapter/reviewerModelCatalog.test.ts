@@ -116,7 +116,7 @@ describe("writeReviewerModelCatalog", () => {
   });
   afterEach(() => NodeFS.rmSync(root, { recursive: true, force: true }));
 
-  it("writes a private, content-addressed copy and reuses it", () => {
+  it("writes a private copy of its own for every start", () => {
     const first = writeReviewerModelCatalog(home, directory, 0);
     NodeAssert.ok(first);
     NodeAssert.deepEqual(first.models, ["example-model"]);
@@ -129,8 +129,11 @@ describe("writeReviewerModelCatalog", () => {
       NodeAssert.equal(NodeFS.statSync(directory).mode & 0o777, 0o700);
       NodeAssert.equal(NodeFS.statSync(first.path).mode & 0o777, 0o600);
     }
-    NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 0), first);
-    NodeAssert.deepEqual(NodeFS.readdirSync(directory), [NodePath.basename(first.path)]);
+    const second = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(second);
+    NodeAssert.notEqual(second.path, first.path);
+    NodeAssert.equal(second.sha256, first.sha256);
+    NodeAssert.equal(reviewerCatalogIntact(first), true);
   });
 
   it("reports a catalog changed after it was written", () => {
@@ -165,18 +168,6 @@ describe("writeReviewerModelCatalog", () => {
     NodeAssert.equal(reviewerCatalogIntact(written), false);
   });
 
-  it("rewrites a tampered copy instead of trusting it", () => {
-    const first = writeReviewerModelCatalog(home, directory, 0);
-    NodeAssert.ok(first);
-    NodeFS.writeFileSync(first.path, JSON.stringify({ models: [cached] }));
-    const again = writeReviewerModelCatalog(home, directory, 0);
-    NodeAssert.equal(again?.path, first.path);
-    NodeAssert.equal(
-      JSON.parse(NodeFS.readFileSync(first.path, "utf8")).models[0].multi_agent_version,
-      undefined,
-    );
-  });
-
   it("removes day-old catalogs and keeps recent ones", () => {
     NodeFS.mkdirSync(directory, { mode: 0o700 });
     const old = NodePath.join(directory, "old.json");
@@ -195,36 +186,18 @@ describe("writeReviewerModelCatalog", () => {
     );
   });
 
-  it("lets a review continue when another process's cleanup removes its catalog", () => {
+  it("never removes a catalog written for a start still loading it", () => {
     const day = 24 * 3600_000;
-    const reused = writeReviewerModelCatalog(home, directory, 0);
-    NodeAssert.ok(reused);
-    NodeFS.utimesSync(reused.path, 0, 0);
-    // The other process read the old timestamp before this reuse refreshed it,
-    // then deletes the file after the reuse returned.
-    NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 2 * day), reused);
-    NodeFS.rmSync(reused.path);
-    NodeAssert.equal(reviewerCatalogIntact(reused), true);
-  });
-
-  it("keeps a day-old catalog that a review just reused", () => {
-    const day = 24 * 3600_000;
-    const reused = writeReviewerModelCatalog(home, directory, 0);
-    NodeAssert.ok(reused);
-    // Written two days ago, reused by a review starting now.
-    NodeFS.utimesSync(reused.path, 0, 0);
-    NodeAssert.deepEqual(writeReviewerModelCatalog(home, directory, 2 * day), reused);
-    // Another Codex home with a different catalog starts a moment later.
-    const other = NodePath.join(root, "other-home");
-    NodeFS.mkdirSync(other);
-    NodeFS.writeFileSync(
-      NodePath.join(other, "models_cache.json"),
-      JSON.stringify({ models: [{ ...cached, slug: "example-other" }] }),
-    );
-    const second = writeReviewerModelCatalog(other, directory, 2 * day + 1000);
-    NodeAssert.ok(second);
-    NodeAssert.notEqual(second.path, reused.path);
-    NodeAssert.equal(reviewerCatalogIntact(reused), true);
+    // Another process's cleanup runs, with its own clock, right after this start wrote its file.
+    const starting = writeReviewerModelCatalog(home, directory, 0);
+    NodeAssert.ok(starting);
+    const writtenAt = NodeFS.statSync(starting.path).mtimeMs;
+    NodeAssert.ok(writeReviewerModelCatalog(home, directory, writtenAt + day - 1000));
+    NodeAssert.equal(NodeFS.existsSync(starting.path), true);
+    // Long after it loaded, cleanup may take it, and the running review goes on.
+    NodeAssert.ok(writeReviewerModelCatalog(home, directory, writtenAt + 2 * day));
+    NodeAssert.equal(NodeFS.existsSync(starting.path), false);
+    NodeAssert.equal(reviewerCatalogIntact(starting), true);
   });
 
   it("refuses a missing, oversized or unusable cache", () => {
