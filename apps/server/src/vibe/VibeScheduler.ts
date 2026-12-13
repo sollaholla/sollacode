@@ -700,6 +700,7 @@ export const make = Effect.gen(function* () {
   const patchItem = (
     item: VibeItemRecord,
     patch: (current: VibeItemRecord, now: string) => VibeItemRecord | null,
+    admit?: (current: VibeItemRecord) => Effect.Effect<boolean, VibeError>,
   ) =>
     boards
       .withLock(
@@ -713,17 +714,8 @@ export const make = Effect.gen(function* () {
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
             if (!vibeCanActivate(gate, item.itemId)) return null;
-            const newPrompt = next.promptMessageId === null;
-            if (!(yield* boards.canResumeBuilder(current.value, newPrompt))) return null;
-            // The original prompt can bind while model recovery is waiting for the lock.
-            if (
-              newPrompt &&
-              (yield* hasBuilderDelivery(store, current.value).pipe(
-                Effect.mapError(storeFailure("checking builder delivery")),
-              ))
-            )
-              return null;
           }
+          if (admit && !(yield* admit(current.value))) return null;
           yield* (
             next.status === "done"
               ? store.withTransaction(
@@ -2356,6 +2348,13 @@ export const make = Effect.gen(function* () {
             yield* startReview(item, board, context);
             return;
           }
+          // A manually resumed session may project before its new turn replaces
+          // the interrupted one. Keep its slot while that session is live.
+          if (
+            (observed.state === "interrupted" || observed.state === "error") &&
+            vibeThreadHasActiveTurn(observed.shell)
+          )
+            return;
           if (observed.state === "interrupted") {
             yield* needsYou(item, "stopped", "Someone stopped the agent in its chat.");
             return;
@@ -4487,6 +4486,9 @@ export const make = Effect.gen(function* () {
    * chat or switches the board's model/account for a usage-limited/errored item.
    */
   const reconcileNeedsYou = Effect.gen(function* () {
+    // Live turns already occupy slots, even above the limit. Count them across
+    // all boards before admitting any new work against the host limit.
+    const modelSwitches: Array<{ item: VibeItemRecord; description: string }> = [];
     const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
@@ -4599,32 +4601,37 @@ export const make = Effect.gen(function* () {
           desiredBuilderModel !== null &&
           !sameModelSelection(shell.value.modelSelection, desiredBuilderModel)
         ) {
-          // Reserve the slot before touching the chat. The normal working step syncs
-          // the model and sends this prompt with the usual durable message identity.
-          const description = describeModelSelection(desiredBuilderModel);
-          const saved = yield* patchItem(item, (latest, now) =>
-            canReconcileNeedsYou(latest) &&
-            latest.workerThreadId === item.workerThreadId &&
-            latest.promptMessageId === item.promptMessageId &&
-            latest.attention?.at === item.attention?.at &&
-            latest.attention?.kind === item.attention?.kind
-              ? {
-                  ...latest,
-                  status: "working",
-                  attention: null,
-                  promptMessageId: null,
-                  promptText: buildSettingsUpdatePrompt(description),
-                  promptDispatchedAt: null,
-                  promptAttempts: 0,
-                  updatedAt: now,
-                }
-              : null,
-          );
-          if (saved !== null) {
-            settleSeen.delete(item.workerThreadId);
-            yield* note(saved, `Resuming automatically with builder model ${description}.`);
-          }
+          modelSwitches.push({ item, description: describeModelSelection(desiredBuilderModel) });
         }
+      }
+    }
+
+    for (const { item, description } of modelSwitches) {
+      if (item.workerThreadId === null) continue;
+      const saved = yield* patchItem(
+        item,
+        (latest, now) =>
+          canReconcileNeedsYou(latest) &&
+          latest.workerThreadId === item.workerThreadId &&
+          latest.promptMessageId === item.promptMessageId &&
+          latest.attention?.at === item.attention?.at &&
+          latest.attention?.kind === item.attention?.kind
+            ? {
+                ...latest,
+                status: "working",
+                attention: null,
+                promptMessageId: null,
+                promptText: buildSettingsUpdatePrompt(description),
+                promptDispatchedAt: null,
+                promptAttempts: 0,
+                updatedAt: now,
+              }
+            : null,
+        boards.canStartBuilderRecovery,
+      );
+      if (saved !== null) {
+        settleSeen.delete(item.workerThreadId);
+        yield* note(saved, `Resuming automatically with builder model ${description}.`);
       }
     }
   }).pipe(Effect.ignoreCause({ log: true }));

@@ -294,11 +294,8 @@ export interface VibeBoardsShape {
     item: VibeItemRecord,
     context: VibeProjectContext,
   ) => Effect.Effect<string | null>;
-  /** Called under withLock before moving a paused builder back to working. */
-  readonly canResumeBuilder: (
-    item: VibeItemRecord,
-    requireRunning: boolean,
-  ) => Effect.Effect<boolean, VibeError>;
+  /** Called under withLock before reserving a new model-switch prompt. */
+  readonly canStartBuilderRecovery: (item: VibeItemRecord) => Effect.Effect<boolean, VibeError>;
   readonly activationGate: (projectId: ProjectId) => Effect.Effect<
     {
       readonly blockerId: VibeItemId | null;
@@ -3884,12 +3881,18 @@ export const make = Effect.gen(function* () {
       }
     });
 
-  const canResumeBuilder = Effect.fn("VibeBoards.canResumeBuilder")(function* (
+  const canStartBuilderRecovery = Effect.fn("VibeBoards.canStartBuilderRecovery")(function* (
     item: VibeItemRecord,
-    requireRunning: boolean,
   ) {
     const board = yield* ensureBoard(item.projectId);
-    if (requireRunning && board.status !== "running") return false;
+    if (board.status !== "running") return false;
+    // A late delivery can bind while the scheduler waits for the board lock.
+    if (
+      yield* hasBuilderDelivery(store, item).pipe(
+        Effect.mapError(storeFailure("checking builder delivery")),
+      )
+    )
+      return false;
     return yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree").pipe(
       Effect.as(true),
       Effect.catchTag("VibeInvalidRequestError", () => Effect.succeed(false)),
@@ -6997,7 +7000,7 @@ export const make = Effect.gen(function* () {
     deployDirectoryIdentity,
     itemRepositoryRoot,
     ensureBoard,
-    canResumeBuilder,
+    canStartBuilderRecovery,
     activationGate,
     reconcilePendingInterrupts,
     pauseBuilderForDisk,

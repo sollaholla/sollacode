@@ -405,6 +405,25 @@ const deleteThread = (
     }
   });
 
+function resumeBuilderChat(world: World, threadId: ThreadId) {
+  const stoppedShell = world.shells.get(threadId)!;
+  world.shells.set(threadId, {
+    ...stoppedShell,
+    session: {
+      ...(stoppedShell.session ?? {
+        threadId,
+        providerName: "antigravity",
+        runtimeMode: "full-access",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      status: "running",
+      activeTurnId: TurnId.make("turn-manual-resume"),
+      lastError: null,
+    },
+  });
+}
+
 /** Plays one finished turn: the prompt's turn row, the chat's latest turn and its last reply. */
 const settleTurn = (
   world: World,
@@ -1328,6 +1347,63 @@ describe("VibeScheduler in a folder project", () => {
           lastTurnStart(world).message.text,
           "It stopped because: The builder exhausted",
         );
+        assert.lengthOf(turnStarts(world), 3);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "counts a manual resume before a cancellation frees the only slot in the same drain",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: true });
+        const first = yield* startItem(world, "Interrupted");
+        assert.ok(first.workerThreadId && first.promptMessageId);
+        yield* settleTurn(world, {
+          threadId: first.workerThreadId,
+          messageId: first.promptMessageId,
+          state: "interrupted",
+        });
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
+        const second = yield* startItem(world, "Starting");
+        assert.ok(second.workerThreadId && second.promptMessageId);
+        const third = yield* boards.createItem({ projectId, title: "Waiting", description: "" });
+        const queued = yield* getItem(third.itemId);
+        const stoppedShell = world.shells.get(first.workerThreadId)!;
+        resumeBuilderChat(world, first.workerThreadId);
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO thread_work_obligations
+            (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+             blocked_reason, created_at, updated_at)
+          VALUES ('delivery', ${second.workerThreadId}, ${`turn-start:${second.promptMessageId}`},
+            'active-turn-recovery', 'cancelled', 'codex', 'Gave up after 8 failed attempts', ${now}, ${now})
+        `;
+        yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1_000));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(second.itemId)).attention?.kind, "dispatch-failed");
+        assert.deepStrictEqual(yield* getItem(third.itemId), queued);
+        const resumed = yield* getItem(first.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.isNull(resumed.attention);
+        assert.strictEqual(resumed.promptMessageId, first.promptMessageId);
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(first.itemId)).status, "working");
+        assert.deepStrictEqual(yield* getItem(third.itemId), queued);
+        assert.lengthOf(turnStarts(world), 2);
+
+        world.shells.set(first.workerThreadId, stoppedShell);
+        yield* drainSettled;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(first.itemId)).status, "needs-you");
+        const picked = yield* getItem(third.itemId);
+        assert.strictEqual(picked.status, "working");
+        assert.strictEqual(lastTurnStart(world).threadId, picked.workerThreadId);
         assert.lengthOf(turnStarts(world), 3);
       }).pipe(Effect.provide(makeLayer(world)));
     },
@@ -6950,22 +7026,7 @@ describe("VibeBoards", () => {
         const stopped = yield* getItem(item.itemId);
         assert.strictEqual(stopped.status, "needs-you");
 
-        const stoppedShell = world.shells.get(item.workerThreadId)!;
-        world.shells.set(item.workerThreadId, {
-          ...stoppedShell,
-          session: {
-            ...(stoppedShell.session ?? {
-              threadId: item.workerThreadId,
-              providerName: "antigravity",
-              runtimeMode: "full-access",
-              createdAt: "2026-01-01T00:00:00.000Z",
-              updatedAt: "2026-01-01T00:00:00.000Z",
-            }),
-            status: "running",
-            activeTurnId: TurnId.make("turn-manual-resume"),
-            lastError: null,
-          },
-        });
+        resumeBuilderChat(world, item.workerThreadId);
         yield* scheduler.drain;
 
         const resumedManually = yield* getItem(item.itemId);
