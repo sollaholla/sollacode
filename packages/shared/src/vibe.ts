@@ -7,6 +7,7 @@ import {
   VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_TAG_MAX_LENGTH,
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
@@ -21,6 +22,16 @@ import {
   type VibeTag,
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
+
+/** Only the board can retry numbered builder prompts and restart pickups. */
+export function isVibeBuilderPickup(messageId: string): boolean {
+  return (
+    messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
+    /^(?:[^:]+:\d+|resume:[^:]+:[^:]+)$/u.test(
+      messageId.slice(VIBE_PROMPT_MESSAGE_ID_PREFIX.length),
+    )
+  );
+}
 
 export function isActiveDeploy(entry: {
   readonly deployStatus: string | null;

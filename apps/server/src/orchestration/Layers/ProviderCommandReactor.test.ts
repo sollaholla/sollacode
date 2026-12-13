@@ -4060,6 +4060,54 @@ describe("ProviderCommandReactor", () => {
     },
   );
 
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "refuses Send again for a failed builder pickup %s",
+    async (id) => {
+      const threadId = ThreadId.make("vibe-item:example:worker");
+      const messageId = MessageId.make(id);
+      const harness = await createHarness({ initialThreadId: threadId, startReactor: false });
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("pickup"),
+        threadId,
+        message: {
+          messageId,
+          role: "user",
+          text: "Resume",
+          inputOrigin: "agent-loop",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        createdAt: "2026-01-01T00:00:01.000Z",
+      });
+      await harness.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make("interrupt-pickup"),
+        threadId,
+        createdAt: "2026-01-01T00:00:02.000Z",
+      });
+      await expect(
+        harness.dispatch({
+          type: "thread.queued-message.send-now",
+          commandId: CommandId.make("retry-outside-board"),
+          threadId,
+          messageId,
+          createdAt: "2026-01-01T00:00:03.000Z",
+        }),
+      ).rejects.toThrow("Retry the item in Vibe");
+      expect(
+        (
+          await harness.obligationByKey({
+            threadId,
+            sourceTurnId: activeTurnWorkSourceId(messageId),
+            kind: "active-turn-recovery",
+          })
+        )?.state,
+      ).toBe("cancelled");
+    },
+  );
+
   it("sends a queued message that Stop parked, immediately", async () => {
     // Stop settles every undelivered queued delivery to `cancelled` with
     // STOPPED_BEFORE_SEND_REASON, while the snapshot deliberately keeps

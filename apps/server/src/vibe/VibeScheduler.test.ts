@@ -6851,10 +6851,10 @@ describe("VibeBoards", () => {
     },
   );
 
-  it.effect("automatically continues an incomplete Builder turn after a Solla restart", () => {
+  it.effect("keeps a restart pickup when its receipt arrives before board retry", () => {
     const world = newWorld();
     return Effect.gen(function* () {
-      yield* setUp;
+      const boards = yield* setUp;
       const scheduler = yield* VibeScheduler;
       const item = yield* startItem(world, "Restart continuity");
       assert.ok(item.workerThreadId && item.promptMessageId);
@@ -6876,6 +6876,28 @@ describe("VibeBoards", () => {
       assert.strictEqual(resumed.threadId, item.workerThreadId);
       assert.include(resumed.message.text, "Solla restarted");
       assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+      const { threadId, createdAt } = resumed;
+      const { messageId } = resumed.message;
+      assert.match(messageId, /^vibe:resume:/u);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO thread_work_obligations
+        (obligation_id,thread_id,source_turn_id,kind,state,provider_instance_id,blocked_reason,created_at,updated_at)
+        VALUES ('restart',${threadId},${`turn-start:${messageId}`},'active-turn-recovery','cancelled','codex','thread.turn-interrupt-requested',${createdAt},${createdAt})`;
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(item.itemId)).attention?.kind, "dispatch-failed");
+
+      // A consumption receipt can arrive without a new provider turn binding.
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO projection_thread_activities
+        (activity_id,thread_id,kind,tone,summary,payload_json,created_at)
+        VALUES ('late',${threadId},'message.delivered','info','Accepted',json_object('messageId',${messageId}),${at})`;
+      const retried = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(retried.status, "working");
+      assert.isNull(retried.attention);
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).promptMessageId, messageId);
+      assert.lengthOf(turnStarts(world), 2);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 

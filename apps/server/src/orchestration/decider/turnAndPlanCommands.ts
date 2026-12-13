@@ -6,6 +6,7 @@ import {
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { waitingProposedPlan } from "@t3tools/shared/proposedPlans";
+import { isVibeBuilderPickup } from "@t3tools/shared/vibe";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
 import {
   EventId,
@@ -155,7 +156,15 @@ export const decideTurnAndPlanCommand = Effect.fn("decideTurnAndPlanCommand")(fu
         readModel,
         threadId: command.threadId,
       });
-      // Any message id: besides a queued message, this is "Send again" for a
+      // A stale client can still offer Send again after the board has received
+      // a late acknowledgement. Only Vibe reconciles that receipt under its lock.
+      if (isVibeBuilderPickup(command.messageId)) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Retry the item in Vibe so the board can check whether it was already delivered.",
+        });
+      }
+      // Besides a queued message, this is "Send again" for a
       // delivery that failed for good, and those have ordinary ids. The
       // reactor revives only a queued message or a cancelled delivery.
       //

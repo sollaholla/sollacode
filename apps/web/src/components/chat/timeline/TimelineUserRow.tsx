@@ -10,6 +10,7 @@ import {
   isMessagesBridgeText,
   senderHueStyle,
 } from "../SenderThreadAvatar";
+import { isVibeBuilderPickup } from "@t3tools/shared/vibe";
 import { type MessageId } from "@t3tools/contracts";
 import {
   describeInterruptedTasks,
@@ -872,7 +873,7 @@ function UnsentMessageIndicator({
 }) {
   const ctx = use(TimelineRowCtx);
   // The board owns this delivery and checks for late receipts before retrying.
-  if (/^vibe:[^:]+:\d+$/u.test(messageId)) {
+  if (isVibeBuilderPickup(messageId)) {
     return (
       <span role="status" className={cn("text-[11px] text-muted-foreground", className)}>
         Not sent. Retry the item in Vibe.

@@ -577,23 +577,26 @@ describe("MessagesTimeline", () => {
     expect(markup).toContain("Queued for Codex");
   });
 
-  it("routes a failed builder resume through Vibe instead of sending another turn", () => {
-    const entry = buildUserTimelineEntry("resume");
-    const id = MessageId.make("vibe:example:2");
-    const markup = renderToStaticMarkup(
-      <MessagesTimeline
-        {...buildProps()}
-        timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
-        newestUserMessageId={id}
-        deliveryReceiptsExpected
-        deliveryProviderName="Codex"
-        unsentMessage={{ messageId: id, detail: "Cancelled" }}
-      />,
-    );
-    expect(markup).toContain("Retry the item in Vibe");
-    expect(markup).not.toContain("Queued for Codex");
-    expect(markup).not.toContain("Send again");
-  });
+  it.each(["vibe:example:2", "vibe:resume:example:abc"])(
+    "routes a failed builder pickup %s through Vibe",
+    (messageId) => {
+      const entry = buildUserTimelineEntry("resume");
+      const id = MessageId.make(messageId);
+      const markup = renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          timelineEntries={[{ ...entry, message: { ...entry.message, id } }]}
+          newestUserMessageId={id}
+          deliveryReceiptsExpected
+          deliveryProviderName="Codex"
+          unsentMessage={{ messageId: id, detail: "Cancelled" }}
+        />,
+      );
+      expect(markup).toContain("Retry the item in Vibe");
+      expect(markup).not.toContain("Queued for Codex");
+      expect(markup).not.toContain("Send again");
+    },
+  );
 
   it("replaces the queued label with Not sent and Send again once delivery failed for good", () => {
     const entry = buildUserTimelineEntry("Let's do Moose");
