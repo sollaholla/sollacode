@@ -1453,6 +1453,7 @@ const makeVibeStore = Effect.gen(function* () {
       JOIN vibe_boards AS boards ON boards.project_id = items.project_id
       JOIN projection_threads AS t ON t.thread_id = reviews.reviewer_thread_id
       WHERE reviews.status != 'running'
+        AND NOT (reviews.status = 'paused' AND items.active_review_id IS reviews.review_id)
         AND boards.reuse_chats = 0
         AND t.deleted_at IS NULL
         AND t.is_side_chat = 0
@@ -2628,10 +2629,10 @@ const makeVibeStore = Effect.gen(function* () {
     getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
-    reviewInterruption: ({ threadId, messageId }) =>
+    reviewInterruption: ({ threadId, messageId, beforeStart }) =>
       // A bound turn masks the delivery cancellation in getPromptTurn. Check both
       // records and order by event sequence, since client clocks can disagree.
-      sql<{ outcome: "stop-requested" | "unknown" | "recoverable" }>`
+      sql<{ outcome: "stop-requested" | "unknown" | "recoverable" | "unrecorded" }>`
         WITH source AS (
           SELECT MAX(sequence) AS seq
           FROM orchestration_events INDEXED BY idx_orch_events_turn_start_message
@@ -2650,16 +2651,17 @@ const makeVibeStore = Effect.gen(function* () {
           ) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND event_type = 'thread.turn-interrupt-requested' AND sequence > source.seq
+              AND event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested') AND sequence > source.seq
           ) THEN 'stop-requested'
-          -- Recovery supervision records this exact reason from turn state alone.
-          -- Other cancellations, including a missing reason, still block recovery.
-          WHEN source.seq IS NULL OR EXISTS (
+          WHEN source.seq IS NULL AND ${beforeStart ? 1 : 0} THEN 'unrecorded'
+          -- A bound interruption only resumes for the supervisor's exact reason.
+          -- Before binding, the caller separately checks the cancellation receipt.
+          WHEN source.seq IS NULL OR (${beforeStart ? 0 : 1} AND EXISTS (
             SELECT 1 FROM cancellation WHERE blocked_reason IS NOT 'turn was interrupted'
-          ) OR EXISTS (
+          )) OR EXISTS (
             SELECT 1 FROM orchestration_events
             WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
-              AND event_type IN ('thread.session-stop-requested', 'thread.settled', 'thread.turn-start-requested')
+              AND event_type IN ('thread.settled', 'thread.turn-start-requested')
               AND sequence > source.seq
           ) THEN 'unknown'
           ELSE 'recoverable'

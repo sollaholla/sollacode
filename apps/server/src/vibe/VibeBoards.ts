@@ -611,6 +611,54 @@ export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolea
     shell.latestTurn?.state === "running" ||
     (shell.pendingWork ?? null) !== null);
 
+/** Called under the board lock and a transaction. A late binding wins over Retry. */
+export const resumeReviewerStart = Effect.fn("vibe.resumeReviewerStart")(function* (
+  store: VibeStoreShape,
+  item: VibeItemRecord,
+  now: string,
+  manual: boolean,
+) {
+  if (
+    item.status !== "needs-you" ||
+    item.attention?.kind !== "dispatch-failed" ||
+    !item.activeReviewId
+  )
+    return null;
+  const review = Option.getOrNull(yield* store.getReview(VibeReviewId.make(item.activeReviewId)));
+  // Older schedulers closed the review as invalid on a failed start.
+  if (
+    !review ||
+    review.itemId !== item.itemId ||
+    review.round !== item.reviewRound ||
+    (review.status !== "paused" && review.status !== "invalid") ||
+    review.grades.length
+  )
+    return null;
+  const source = { threadId: review.reviewerThreadId, messageId: review.promptMessageId };
+  if ((yield* store.reviewInterruption(source)) === "stop-requested") return null;
+  const receipt = Option.getOrNull(yield* store.getPromptTurn(source));
+  const delivered = receipt && (receipt.turnId !== null || receipt.state === "completed");
+  if (
+    !manual &&
+    !delivered &&
+    (!receipt || receipt.state === "cancelled" || receipt.state === "blocked-authentication")
+  )
+    return null;
+  const replace = !delivered && receipt?.state === "cancelled";
+  yield* store.saveReview({
+    ...review,
+    status: "running",
+    completedAt: null,
+    ...(manual && !delivered ? { promptAttempts: 0 } : {}),
+    // Keep the cancelled message until the scheduler rechecks for a late
+    // start under the board lock. A null dispatch time requests a fresh send.
+    ...(replace ? { promptDispatchedAt: null } : {}),
+  });
+  const next: VibeItemRecord = { ...item, status: "reviewing", attention: null, updatedAt: now };
+  yield* store.saveItem(next);
+  return next;
+});
+
 const isBuilderDispatchFailure = (
   item: VibeItemRecord,
 ): item is VibeItemRecord & { workerThreadId: ThreadId; promptMessageId: MessageId } =>
@@ -4002,6 +4050,25 @@ export const make = Effect.gen(function* () {
           return yield* new VibeInvalidRequestError({
             detail: "Target local changes can only be stashed when retrying a blocked merge.",
           });
+        }
+        if (
+          placement === "front" &&
+          item.attention.kind === "dispatch-failed" &&
+          item.activeReviewId
+        ) {
+          yield* requireActivation(item.projectId, itemId);
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
+          const resumed = yield* store
+            .withTransaction(resumeReviewerStart(store, item, now, true))
+            .pipe(Effect.mapError(storeFailure("retrying reviewer startup")));
+          if (resumed) {
+            yield* addNote({
+              item: resumed,
+              kind: "system",
+              text: "Resuming the same review round.",
+            });
+            return resumed;
+          }
         }
         const retryCommitBlocked = vibeItemHasBlockedCheckoutCommit(item) && placement !== "end";
         const retryReview = item.attention.kind === "review-commit-blocked" && placement !== "end";

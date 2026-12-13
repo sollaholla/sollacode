@@ -68,6 +68,7 @@ import {
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
   VibeSchedulerLive,
+  make as makeScheduler,
 } from "./VibeScheduler.ts";
 
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
@@ -682,6 +683,24 @@ describe("interrupted reviewer", () => {
     `;
   });
 
+  const failStart = Effect.fn("test.failReviewerStart")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    version: number,
+    reason: string | null = "Gave up after 8 failed attempts: upstream unavailable",
+  ) {
+    yield* recordEvent(threadId, version, messageId);
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO thread_work_obligations
+        (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+         blocked_reason, created_at, updated_at)
+      VALUES (${messageId}, ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+        'cancelled', 'codex', ${reason}, ${now}, ${now})
+    `;
+  });
+
   const interruptReview = Effect.fn("test.interruptReview")(function* (
     world: World,
     threadId: ThreadId,
@@ -717,6 +736,236 @@ describe("interrupted reviewer", () => {
     yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS));
     yield* scheduler.drain;
     yield* scheduler.drain;
+  });
+
+  it.effect("recovers two failed Round 2 starts across restart and lands the graded revision", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        const file = NodePath.join(item.worktreePath, "app.txt");
+        NodeFS.writeFileSync(file, "first draft");
+        const first = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, first, failingGrades);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        NodeFS.writeFileSync(file, "reviewed revision");
+        const second = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(second.round, 2);
+        assert.strictEqual(second.reviewerThreadId, first.reviewerThreadId);
+        const store = yield* VibeStore;
+        const starts = turnStarts(world).length;
+        let current = second;
+        for (const attempt of [1, 2]) {
+          yield* failStart(current.reviewerThreadId, current.promptMessageId, attempt);
+          yield* scheduler.drain;
+          assert.strictEqual(turnStarts(world).length, starts + attempt - 1);
+          const restarted = yield* makeScheduler;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+          yield* restarted.drain;
+          yield* restarted.drain;
+          assert.strictEqual(turnStarts(world).length, starts + attempt);
+          const retry = lastTurnStart(world);
+          assert.strictEqual(retry.threadId, second.reviewerThreadId);
+          assert.strictEqual(retry.runtimeMode, "approval-required");
+          assert.include(retry.message.text, "Keep the locked discipline list");
+          assert.notStrictEqual(retry.message.messageId, current.promptMessageId);
+          current = Option.getOrThrow(yield* store.getReview(second.reviewId));
+          assert.strictEqual(current.promptMessageId, retry.message.messageId);
+          assert.strictEqual(current.promptAttempts, attempt);
+          assert.strictEqual(current.workspaceFingerprint, second.workspaceFingerprint);
+          assert.strictEqual(current.reviewedCommit, second.reviewedCommit);
+          const active = yield* getItem(item.itemId);
+          assert.strictEqual(active.status, "reviewing");
+          assert.isNull(active.attention);
+        }
+        yield* gradeAndSettle(
+          world,
+          current,
+          failingGrades.map((g) => ({ ...g, grade: "A+" as const, findings: "" })),
+        );
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(second.reviewId)).status,
+          "passed",
+        );
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.reviewRound, 2);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(world.workspaceRoot, "app.txt"), "utf8"),
+          "reviewed revision",
+        );
+      }),
+    ),
+  );
+
+  it.effect("bounds first-round startup retries and resumes the same review on Retry now", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, store, boards, scheduler } = yield* start(world);
+      for (let attempt = 0; attempt <= VIBE_MAX_PROMPT_RETRIES; attempt++) {
+        yield* failStart(
+          threadId,
+          lastTurnStart(world).message.messageId,
+          attempt + 2,
+          "Provider startup timed out and its worker was stopped: private diagnostic",
+        );
+        yield* drainSettled;
+      }
+      yield* afterGrace;
+      const paused = yield* getItem(itemId);
+      assert.strictEqual(paused.status, "needs-you");
+      assert.include(paused.attention?.message ?? "", "exhausted");
+      assert.notInclude(paused.attention?.message ?? "", "private diagnostic");
+      assert.strictEqual(turnStarts(world).length, starts + VIBE_MAX_PROMPT_RETRIES);
+      const resumed = yield* boards.retryItem(itemId, "front");
+      assert.isNull(resumed.attention);
+      assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+      yield* scheduler.drain;
+      const current = Option.getOrThrow(yield* store.getReview(review.reviewId));
+      assert.strictEqual(current.promptAttempts, 0);
+      assert.strictEqual(current.promptMessageId, lastTurnStart(world).message.messageId);
+      yield* gradeAndSettle(world, current, failingGrades);
+      assert.strictEqual((yield* getItem(itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  for (const signal of [
+    "stop",
+    "live provider",
+    "isolation",
+    "quota",
+    "late",
+    "newer prompt",
+    "unknown",
+  ] as const) {
+    it.effect(`guards reviewer startup recovery on ${signal}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+        const messageId = review.promptMessageId;
+        yield* failStart(
+          threadId,
+          messageId,
+          2,
+          signal === "isolation"
+            ? "Gave up after 8 failed attempts: ProviderAdapterProcessError: ReviewerIsolationError: Codex could not verify private diagnostic"
+            : signal === "quota"
+              ? "Gave up after 8 failed attempts: usage limit private diagnostic"
+              : signal === "unknown"
+                ? null
+                : undefined,
+        );
+        if (signal === "stop") yield* recordEvent(threadId, 3);
+        if (signal === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("other"));
+        if (signal === "live provider") world.liveBuilder = threadId;
+        if (signal === "late") {
+          yield* scheduler.drain;
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO projection_turns
+              (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+            VALUES (${threadId}, 'late-turn', ${messageId}, 'running', ${now}, '[]')
+          `;
+        }
+        yield* drainSettled;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(turnStarts(world).length, starts);
+        if (signal === "live provider" || signal === "late") {
+          assert.strictEqual(item.status, "reviewing");
+          assert.isNull(item.attention);
+        } else {
+          assert.strictEqual(item.status, "needs-you");
+          assert.strictEqual(
+            item.attention?.kind,
+            signal === "stop" ? "stopped" : "dispatch-failed",
+          );
+          assert.notInclude(item.attention?.message ?? "", "private diagnostic");
+          if (signal === "isolation") {
+            assert.include(item.attention?.message ?? "", "restricted tools");
+            const restarted = yield* makeScheduler;
+            yield* restarted.drain;
+            assert.strictEqual(turnStarts(world).length, starts);
+          }
+          if (signal === "quota") {
+            assert.include(item.attention?.message ?? "", "usage");
+            yield* settleTurn(world, { threadId, messageId, state: "completed" });
+            yield* scheduler.drain;
+            const resumed = yield* getItem(itemId);
+            assert.strictEqual(resumed.status, "reviewing");
+            assert.isNull(resumed.attention);
+            assert.strictEqual(turnStarts(world).length, starts);
+          }
+        }
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
+  it.effect("waits for reviewer authentication and reattaches without another request", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* sql`
+        INSERT INTO thread_work_obligations
+          (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id, created_at, updated_at)
+        VALUES ('auth', ${threadId}, ${`turn-start:${review.promptMessageId}`}, 'active-turn-recovery',
+          'blocked-authentication', 'codex', ${now}, ${now})
+      `;
+      yield* scheduler.drain;
+      assert.include((yield* getItem(itemId)).attention?.message ?? "", "Sign in");
+      yield* sql`UPDATE thread_work_obligations SET state='pending' WHERE obligation_id='auth'`;
+      yield* scheduler.drain;
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+      yield* scheduler.drain;
+      const active = yield* getItem(itemId);
+      assert.isNull(active.attention);
+      assert.strictEqual(active.status, "reviewing");
+      assert.strictEqual(turnStarts(world).length, starts);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("reuses a missing dispatch ID and honors a stop during its retry window", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+      assert.strictEqual(lastTurnStart(world).message.messageId, review.promptMessageId);
+      yield* failStart(threadId, review.promptMessageId, 2);
+      yield* scheduler.drain;
+      yield* recordEvent(threadId, 3);
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("adopts a late turn that arrives between Retry now and dispatch", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler, boards } = yield* start(world);
+      yield* failStart(
+        threadId,
+        review.promptMessageId,
+        2,
+        "Codex could not verify the connected Solla review tools.",
+      );
+      yield* drainSettled;
+      assert.include((yield* getItem(itemId)).attention?.message ?? "", "restricted tools");
+      yield* boards.retryItem(itemId, "front");
+      yield* settleTurn(world, { threadId, messageId: review.promptMessageId, state: "completed" });
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, starts);
+      assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+    }).pipe(Effect.provide(makeLayer(world)));
   });
 
   it.effect("never nudges a stopped reviewer even if the provider reports completion", () => {

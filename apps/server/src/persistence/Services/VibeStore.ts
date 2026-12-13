@@ -604,9 +604,14 @@ export interface VibeStoreShape {
   }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
   /** Check durable stop intent relative to this prompt, even in a reused chat. */
   readonly reviewInterruption: (input: {
+    /** Startup recovery checks the exact unbound cancellation separately. */
+    readonly beforeStart?: boolean;
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
-  }) => Effect.Effect<"stop-requested" | "unknown" | "recoverable", ProjectionRepositoryError>;
+  }) => Effect.Effect<
+    "stop-requested" | "unknown" | "recoverable" | "unrecorded",
+    ProjectionRepositoryError
+  >;
   /** A numbered builder prompt was accepted in this chat, including a steer. */
   readonly hasDeliveredBuilderPrompt: (
     threadId: ThreadId,
