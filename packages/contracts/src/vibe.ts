@@ -137,6 +137,15 @@ export const VIBE_DEFAULT_RELEASE_APPROVAL: VibeReleaseApprovalMode = "auto";
 export const VibeDeployMode = Schema.Literals(["manual", "auto"]);
 export type VibeDeployMode = typeof VibeDeployMode.Type;
 
+export const VibeDeployQueuePolicy = Schema.Literals(["every", "newest"]);
+export type VibeDeployQueuePolicy = typeof VibeDeployQueuePolicy.Type;
+export const VibeAutoDeploySettleMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 240 }),
+);
+export const VibeDeployedCommit = Schema.String.check(
+  Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
+);
+
 /** Lifecycle state of a release's Deploy Agent run (`null` means not triggered / awaiting manual deploy). */
 export const VibeReleaseDeployStatus = Schema.Literals([
   "queued",
@@ -269,6 +278,12 @@ export const VibeBoard = Schema.Struct({
   ),
   /** Whether the Release Agent audits the candidate merge commit before landing (defaults to true). */
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  deployQueuePolicy: VibeDeployQueuePolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed("every" as const)),
+  ),
+  autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
   deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
   /** Repo-relative workflow files the Deploy Agent reads and executes in order. */
@@ -413,12 +428,12 @@ const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128)
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
-export const VibeReviewEvidence = Schema.Struct({
+export const VibeReviewSubmission = Schema.Struct({
   revision: EvidenceLabel,
   checks: Schema.Array(
     Schema.Struct({
       criterion: EvidenceLabel,
-      source: EvidenceSource,
+      source: Schema.Literals([...EvidenceSource.literals, "attested-ci"]),
       status: EvidenceStatus,
       steps: EvidenceText,
       result: EvidenceText,
@@ -457,9 +472,25 @@ export const VibeReviewEvidence = Schema.Struct({
     }),
   ),
 });
+const CiReceipt = Schema.Struct({
+  criterion: Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)),
+  keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+});
+export const VibeReviewEvidence = Schema.Struct({
+  ...VibeReviewSubmission.fields,
+  attestations: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        ...CiReceipt.fields,
+        envelope: Schema.String.check(Schema.isMaxLength(8192)),
+      }),
+    ).check(Schema.isMaxLength(32)),
+  ),
+});
 export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
 
 export const VibeReview = Schema.Struct({
+  ciReceipts: Schema.optionalKey(Schema.Array(CiReceipt).check(Schema.isMaxLength(32))),
   evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,
   itemId: VibeItemId,
@@ -488,6 +519,9 @@ export const VibeReleaseMemberOutcome = Schema.Union([
 export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VibeReleaseHistoryEntry = Schema.Struct({
+  deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
+  deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
   deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
   deployConfigured: Schema.optionalKey(Schema.Boolean),
@@ -563,6 +597,7 @@ export type VibeReleaseHistoryPage = typeof VibeReleaseHistoryPage.Type;
 export const VibeDeployAttempt = Schema.Struct({
   attemptId: NonNegativeInt,
   deployStatus: Schema.Literals(["succeeded", "failed"]),
+  deployedCommit: VibeReleaseHistoryEntry.fields.deployedCommit,
   deployThreadId: VibeReleaseHistoryEntry.fields.deployThreadId,
   deploySummary: VibeReleaseHistoryEntry.fields.deploySummary,
   deployError: VibeReleaseHistoryEntry.fields.deployError,
@@ -790,6 +825,8 @@ export const VibeBoardUpdateInput = Schema.Struct({
   expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
   expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   autoReleaseReview: Schema.optional(Schema.Boolean),
+  deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
+  autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
   deployMode: Schema.optional(VibeDeployMode),
   deployWorkflowFiles: Schema.optional(
     Schema.Array(VibeDeployWorkflowFile).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES)),
@@ -1114,6 +1151,13 @@ export const VibeReleasePreviewResult = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
   ),
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  deployQueuePolicy: VibeDeployQueuePolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed("every" as const)),
+  ),
+  autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
   deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
   deployWorkflowFiles: Schema.Array(VibeDeployWorkflowFile).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),

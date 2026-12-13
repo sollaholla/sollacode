@@ -8030,23 +8030,54 @@ describe("ProviderCommandReactor", () => {
       builder: true,
       recovers: false,
     },
-  ])("$name", async ({ builder, recovers, erase, projectionGap }) => {
-    const threadId = ThreadId.make(builder ? "vibe-item:example:worker" : "thread-1");
+    {
+      name: "retries a Vibe reviewer startup timeout before delivery",
+      builder: false,
+      reviewer: true,
+      recovers: true,
+    },
+    {
+      name: "retries a Vibe reviewer startup during a projection gap",
+      builder: false,
+      reviewer: true,
+      projectionGap: true,
+      recovers: true,
+    },
+    {
+      name: "keeps a wrapped Vibe reviewer isolation error terminal",
+      builder: false,
+      reviewer: true,
+      isolation: true,
+      recovers: false,
+    },
+  ])("$name", async ({ builder, reviewer, isolation, recovers, erase, projectionGap }) => {
+    const threadId = ThreadId.make(
+      reviewer ? "vibe-review:example" : builder ? "vibe-item:example:worker" : "thread-1",
+    );
     let failStartup = true;
     const harness = await createHarness({
       initialThreadId: threadId,
       startReactor: false,
       startSessionEffect: (session) =>
-        failStartup
+        isolation
           ? Effect.fail(
-              new ProviderAdapterRequestError({
+              new ProviderAdapterProcessError({
                 provider: "codex",
-                method: builder ? "thread/start" : "thread.start",
-                ...(builder ? { failureKind: "local-control-timeout" as const } : {}),
-                detail: "temporary startup failure",
+                threadId,
+                detail:
+                  "ReviewerIsolationError: Codex could not verify the connected Solla review tools.",
               }),
             )
-          : Effect.succeed(session),
+          : failStartup
+            ? Effect.fail(
+                new ProviderAdapterRequestError({
+                  provider: "codex",
+                  method: builder || reviewer ? "thread/start" : "thread.start",
+                  ...(builder || reviewer ? { failureKind: "local-control-timeout" as const } : {}),
+                  detail: "temporary startup failure",
+                }),
+              )
+            : Effect.succeed(session),
     });
     const previousId = asMessageId("vibe:example:1");
     if (builder) {
@@ -8125,6 +8156,18 @@ describe("ProviderCommandReactor", () => {
           .mockReturnValue(Effect.succeed(Option.none()))
       : null;
     const result = await harness.attemptWork(handler(first!));
+    if (isolation) {
+      expect(result).toMatchObject({
+        state: "cancelled",
+        reason: expect.stringContaining("ReviewerIsolationError"),
+      });
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+      expect(
+        thread?.activities.filter((entry) => entry.kind === "provider.turn.start.failed"),
+      ).toHaveLength(1);
+      return;
+    }
     if (gap) {
       const exhausted = await harness.attemptWork(handler({ ...first!, attempt: 8 }));
       expect(exhausted).toMatchObject({
@@ -15226,6 +15269,8 @@ describe("ProviderCommandReactor", () => {
         releaseApproval: "manual",
         targetBranch: null,
         autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
         deployMode: "manual",
         deployWorkflowFiles: [],
         deployPrompt: null,
@@ -15358,6 +15403,8 @@ describe("ProviderCommandReactor", () => {
         releaseApproval: "manual",
         targetBranch: null,
         autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
         deployMode: "manual",
         deployWorkflowFiles: [],
         deployPrompt: null,

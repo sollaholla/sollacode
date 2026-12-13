@@ -450,6 +450,8 @@ vibeDeployRouting.layer((it) => {
         deployStatus: "running" as const,
         deployThreadId: asThreadId(`vibe-deploy:${id}:example`),
         deployExecution: {
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
           identity,
           workflowFiles: ["deploy.sh" as VibeDeployWorkflowFile],
           modelSelection,

@@ -14,6 +14,7 @@ import {
   type ThreadId,
   type VibeBoardSnapshot,
   type VibeDeployMode,
+  type VibeDeployQueuePolicy,
   type VibeDeployWorkflowFile,
   type VibeItemId,
   type VibeReleaseApprovalMode,
@@ -811,6 +812,8 @@ export function VibeReleaseDialog({
   releaseModelSelection,
   fallbackReleaseSelection,
   deployMode,
+  deployQueuePolicy,
+  autoDeploySettleMinutes,
   deployWorkflowFiles,
   deployPrompt,
   deployModelSelection,
@@ -849,6 +852,8 @@ export function VibeReleaseDialog({
   readonly releaseApproval: VibeReleaseApprovalMode;
   readonly releaseModelSelection?: ModelSelection | null | undefined;
   readonly fallbackReleaseSelection?: ModelSelection | undefined;
+  readonly deployQueuePolicy?: VibeDeployQueuePolicy | undefined;
+  readonly autoDeploySettleMinutes?: number | undefined;
   readonly deployMode?: VibeDeployMode | undefined;
   readonly deployWorkflowFiles?: ReadonlyArray<string> | undefined;
   readonly deployPrompt?: string | null | undefined;
@@ -881,6 +886,7 @@ export function VibeReleaseDialog({
   const deployTabId = `${idPrefix}-tab-deploy`;
   const historyTabId = `${idPrefix}-tab-history`;
   const panelId = `${idPrefix}-tabpanel`;
+  const settleInputId = `${idPrefix}-settle-minutes`;
   const workflowInputId = `${idPrefix}-workflow-file`;
   const workflowErrorId = `${idPrefix}-workflow-error`;
   const deployPromptId = `${idPrefix}-deploy-prompt`;
@@ -1101,6 +1107,18 @@ export function VibeReleaseDialog({
     scopedSnapshot?.board.deployMode ??
     (usePreviewSettings ? scopedPreview?.deployMode : (deployMode ?? scopedPreview?.deployMode)) ??
     "manual";
+  const queuePolicy =
+    scopedSnapshot?.board.deployQueuePolicy ??
+    (usePreviewSettings
+      ? scopedPreview?.deployQueuePolicy
+      : (deployQueuePolicy ?? scopedPreview?.deployQueuePolicy)) ??
+    "every";
+  const settleMinutes =
+    scopedSnapshot?.board.autoDeploySettleMinutes ??
+    (usePreviewSettings
+      ? scopedPreview?.autoDeploySettleMinutes
+      : (autoDeploySettleMinutes ?? scopedPreview?.autoDeploySettleMinutes)) ??
+    0;
   const savedWorkflowFiles =
     scopedSnapshot?.board.deployWorkflowFiles ??
     (usePreviewSettings
@@ -1413,15 +1431,21 @@ export function VibeReleaseDialog({
     }
   };
 
-  const handleToggleDeployMode = async (mode: VibeDeployMode) => {
-    if (mode === effectiveDeployMode || busy) return;
+  const saveDeploySettings = async (
+    change:
+      | { deployMode: VibeDeployMode }
+      | { deployQueuePolicy: VibeDeployQueuePolicy }
+      | { autoDeploySettleMinutes: number },
+  ) => {
+    const mode = "deployMode" in change ? change.deployMode : undefined;
+    if (busy || (mode && mode === effectiveDeployMode) || (!mode && !deployRoot)) return;
     setBusy(true);
     try {
       const result = await updateBoard({
         environmentId,
         input: {
           projectId,
-          deployMode: mode,
+          ...change,
           ...(deployRoot ? { expectedWorkspaceRoot: deployRoot } : {}),
         },
       });
@@ -1429,7 +1453,7 @@ export function VibeReleaseDialog({
         const failure = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Could not update deploy mode",
+          title: mode ? "Could not update deploy mode" : "Could not update deploy queue",
           description: redactSensitiveTextInline(
             failure instanceof Error ? failure.message : String(failure),
           ),
@@ -1437,9 +1461,14 @@ export function VibeReleaseDialog({
       } else {
         toastManager.add({
           type: "success",
-          title: mode === "auto" ? "Auto-deploy enabled" : "Manual deploy enabled",
-          description:
-            mode === "auto"
+          title: !mode
+            ? "Deploy queue saved"
+            : mode === "auto"
+              ? "Auto-deploy enabled"
+              : "Manual deploy enabled",
+          description: !mode
+            ? "Applies to future approvals in this directory."
+            : mode === "auto"
               ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
               : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
         });
@@ -1587,6 +1616,8 @@ export function VibeReleaseDialog({
           projectId,
           expectedWorkspaceRoot: clearDeployRoot,
           deployMode: "manual",
+          deployQueuePolicy: "every",
+          autoDeploySettleMinutes: 0,
           deployWorkflowFiles: [],
           deployPrompt: null,
           deployModelSelection: null,
@@ -2101,7 +2132,7 @@ export function VibeReleaseDialog({
                           ? "Approving a release also approves its deploy instructions. Switching to Manual deploy or clearing instructions stops pending auto-deploys while the release is still Shipping."
                           : "Run Deploy workspace on demand, or deploy a specific shipped release from History."
                     }
-                    onChange={(mode) => void handleToggleDeployMode(mode)}
+                    onChange={(mode) => void saveDeploySettings({ deployMode: mode })}
                   />
 
                   <div className="flex flex-col gap-1.5">
@@ -2209,6 +2240,82 @@ export function VibeReleaseDialog({
                       Saved for this deployment directory.
                     </p>
                   </div>
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Deploy queue
+                      </span>
+                      <select
+                        className="h-8 rounded-lg border border-border bg-background px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+                        disabled={busy || !deployRoot}
+                        value={queuePolicy}
+                        onChange={(event) =>
+                          void saveDeploySettings({
+                            deployQueuePolicy:
+                              event.currentTarget.value === "newest" ? "newest" : "every",
+                          })
+                        }
+                      >
+                        <option value="every">Every release</option>
+                        <option value="newest">Newest only</option>
+                      </select>
+                    </label>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {queuePolicy === "newest"
+                        ? "Pin the Git commit at dispatch. If deployment fails, older queued releases for this target need approval."
+                        : "If a newer deploy fails, older queued releases can still run."}
+                    </p>
+                  </div>
+                  {queuePolicy === "newest" ? (
+                    <form
+                      key={`${deployRoot}:${settleMinutes}`}
+                      className="flex min-w-0 flex-col gap-1.5"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const minutes = Number(new FormData(event.currentTarget).get("minutes"));
+                        if (
+                          Number.isInteger(minutes) &&
+                          minutes >= 0 &&
+                          minutes <= 240 &&
+                          minutes !== settleMinutes
+                        )
+                          void saveDeploySettings({ autoDeploySettleMinutes: minutes });
+                      }}
+                    >
+                      <label
+                        className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                        htmlFor={settleInputId}
+                      >
+                        Auto-deploy delay (minutes)
+                      </label>
+                      <div className="flex gap-2">
+                        <Input
+                          id={settleInputId}
+                          name="minutes"
+                          type="number"
+                          min={0}
+                          max={240}
+                          step={1}
+                          required
+                          defaultValue={settleMinutes}
+                          disabled={busy || !deployRoot}
+                          className="h-8 min-w-0 flex-1 text-xs"
+                        />
+                        <Button
+                          type="submit"
+                          variant="outline"
+                          className="h-8 px-3 text-xs"
+                          disabled={busy || !deployRoot}
+                        >
+                          Save delay
+                        </Button>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        Wait 0–240 minutes after shipping for newer releases. Manual deploys start
+                        without this delay.
+                      </p>
+                    </form>
+                  ) : null}
                 </div>
 
                 {/* Workflow files + custom prompt */}

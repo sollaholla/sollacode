@@ -1,6 +1,7 @@
 import {
   type ApprovalRequestId,
   EventId,
+  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   type ProviderEvent,
   type ProviderSession,
@@ -28,8 +29,14 @@ import type { CodexBackgroundTask } from "./CodexSubagentRouting.ts";
 import { codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import { registerCodexSessionHandlers } from "./codexSessionRuntime/serverHandlers.ts";
 import { createCodexSessionOperations } from "./codexSessionRuntime/sessionOperations.ts";
+import { prepareReviewerHome } from "./codexSessionRuntime/reviewerHome.ts";
+import {
+  REVIEWER_MAX_INCOMING_MESSAGE_LENGTH,
+  REVIEWER_DISCOVERY_LIMIT,
+} from "./codexSessionRuntime/reviewerIsolation.ts";
 import {
   PROVIDER,
+  type ReviewerIsolationError,
   type ApprovalCorrelation,
   type CodexServerNotification,
   type CodexSessionRuntimeOptions,
@@ -92,7 +99,7 @@ export const makeCodexSessionRuntime = (
   options: CodexSessionRuntimeOptions,
 ): Effect.Effect<
   CodexSessionRuntimeShape,
-  CodexErrors.CodexAppServerError,
+  CodexErrors.CodexAppServerError | ReviewerIsolationError,
   ChildProcessSpawner.ChildProcessSpawner | Crypto.Crypto | Scope.Scope
 > =>
   Effect.gen(function* () {
@@ -117,6 +124,21 @@ export const makeCodexSessionRuntime = (
       // Inherited by the servers Codex starts, so they can be traced to this chat.
       [SOLLA_THREAD_ENV]: options.threadId,
     };
+    const review = isVibeReviewThreadId(options.threadId)
+      ? yield* prepareReviewerHome(options, env)
+      : undefined;
+    if (review) {
+      // Windows environment names are case insensitive.
+      for (const key of Object.keys(env)) {
+        if (
+          ["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY"].includes(
+            key.toUpperCase(),
+          )
+        )
+          delete env[key];
+      }
+      env.CODEX_HOME = review.home;
+    }
     const appServerArgs = codexSessionAppServerArgs(options.appServerArgs, options.launchArgs);
     const resolvedLaunch = yield* resolveSpawnCommand(options.binaryPath, appServerArgs, {
       env,
@@ -134,7 +156,7 @@ export const makeCodexSessionRuntime = (
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-          cwd: options.cwd,
+          cwd: options.codexCwd ?? options.cwd,
           env,
           extendEnv: false,
           forceKillAfter: CODEX_APP_SERVER_FORCE_KILL_AFTER,
@@ -159,6 +181,14 @@ export const makeCodexSessionRuntime = (
     >(() => Effect.void);
     const clientContext = yield* CodexClient.layerChildProcess(child, {
       requestTimeout: CODEX_APP_SERVER_REQUEST_TIMEOUT,
+      // A review thread reads configuration a builder can influence; refuse to
+      // buffer an unbounded message from it.
+      ...(review
+        ? {
+            maxIncomingMessageLength: REVIEWER_MAX_INCOMING_MESSAGE_LENGTH,
+            maxConfigReadLength: REVIEWER_DISCOVERY_LIMIT,
+          }
+        : {}),
       onTermination: (error) =>
         Ref.get(terminationHandler).pipe(
           Effect.flatMap((handle) => handle(error)),
@@ -247,6 +277,7 @@ export const makeCodexSessionRuntime = (
 
     const state: CodexSessionRuntimeState = {
       options,
+      reviewerLogin: review?.login,
       runtimeScope,
       child,
       client,

@@ -1,5 +1,7 @@
 # Vibe boards on a phone
 
+For licensed suites, see [optional attested CI evidence](vibe-attested-ci.md).
+
 Open **Vibe** in the sidebar. When space is tight, the project count, token total and computer storage controls move below the title. Refresh stays in the header.
 
 Select a project to open its board. The board keeps its project name above status and primary actions. Scroll the board vertically to reach its notices, column tabs, and items.
@@ -57,7 +59,7 @@ In **Models and board settings**, choose **Codex** to preview GPT-6.3 Astra on t
 
 ## Review rounds & automatic releases
 
-Automated reviewers work in the background. Codex and Claude reviewer chats can inspect the supplied Git diff, read authorized evidence and submit grades. Reviewers can list and open artifacts, but cannot publish, archive, restore or delete them. Claude can also search and read files. Codex pauses if it cannot verify the review tools or confirm that desktop, shell and delegation tools are disabled. Vibe blocks other reviewer providers until they can enforce these limits. Builder, Advisor and Release settings are unchanged.
+Automated reviewers work in the background. Codex and Claude reviewer chats can inspect the supplied Git diff, read authorized evidence and submit grades. Reviewers can list and open artifacts, but cannot publish, archive, restore or delete them. Claude can also search and read files. Codex pauses if it cannot verify the review tools or confirm that desktop, shell and delegation tools are disabled. Codex review chats run outside the reviewed checkout, so a `.codex/config.toml` in it is not used. MCP servers from your own Codex configuration or a plugin are switched off for review chats without being started, and a server added while a review runs stops it; your configuration files are not changed. A server name Codex cannot switch off by name (anything other than letters, digits, `-` and `_`) stops the review with a reason in its chat. Vibe blocks other reviewer providers until they can enforce these limits. Builder, Advisor and Release settings are unchanged.
 
 A reviewer cannot use a shell, drive the browser or take over your desktop. A task may tell the builder to open Release History or a Deploy chat. That instruction grants the reviewer no access. If a tool refuses access, the reviewer must respect the denial, use independent evidence already available to it and identify any missing check as a blocker. Retries, model changes and restarts keep these restrictions. Use **Stop** to halt the review itself.
 
@@ -65,11 +67,15 @@ A reviewer must independently rerun every acceptance criterion on the current re
 
 For graphics, list assets under **## Assets** with one bullet per piece. The reviewer inventories the full scope and grades each piece and view. 3D work needs scene and close views from multiple angles under different lighting. 2D work needs native and intended scales across the relevant states and backgrounds. Improvement claims require matched before and after captures. Builder screenshots alone cannot pass. The full evidence is available in the board tool's item detail.
 
+If the reviewer cannot start, Vibe waits for pending delivery and checks for a late start. For a temporary failure, it retries up to twice in the same review round, keeping the checkout and prior findings. A late start clears the warning without sending another prompt. If the reviewer cannot verify its restrictions, needs sign-in or runs out of retries, **Needs you** explains what to fix. Choose **Retry now** to continue the same round.
+
 If a reviewer is interrupted before submitting grades, Vibe waits for the chat to settle. When it can verify the interrupted prompt and finds no stop request or conflicting work, it can resume the same review up to twice. A stop request pauses the review. If Vibe cannot safely resume or runs out of retries, open **Needs you**, check the reviewer chat, and choose **Retry now**. The builder can then verify and resubmit the work for review.
 
 Items continue through unlimited review rounds until every graded discipline meets the board's **Target grade** (with stall-detection resets and optional Advisor guidance when grades stop improving). You can also **Accept** an eligible reviewed snapshot as-is at any time. **Accept** is hidden when it does not apply (queued, already merging or done, staged in Release, merge-blocked, setup/low-disk errors, or paused for a reviewer-edit decision) and disabled with a reason while a board-level blocker or interrupt hold is active. Review snapshots from before or at a merge conflict or failed deploy cannot be accepted; once a new review round completes after the fix, that newer review can be accepted normally. Clicking **Accept** always opens a confirmation explaining the exact snapshot or worktree action, whether the item will queue for **Auto-merge** or stage in **Release**, and confirming that active merges, deployments, and other queued items will not be interrupted. On reused reviewer chats, Round 2+ keeps the initial discipline list locked and checks prior findings and the revision diff, then verifies the full acceptance list again.
 
 Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree items enter the Release workflow automatically (switch a board to **Manual release** anytime to hold passed items on their worktrees until you approve and ship them). Under **Auto-merge**, if the target branch has not moved since the exact commit that just passed review on the same base branch, Vibe fast-forwards directly without running an extra Release Agent audit pass (and leaves the release-history version badge unset). Whenever the target branch has moved, the item targets a different branch, or you ship a release manually, the full Release Agent audit still runs. Unless you supply an explicit **Version** override, Vibe gives the Release Agent the latest shipped release version on that repository and branch and enforces monotonic version advancement so consecutive releases do not reuse an already-shipped version label.
+
+If the Release Agent sends an item back for changes, approving it again for the same repository and branch reuses its open release. Omit the version or enter the same one. A conflicting version leaves the batch staged. Cancelling the automatic deploy stays in effect. Release History keeps older duplicate entries and their attempts. A queued duplicate shows which newer release superseded it, even if that newer deploy fails.
 
 ## Active deployments
 
@@ -88,6 +94,14 @@ The recovery item targets the branch used by the failed deploy. With automatic d
 The brief states the structured failure reason and identifies the latest failed attempt handled by that item. Select **Open Release History** to jump directly to the matching release's full error details and **Retry Deploy**, or select **Open Deploy chat** when a deploy chat exists. If **Retry Deploy** succeeds while that release's hold is active, Vibe automatically clears that release's hold (without clearing holds for any other unresolved releases). If a new attempt fails after a recovery item finishes, Vibe reopens that item. A deployment that includes unrelated changes gets its own recovery item.
 
 A release containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass, or run **Retry Deploy** from **Release History** to clear the hold automatically on success. If you handle the failure separately, delete the recovery item to clear its hold. At the 500-item limit, Vibe uses one shared manual hold for additional failures; select **View unresolved releases** to inspect every held release (including older failures beyond the 20 most recent releases). Once every held release succeeds on retry, the shared hold clears automatically, or you can delete the hold after resolving any remaining failures separately.
+
+## Choose a deploy queue
+
+In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** holds those older releases for explicit approval if a newer deployment fails in the same directory and branch. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+
+For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
+
+At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
 
 ## Clear a failed deploy alert
 

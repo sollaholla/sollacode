@@ -433,9 +433,11 @@ interface CodexAppServerConnectionInput {
   readonly launchArgs?: string;
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly isolatedEnvironment?: boolean;
+  readonly maxIncomingMessageLength?: number;
 }
 
-const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(function* (
+export const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(function* (
   input: CodexAppServerConnectionInput,
 ) {
   // `~` is not shell-expanded when env vars are set via `child_process.spawn`,
@@ -443,7 +445,7 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
   const resolvedHomePath = input.homePath ? expandHomePath(input.homePath) : undefined;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const environment: NodeJS.ProcessEnv = {
-    ...scrubServerProcessEnv(process.env),
+    ...(input.isolatedEnvironment ? {} : scrubServerProcessEnv(process.env)),
     ...input.environment,
     ...(resolvedHomePath ? { CODEX_HOME: resolvedHomePath } : {}),
   };
@@ -482,7 +484,14 @@ const connectCodexAppServer = Effect.fn("CodexProvider.connectAppServer")(functi
           }),
       ),
     );
-  const clientContext = yield* Layer.build(CodexClient.layerChildProcess(child));
+  const clientContext = yield* Layer.build(
+    CodexClient.layerChildProcess(
+      child,
+      input.maxIncomingMessageLength
+        ? { maxIncomingMessageLength: input.maxIncomingMessageLength }
+        : {},
+    ),
+  );
   const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
     Effect.provide(clientContext),
   );

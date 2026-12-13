@@ -54,6 +54,13 @@ export interface CodexAppServerPatchedProtocolOptions {
    * safe when the caller has its own deadline.
    */
   readonly requestTimeout?: Duration.Input;
+  /**
+   * Longest incoming message, in UTF-16 code units, before the transport is
+   * closed instead of buffering and parsing it. Omit for no limit.
+   */
+  readonly maxIncomingMessageLength?: number;
+  /** Tighter frame cap while a config/read is pending, before any JSON decoding. */
+  readonly maxConfigReadLength?: number;
 }
 
 export interface CodexAppServerPatchedProtocol {
@@ -375,28 +382,55 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       );
     };
 
+    // The response id is inside the JSON, so discovery bounds the whole
+    // transport until that request settles. Other clients pay no scan cost.
+    const frameLimit = () => {
+      const limit = options.maxIncomingMessageLength ?? Number.POSITIVE_INFINITY;
+      if (options.maxConfigReadLength !== undefined) {
+        for (const request of Ref.getUnsafe(pending).values()) {
+          if (request.method === "config/read") return Math.min(limit, options.maxConfigReadLength);
+        }
+      }
+      return limit;
+    };
+    let remainderLength = 0;
+    const oversized = () =>
+      Effect.fail(
+        new CodexError.CodexAppServerProtocolParseError({ operation: "decode-wire-message" }),
+      );
     yield* options.stdio.stdin.pipe(
       Stream.decodeText(),
       Stream.runForEach((chunk) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          const maxLength = frameLimit();
           const lines: Array<string> = [];
+          let tooLong = false;
           let start = 0;
           for (
             let newline = chunk.indexOf("\n");
             newline !== -1;
             newline = chunk.indexOf("\n", start)
           ) {
+            if (remainderLength + newline - start > maxLength) {
+              tooLong = true;
+              break;
+            }
             remainder.push(chunk.slice(start, newline));
             lines.push(remainder.join("").replace(/\r$/, ""));
             remainder.length = 0;
+            remainderLength = 0;
             start = newline + 1;
           }
           // Keep unfinished lines in fragments so each chunk is scanned only once.
-          if (start < chunk.length) {
-            remainder.push(chunk.slice(start));
+          if (!tooLong && start < chunk.length) {
+            remainderLength += chunk.length - start;
+            tooLong = remainderLength > maxLength;
+            if (!tooLong) remainder.push(chunk.slice(start));
           }
-          return lines;
-        }).pipe(Effect.flatMap((lines) => Effect.forEach(lines, handleLine, { discard: true }))),
+          // Deliver the complete lines that preceded an oversized one, then close.
+          const handled = Effect.forEach(lines, handleLine, { discard: true });
+          return tooLong ? Effect.andThen(handled, oversized()) : handled;
+        }),
       ),
       Effect.matchEffect({
         onFailure: (error) =>

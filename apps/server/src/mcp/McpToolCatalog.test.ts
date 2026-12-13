@@ -123,6 +123,7 @@ describe("McpToolCatalog", () => {
     expect(reviewerTools).toEqual([
       "thread_artifact",
       "thread_history_query",
+      "vibe_ci_receipts",
       "vibe_report_progress",
       "vibe_submit_review",
     ]);

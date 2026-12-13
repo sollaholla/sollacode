@@ -407,6 +407,8 @@ it.effect(
                 releaseApproval: "auto" as const,
                 targetBranch: null,
                 autoReleaseReview: true,
+                deployQueuePolicy: "every" as const,
+                autoDeploySettleMinutes: 0,
                 deployMode: "manual" as const,
                 deployWorkflowFiles: [],
                 deployPrompt: null,
@@ -439,6 +441,8 @@ it.effect(
               releaseApproval: "auto",
               targetBranch: null,
               autoReleaseReview: true,
+              deployQueuePolicy: "every" as const,
+              autoDeploySettleMinutes: 0,
               deployMode: "manual",
               deployWorkflowFiles: [],
               deployPrompt: null,
@@ -467,6 +471,8 @@ it.effect(
                   targetBranch: input.targetBranch ?? null,
                   gitRepoPath: input.gitRepoPath ?? null,
                   autoReleaseReview: input.autoReleaseReview ?? true,
+                  deployQueuePolicy: input.deployQueuePolicy ?? "every",
+                  autoDeploySettleMinutes: input.autoDeploySettleMinutes ?? 0,
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
                   deployPrompt: input.deployPrompt ?? null,
@@ -587,6 +593,8 @@ it.effect(
         releaseApproval: "manual",
         gitRepoPath: "./app",
         deployMode: "auto",
+        deployQueuePolicy: "newest",
+        autoDeploySettleMinutes: 0,
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
         builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
@@ -597,6 +605,9 @@ it.effect(
       assert.strictEqual(updated.action, "update_board");
       assert.include(updated.detail, "releaseApproval=manual");
       assert.strictEqual(updated.board?.board.gitRepoPath, "./app");
+      assert.strictEqual(updated.board?.board.deployQueuePolicy, "newest");
+      assert.strictEqual(updated.board?.board.autoDeploySettleMinutes, 0);
+      assert.include(updated.detail, "deployQueuePolicy=newest");
       assert.include(updates[1] as object, { gitRepoPath: "./app" });
       const cleared = yield* handleVibeBoard({
         action: "update_board",
@@ -613,6 +624,7 @@ it.effect(
         model: "gemini-4-neon",
         options: [{ id: "effort", value: "medium" }],
       });
+      assert.include(updates[1], { deployQueuePolicy: "newest", autoDeploySettleMinutes: 0 });
       assert.strictEqual((updates[1] as { deployMode?: unknown }).deployMode, "auto");
       assert.deepStrictEqual(
         (updates[1] as { deployModelSelection?: unknown }).deployModelSelection,
@@ -743,6 +755,8 @@ it.effect(
         releaseApproval: "auto" as const,
         targetBranch: null,
         autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
         deployMode: "manual" as const,
         deployWorkflowFiles: [],
         deployPrompt: null,

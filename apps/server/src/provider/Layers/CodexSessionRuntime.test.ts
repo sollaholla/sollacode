@@ -23,8 +23,13 @@ import {
 import { reviewerTools } from "../../vibe/reviewerPolicy.ts";
 import {
   checkReviewerInventory,
+  checkReviewerModels,
+  REVIEWER_CATALOG_DESCRIPTION,
   disabledReviewerFeatures,
   isReviewerToolApproval,
+  checkReviewerServerNamesUnchanged,
+  reviewerMcpServerOverrides,
+  reviewerUserServerNames,
 } from "./codexSessionRuntime/reviewerIsolation.ts";
 import { CODEX_APP_SERVER_CONFIG_ARGS, codexSessionAppServerArgs } from "./codexLaunchArgs.ts";
 import {
@@ -652,6 +657,81 @@ describe("openCodexThread", () => {
     }),
   );
 
+  it.effect("applies thread config overrides on start, resume, fork and fallback", () =>
+    Effect.gen(function* () {
+      const configs: Array<[string, unknown]> = [];
+      const client = {
+        request: <M extends "thread/start" | "thread/resume" | "thread/fork">(
+          method: M,
+          payload: CodexRpc.ClientRequestParamsByMethod[M],
+        ) => {
+          configs.push([method, (payload as { config?: unknown }).config]);
+          if (method === "thread/fork") {
+            return Effect.fail(
+              new CodexErrors.CodexAppServerRequestError({
+                code: -32603,
+                errorMessage: "thread not found",
+              }),
+            );
+          }
+          return Effect.succeed(
+            makeThreadOpenResponse("thread") as CodexRpc.ClientRequestResponsesByMethod[M],
+          );
+        },
+      };
+      const configOverrides = { "mcp_servers.example-stdio.enabled": false };
+      let prechecks = 0;
+      const beforeOpen = Effect.sync(() => {
+        prechecks += 1;
+      });
+      for (const [resumeThreadId, forkThread] of [
+        [undefined, false],
+        ["prior", false],
+        ["prior", true],
+      ] as const) {
+        yield* openCodexThread({
+          beforeOpen,
+          client,
+          threadId: ThreadId.make("vibe-review:item:1"),
+          runtimeMode: "approval-required",
+          cwd: "/tmp/project",
+          requestedModel: undefined,
+          serviceTier: undefined,
+          autoCompactionTokenLimit: 206_720,
+          resumeThreadId,
+          forkThread,
+          configOverrides,
+        });
+      }
+      NodeAssert.deepStrictEqual(
+        configs.map(([method]) => method),
+        ["thread/start", "thread/resume", "thread/fork", "thread/start"],
+      );
+      for (const [, config] of configs) {
+        NodeAssert.deepStrictEqual(config, {
+          model_auto_compact_token_limit: 206_720,
+          model_auto_compact_token_limit_scope: "total",
+          "mcp_servers.example-stdio.enabled": false,
+        });
+      }
+      // Every request, including the fork fallback, is preceded by the check.
+      NodeAssert.equal(prechecks, configs.length);
+      const blocked = yield* openCodexThread({
+        beforeOpen: Effect.fail("refused" as const),
+        client,
+        threadId: ThreadId.make("vibe-review:item:1"),
+        runtimeMode: "approval-required",
+        cwd: "/tmp/project",
+        requestedModel: undefined,
+        serviceTier: undefined,
+        resumeThreadId: undefined,
+        forkThread: false,
+      }).pipe(Effect.flip);
+      NodeAssert.equal(blocked, "refused");
+      NodeAssert.equal(configs.length, 4);
+    }),
+  );
+
   it.effect("propagates non-recoverable resume failures", () =>
     Effect.gen(function* () {
       const client = {
@@ -1130,6 +1210,117 @@ it("only approves scoped background calls, including read-only artifact actions"
     NodeAssert.equal(approval(name), false);
 });
 
+it.effect("switches off every configured server except the review server by bare name", () =>
+  Effect.gen(function* () {
+    const review = {
+      url: "http://127.0.0.1:1/mcp",
+      bearer_token_env_var: "T3_MCP_BEARER_TOKEN",
+      required: true,
+      enabled_tools: [],
+      environment_id: "local",
+      enabled: true,
+      tool_timeout_sec: null,
+    };
+    const config = (table: unknown, layers: ReadonlyArray<unknown> = []) => ({
+      config: { mcp_servers: table },
+      layers,
+      origins: {},
+    });
+    const names = (table: unknown) => reviewerUserServerNames(config(table)).pipe(Effect.result);
+    const ok = yield* names({ "example-stdio": {}, example_js: {}, "t3-code": review });
+    NodeAssert.equal(ok._tag, "Success");
+    if (ok._tag === "Success") {
+      NodeAssert.deepEqual(ok.success, ["example-stdio", "example_js"]);
+      NodeAssert.deepEqual(reviewerMcpServerOverrides(ok.success), {
+        "mcp_servers.example-stdio.enabled": false,
+        "mcp_servers.example_js.enabled": false,
+      });
+    }
+    const failsWith = (
+      result: { readonly _tag: string; readonly failure?: { readonly message: string } },
+      reason: string,
+    ) => {
+      NodeAssert.equal(result._tag, "Failure", reason);
+      NodeAssert.match(result.failure?.message ?? "", new RegExp(`\\(${reason}\\)\\.$`));
+    };
+    for (const [table, reason] of [
+      [undefined, "invalid-server-config"],
+      [["list"], "invalid-server-config"],
+      ["text", "invalid-server-config"],
+      [{}, "reserved-server-name"],
+      [{ "t3-code": { ...review, http_headers_helper: "run-me" } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, command: "node" } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, enabled: false } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, tool_timeout_sec: 5 } }, "reserved-server-name"],
+      [{ "t3-code": { ...review, environment_id: "remote" } }, "reserved-server-name"],
+      [{ "t3-code": review, "dotted.name": {} }, "unsupported-server-name"],
+      [{ "t3-code": review, 'quoted"name': {} }, "unsupported-server-name"],
+      [{ "t3-code": review, "": {} }, "unsupported-server-name"],
+      [
+        {
+          "t3-code": review,
+          ...Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`s${i}`, {}])),
+        },
+        "too-many-servers",
+      ],
+    ] as const)
+      failsWith(yield* names(table), reason);
+    failsWith(
+      yield* reviewerUserServerNames({ config: "not-an-object", layers: [] }).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    const table = { "t3-code": review };
+    failsWith(
+      yield* reviewerUserServerNames({ config: { mcp_servers: table } }).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    const layer = (type: string, disabledReason?: string) => ({
+      name: { type, dotCodexFolder: "/tmp/checkout/.codex", file: "/tmp/config.toml" },
+      version: "1",
+      config: {},
+      ...(disabledReason ? { disabledReason } : {}),
+    });
+    failsWith(
+      yield* reviewerUserServerNames(config(table, [layer("user"), layer("project")])).pipe(
+        Effect.result,
+      ),
+      "project-config",
+    );
+    // An untrusted project layer is reported but not applied.
+    NodeAssert.equal(
+      (yield* reviewerUserServerNames(config(table, [layer("project", "untrusted")])).pipe(
+        Effect.result,
+      ))._tag,
+      "Success",
+    );
+    failsWith(
+      yield* reviewerUserServerNames(
+        config(
+          table,
+          Array.from({ length: 33 }, () => layer("user")),
+        ),
+      ).pipe(Effect.result),
+      "invalid-server-config",
+    );
+    // A server added after the thread opened is refused before any status request.
+    const disabled = new Set(["example-stdio"]);
+    NodeAssert.equal(
+      (yield* checkReviewerServerNamesUnchanged(
+        config({ "example-stdio": {}, "t3-code": review }),
+        disabled,
+      ).pipe(Effect.result))._tag,
+      "Success",
+    );
+    failsWith(
+      yield* checkReviewerServerNamesUnchanged(
+        config({ "example-stdio": {}, added: {}, "t3-code": review }),
+        disabled,
+      ).pipe(Effect.result),
+      "server-added-after-start",
+    );
+  }),
+);
+
 it.effect(
   "requires a complete disabled feature set and connected review tools before dispatch",
   () =>
@@ -1145,20 +1336,47 @@ it.effect(
         ),
       } as const;
       const features: EffectCodexSchema.V2ExperimentalFeatureListResponse = {
-        data: [...disabledReviewerFeatures, "unified_exec"].map((name) => ({
+        data: [...disabledReviewerFeatures, "unified_exec", "code_mode_host"].map((name) => ({
           name,
-          enabled: name === "unified_exec",
+          enabled: name === "unified_exec" || name === "code_mode_host",
           defaultEnabled: true,
           stage: "stable",
         })),
       };
       const safe = { data: [server] };
-      const check = (servers: EffectCodexSchema.V2ListMcpServerStatusResponse, flags = features) =>
-        checkReviewerInventory(servers, flags).pipe(Effect.result);
+      const check = (
+        servers: {
+          readonly data: ReadonlyArray<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus>;
+          readonly complete?: boolean;
+        },
+        flags = features,
+      ) => checkReviewerInventory({ complete: true, ...servers }, flags).pipe(Effect.result);
+      const userServer = { ...server, name: "example-stdio", tools: {} };
+      // A user server switched off for the review thread exposes nothing and is allowed.
+      NodeAssert.equal(
+        (yield* check({ data: [{ ...userServer, runtimeStatus: "disabled" as const }, server] }))
+          ._tag,
+        "Success",
+      );
       for (const servers of [
         { data: [] },
-        { data: [server], nextCursor: "more" },
+        { data: [server], complete: false },
         { data: [server, { ...server, name: "desktop" }] },
+        { data: [server, userServer] },
+        {
+          data: [server, { ...server, name: "example-stdio", runtimeStatus: "disabled" as const }],
+        },
+        { data: [server, { ...userServer, runtimeStatus: "starting" as const }] },
+        { data: [server, server] },
+        {
+          data: [
+            server,
+            ...Array.from({ length: 2 }, () => ({
+              ...userServer,
+              runtimeStatus: "disabled" as const,
+            })),
+          ],
+        },
         { data: [{ ...server, pluginId: "plugin" }] },
         { data: [{ ...server, tools: {} }] },
         { data: [{ ...server, runtimeStatus: "failed" as const }] },
@@ -1172,18 +1390,7 @@ it.effect(
         },
       ])
         NodeAssert.equal((yield* check(servers))._tag, "Failure");
-      for (const name of [
-        "computer_use",
-        "multi_agent_v2",
-        "multi_agent",
-        "shell_tool",
-        "browser_use",
-        "js_repl",
-        "apps",
-        "plugins",
-        "hooks",
-        "code_mode",
-      ]) {
+      for (const name of disabledReviewerFeatures) {
         const missing = features.data.filter((feature) => feature.name !== name);
         NodeAssert.equal((yield* check(safe, { data: missing }))._tag, "Failure", name);
         const enabled = features.data.map((feature) =>
@@ -1192,11 +1399,32 @@ it.effect(
         NodeAssert.equal((yield* check(safe, { data: enabled }))._tag, "Failure", name);
       }
       NodeAssert.equal((yield* check(safe, { ...features, nextCursor: "more" }))._tag, "Failure");
+      // Without the code-mode host a code-mode model cannot reach the review tools.
+      const hostOff = yield* check(safe, {
+        data: features.data.map((feature) =>
+          feature.name === "code_mode_host" ? { ...feature, enabled: false } : feature,
+        ),
+      });
+      NodeAssert.equal(hostOff._tag, "Failure");
+      if (hostOff._tag === "Failure")
+        NodeAssert.match(hostOff.failure.message, /\(code-mode-host\)\.$/);
+      // Codex's MCP resource helpers must find nothing to read on any server.
+      const withResources: ReadonlyArray<EffectCodexSchema.V2ListMcpServerStatusResponse__McpServerStatus> =
+        [
+          { ...server, resources: [{ name: "example", uri: "example://one" }] },
+          { ...server, resourceTemplates: [{ name: "example", uriTemplate: "example://{id}" }] },
+        ];
+      for (const exposed of withResources)
+        NodeAssert.equal((yield* check({ data: [exposed] }))._tag, "Failure");
       NodeAssert.equal(
         (yield* check(safe, { data: [...features.data, ...features.data] }))._tag,
         "Failure",
       );
       NodeAssert.equal((yield* check(safe))._tag, "Success");
+      const failure = yield* check({ data: [server, userServer] });
+      NodeAssert.equal(failure._tag, "Failure");
+      if (failure._tag === "Failure")
+        NodeAssert.match(failure.failure.message, /\(unexpected-server\)\.$/);
       const params = yield* buildTurnStartParams({
         threadId: "provider-id",
         runtimeMode: "approval-required",
@@ -1209,4 +1437,33 @@ it.effect(
       NodeAssert.match(instructions, /A denial is final/);
       NodeAssert.doesNotMatch(instructions, /preview_open/);
     }),
+);
+
+it.effect("accepts only reviewer catalog models with delegation off", () =>
+  Effect.gen(function* () {
+    const model = { id: "example-model", description: REVIEWER_CATALOG_DESCRIPTION };
+    const check = (list: unknown) => checkReviewerModels(list).pipe(Effect.result);
+    NodeAssert.equal((yield* check({ data: [model] }))._tag, "Success");
+    NodeAssert.equal(
+      (yield* check({ data: [{ ...model, multiAgentVersion: "disabled" }], nextCursor: null }))
+        ._tag,
+      "Success",
+    );
+    for (const list of [
+      undefined,
+      {},
+      { data: [] },
+      // The cached or remote catalog: the override did not apply.
+      { data: [{ ...model, description: "Example model" }] },
+      { data: [model, { id: "other-model" }] },
+      { data: [{ ...model, multiAgentVersion: "v2" }] },
+      { data: [model], nextCursor: "more" },
+      { data: Array.from({ length: 129 }, () => model) },
+    ]) {
+      const result = yield* check(list);
+      NodeAssert.equal(result._tag, "Failure");
+      if (result._tag === "Failure")
+        NodeAssert.match(result.failure.message, /\(model-catalog\)\.$/);
+    }
+  }),
 );

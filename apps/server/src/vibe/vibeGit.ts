@@ -640,6 +640,21 @@ export const snapshotVibeCheckout = Effect.fn("snapshotVibeCheckout")(function* 
   );
 });
 
+/** A branchless workspace can only be pinned to its own HEAD. */
+export const resolveVibeDeployCommit = Effect.fn("resolveVibeDeployCommit")(function* (
+  git: VibeGitRunner,
+  root: string,
+  branch: string | null,
+) {
+  if (branch !== null && (branch !== branch.trim() || !isValidVibeBranchName(branch))) return null;
+  const ref = branch === null ? "HEAD" : `refs/heads/${branch}`;
+  const result = yield* git.run(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    maxOutputBytes: 128,
+  });
+  const sha = result.stdout.replace(/\r?\n$/u, "");
+  return result.exitCode === 0 && !result.stdoutTruncated && objectId.test(sha) ? sha : null;
+});
+
 export const localBranchHead = (git: VibeGitRunner, root: string, branch: string) =>
   git
     .run(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])

@@ -22,6 +22,8 @@ import {
   VibeGitRepoPath,
   VibeBoardStatus,
   VibeDeployMode,
+  VibeDeployQueuePolicy,
+  VibeAutoDeploySettleMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
@@ -39,12 +41,16 @@ import {
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
-  VibeReviewEvidence,
+  VibeReviewSubmission,
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
+import { graphicsSources, reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
 
 import { ProviderUsageSummary } from "../workspace/types.ts";
 
@@ -66,10 +72,54 @@ export const VibeSubmitWorkInput = Schema.Struct({
 });
 export type VibeSubmitWorkInput = typeof VibeSubmitWorkInput.Type;
 
+export const CiLookup = Schema.Struct({
+  criterion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u))),
+});
+export type CiLookup = typeof CiLookup.Type;
+export const CiLookupResult = Schema.Struct({ detail: Schema.String });
+
+const reviewFieldValues = new Map([
+  ...Object.entries(reviewChoices),
+  ["criterion", "a listed criterion ID such as C1"],
+]);
+
+// MCP returns the decoder message verbatim. Keep the first field path without
+// rendering the submitted value, which may contain an entire artifact or log.
+function reviewFormatError(issue: SchemaIssue.Issue) {
+  const path: PropertyKey[] = [];
+  while (issue._tag === "Composite" || issue._tag === "Pointer" || issue._tag === "Encoding") {
+    if (issue._tag === "Pointer") path.push(...issue.path);
+    issue = issue._tag === "Composite" ? issue.issues[0] : issue.issue;
+  }
+  const field = path.at(-1);
+  const location =
+    path
+      .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
+      .join("")
+      .replace(/^\./, "") || "arguments";
+  let expected =
+    field === "source" && path.includes("views")
+      ? graphicsSources
+      : reviewFieldValues.get(String(field));
+  if (issue._tag === "Filter") expected = issue.filter.annotations?.expected;
+  if (!expected && issue._tag === "MissingKey") expected = "a required field";
+  if (!expected && issue._tag === "InvalidType") {
+    const type = issue.ast._tag;
+    expected = type === "Objects" ? "object" : type === "Arrays" ? "array" : type.toLowerCase();
+  }
+  return new SchemaIssue.InvalidValue(Option.none(), {
+    message:
+      `Invalid ${location}${expected ? `: expected ${expected}` : ""}. Use ${reviewShape}. Nothing recorded. Correct and resubmit in the same turn.`.slice(
+        0,
+        600,
+      ),
+  });
+}
+
 export const VibeSubmitReviewInput = Schema.Struct({
-  evidence: Schema.optionalKey(VibeReviewEvidence).annotate({
+  evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Include reviewer captures for graphics.",
+      "Required to pass. Use the current revision token and one independent check per criterion. For licensed CI use vibe_ci_receipts and source attested-ci. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
@@ -80,7 +130,7 @@ export const VibeSubmitReviewInput = Schema.Struct({
   summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
     description: "A short overall verdict.",
   }),
-});
+}).pipe(Schema.middlewareDecoding(Effect.mapError(reviewFormatError)));
 export type VibeSubmitReviewInput = typeof VibeSubmitReviewInput.Type;
 
 export const VibeSubmitReleaseDecisionInput = Schema.Struct({
@@ -396,6 +446,14 @@ export const VibeBoardToolInput = Schema.Struct({
   releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
       "For update_board: set Release Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
+  }),
+  deployQueuePolicy: Schema.optional(Schema.NullOr(VibeDeployQueuePolicy)).annotate({
+    description:
+      "For update_board: every (default) or newest (pin the target commit and hold older queued deploys on failure).",
+  }),
+  autoDeploySettleMinutes: Schema.optional(Schema.NullOr(VibeAutoDeploySettleMinutes)).annotate({
+    description:
+      "For update_board: wait 0 to 240 minutes after shipping before auto-deploying with newest.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

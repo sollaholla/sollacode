@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   isVibeDeployThreadId,
   NonNegativeInt,
   ProjectId,
@@ -22,6 +23,8 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeBoardUpdateInput,
+  VibeDeployedCommit,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -31,6 +34,8 @@ import {
   type VibeDisciplineGrade,
   type VibeTag,
 } from "@t3tools/contracts";
+import { vi } from "vite-plus/test";
+import * as attestedCi from "./attestedCi.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -39,6 +44,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
+import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
+import type { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -57,6 +67,7 @@ import {
   type VibeItemRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { resolveVibeDeployCommit } from "./vibeGit.ts";
 import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
@@ -68,8 +79,12 @@ import {
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
   VibeSchedulerLive,
+  make as makeScheduler,
 } from "./VibeScheduler.ts";
 
+const decodeBoardUpdate = Schema.decodeUnknownEffect(VibeBoardUpdateInput);
+const isDeployedCommit = Schema.is(VibeDeployedCommit);
+const isBoardUpdate = Schema.is(VibeBoardUpdateInput);
 const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 const projectId = ProjectId.make("project-vibe");
 const model: ModelSelection = {
@@ -188,6 +203,7 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
 const makeLayer = (
   world: World,
   options: {
+    readonly databasePath?: string;
     readonly worktreesDir?: string;
     readonly realGit?: boolean;
     readonly beforeStatus?: Effect.Effect<void>;
@@ -344,7 +360,10 @@ const makeLayer = (
       };
     }),
   );
-  const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory()));
+  const database = options.databasePath
+    ? NodeSqliteClient.layer({ filename: options.databasePath })
+    : NodeSqliteClient.layerMemory();
+  const storeLayer = VibeStoreLive.pipe(Layer.provideMerge(database));
   const hostLayer = Layer.mergeAll(
     projections,
     Layer.mock(ProviderService)({
@@ -669,6 +688,9 @@ describe("interrupted reviewer", () => {
     threadId: ThreadId,
     version: number,
     messageId?: MessageId,
+    stopType:
+      | "thread.turn-interrupt-requested"
+      | "thread.session-stop-requested" = "thread.turn-interrupt-requested",
   ) {
     const sql = yield* SqlClient.SqlClient;
     const now = DateTime.formatIso(yield* DateTime.now);
@@ -677,8 +699,26 @@ describe("interrupted reviewer", () => {
         (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
          command_id, actor_kind, payload_json, metadata_json)
       VALUES (${"event-" + version}, 'thread', ${threadId}, ${version},
-        ${messageId ? "thread.turn-start-requested" : "thread.turn-interrupt-requested"},
+        ${messageId ? "thread.turn-start-requested" : stopType},
         ${now}, ${"command-" + version}, 'client', ${yield* encodeUnknownJson({ threadId, messageId })}, '{}')
+    `;
+  });
+
+  const failStart = Effect.fn("test.failReviewerStart")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    version: number,
+    reason: string | null = "Gave up after 8 failed attempts: upstream unavailable",
+  ) {
+    yield* recordEvent(threadId, version, messageId);
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO thread_work_obligations
+        (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id,
+         blocked_reason, created_at, updated_at)
+      VALUES (${messageId}, ${threadId}, ${`turn-start:${messageId}`}, 'active-turn-recovery',
+        'cancelled', 'codex', ${reason}, ${now}, ${now})
     `;
   });
 
@@ -717,6 +757,244 @@ describe("interrupted reviewer", () => {
     yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS));
     yield* scheduler.drain;
     yield* scheduler.drain;
+  });
+
+  it.effect("recovers two failed Round 2 starts across restart and lands the graded revision", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        const file = NodePath.join(item.worktreePath, "app.txt");
+        NodeFS.writeFileSync(file, "first draft");
+        const first = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, first, failingGrades);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        NodeFS.writeFileSync(file, "reviewed revision");
+        const second = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(second.round, 2);
+        assert.strictEqual(second.reviewerThreadId, first.reviewerThreadId);
+        const store = yield* VibeStore;
+        const starts = turnStarts(world).length;
+        let current = second;
+        for (const attempt of [1, 2]) {
+          yield* failStart(current.reviewerThreadId, current.promptMessageId, attempt);
+          yield* scheduler.drain;
+          assert.strictEqual(turnStarts(world).length, starts + attempt - 1);
+          const restarted = yield* makeScheduler;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+          yield* restarted.drain;
+          yield* restarted.drain;
+          assert.strictEqual(turnStarts(world).length, starts + attempt);
+          const retry = lastTurnStart(world);
+          assert.strictEqual(retry.threadId, second.reviewerThreadId);
+          assert.strictEqual(retry.runtimeMode, "approval-required");
+          assert.include(retry.message.text, "Keep the locked discipline list");
+          assert.notStrictEqual(retry.message.messageId, current.promptMessageId);
+          current = Option.getOrThrow(yield* store.getReview(second.reviewId));
+          assert.strictEqual(current.promptMessageId, retry.message.messageId);
+          assert.strictEqual(current.promptAttempts, attempt);
+          assert.strictEqual(current.workspaceFingerprint, second.workspaceFingerprint);
+          assert.strictEqual(current.reviewedCommit, second.reviewedCommit);
+          const active = yield* getItem(item.itemId);
+          assert.strictEqual(active.status, "reviewing");
+          assert.isNull(active.attention);
+        }
+        yield* gradeAndSettle(
+          world,
+          current,
+          failingGrades.map((g) => ({ ...g, grade: "A+" as const, findings: "" })),
+        );
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(second.reviewId)).status,
+          "passed",
+        );
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.reviewRound, 2);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(world.workspaceRoot, "app.txt"), "utf8"),
+          "reviewed revision",
+        );
+      }),
+    ),
+  );
+
+  it.effect("bounds first-round startup retries and resumes the same review on Retry now", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, store, boards, scheduler } = yield* start(world);
+      for (let attempt = 0; attempt <= VIBE_MAX_PROMPT_RETRIES; attempt++) {
+        yield* failStart(
+          threadId,
+          lastTurnStart(world).message.messageId,
+          attempt + 2,
+          "Provider startup timed out and its worker was stopped: private diagnostic",
+        );
+        yield* drainSettled;
+      }
+      yield* afterGrace;
+      const paused = yield* getItem(itemId);
+      assert.strictEqual(paused.status, "needs-you");
+      assert.include(paused.attention?.message ?? "", "exhausted");
+      assert.notInclude(paused.attention?.message ?? "", "private diagnostic");
+      assert.strictEqual(turnStarts(world).length, starts + VIBE_MAX_PROMPT_RETRIES);
+      const resumed = yield* boards.retryItem(itemId, "front");
+      assert.isNull(resumed.attention);
+      assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+      yield* scheduler.drain;
+      const current = Option.getOrThrow(yield* store.getReview(review.reviewId));
+      assert.strictEqual(current.promptAttempts, 0);
+      assert.strictEqual(current.promptMessageId, lastTurnStart(world).message.messageId);
+      yield* gradeAndSettle(world, current, failingGrades);
+      assert.strictEqual((yield* getItem(itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  for (const signal of [
+    "stop",
+    "session stop",
+    "live provider",
+    "isolation",
+    "quota",
+    "late",
+    "newer prompt",
+    "unknown",
+  ] as const) {
+    it.effect(`guards reviewer startup recovery on ${signal}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+        const messageId = review.promptMessageId;
+        yield* failStart(
+          threadId,
+          messageId,
+          2,
+          signal === "isolation"
+            ? "Gave up after 8 failed attempts: ProviderAdapterProcessError: ReviewerIsolationError: Codex could not verify private diagnostic"
+            : signal === "quota"
+              ? "Gave up after 8 failed attempts: usage limit private diagnostic"
+              : signal === "unknown"
+                ? null
+                : undefined,
+        );
+        if (signal === "stop") yield* recordEvent(threadId, 3);
+        if (signal === "session stop")
+          yield* recordEvent(threadId, 3, undefined, "thread.session-stop-requested");
+        if (signal === "newer prompt") yield* recordEvent(threadId, 3, MessageId.make("other"));
+        if (signal === "live provider") world.liveBuilder = threadId;
+        if (signal === "late") {
+          yield* scheduler.drain;
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO projection_turns
+              (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+            VALUES (${threadId}, 'late-turn', ${messageId}, 'running', ${now}, '[]')
+          `;
+        }
+        yield* drainSettled;
+        const item = yield* getItem(itemId);
+        assert.strictEqual(turnStarts(world).length, starts);
+        if (signal === "live provider" || signal === "late") {
+          assert.strictEqual(item.status, "reviewing");
+          assert.isNull(item.attention);
+        } else {
+          assert.strictEqual(item.status, "needs-you");
+          assert.strictEqual(
+            item.attention?.kind,
+            signal === "stop" || signal === "session stop" ? "stopped" : "dispatch-failed",
+          );
+          assert.notInclude(item.attention?.message ?? "", "private diagnostic");
+          if (signal === "isolation") {
+            assert.include(item.attention?.message ?? "", "restricted tools");
+            const restarted = yield* makeScheduler;
+            for (let interval = 0; interval < 2; interval++) {
+              yield* TestClock.adjust(
+                Duration.millis(VIBE_RESTART_RESUME_GRACE_MS + VIBE_SETTLE_STABLE_MS + 1),
+              );
+              yield* restarted.drain;
+              assert.strictEqual(turnStarts(world).length, starts);
+            }
+          }
+          if (signal === "quota") {
+            assert.include(item.attention?.message ?? "", "usage");
+            yield* settleTurn(world, { threadId, messageId, state: "completed" });
+            yield* scheduler.drain;
+            const resumed = yield* getItem(itemId);
+            assert.strictEqual(resumed.status, "reviewing");
+            assert.isNull(resumed.attention);
+            assert.strictEqual(turnStarts(world).length, starts);
+          }
+        }
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
+  it.effect("waits for reviewer authentication and reattaches without another request", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* recordEvent(threadId, 2, review.promptMessageId);
+      yield* sql`
+        INSERT INTO thread_work_obligations
+          (obligation_id, thread_id, source_turn_id, kind, state, provider_instance_id, created_at, updated_at)
+        VALUES ('auth', ${threadId}, ${`turn-start:${review.promptMessageId}`}, 'active-turn-recovery',
+          'blocked-authentication', 'codex', ${now}, ${now})
+      `;
+      yield* scheduler.drain;
+      assert.include((yield* getItem(itemId)).attention?.message ?? "", "Sign in");
+      yield* sql`UPDATE thread_work_obligations SET state='pending' WHERE obligation_id='auth'`;
+      yield* scheduler.drain;
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+      yield* scheduler.drain;
+      const active = yield* getItem(itemId);
+      assert.isNull(active.attention);
+      assert.strictEqual(active.status, "reviewing");
+      assert.strictEqual(turnStarts(world).length, starts);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("reuses a missing dispatch ID and honors a stop during its retry window", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler } = yield* start(world);
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+      assert.strictEqual(lastTurnStart(world).message.messageId, review.promptMessageId);
+      yield* failStart(threadId, review.promptMessageId, 2);
+      yield* scheduler.drain;
+      yield* recordEvent(threadId, 3);
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(itemId)).attention?.kind, "stopped");
+      assert.strictEqual(turnStarts(world).length, starts + 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("adopts a late turn that arrives between Retry now and dispatch", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const { review, threadId, itemId, starts, scheduler, boards } = yield* start(world);
+      yield* failStart(
+        threadId,
+        review.promptMessageId,
+        2,
+        "Codex could not verify the connected Solla review tools.",
+      );
+      yield* drainSettled;
+      assert.include((yield* getItem(itemId)).attention?.message ?? "", "restricted tools");
+      yield* boards.retryItem(itemId, "front");
+      yield* settleTurn(world, { threadId, messageId: review.promptMessageId, state: "completed" });
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, starts);
+      assert.strictEqual((yield* getItem(itemId)).activeReviewId, review.reviewId);
+    }).pipe(Effect.provide(makeLayer(world)));
   });
 
   it.effect("never nudges a stopped reviewer even if the provider reports completion", () => {
@@ -805,6 +1083,8 @@ describe("interrupted reviewer", () => {
         assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
         assert.include(lastTurnStart(world).message.text, "Never control the desktop");
         assert.include(lastTurnStart(world).message.text, "vibe_submit_review");
+        assert.include(lastTurnStart(world).message.text, "resubmit in the same turn");
+        assert.include(lastTurnStart(world).message.text, "passed|failed|skipped|unavailable");
       }
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -1964,6 +2244,123 @@ describe("VibeScheduler in a folder project", () => {
       ),
   );
 
+  it.effect(
+    "corrects rejected MCP review formats and records only the first valid submission",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(world);
+        const { reviewerThreadId: threadId } = yield* handInAndOpenReview(world, item.itemId);
+        const evidence = yield* passingEvidence(threadId);
+        const input = { grades: passingGrades, summary: "Good.", evidence };
+        const toolkit = yield* VibeToolkit.pipe(Effect.provide(VibeToolkitHandlersLive));
+        const submit = (payload: unknown) =>
+          toolkit.handle("vibe_submit_review", payload as VibeSubmitReviewInput).pipe(
+            Stream.unwrap,
+            Stream.runLast,
+            Effect.provideService(McpInvocationContext, {
+              environmentId: EnvironmentId.make("test"),
+              threadId,
+              providerInstanceId: ProviderInstanceId.make("mock"),
+              providerSessionId: "test",
+              capabilities: new Set(["vibe"] as const),
+              issuedAt: 1,
+            }),
+          );
+        const check = evidence.checks[0]!;
+        const invalid = (value: unknown) => ({
+          ...input,
+          evidence: { ...evidence, checks: [value] },
+        });
+        for (const [payload, field, allowed] of [
+          [invalid({ criterionId: "C1" }), "evidence.checks[0].criterion", "listed criterion ID"],
+          [
+            invalid({ ...check, status: "blocked" }),
+            "evidence.checks[0].status",
+            "passed|failed|skipped|unavailable",
+          ],
+          [
+            invalid({ ...check, source: "private".repeat(10000) }),
+            "evidence.checks[0].source",
+            "reviewer|builder|attested-ci",
+          ],
+          [invalid(null), "evidence.checks[0]", "criterion"],
+          [{ ...input, summary: null }, "summary", "string"],
+          [{ ...input, grades: [] }, "grades", "discipline"],
+          [
+            { ...input, grades: [{ ...passingGrades[0], grade: "S" }] },
+            "grades[0].grade",
+            "A+|A|A-",
+          ],
+        ] as const) {
+          const error = yield* submit(payload).pipe(Effect.flip);
+          assert.strictEqual(error._tag, "AiError");
+          assert.include(error.message, field);
+          assert.include(error.message, allowed);
+          assert.notInclude(error.message, "private");
+          assert.isBelow(error.message.length, 700);
+        }
+        const store = yield* VibeStore;
+        const saved = store.getReviewByThread(threadId).pipe(Effect.map(Option.getOrThrow));
+        assert.deepStrictEqual((yield* saved).grades, []);
+        const { result } = Option.getOrThrow(yield* submit(input));
+        assert.ok("status" in result);
+        assert.strictEqual(result.status, "recorded");
+        const twice = yield* submit({ ...input, grades: failingGrades }).pipe(Effect.flip);
+        assert.include(twice.message, "already submitted");
+        assert.deepStrictEqual((yield* saved).grades, passingGrades);
+        assert.deepStrictEqual((yield* saved).evidence, evidence);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("stores CI provenance in item detail and keeps envelopes off the board stream", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const evidence = yield* passingEvidence(review.reviewerThreadId);
+        const proof = {
+          criterion: "C1",
+          digest: "a".repeat(64),
+          keySha256: "b".repeat(64),
+          envelope: "signed test envelope",
+          blocker: null,
+        };
+        const lookup = vi.spyOn(attestedCi, "readCi").mockReturnValue({ receipts: [proof] });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            lookup.mockRestore();
+          }),
+        );
+        assert.include(yield* boards.ciReceipts(review.reviewerThreadId), proof.digest);
+        assert.include(yield* boards.ciReceipts(review.reviewerThreadId, "C1"), proof.envelope);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "Smoke suite verified.",
+          evidence: {
+            ...evidence,
+            checks: evidence.checks.map((c) =>
+              c.criterion === "C1"
+                ? { ...c, source: "attested-ci" as const, artifact: proof.digest }
+                : c,
+            ),
+          },
+        });
+        const saved = (yield* boards.itemDetail(item.itemId)).reviews[0];
+        assert.strictEqual(saved?.evidence?.attestations?.[0]?.envelope, proof.envelope);
+        const streamed = (yield* boards.snapshot(projectId)).reviews.find(
+          (r) => r.reviewId === review.reviewId,
+        );
+        assert.deepEqual(streamed?.ciReceipts, [{ criterion: "C1", keySha256: proof.keySha256 }]);
+        assert.isUndefined(streamed?.evidence);
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.effect("takes grades only from the open review's own chat, and only once", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -1972,6 +2369,22 @@ describe("VibeScheduler in a folder project", () => {
       const review = yield* handInAndOpenReview(world, item.itemId);
       assert.ok(item.workerThreadId);
 
+      const deniedLookup = yield* boards.ciReceipts(item.workerThreadId).pipe(Effect.flip);
+      assert.strictEqual(deniedLookup._tag, "VibeNotFoundError");
+      assert.include(yield* boards.ciReceipts(review.reviewerThreadId), "unsupported");
+      const evidence = yield* passingEvidence(review.reviewerThreadId);
+      const disabled = yield* boards
+        .submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "External",
+          evidence: {
+            ...evidence,
+            checks: evidence.checks.map((check) => ({ ...check, source: "attested-ci" as const })),
+          },
+        })
+        .pipe(Effect.flip);
+      assert.include(disabled.message, "unsupported");
       const fromWorker = yield* boards
         .submitReview({ threadId: item.workerThreadId, grades: passingGrades, summary: "Mine." })
         .pipe(Effect.flip);
@@ -2348,6 +2761,8 @@ describe("Vibe repository selection", () => {
           [130, "VibeDeletedWorktrees"],
           [131, "VibeWorktreeRetention"],
           [132, "VibeReviewEvidence"],
+          [133, "VibeDeployQueuePolicy"],
+          [134, "VibeDuplicateReleases"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -2905,10 +3320,21 @@ describe("Vibe repository selection", () => {
 const deployRecoveryFixture = <A, E>(
   test: (
     world: World,
-  ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+  ) => Effect.Effect<
+    A,
+    E,
+    | VibeBoards
+    | VibeScheduler
+    | VibeStore
+    | SqlClient.SqlClient
+    | OrchestrationEngineService
+    | ProjectionSnapshotQuery
+  >,
 ) => {
   const world = newWorld();
-  const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-"));
+  const scratch = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-")),
+  );
   const repo = NodePath.join(scratch, "repo");
   NodeFS.mkdirSync(repo);
   const git = (...args: Array<string>) => {
@@ -2975,6 +3401,615 @@ const launchTestDeploy = (
   });
 
 describe("VibeScheduler deploy failure recovery", () => {
+  const ship = Effect.fn("shipQueueFixture")(function* (
+    world: World,
+    version: string,
+    commit: string,
+  ) {
+    const boards = yield* VibeBoards;
+    const board = yield* boards.ensureBoard(projectId);
+    const context = Option.getOrThrow(
+      yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
+    );
+    const { itemId } = yield* boards.createItem({ projectId, title: version, description: "" });
+    const item = yield* getItem(itemId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const releaseId = VibeReleaseId.make(`batch-${version}`);
+    const prepared = yield* boards.prepareRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        workspaceRoot: world.workspaceRoot,
+        baseBranch: "main",
+        releaseVersion: version as NonNullable<typeof item.releaseVersion>,
+        status: "shipping",
+        autoApproved: true,
+        itemIds: [itemId],
+        itemTitles: [version],
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: null,
+      }),
+      context,
+      board,
+    );
+    yield* boards.store.withTransaction(boards.recordRelease(prepared));
+    yield* boards.recordReleaseMember(item, { itemId, status: "landed", commit }, now);
+    return releaseId;
+  });
+  for (const order of [
+    "accept then ship",
+    "ship then accept",
+    "ship then stage and reship",
+  ] as const) {
+    it.effect(`${order} keeps one release and one deploy across retries`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* boards.updateBoard({
+            projectId,
+            releaseApproval: "manual",
+            autoReleaseReview: true,
+            deployMode: "auto",
+          });
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "feature\n");
+          if (order === "accept then ship") {
+            const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+            assert.strictEqual(accepted.status, "ready-to-release");
+            // Simulate interruption after the release insert but before the promotion commits.
+            yield* sql`CREATE TRIGGER stop_promotion BEFORE UPDATE ON vibe_items WHEN NEW.status = 'merging'
+              BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
+            yield* Effect.flip(boards.shipRelease({ projectId }));
+            yield* sql`DROP TRIGGER stop_promotion`;
+            assert.lengthOf(yield* store.listShippingReleases(projectId), 0);
+            assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+          } else {
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, review, passingGrades);
+          }
+          const shipped = yield* boards.shipRelease({ projectId, releaseVersion: "v1.2.3" });
+          yield* Effect.flip(boards.shipRelease({ projectId }));
+          yield* scheduler.drain;
+          if (order !== "accept then ship") {
+            const auditing = yield* getItem(item.itemId);
+            assert.ok(auditing.releaseThreadId);
+            yield* boards.submitReleaseDecision({
+              threadId: auditing.releaseThreadId,
+              verdict: "request_changes",
+              summary: "Revise the feature.",
+            });
+            yield* TestClock.adjust(1000);
+            yield* boards.acceptItem({
+              itemId: item.itemId,
+              shipImmediately: order === "ship then accept",
+            });
+            if (order === "ship then stage and reship") {
+              const conflict = yield* Effect.flip(
+                boards.shipRelease({ projectId, releaseVersion: "v1.2.4" }),
+              );
+              assert.strictEqual(conflict._tag, "VibeInvalidRequestError");
+              assert.include(conflict.message, "conflicts with an open release");
+              assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+              const retried = yield* boards.shipRelease({ projectId, releaseVersion: "v1.2.3" });
+              assert.strictEqual(retried.releaseId, shipped.releaseId);
+            }
+            const accepted = yield* getItem(item.itemId);
+            assert.strictEqual(accepted.acceptedReleaseId, shipped.releaseId);
+            assert.strictEqual(accepted.releaseApprovedAt, DateTime.formatIso(yield* DateTime.now));
+            yield* scheduler.drain;
+          }
+          const pending = yield* store.listShippingReleases(projectId);
+          assert.deepStrictEqual(
+            pending.map((row) => row.releaseId),
+            [shipped.releaseId],
+          );
+          const ready = yield* getItem(item.itemId);
+          assert.ok(ready.releaseThreadId);
+          yield* boards.submitReleaseDecision({
+            threadId: ready.releaseThreadId,
+            verdict: "approve",
+            summary: "Verified.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const landed = yield* getItem(item.itemId);
+          assert.strictEqual(landed.status, "done");
+          const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+          assert.lengthOf(rows, 1);
+          assert.strictEqual(rows[0]?.releaseId, shipped.releaseId);
+          assert.strictEqual(rows[0]?.releaseVersion, "v1.2.3");
+          assert.ok(landed.mergedCommit);
+          assert.deepStrictEqual(rows[0]?.landedCommits, [landed.mergedCommit]);
+          assert.strictEqual(rows[0]?.deployStatus, "running");
+          assert.lengthOf(
+            turnStarts(world).filter((turn) => isVibeDeployThreadId(turn.threadId)),
+            1,
+          );
+        }),
+      ),
+    );
+  }
+
+  it.effect(
+    "reopens SQLite with a manual override only for the accepted automatic batch member",
+    () => {
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "batch-restart-")),
+      );
+      const world = newWorld();
+      world.workspaceRoot = NodePath.join(scratch, "repo");
+      makeRepository(world.workspaceRoot);
+      const layer = () =>
+        makeLayer(world, { realGit: true, databasePath: NodePath.join(scratch, "board.sqlite") });
+      const releaseId = VibeReleaseId.make("automatic-batch");
+      return Effect.gen(function* () {
+        const [acceptedId, siblingId] = yield* Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: 2,
+            autoReleaseReview: false,
+            releaseApproval: "auto",
+          });
+          const first = yield* startItem(world, "First member");
+          const second = yield* startItem(world, "Second member");
+          assert.ok(first.worktreePath);
+          NodeFS.writeFileSync(NodePath.join(first.worktreePath, "accepted.txt"), "approved\n");
+          const now = DateTime.formatIso(yield* DateTime.now);
+          // Reproduce an open automatic batch with a returned member and a
+          // sibling whose review is unavailable. Neither has a passing review.
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              projectId,
+              releaseId,
+              workspaceRoot: world.workspaceRoot,
+              baseBranch: "main",
+              releaseVersion: null,
+              status: "shipping",
+              autoApproved: true,
+              itemIds: [first.itemId, second.itemId],
+              itemTitles: [first.title, second.title],
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            }),
+          );
+          yield* store.saveItem({
+            ...second,
+            status: "merging",
+            releaseApprovedAt: now,
+            releaseTargetBranch: "main",
+          });
+          yield* TestClock.adjust(1000);
+          yield* boards.acceptItem({ itemId: first.itemId, shipImmediately: true });
+          return [first.itemId, second.itemId] as const;
+        }).pipe(Effect.provide(layer()));
+        // The previous connection and both services have been disposed.
+        yield* Effect.gen(function* () {
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          assert.strictEqual((yield* getItem(acceptedId)).acceptedReleaseId, releaseId);
+          assert.isUndefined((yield* getItem(siblingId)).acceptedReleaseId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const accepted = yield* getItem(acceptedId);
+          const sibling = yield* getItem(siblingId);
+          assert.strictEqual(accepted.status, "done");
+          assert.ok(accepted.mergedCommit);
+          assert.strictEqual(
+            accepted.mergedCommit,
+            runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim(),
+          );
+          assert.strictEqual(sibling.status, "needs-you");
+          assert.strictEqual(sibling.attention?.kind, "merge-blocked");
+          assert.include(sibling.attention?.message, "No passing review");
+          const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+          assert.lengthOf(rows, 1);
+          assert.isTrue(rows[0]?.autoApproved);
+          assert.strictEqual(rows[0]?.status, "shipping");
+          assert.strictEqual(rows[0]?.deployStatus, null);
+          assert.deepStrictEqual(rows[0]?.memberOutcomes, [
+            { itemId: acceptedId, status: "landed", commit: accepted.mergedCommit },
+          ]);
+        }).pipe(Effect.provide(layer()));
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect("a running twin failing after migration never wakes the older queued install", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* VibeStore;
+      const boards = yield* VibeBoards;
+      const scheduler = yield* VibeScheduler;
+      yield* runMigrations({ toMigrationInclusive: 133 });
+      const commit = "ef".repeat(20);
+      const outcomes = JSON.stringify([{ itemId: "feature", status: "landed", commit }]);
+      for (const [id, created, status] of [
+        ["older", "12:00", "queued"],
+        ["newer", "12:03", "running"],
+      ] as const) {
+        yield* sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
+          deploy_status,item_ids_json,landed_commits_json,member_outcomes_json)
+          VALUES (${id},${projectId},'/repo','main','shipped',${"2026-06-01T" + created + ":00.000Z"},'2026-06-01T12:06:00.000Z',
+          ${status},'["feature"]',${JSON.stringify([commit])},${outcomes})`;
+      }
+      yield* runMigrations();
+      const activeIds = store
+        .listActiveDeploys()
+        .pipe(Effect.map((rows) => rows.map((row) => row.releaseId)));
+      assert.deepStrictEqual(yield* activeIds, ["newer"]);
+      yield* sql`UPDATE vibe_releases SET deploy_status='failed',deploy_error='Install failed' WHERE release_id='newer'`;
+      yield* scheduler.drain;
+      assert.deepStrictEqual(yield* activeIds, []);
+      const older = VibeReleaseId.make("older");
+      assert.include(
+        (yield* Effect.flip(boards.deployRelease({ releaseId: older }))).message,
+        "superseded by release newer",
+      );
+      assert.lengthOf(turnStarts(world), 0);
+      const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+      assert.deepStrictEqual(
+        rows.map((row) => [row.releaseId, row.deployStatus, row.landedCommits]),
+        [
+          [VibeReleaseId.make("newer"), "failed", [commit]],
+          [older, null, [commit]],
+        ],
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("recovers duplicate pending approvals once without reviving a disarmed deploy", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, deployMode: "auto" });
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "sample.txt"), "one\n");
+        yield* boards.acceptItem({ itemId: item.itemId, shipImmediately: true });
+        const [older] = yield* store.listShippingReleases(projectId);
+        assert.ok(older?.deployExecution);
+        yield* TestClock.adjust(1000);
+        const newest = {
+          ...older,
+          releaseId: VibeReleaseId.make("newer"),
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+          deployExecution: null,
+        };
+        yield* store.insertRelease(newest);
+        const replay = yield* store.withTransaction(
+          boards.recordRelease({ ...older, releaseId: VibeReleaseId.make("retry") }),
+        );
+        assert.strictEqual(replay.releaseId, newest.releaseId);
+        assert.isNull(replay.deployExecution);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        const rows = yield* store.listRecentAndActiveReleases(projectId, 10);
+        assert.lengthOf(rows, 2);
+        assert.deepStrictEqual(
+          rows.map((row) => row.status),
+          ["shipped", "cancelled"],
+        );
+        assert.deepStrictEqual(
+          rows.flatMap((row) => row.landedCommits),
+          [done.mergedCommit],
+        );
+        assert.isTrue(rows.every((row) => row.deployStatus === null));
+      }),
+    ),
+  );
+
+  for (const policy of ["every", "newest"] as const) {
+    it.effect(`${policy} handles an older queued deploy after failure`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const initial = yield* boards.snapshot(projectId);
+          assert.strictEqual(initial.board.deployQueuePolicy, "every");
+          assert.strictEqual(initial.board.autoDeploySettleMinutes, 0);
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: policy,
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const older = yield* ship(world, "v1.0.0", sha);
+          yield* TestClock.adjust(1000);
+          const newer = yield* ship(world, "v1.0.1", sha);
+          yield* scheduler.drain;
+          const current = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.ok(current.deployThreadId);
+          assert.strictEqual(current.deployedCommit, policy === "every" ? null : sha);
+          assert.strictEqual(
+            lastTurnStart(world).message.text.includes("Deploy only the pinned commit"),
+            policy === "newest",
+          );
+          const prior = Option.getOrThrow(yield* store.getRelease(older));
+          assert.strictEqual(prior.deployStatus, "queued");
+          const runningId = VibeReleaseId.make("already-running");
+          const otherId = VibeReleaseId.make("other-target");
+          if (policy === "newest") {
+            yield* store.insertRelease({
+              ...prior,
+              releaseId: runningId,
+              deployStatus: "running",
+              deployThreadId: ThreadId.make("existing"),
+            });
+            yield* store.insertRelease({ ...prior, releaseId: otherId, baseBranch: "staging" });
+            yield* boards.updateBoard({ projectId, deployQueuePolicy: "every" });
+          }
+          yield* boards.submitDeployResult({
+            threadId: current.deployThreadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Unavailable",
+            error: "Offline",
+          });
+          if (policy === "newest") {
+            const held = Option.getOrThrow(yield* store.getRelease(older));
+            assert.strictEqual(held.deployStatus, "approval-required");
+            assert.include(held.deployError ?? "", "Held:");
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(runningId)).deployStatus,
+              "running",
+            );
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(otherId)).deployStatus,
+              "queued",
+            );
+            for (const id of [runningId, otherId]) {
+              const row = Option.getOrThrow(yield* store.getRelease(id));
+              yield* store.saveRelease({ ...row, deployStatus: null });
+            }
+            yield* scheduler.drain;
+            assert.lengthOf(turnStarts(world), 1);
+            yield* boards.deployRelease({ releaseId: older });
+          }
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
+            "running",
+          );
+        }),
+      ),
+    );
+  }
+
+  it.effect(
+    "settles across restart and pins the target with verified carried releases and archived attempts",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const config = yield* decodeBoardUpdate({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: "newest",
+            autoDeploySettleMinutes: 30,
+          });
+          yield* boards.updateBoard(config);
+          assert.strictEqual((yield* boards.snapshot(projectId)).board.autoDeploySettleMinutes, 30);
+          const git = (...args: string[]) => {
+            const result = runGit(world.workspaceRoot, args);
+            assert.strictEqual(result.exitCode, 0, result.stderr);
+            return result.stdout.trim();
+          };
+          const sha = git("rev-parse", "main");
+          const older = yield* ship(world, "v2.0.0", sha);
+          yield* TestClock.adjust(60_000);
+          const newer = yield* ship(world, "v2.0.1", sha);
+          yield* boards.updateBoard({
+            projectId,
+            deployQueuePolicy: "every",
+            autoDeploySettleMinutes: 0,
+          });
+          const row = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(
+            Date.parse(row.deployNotBefore!) - Date.parse(row.shippedAt!),
+            1_800_000,
+          );
+          yield* TestClock.adjust(1_799_999);
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          const restarted = yield* makeScheduler;
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          git("checkout", "-b", "different");
+          git("commit", "--allow-empty", "-m", "other");
+          const other = git("rev-parse", "HEAD");
+          yield* store.insertRelease({
+            ...row,
+            releaseId: VibeReleaseId.make("a"),
+            deployStatus: null,
+            landedCommits: [other],
+            releaseVersion: null,
+          });
+          yield* boards.updateBoard({ projectId, status: "paused" });
+          yield* TestClock.adjust(1);
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 0);
+          yield* boards.updateBoard({ projectId, status: "running" });
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 1);
+          const running = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.ok(running.deployThreadId);
+          assert.strictEqual(running.deployedCommit, sha);
+          assert.deepStrictEqual(running.deployExecution?.carriedReleases, [
+            { releaseId: older, label: "v2.0.0" },
+          ]);
+          const text = lastTurnStart(world).message.text;
+          assert.include(text, sha);
+          assert.include(text, "v2.0.0");
+          assert.notInclude(text, other);
+          git("branch", "-f", "main", other);
+          yield* TestClock.adjust(VIBE_PROMPT_START_STALL_MS + 1000);
+          yield* restarted.drain;
+          assert.lengthOf(turnStarts(world), 2);
+          assert.strictEqual(lastTurnStart(world).message.text, text);
+          yield* boards.submitDeployResult({
+            threadId: running.deployThreadId,
+            status: "succeeded",
+            summary: "Done",
+          });
+          const history = (yield* boards.releaseHistory({ projectId })).releases;
+          const carried = history.find((entry) => entry.releaseId === older);
+          assert.isTrue(carried?.supersededByDeploy);
+          assert.strictEqual(carried?.carriedBy, "v2.0.1");
+          assert.isUndefined(history.find((entry) => entry.releaseId === "a")?.carriedBy);
+          yield* boards.updateBoard(config);
+          const manual = yield* boards.deployRelease({ releaseId: newer });
+          assert.isUndefined(manual.deployNotBefore);
+          assert.isUndefined(manual.deployedCommit);
+          assert.strictEqual(
+            (yield* boards.deployAttempts({ projectId, releaseId: newer })).attempts[0]
+              ?.deployedCommit,
+            sha,
+          );
+          yield* restarted.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(newer)).deployStatus,
+            "running",
+          );
+        }),
+      ),
+  );
+
+  it.effect("keeps archived attempts and the first verified carrier after a held retry", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+        });
+        const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+        const finish = Effect.fn("finishQueueFixture")(function* (
+          releaseId: VibeReleaseId,
+          status: "failed" | "succeeded",
+        ) {
+          yield* scheduler.drain;
+          const running = Option.getOrThrow(yield* store.getRelease(releaseId));
+          assert.ok(running.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: running.deployThreadId,
+            status,
+            summary: status,
+            ...(status === "failed"
+              ? { failureCategory: "configuration" as const, error: "Offline" }
+              : {}),
+          });
+        });
+        const first = yield* ship(world, "v3.0.0", sha);
+        yield* finish(first, "failed");
+        yield* boards.deployRelease({ releaseId: first });
+        const attempts = yield* boards.deployAttempts({ projectId, releaseId: first });
+        assert.strictEqual(attempts.attempts[0]?.deployedCommit, sha);
+        yield* TestClock.adjust(1000);
+        const second = yield* ship(world, "v3.0.1", sha);
+        yield* finish(second, "failed");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(first)).deployStatus,
+          "approval-required",
+        );
+        yield* boards.deployRelease({ releaseId: second });
+        yield* finish(second, "succeeded");
+        yield* TestClock.adjust(1000);
+        const third = yield* ship(world, "v3.0.2", sha);
+        yield* finish(third, "succeeded");
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        const held = history.find((entry) => entry.releaseId === first);
+        assert.isTrue(held?.supersededByDeploy);
+        assert.strictEqual(held?.carriedBy, "v3.0.1");
+        assert.isNull(held?.deployStatus);
+        assert.isUndefined(history.find((entry) => entry.releaseId === second)?.carriedBy);
+        assert.deepStrictEqual(
+          yield* boards.deployAttempts({ projectId, releaseId: first }),
+          attempts,
+        );
+      }),
+    ),
+  );
+
+  it.effect("rejects a malformed landed SHA before creating a pinned deploy thread", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          deployMode: "auto",
+          deployQueuePolicy: "newest",
+        });
+        const releaseId = yield* ship(world, "v4.0.0", "--invalid");
+        yield* scheduler.drain;
+        const failed = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(failed.deployStatus, "failed");
+        assert.isNull(failed.deployedCommit);
+        assert.isNull(failed.deployThreadId);
+        assert.lengthOf(turnStarts(world), 0);
+      }),
+    ),
+  );
+
+  it.effect("never accepts truncated or multi-line Git output as a deploy pin", () =>
+    Effect.gen(function* () {
+      const sha = "a".repeat(64);
+      for (const [stdout, stdoutTruncated, expected] of [
+        [sha + "\n", false, sha],
+        [sha, true, null],
+        [sha + "\nextra", false, null],
+        ["bad", false, null],
+      ] as const) {
+        const actual = yield* resolveVibeDeployCommit(
+          {
+            run: (_cwd, args) => {
+              assert.strictEqual(args.at(-1), "HEAD^{commit}");
+              return Effect.succeed({ exitCode: 0, stdout, stdoutTruncated, stderr: "" });
+            },
+            createWorktree: () => Effect.die("unexpected worktree"),
+          },
+          "/workspace",
+          null,
+        );
+        assert.strictEqual(actual, expected);
+      }
+    }),
+  );
+
+  it("rejects malformed pins and out-of-range delays", () => {
+    for (const value of ["deadbeef", "z".repeat(40), "a".repeat(41), "a".repeat(40) + "\nextra"])
+      assert.isFalse(isDeployedCommit(value));
+    for (const minutes of [-1, 241, 1.5])
+      assert.isFalse(isBoardUpdate({ projectId, autoDeploySettleMinutes: minutes }));
+  });
   for (const cleared of [false, true]) {
     for (const outcome of ["failed", "succeeded"] as const) {
       it.effect(
@@ -8457,6 +9492,8 @@ describe("VibeBoards", () => {
       yield* store.saveRelease({
         ...replacement,
         deployExecution: {
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
           identity: "test",
           modelSelection: model,
           workflowFiles: [],

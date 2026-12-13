@@ -3,8 +3,11 @@ import { Tool, Toolkit } from "effect/unstable/ai";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import { reviewRetry } from "../../../vibe/reviewSubmission.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
+  CiLookup,
+  CiLookupResult,
   VibeBoardToolInput,
   VibeBoardToolResult,
   VibeReportProgressInput,
@@ -53,8 +56,7 @@ export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
   .annotate(Tool.OpenWorld, false);
 
 export const VibeSubmitReviewTool = Tool.make("vibe_submit_review", {
-  description:
-    "Submit your grades for the Vibe board item this chat is reviewing. Only the reviewer of the open review can submit, and only once; then end your turn with AGENT_STOP.",
+  description: `Only the reviewer of the open Vibe review can submit grades. ${reviewRetry}`,
   parameters: VibeSubmitReviewInput,
   success: VibeToolResult,
   failure: VibeToolError,
@@ -94,7 +96,22 @@ export const VibeSubmitDeployResultTool = Tool.make("vibe_submit_deploy_result",
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
+  description:
+    "List verified CI receipt digests and blockers for this open review. Supply criterion (e.g. C1) to inspect the signed envelope and key fingerprint. Use the digest as artifact for attested-ci only. Never claim CI as a reviewer run.",
+  parameters: CiLookup,
+  success: CiLookupResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Inspect attested CI")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
 export const VibeToolkit = Toolkit.make(
+  CiReceiptsTool,
   VibeReportProgressTool,
   VibeSubmitWorkTool,
   VibeSubmitReviewTool,
@@ -104,7 +121,7 @@ export const VibeToolkit = Toolkit.make(
 
 export const VibeBoardTool = Tool.make("vibe_board", {
   description:
-    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor -> Release loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards & compacted Done items (get_board, list_boards, get_item_detail), checking provider headroom & models (provider_usage), managing items & storage cleanup (create_item, update_item, move_item, delete_item, retry_item, requeue_item, start_item, accept_item, clear_done, cleanup_storage, auto_tag with optional retagLegacy, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, autoDequeue, reuseChats, allowedTags (null resets to defaults), releaseApproval 'auto'|'manual', autoReleaseReview, targetBranch, gitRepoPath (null restores project detection), deployWorkspacePath (null follows the Release repository or project folder), expectedGitRepoPath, expectedRepositoryRoot, expectedWorkspaceRoot, deployMode 'manual'|'auto', deployWorkflowFiles, deployPrompt, builderModel, advisorModel, reviewerModel, releaseModel, deployModel), and managing releases & deploys (preview_release, ship_release with expectedRepositoryRoot and optional targetBranch or releaseVersion, reject_release, deploy_release with releaseId (and cancelPending to disarm a shipping release) or expectedWorkspaceRoot for a workspace deployment, release_history, acknowledge_deploy_failure). Items paused on reviewer-edited checkout changes must be inspected and resolved (Resume anyway or Cancel) in the Solla UI. Vibe worker threads may only inspect (get_board, list_boards, get_item_detail) or file separate follow-up bugs via create_item.",
+    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor -> Release loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards & compacted Done items (get_board, list_boards, get_item_detail), checking provider headroom & models (provider_usage), managing items & storage cleanup (create_item, update_item, move_item, delete_item, retry_item, requeue_item, start_item, accept_item, clear_done, cleanup_storage, auto_tag with optional retagLegacy, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, autoDequeue, reuseChats, allowedTags (null resets to defaults), releaseApproval 'auto'|'manual', autoReleaseReview, targetBranch, gitRepoPath (null restores project detection), deployWorkspacePath (null follows the Release repository or project folder), expectedGitRepoPath, expectedRepositoryRoot, expectedWorkspaceRoot, deployMode 'manual'|'auto', deployQueuePolicy 'every'|'newest', autoDeploySettleMinutes (0-240, newest only), deployWorkflowFiles, deployPrompt, builderModel, advisorModel, reviewerModel, releaseModel, deployModel), and managing releases & deploys (preview_release, ship_release with expectedRepositoryRoot and optional targetBranch or releaseVersion, reject_release, deploy_release with releaseId (and cancelPending to disarm a shipping release) or expectedWorkspaceRoot for a workspace deployment, release_history, acknowledge_deploy_failure). Items paused on reviewer-edited checkout changes must be inspected and resolved (Resume anyway or Cancel) in the Solla UI. Vibe worker threads may only inspect (get_board, list_boards, get_item_detail) or file separate follow-up bugs via create_item.",
   parameters: VibeBoardToolInput,
   success: VibeBoardToolResult,
   failure: VibeToolError,

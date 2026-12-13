@@ -530,7 +530,17 @@ const PROVIDER_TERMINAL_REFUSAL_SIGNATURES = [
 /** Cap for the same reason as the authentication check: prose is not a status. */
 const PROVIDER_TERMINAL_REFUSAL_MAX_CHARS = 400;
 
+/** The adapter can wrap this typed failure in a longer process diagnostic. */
+export function isReviewerIsolationFailure(text: string): boolean {
+  return (
+    text.includes("ReviewerIsolationError:") ||
+    text.includes("Codex could not verify the connected Solla review tools") ||
+    text.includes("Codex did not apply the read-only review sandbox")
+  );
+}
+
 export function isTerminalProviderRefusal(text: string): boolean {
+  if (isReviewerIsolationFailure(text)) return true;
   const trimmed = text.trim();
   if (trimmed.length === 0 || trimmed.length > PROVIDER_TERMINAL_REFUSAL_MAX_CHARS) return false;
   return (
