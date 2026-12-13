@@ -1,5 +1,7 @@
 # Vibe boards on a phone
 
+For licensed suites, see [optional attested CI evidence](vibe-attested-ci.md).
+
 Open **Vibe** in the sidebar. When space is tight, the project count, token total and computer storage controls move below the title. Refresh stays in the header.
 
 Select a project to open its board. The board keeps its project name above status and primary actions. Scroll the board vertically to reach its notices, column tabs, and items.

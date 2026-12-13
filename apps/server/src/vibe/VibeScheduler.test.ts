@@ -33,6 +33,8 @@ import {
   type VibeDisciplineGrade,
   type VibeTag,
 } from "@t3tools/contracts";
+import { vi } from "vite-plus/test";
+import * as attestedCi from "./attestedCi.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -2234,6 +2236,52 @@ describe("VibeScheduler in a folder project", () => {
       ),
   );
 
+  it.effect("stores CI provenance in item detail and keeps envelopes off the board stream", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const evidence = yield* passingEvidence(review.reviewerThreadId);
+        const proof = {
+          criterion: "C1",
+          digest: "a".repeat(64),
+          keySha256: "b".repeat(64),
+          envelope: "signed test envelope",
+          blocker: null,
+        };
+        const lookup = vi.spyOn(attestedCi, "readCi").mockReturnValue({ receipts: [proof] });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            lookup.mockRestore();
+          }),
+        );
+        assert.include(yield* boards.ciReceipts(review.reviewerThreadId), proof.digest);
+        assert.include(yield* boards.ciReceipts(review.reviewerThreadId, "C1"), proof.envelope);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "Smoke suite verified.",
+          evidence: {
+            ...evidence,
+            checks: evidence.checks.map((c) =>
+              c.criterion === "C1"
+                ? { ...c, source: "attested-ci" as const, artifact: proof.digest }
+                : c,
+            ),
+          },
+        });
+        const saved = (yield* boards.itemDetail(item.itemId)).reviews[0];
+        assert.strictEqual(saved?.evidence?.attestations?.[0]?.envelope, proof.envelope);
+        const streamed = (yield* boards.snapshot(projectId)).reviews.find(
+          (r) => r.reviewId === review.reviewId,
+        );
+        assert.deepEqual(streamed?.ciReceipts, [{ criterion: "C1", keySha256: proof.keySha256 }]);
+        assert.isUndefined(streamed?.evidence);
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.effect("takes grades only from the open review's own chat, and only once", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -2242,6 +2290,22 @@ describe("VibeScheduler in a folder project", () => {
       const review = yield* handInAndOpenReview(world, item.itemId);
       assert.ok(item.workerThreadId);
 
+      const deniedLookup = yield* boards.ciReceipts(item.workerThreadId).pipe(Effect.flip);
+      assert.strictEqual(deniedLookup._tag, "VibeNotFoundError");
+      assert.include(yield* boards.ciReceipts(review.reviewerThreadId), "unsupported");
+      const evidence = yield* passingEvidence(review.reviewerThreadId);
+      const disabled = yield* boards
+        .submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "External",
+          evidence: {
+            ...evidence,
+            checks: evidence.checks.map((check) => ({ ...check, source: "attested-ci" as const })),
+          },
+        })
+        .pipe(Effect.flip);
+      assert.include(disabled.message, "unsupported");
       const fromWorker = yield* boards
         .submitReview({ threadId: item.workerThreadId, grades: passingGrades, summary: "Mine." })
         .pipe(Effect.flip);

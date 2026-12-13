@@ -93,7 +93,14 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
 } from "@t3tools/contracts";
-import { releaseBlockers, reviewBlockers, evidenceBytes } from "./reviewEvidence.ts";
+import { describeCi } from "./attestedCi.ts";
+import {
+  attachCi,
+  inspectCi,
+  releaseBlockers,
+  reviewBlockers,
+  evidenceBytes,
+} from "./reviewEvidence.ts";
 import {
   buildLatestActiveDeployByScope,
   isActiveDeploy,
@@ -483,6 +490,7 @@ export interface VibeBoardsShape {
     readonly threadId: ThreadId;
     readonly summary: string;
   }) => Effect.Effect<void, VibeError>;
+  readonly ciReceipts: (threadId: ThreadId, criterion?: string) => Effect.Effect<string, VibeError>;
   /** MCP: the reviewer chat bound to the open review submits its grades, once. */
   readonly submitReview: (input: {
     readonly threadId: ThreadId;
@@ -597,7 +605,13 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
 }
 
 export function toVibeReview(record: VibeReviewRecord): VibeReview {
+  // Keep raw envelopes off the board stream. Only expose server-bound identifiers.
+  const ciReceipts = record.evidence?.attestations?.map(({ criterion, keySha256 }) => ({
+    criterion,
+    keySha256,
+  }));
   return {
+    ...(ciReceipts?.length ? { ciReceipts } : {}),
     reviewId: record.reviewId,
     itemId: record.itemId,
     round: record.round,
@@ -6161,6 +6175,20 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
+  const ciReceipts: VibeBoardsShape["ciReceipts"] = Effect.fn("vibe.ciReceipts")(
+    function* (threadId, criterion) {
+      const review = yield* store
+        .getReviewByThread(threadId)
+        .pipe(Effect.mapError(storeFailure("finding the active review")));
+      if (Option.isNone(review) || review.value.status !== "running")
+        return yield* new VibeNotFoundError({ detail: "No open review for this chat." });
+      const item = yield* requireItem(review.value.itemId);
+      if (item.activeReviewId !== review.value.reviewId || item.status !== "reviewing")
+        return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
+      return describeCi(inspectCi(item, review.value), criterion);
+    },
+  );
+
   const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary, evidence }) =>
     withLock(
       Effect.gen(function* () {
@@ -6196,14 +6224,15 @@ export const make = Effect.gen(function* () {
             detail: "Each discipline may be graded only once.",
           });
         }
-        if (evidence && evidenceBytes(evidence) > 65536) {
+        const boundEvidence = evidence ? attachCi(item, review.value, evidence) : null;
+        if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
           return yield* new VibeInvalidRequestError({
             detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
           });
         }
         const next: VibeReviewRecord = {
           ...review.value,
-          evidence: evidence ?? null,
+          evidence: boundEvidence,
           grades: grades.map((entry) => ({
             discipline: entry.discipline,
             grade: entry.grade,
@@ -7412,6 +7441,7 @@ export const make = Effect.gen(function* () {
     queuedDeployOrder,
     reportProgress,
     submitWork,
+    ciReceipts,
     submitReview,
     submitReleaseDecision,
     submitDeployResult,
