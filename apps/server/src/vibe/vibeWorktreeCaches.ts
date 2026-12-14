@@ -12,7 +12,7 @@ import { cacheIdentity, cacheReason, reviewCache } from "../project/ProjectCache
 const container =
   /^(?:(?:apps|packages)\/[\w-]+\/)?(?:\.cache|node_modules\/\.cache|\.solla-cache\/[\w-]+\/cache)\/$/u;
 const reproducibleDirectory =
-  /^(?:(?:[\w.@-]+\/)*)?(?:node_modules|\.turbo|\.vite|\.vite-temp|\.solla-cache|\.t3|dist|build|coverage|\.next|\.nuxt|out|target|\.dart_tool|\.pub-cache|\.symlinks|ephemeral|Library|Temp|Logs|obj|UserSettings|MemoryCaptures|export|downloads|\.pytest_cache|__pycache__|\.mypy_cache|\.ruff_cache|\.venv|venv|\.gradle|\.build|DerivedData|cmake-build-[\w.-]+)\/$/u;
+  /^(?:(?:[\w.@-]+\/)*)?(?:node_modules|\.turbo|\.vite|\.vite-temp|\.vitest-attachments|__screenshots__|\.solla-cache|\.t3|dist|build|coverage|\.next|\.nuxt|out|target|\.dart_tool|\.pub-cache|\.symlinks|ephemeral|Library|Temp|Logs|obj|UserSettings|MemoryCaptures|export|downloads|\.pytest_cache|__pycache__|\.mypy_cache|\.ruff_cache|\.venv|venv|\.gradle|\.build|DerivedData|cmake-build-[\w.-]+)\/$/u;
 const reproducibleFile =
   /^(?:(?:[\w.@-]+\/)*)?(?:[^/]+\.(?:tsbuildinfo|glb|gltf|bin|pyc|pyo|o|obj|pdb|d)|(?:npm-debug|yarn-error|pnpm-debug)\.log|\.flutter-plugins(?:-dependencies)?|\.packages|\.DS_Store)$/u;
 const sensitivePath =

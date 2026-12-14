@@ -12289,6 +12289,17 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* sql`UPDATE projection_thread_sessions SET active_turn_id=NULL WHERE thread_id=${advisor}`;
         assert.isFalse((yield* store.listActiveThreadWorktreePaths()).has(path));
 
+        // Landing clears release_thread_id, so a settled per-item release chat must
+        // not keep the shipped worktree pinned for days (while an unsettled one still does).
+        const itemRelease = ThreadId.make(
+          `${VIBE_RELEASE_THREAD_ID_PREFIX}${tracked.itemId}:audit1`,
+        );
+        yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,worktree_path,created_at,updated_at)
+           VALUES (${itemRelease},${projectId},'Release audit',${path},${finished.completedAt},${finished.completedAt})`;
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(path));
+        yield* sql`UPDATE projection_threads SET settled_override='settled',settled_at=${finished.completedAt} WHERE thread_id=${itemRelease}`;
+        assert.isFalse((yield* store.listActiveThreadWorktreePaths()).has(path));
+
         yield* boards.setWorktreeRetention({ projectId, itemId: tracked.itemId, keep: true });
         yield* scheduler.runStorageMaintenance;
         const pinned = yield* boards.cleanupStorage({
@@ -12337,7 +12348,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         // The finished item no longer owns this path. A new checkout here
         // must not inherit its advisor exemption.
         assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(path));
-        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id=${advisor}`;
+        yield* sql`UPDATE projection_threads SET archived_at=${finished.completedAt} WHERE thread_id IN (${advisor}, ${itemRelease})`;
         // A retained Done card with only a branch is useful attribution, never
         // authorization to remove a recreated checkout.
         git(repo, "worktree", "add", "-b", "vibe/recorded", path, "main");

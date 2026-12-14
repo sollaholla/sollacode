@@ -13,6 +13,8 @@ import {
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
   VibeBoardStatus,
   VibeDeployAttempt,
@@ -626,6 +628,15 @@ const makeVibeStore = Effect.gen(function* () {
   const isPastAdvisor = sql`t.side_chat_parent_thread_id = i.worker_thread_id AND t.is_side_chat = 1
       AND t.project_id = i.project_id AND t.worktree_path = i.worktree_path
       AND instr(t.thread_id || ':', ${VIBE_ADVISOR_THREAD_ID_PREFIX} || i.item_id || ':') = 1`;
+
+  // Landing clears release_thread_id (and worker rotation replaces worker_thread_id).
+  // Recover settled per-item release and rotated worker chats scoped to the same item checkout
+  // so they never pin a shipped or deleted worktree on disk for days.
+  const isPastItemLifecycleChat = sql`t.project_id = i.project_id AND t.worktree_path = i.worktree_path
+      AND (
+        instr(t.thread_id || ':', ${VIBE_RELEASE_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+        OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+      )`;
 
   // Allocate in the same SQLite write as the queue transition. Repeated saves,
   // worker starts, late completions and acknowledgments must retain this order.
@@ -2293,6 +2304,7 @@ const makeVibeStore = Effect.gen(function* () {
         SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId}, keep_worktree,
           json_array(worker_thread_id, advisor_thread_id, release_thread_id,
             json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastAdvisor})),
+            json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastItemLifecycleChat})),
             json((SELECT json_group_array(reviewer_thread_id) FROM vibe_reviews
              WHERE item_id = ${record.itemId} AND status != 'running')))
         FROM vibe_items i WHERE item_id = ${record.itemId}`.pipe(
@@ -2400,6 +2412,7 @@ const makeVibeStore = Effect.gen(function* () {
           SELECT advisor_thread_id FROM finished UNION ALL
           SELECT release_thread_id FROM finished UNION ALL
           SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
           SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
           WHERE r.status != 'running'
         )
