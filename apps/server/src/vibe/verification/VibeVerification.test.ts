@@ -541,6 +541,14 @@ describe("VibeVerification runs", () => {
     NodeAssert.equal(
       codexCandidates.some((entry) =>
         entry.endsWith(
+          "\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        ),
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      codexCandidates.some((entry) =>
+        entry.endsWith(
           "\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe",
         ),
       ),
@@ -567,11 +575,12 @@ describe("VibeVerification runs", () => {
     );
 
     NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files", "C:\\Users\\me"), true);
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\ProgramData", "C:\\Users\\me"), true);
     NodeAssert.equal(
       isBroadWindowsReadRoot("C:\\Users\\me\\AppData\\Roaming", "C:\\Users\\me"),
       true,
     );
     NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files\\nodejs", "C:\\Users\\me"), false);
-    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Python312", "C:\\Users\\me"), false);
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\ProgramData\\miniconda3", "C:\\Users\\me"), false);
   });
 });

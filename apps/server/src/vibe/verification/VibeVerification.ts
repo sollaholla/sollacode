@@ -245,6 +245,25 @@ export const windowsNpmCodexCandidates = (
       "codex-win32-x64",
       "vendor",
       "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
       "codex",
       "codex.exe",
     ),
@@ -254,6 +273,25 @@ export const windowsNpmCodexCandidates = (
       "vendor",
       "x86_64-pc-windows-msvc",
       "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
       "codex.exe",
     ),
     NodePath.win32.join(
@@ -319,6 +357,7 @@ export const isBroadWindowsReadRoot = (
   const broad = new Set([
     "c:\\program files",
     "c:\\program files (x86)",
+    "c:\\programdata",
     "c:\\windows",
     "c:\\users",
     normHome,
@@ -444,7 +483,19 @@ const discoverWindowsDartSdk = (
 ):
   | { readonly dartExe: string; readonly flutterRoot?: string; readonly flutterSnapshot?: string }
   | undefined => {
-  const searchDirs = trustedHostSearchDirs(checkouts);
+  const home = NodeOS.homedir();
+  const localAppData = process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const extraFlutterBins = [
+    process.env.FLUTTER_ROOT ? NodePath.win32.join(process.env.FLUTTER_ROOT, "bin") : undefined,
+    "C:\\flutter\\bin",
+    "C:\\src\\flutter\\bin",
+    "C:\\tools\\flutter\\bin",
+    "C:\\dev\\flutter\\bin",
+    "D:\\flutter\\bin",
+    NodePath.win32.join(home, "flutter", "bin"),
+    NodePath.win32.join(localAppData, "flutter", "bin"),
+  ].filter((entry): entry is string => Boolean(entry));
+  const searchDirs = [...new Set([...trustedHostSearchDirs(checkouts), ...extraFlutterBins])];
   for (const dir of searchDirs) {
     const candidate = NodePath.join(dir, "cache", "dart-sdk", "bin", "dart.exe");
     const real = isRegularFile(candidate) ? realPathSafe(candidate) : undefined;
