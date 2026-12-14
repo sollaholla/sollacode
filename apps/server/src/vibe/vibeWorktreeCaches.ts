@@ -6,19 +6,29 @@ import * as NodePath from "node:path";
 import { cacheIdentity, cacheReason, reviewCache } from "../project/ProjectCache.ts";
 
 // Git collapses ignored directories. Recognize known cache containers and
-// reproducible dependency/build directories on shipped worktrees (never .env,
-// credentials, or arbitrary user data). Keep the work bounded because storage
-// inspection shares the worktree lock with release operations.
+// reproducible dependency/build/asset directories and files on shipped,
+// deleted, or merged-orphan worktrees (never .env, credentials, keys, or
+// arbitrary user data). Keep strict `.cache` file verification bounded.
 const container =
   /^(?:(?:apps|packages)\/[\w-]+\/)?(?:\.cache|node_modules\/\.cache|\.solla-cache\/[\w-]+\/cache)\/$/u;
 const reproducibleDirectory =
-  /^(?:(?:[\w.-]+\/)*)?(?:node_modules|\.turbo|\.vite|\.vite-temp|\.solla-cache|dist|build|coverage|\.next|\.nuxt|out|\.pytest_cache|__pycache__)\/$/u;
-const limit = 64;
+  /^(?:(?:[\w.@-]+\/)*)?(?:node_modules|\.turbo|\.vite|\.vite-temp|\.solla-cache|\.t3|dist|build|coverage|\.next|\.nuxt|out|target|\.dart_tool|\.pub-cache|\.symlinks|ephemeral|Library|Temp|Logs|obj|UserSettings|MemoryCaptures|export|downloads|\.pytest_cache|__pycache__|\.mypy_cache|\.ruff_cache|\.venv|venv|\.gradle|\.build|DerivedData|cmake-build-[\w.-]+)\/$/u;
+const reproducibleFile =
+  /^(?:(?:[\w.@-]+\/)*)?(?:[^/]+\.(?:tsbuildinfo|glb|gltf|bin|pyc|pyo|o|obj|pdb|d)|(?:npm-debug|yarn-error|pnpm-debug)\.log|\.flutter-plugins(?:-dependencies)?|\.packages|\.DS_Store)$/u;
+const sensitivePath =
+  /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[\w.-]+)?|credentials\.json|secrets\.json|service-account[\w.-]*\.json|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$/iu;
+const cacheFileLimit = 64;
+const totalPathLimit = 50_000;
 
 // lsof exits 1 without diagnostics when none of the named files are open.
-// Any output, launch error, truncation or timeout leaves the checkout intact.
+// Only enforced on POSIX hosts where lsof exists; Windows has no lsof binary.
 function allClosed(paths: string[]) {
-  const lsof = NodeFS.existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
+  const lsof = NodeFS.existsSync("/usr/sbin/lsof")
+    ? "/usr/sbin/lsof"
+    : NodeFS.existsSync("/usr/bin/lsof")
+      ? "/usr/bin/lsof"
+      : null;
+  if (lsof === null) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
     NodeChildProcess.execFile(
       lsof,
@@ -38,13 +48,13 @@ function allClosed(paths: string[]) {
 export async function reviewWorktreeCaches(worktree: string, lines: readonly string[]) {
   const unknown =
     "Automatic cleanup kept unverified ignored data. Only recognized caches and reproducible dependency/build folders qualify.";
-  if (lines.length > limit) return "Too many ignored paths to verify automatically.";
+  if (lines.length > totalPathLimit) return "Too many ignored paths to verify automatically.";
   const root = await NodeFSP.realpath(worktree);
   const directories = new Map<string, string>();
   const files = new Map<string, string>();
-  let matchedReproducibleDir = false;
+  let matchedReproducible = false;
   const remember = async (path: string) => {
-    if (!cacheReason(path) || files.size >= limit || files.has(path)) return false;
+    if (!cacheReason(path) || files.size >= cacheFileLimit || files.has(path)) return false;
     const info = await NodeFSP.lstat(NodePath.join(root, path));
     if (!info.isFile() || info.nlink !== 1 || !info.size || info.size > 16777216) return false;
     files.set(path, cacheIdentity(info));
@@ -53,9 +63,13 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
   for (const line of lines) {
     // Quoted names, whitespace, escapes and unexpected porcelain records fail closed.
     const path = line.slice(3);
+    if (sensitivePath.test(path)) return unknown;
     const isContainer = container.test(path);
-    const isReproducible = !isContainer && reproducibleDirectory.test(path);
-    if (!isContainer && !isReproducible && !cacheReason(path)) return unknown;
+    const isReproducibleDir = !isContainer && reproducibleDirectory.test(path);
+    const isReproducibleFile = !isContainer && !isReproducibleDir && reproducibleFile.test(path);
+    const isCacheFile =
+      !isContainer && !isReproducibleDir && !isReproducibleFile && Boolean(cacheReason(path));
+    if (!isContainer && !isReproducibleDir && !isReproducibleFile && !isCacheFile) return unknown;
     let dir = root;
     for (const part of path.split("/").slice(0, -1)) {
       dir = NodePath.join(dir, part);
@@ -64,8 +78,8 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
       if (!info.isDirectory() || info.isSymbolicLink()) return unknown;
       directories.set(dir, cacheIdentity(info));
     }
-    if (isReproducible) {
-      matchedReproducibleDir = true;
+    if (isReproducibleDir || isReproducibleFile) {
+      matchedReproducible = true;
       continue;
     }
     if (!isContainer) {
@@ -86,7 +100,7 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
   // under an ignored directory. Check both after the final ownership lookup.
   const paths = [...files.keys()].map((path) => NodePath.join(root, path));
   return async () => {
-    if (paths.length === 0 && !matchedReproducibleDir) return false;
+    if (paths.length === 0 && !matchedReproducible) return false;
     if (paths.length > 0 && !(await allClosed(paths))) return false;
     for (const [dir, identity] of directories) {
       if (cacheIdentity(await NodeFSP.lstat(dir)) !== identity) return false;

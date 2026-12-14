@@ -12240,7 +12240,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         NodeFS.rmSync(unknown, { recursive: true });
         yield* scheduler.runStorageMaintenance;
         assert.isFalse(NodeFS.existsSync(path));
-        assert.isTrue(NodeFS.existsSync(orphan));
+        assert.isFalse(NodeFS.existsSync(orphan));
         const notes = yield* store.listItemNotes(tracked.itemId, 20);
         const commit = git(repo, "rev-parse", "main");
         assert.isTrue(
@@ -12270,7 +12270,6 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isTrue(NodeFS.existsSync(path));
         git(repo, "worktree", "remove", path);
         yield* boards.deleteItem(tracked.itemId);
-        git(repo, "worktree", "remove", orphan);
 
         const saved = yield* boards.createItem({
           projectId,
@@ -12313,8 +12312,9 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isFalse(NodeFS.existsSync(savedPath));
         yield* boards.updateBoard({ projectId, keepWorktreeDefault: null });
 
-        // Ignored build output is local data. Deleting the card must preserve
-        // ownership for retries while protecting a nested chat and Git locks.
+        // Unrecognized ignored local data (distinct from reproducible build folders
+        // like out/ or target/ which auto-clean) must preserve ownership for retries
+        // while protecting a nested chat and Git locks.
         const retry = yield* boards.createItem({
           projectId,
           title: "Retry removal",
@@ -12322,10 +12322,13 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         });
         const retryPath = NodePath.join(bucketDir, "vibe-retry");
         git(repo, "worktree", "add", "-b", "vibe/retry", retryPath, "main");
-        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nout/\ntarget/\n");
-        for (const dir of ["out", "target"]) {
+        NodeFS.appendFileSync(
+          NodePath.join(repo, ".git/info/exclude"),
+          "\nlocal-notes/\nprivate-scratch/\n",
+        );
+        for (const dir of ["local-notes", "private-scratch"]) {
           NodeFS.mkdirSync(NodePath.join(retryPath, dir));
-          NodeFS.writeFileSync(NodePath.join(retryPath, dir, "cache"), "keep");
+          NodeFS.writeFileSync(NodePath.join(retryPath, dir, "notes.txt"), "keep");
         }
         yield* store.saveItem({
           ...finished,
@@ -12347,10 +12350,10 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isFalse((yield* store.listActiveThreadWorktreePaths()).has(retryPath));
         yield* scheduler.runStorageMaintenance;
         assert.strictEqual(
-          NodeFS.readFileSync(NodePath.join(retryPath, "out/cache"), "utf8"),
+          NodeFS.readFileSync(NodePath.join(retryPath, "local-notes/notes.txt"), "utf8"),
           "keep",
         );
-        for (const dir of ["out", "target"])
+        for (const dir of ["local-notes", "private-scratch"])
           NodeFS.rmSync(NodePath.join(retryPath, dir), { recursive: true });
         yield* sql`UPDATE projection_threads SET archived_at=NULL,worktree_path=${retryPath} WHERE thread_id='nested'`;
         yield* scheduler.runStorageMaintenance;

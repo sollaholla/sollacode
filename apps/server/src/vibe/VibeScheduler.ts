@@ -137,6 +137,7 @@ import {
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
+  cleanUpPartialVibeWorktree,
   cleanUpVibeItemDetailed,
   checkoutFromFingerprint,
   checkoutFingerprint,
@@ -1950,6 +1951,11 @@ export const make = Effect.gen(function* () {
                   })
                   .pipe(Effect.result);
                 if (created._tag === "Failure") {
+                  yield* cleanUpPartialVibeWorktree(boards.git, {
+                    root: context.workspaceRoot,
+                    branch,
+                    baseBranch: effectiveBaseBranch,
+                  });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
                 const baseBranch = effectiveBaseBranch;
