@@ -201,7 +201,9 @@ import {
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
+  findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
+  formatUntrackedVibeArchiveDetail,
   inspectOrphanedVibeWorktrees,
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
@@ -4944,6 +4946,22 @@ export const make = Effect.gen(function* () {
           targetReview = latestAcceptableVibeReview(item, itemReviews);
         }
 
+        if (
+          item.workspaceKind === "worktree" &&
+          item.worktreePath !== null &&
+          !targetReview?.reviewedCommit
+        ) {
+          const untrackedArchives = yield* findUntrackedVibeArchives(git, item.worktreePath).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
+          if (untrackedArchives.length > 0) {
+            return yield* new VibeOperationError({
+              operation: "committing worktree leftovers",
+              detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
+            });
+          }
+        }
+
         // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
         if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
         if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
@@ -4978,10 +4996,26 @@ export const make = Effect.gen(function* () {
             }
             resetNote = ` Reset worktree to Round ${targetReview.round} (${targetReview.reviewedCommit.slice(0, 8)}).`;
           } else {
-            yield* commitVibeWorktreeLeftovers(git, {
+            const leftovers = yield* commitVibeWorktreeLeftovers(git, {
               worktree: item.worktreePath,
               title: item.title,
-            }).pipe(Effect.ignoreCause({ log: true }));
+            }).pipe(Effect.result);
+            if (
+              leftovers._tag === "Success" &&
+              !leftovers.success.ok &&
+              leftovers.success.reason === "untracked-archive"
+            ) {
+              return yield* new VibeOperationError({
+                operation: "committing worktree leftovers",
+                detail: leftovers.success.detail,
+              });
+            }
+            if (leftovers._tag === "Failure") {
+              yield* Effect.logWarning("vibe.accept.leftover-commit-failed", {
+                itemId: item.itemId,
+                detail: leftovers.failure.detail,
+              });
+            }
           }
         }
 
@@ -6720,6 +6754,17 @@ export const make = Effect.gen(function* () {
             detail:
               "This item is in review, waiting on the owner's answer to the Reviewer. Hand in again only if the review sends it back.",
           });
+        }
+        if (item.value.workspaceKind === "worktree" && item.value.worktreePath !== null) {
+          const untrackedArchives = yield* findUntrackedVibeArchives(
+            git,
+            item.value.worktreePath,
+          ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+          if (untrackedArchives.length > 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
+            });
+          }
         }
         // The hand-in is kept, but while the asking chat's card is open the
         // item stays in Needs you: no review round starts on a pending question.

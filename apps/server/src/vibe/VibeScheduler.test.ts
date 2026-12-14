@@ -15076,4 +15076,188 @@ describe("review loop stops", () => {
       assert.strictEqual(budget.reviewRoundLimit, 1 + VIBE_DEFAULT_MAX_REVIEW_ROUNDS);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "refuses untracked x.tar at hand-in, review start, and accept while still committing a modified tracked .tgz",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          // Track an archive on main before creating the item worktree.
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "apps", "mobile", "deps"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, "apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v1\n",
+          );
+          gitOutput(world.workspaceRoot, "add", "--all");
+          gitOutput(world.workspaceRoot, "commit", "--message", "track mobile tgz");
+
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          assert.ok(item.workerThreadId && item.worktreePath && item.promptMessageId);
+          const { worktreePath } = item;
+
+          // Modify the tracked archive and also drop a new untracked x.tar.
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v2\n",
+          );
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
+
+          // 1. Hand-in is refused while untracked x.tar exists.
+          const refusedSubmit = yield* Effect.result(
+            boards.submitWork({ threadId: item.workerThreadId, summary: "Done." }),
+          );
+          assert.strictEqual(refusedSubmit._tag, "Failure");
+          if (refusedSubmit._tag === "Failure") {
+            assert.include(refusedSubmit.failure.message, "x.tar");
+          }
+
+          // 2. Remove x.tar to hand in, then re-introduce x.tar before startReview commits leftovers.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId,
+            messageId: item.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const blocked = yield* getItem(item.itemId);
+          assert.strictEqual(blocked.status, "needs-you");
+          assert.strictEqual(blocked.attention?.kind, "review-not-submitted");
+          assert.include(blocked.attention?.message ?? "", "x.tar");
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+          // The builder's real tracked edit is preserved on disk rather than dropped.
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"), "utf8"),
+            "tracked tgz v2\n",
+          );
+
+          // 3. Accepting while x.tar is still untracked also refuses and reports x.tar.
+          const refusedAccept = yield* Effect.result(boards.acceptItem({ itemId: item.itemId }));
+          assert.strictEqual(refusedAccept._tag, "Failure");
+          if (refusedAccept._tag === "Failure") {
+            assert.include(refusedAccept.failure.message, "x.tar");
+          }
+
+          // 4. Delete x.tar and retry: the modified tracked .tgz commits cleanly and review opens.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+          yield* scheduler.drain; // claim
+          yield* scheduler.drain; // resume prompt
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.ok(resumed.workerThreadId && resumed.promptMessageId);
+          yield* boards.submitWork({
+            threadId: resumed.workerThreadId,
+            summary: "Cleaned archive.",
+          });
+          yield* settleTurn(world, {
+            threadId: resumed.workerThreadId,
+            messageId: resumed.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.strictEqual(
+            gitOutput(worktreePath, "show", "HEAD:apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v2",
+          );
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+          const review = Option.getOrThrow(yield* store.latestReview(item.itemId));
+          assert.strictEqual(review.status, "running");
+        }),
+      ),
+  );
+
+  it.effect(
+    "blocks review approval and landing cleanly without a changed loop when an untracked archive appears",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath);
+          const { worktreePath } = item;
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "built\n");
+
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Looks good.",
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+          });
+          // Drop an untracked archive during review before the passing verdict settles.
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "stray archive\n");
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          // Stops in review-commit-blocked reporting x.tar rather than looping in reviewer-edited.
+          const blocked = yield* getItem(item.itemId);
+          assert.strictEqual(blocked.status, "needs-you");
+          assert.strictEqual(blocked.attention?.kind, "review-commit-blocked");
+          assert.include(blocked.attention?.message ?? "", "x.tar");
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+
+          // Retrying while x.tar is still present stays review-commit-blocked (never a changed loop).
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "reviewing");
+          yield* scheduler.drain;
+          const stillBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(stillBlocked.status, "needs-you");
+          assert.strictEqual(stillBlocked.attention?.kind, "review-commit-blocked");
+          assert.include(stillBlocked.attention?.message ?? "", "x.tar");
+
+          // Removing x.tar and retrying advances cleanly to merging/landing.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "reviewing");
+          yield* scheduler.drain;
+
+          // Switch to manual release? No, auto-merge moves it to merging; drop x.tar again right
+          // before merge admission to prove landing also blocks cleanly without invalidating review.
+          const afterReview = yield* getItem(item.itemId);
+          assert.strictEqual(afterReview.status, "merging");
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "stray merge archive\n");
+          yield* scheduler.drain;
+
+          const mergeBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(mergeBlocked.status, "needs-you");
+          assert.strictEqual(mergeBlocked.attention?.kind, "merge-blocked");
+          assert.include(mergeBlocked.attention?.message ?? "", "x.tar");
+
+          // Deleting x.tar and retrying merge finishes and lands on main without re-review.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "merging");
+          yield* scheduler.drain;
+          const landed = yield* getItem(item.itemId);
+          assert.strictEqual(landed.status, "done");
+          assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:app.txt"), "built");
+          assert.notInclude(
+            gitOutput(world.workspaceRoot, "ls-tree", "-r", "--name-only", "main"),
+            "x.tar",
+          );
+        }),
+      ),
+  );
 });

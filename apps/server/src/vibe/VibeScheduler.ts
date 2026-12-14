@@ -147,6 +147,8 @@ import {
   ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
+  findUntrackedVibeArchives,
+  formatUntrackedVibeArchiveDetail,
   resolveVibeDeployCommit,
   headCommit,
   localBranchHead,
@@ -2184,10 +2186,24 @@ export const make = Effect.gen(function* () {
           : context.projectRoot;
       let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
       if (item.workspaceKind === "worktree" && item.worktreePath) {
-        yield* commitVibeWorktreeLeftovers(boards.git, {
+        const leftovers = yield* commitVibeWorktreeLeftovers(boards.git, {
           worktree: item.worktreePath,
           title: `${item.title} (review round ${round})`,
-        }).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(Effect.result);
+        if (
+          leftovers._tag === "Success" &&
+          !leftovers.success.ok &&
+          leftovers.success.reason === "untracked-archive"
+        ) {
+          yield* needsYou(item, "review-not-submitted", leftovers.success.detail);
+          return;
+        }
+        if (leftovers._tag === "Failure") {
+          yield* Effect.logWarning("vibe.review.leftover-commit-failed", {
+            itemId: item.itemId,
+            detail: leftovers.failure.detail,
+          });
+        }
         const head = yield* headCommit(boards.git, item.worktreePath).pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -4603,6 +4619,18 @@ export const make = Effect.gen(function* () {
             }),
           );
           if (atAdmission && !blockers.length) {
+            const untrackedArchives = yield* findUntrackedVibeArchives(
+              boards.git,
+              worktreePath,
+            ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            if (untrackedArchives.length > 0) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                formatUntrackedVibeArchiveDetail(untrackedArchives),
+              );
+              return;
+            }
             const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
             );
@@ -4795,6 +4823,17 @@ export const make = Effect.gen(function* () {
           }
           expectedItemCommit = committed.success.commit;
         } else {
+          const untrackedArchives = yield* findUntrackedVibeArchives(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
+          if (untrackedArchives.length > 0) {
+            yield* needsYou(
+              activeItem,
+              "release-commit-blocked",
+              formatUntrackedVibeArchiveDetail(untrackedArchives),
+            );
+            return;
+          }
           const prior = checkoutFromFingerprint(activeItem.releaseWorkspaceFingerprint);
           const current = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
             Effect.orElseSucceed(() => null),

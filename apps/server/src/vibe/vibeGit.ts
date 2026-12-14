@@ -438,6 +438,30 @@ export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnaps
 /** Agents write disposable output here; see docs/user/projects.md. */
 const VIBE_SCRATCH_EXCLUDE = ".solla-cache/";
 
+const BINARY_ARCHIVE_BASENAME =
+  /^.+?\.(?:tar|tgz|tbz2?|txz|tzst|tlz|zip|zipx|7z|rar|gz|bz2|xz|zst|lz|lz4|lzma|cpio|cab|dmg|iso)$/iu;
+
+const HASH_OBJECT_BATCH_SIZE = 64;
+
+/** True when a repo-relative path names a binary archive file (such as `.tar`, `.zip`, `.tgz`). */
+export function isBinaryArchivePath(relativePath: string): boolean {
+  if (relativePath.length === 0 || relativePath.endsWith("/")) return false;
+  const normalized = relativePath.replace(/\\/gu, "/");
+  const slash = normalized.lastIndexOf("/");
+  const base = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  return BINARY_ARCHIVE_BASENAME.test(base);
+}
+
+export function formatUntrackedVibeArchiveDetail(paths: ReadonlyArray<string>): string {
+  const plural = paths.length !== 1;
+  const noun = plural ? "untracked binary archives" : "an untracked binary archive";
+  const pronoun = plural ? "them" : "it";
+  const prefix = `Refused to auto-commit ${noun} outside ${VIBE_SCRATCH_EXCLUDE} (`;
+  const suffix = `). Archives can embed local account names and bypass public-safety checks. Delete ${pronoun}, move scratch archives under ${VIBE_SCRATCH_EXCLUDE}, or commit ${pronoun} deliberately, then retry.`;
+  const list = formatBoundedFileList(paths, 260);
+  return `${prefix}${list}${suffix}`;
+}
+
 /**
  * Adds `.solla-cache/` to the repository's `info/exclude`, so status, snapshots
  * and leftover commits treat agent scratch as ignored even when the project's
@@ -485,6 +509,170 @@ export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) 
       }),
     ),
   );
+
+/**
+ * Returns repo-relative paths of new (untracked) binary archives outside
+ * `.solla-cache/` that Vibe must not auto-commit. Tracked archives that are
+ * modified, deleted, staged, or renamed (including unstaged exact-content
+ * renames of a deleted tracked file) are allowed.
+ */
+export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArchives")(function* (
+  git: VibeGitRunner,
+  worktree: string,
+): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
+  yield* ensureVibeScratchExcluded(git, worktree);
+  const candidates: Array<string> = [];
+  let consumed = false;
+  let pending: Array<Uint8Array> = [];
+  const pushEntry = (bytes: Buffer) => {
+    if (bytes.length === 0) return;
+    const entry = bytes.toString("utf8");
+    if (isBinaryArchivePath(entry)) {
+      candidates.push(entry);
+    }
+  };
+  const consumeStdout = (chunk: Uint8Array) => {
+    consumed = true;
+    let start = 0;
+    for (let index = 0; index < chunk.length; index += 1) {
+      if (chunk[index] !== 0) continue;
+      if (pending.length > 0) {
+        pending.push(chunk.subarray(start, index));
+        pushEntry(Buffer.concat(pending));
+        pending = [];
+      } else {
+        pushEntry(Buffer.from(chunk.buffer, chunk.byteOffset + start, index - start));
+      }
+      start = index + 1;
+    }
+    if (start < chunk.length) {
+      pending.push(Buffer.from(chunk.subarray(start)));
+    }
+  };
+  const listing = yield* git.run(worktree, ["ls-files", "--others", "--exclude-standard", "-z"], {
+    env: { GIT_OPTIONAL_LOCKS: "0" },
+    consumeStdout,
+  });
+  if (listing.exitCode !== 0) {
+    return yield* new VibeGitError({
+      operation: "Check untracked files",
+      detail: brief(listing),
+    });
+  }
+  if (listing.stdoutTruncated) {
+    return yield* new VibeGitError({
+      operation: "Check untracked files",
+      detail: "Git untracked file listing was truncated and could not be verified safely.",
+    });
+  }
+  if (consumed) {
+    if (pending.length > 0) {
+      pushEntry(Buffer.concat(pending));
+      pending = [];
+    }
+  } else if (listing.stdout.length > 0) {
+    for (const entry of listing.stdout.split("\0")) {
+      if (isBinaryArchivePath(entry)) {
+        candidates.push(entry);
+      }
+    }
+  }
+  if (candidates.length === 0) return [];
+
+  const sortedCandidates = candidates.toSorted();
+  const deletedByPath = new Map<string, string>();
+  const collectDeleted = (args: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const diff = yield* git.run(worktree, args, { env: { GIT_OPTIONAL_LOCKS: "0" } });
+      if (diff.exitCode !== 0 || diff.stdoutTruncated || diff.stdout.length === 0) return;
+      const parts = diff.stdout.split("\0");
+      for (let index = 0; index + 1 < parts.length; index += 2) {
+        const meta = parts[index]?.trim() ?? "";
+        const filePath = parts[index + 1] ?? "";
+        if (!meta.startsWith(":") || filePath.length === 0) continue;
+        const fields = meta.slice(1).split(" ");
+        const oldMode = fields[0] ?? "";
+        const oldOid = fields[2] ?? "";
+        if (oldMode.startsWith("100") && objectId.test(oldOid)) {
+          deletedByPath.set(filePath, oldOid);
+        }
+      }
+    });
+  yield* collectDeleted([
+    "diff",
+    "--no-renames",
+    "--no-abbrev",
+    "--no-ext-diff",
+    "--raw",
+    "--diff-filter=D",
+    "-z",
+    "HEAD",
+  ]);
+  yield* collectDeleted([
+    "diff",
+    "--no-renames",
+    "--no-abbrev",
+    "--no-ext-diff",
+    "--raw",
+    "--diff-filter=D",
+    "-z",
+  ]);
+
+  if (deletedByPath.size === 0) return sortedCandidates;
+
+  const deletedOidCounts = new Map<string, number>();
+  for (const oid of deletedByPath.values()) {
+    deletedOidCounts.set(oid, (deletedOidCounts.get(oid) ?? 0) + 1);
+  }
+
+  const regularFiles: Array<string> = [];
+  const candidateOids = new Map<string, string | null>();
+  for (const candidate of sortedCandidates) {
+    const isRegularFile = yield* Effect.tryPromise({
+      try: async () => (await NodeFSP.lstat(NodePath.join(worktree, candidate))).isFile(),
+      catch: () => false,
+    }).pipe(Effect.orElseSucceed(() => false));
+    if (isRegularFile) {
+      regularFiles.push(candidate);
+    } else {
+      candidateOids.set(candidate, null);
+    }
+  }
+
+  for (let offset = 0; offset < regularFiles.length; offset += HASH_OBJECT_BATCH_SIZE) {
+    const batch = regularFiles.slice(offset, offset + HASH_OBJECT_BATCH_SIZE);
+    const hashed = yield* git.run(worktree, ["hash-object", "--", ...batch], {
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+    });
+    const lines = hashed.stdout.trimEnd().split(/\r?\n/u);
+    if (hashed.exitCode === 0 && !hashed.stdoutTruncated && lines.length === batch.length) {
+      for (let index = 0; index < batch.length; index += 1) {
+        const oid = lines[index]?.trim() ?? "";
+        candidateOids.set(batch[index]!, objectId.test(oid) ? oid : null);
+      }
+      continue;
+    }
+    for (const file of batch) {
+      const single = yield* git.run(worktree, ["hash-object", "--", file], {
+        env: { GIT_OPTIONAL_LOCKS: "0" },
+      });
+      const oid = firstLine(single.stdout);
+      candidateOids.set(file, single.exitCode === 0 && objectId.test(oid) ? oid : null);
+    }
+  }
+
+  const blocked: Array<string> = [];
+  for (const candidate of sortedCandidates) {
+    const oid = candidateOids.get(candidate) ?? null;
+    const remaining = oid !== null ? (deletedOidCounts.get(oid) ?? 0) : 0;
+    if (oid !== null && remaining > 0) {
+      deletedOidCounts.set(oid, remaining - 1);
+      continue;
+    }
+    blocked.push(candidate);
+  }
+  return blocked;
+});
 
 const snapshotVibeCheckoutInScope = (
   git: VibeGitRunner,
@@ -754,11 +942,28 @@ export const resetVibeWorktreeToCommit = (
     return { ok: true as const };
   });
 
+export type VibeLeftoverCommitResult =
+  | { readonly ok: true; readonly committed: boolean }
+  | {
+      readonly ok: false;
+      readonly detail: string;
+      readonly reason: "untracked-archive";
+      readonly untrackedArchives: ReadonlyArray<string>;
+      readonly changed?: undefined;
+    }
+  | {
+      readonly ok: false;
+      readonly detail: string;
+      readonly changed?: boolean;
+      readonly reason?: undefined;
+      readonly untrackedArchives?: undefined;
+    };
+
 /** Commits whatever the agent left uncommitted, so nothing stays behind when the item stages or lands. */
 export const commitVibeWorktreeLeftovers = (
   git: VibeGitRunner,
   input: { readonly worktree: string; readonly title: string; readonly expectedTree?: string },
-) =>
+): Effect.Effect<VibeLeftoverCommitResult, VibeGitError> =>
   Effect.gen(function* () {
     yield* ensureVibeScratchExcluded(git, input.worktree);
     const status = yield* git.run(input.worktree, [
@@ -768,7 +973,24 @@ export const commitVibeWorktreeLeftovers = (
       "--ignore-submodules=none",
     ]);
     if (status.exitCode !== 0) return { ok: false as const, detail: brief(status) };
+    if (status.stdoutTruncated) {
+      return {
+        ok: false as const,
+        detail: "Git status output was truncated and could not be verified safely.",
+      };
+    }
     if (status.stdout.trim().length === 0) return { ok: true as const, committed: false };
+    if (/(?:^|\n)\?\? /u.test(status.stdout)) {
+      const untrackedArchives = yield* findUntrackedVibeArchives(git, input.worktree);
+      if (untrackedArchives.length > 0) {
+        return {
+          ok: false as const,
+          reason: "untracked-archive" as const,
+          untrackedArchives,
+          detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
+        };
+      }
+    }
     if (input.expectedTree !== undefined) {
       const indexInfo = yield* git.run(input.worktree, [
         "rev-parse",
@@ -863,6 +1085,17 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
     },
   ) {
     const { worktree, accepted } = input;
+    if (input.commit !== false) {
+      const untrackedArchives = yield* findUntrackedVibeArchives(git, worktree);
+      if (untrackedArchives.length > 0) {
+        return {
+          kind: "blocked",
+          reason: "untracked-archive",
+          untrackedArchives,
+          detail: formatUntrackedVibeArchiveDetail(untrackedArchives),
+        } as const;
+      }
+    }
     const current = yield* snapshotVibeCheckout(git, worktree);
     if (input.commit === false) {
       return checkoutFingerprint(current) === checkoutFingerprint(accepted)
@@ -892,6 +1125,14 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
       });
       if (!committed.ok) {
         if (committed.changed) return { kind: "changed" } as const;
+        if (committed.reason === "untracked-archive") {
+          return {
+            kind: "blocked",
+            reason: "untracked-archive",
+            untrackedArchives: committed.untrackedArchives,
+            detail: committed.detail,
+          } as const;
+        }
         return { kind: "blocked", detail: committed.detail } as const;
       }
       const updated = yield* git.run(worktree, ["rev-parse", "HEAD"]);
@@ -906,7 +1147,18 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
         "--ignore-submodules=none",
       ]);
       if (dirty.exitCode !== 0) return { kind: "blocked", detail: brief(dirty) } as const;
-      if (dirty.stdout.length !== 0) return { kind: "changed" } as const;
+      if (dirty.stdout.length !== 0) {
+        const postCommitArchives = yield* findUntrackedVibeArchives(git, worktree);
+        if (postCommitArchives.length > 0) {
+          return {
+            kind: "blocked",
+            reason: "untracked-archive",
+            untrackedArchives: postCommitArchives,
+            detail: formatUntrackedVibeArchiveDetail(postCommitArchives),
+          } as const;
+        }
+        return { kind: "changed" } as const;
+      }
     } else if (current.indexTree !== accepted.worktreeTree) {
       return { kind: "changed" } as const;
     }
@@ -1143,7 +1395,10 @@ export const prepareVibeMergeInWorktree = (
     if (!leftovers.ok) {
       return {
         kind: "blocked",
-        detail: `Could not commit the work left uncommitted in the item's worktree: ${leftovers.detail}`,
+        detail:
+          leftovers.reason === "untracked-archive"
+            ? leftovers.detail
+            : `Could not commit the work left uncommitted in the item's worktree: ${leftovers.detail}`,
       };
     }
     const ensured = yield* ensureLocalBranch(git, {
@@ -1232,7 +1487,7 @@ const CHECKED_OUT_UNTRACKED_OVERWRITTEN =
 const CHECKED_OUT_UNTRACKED_DIR =
   /^error:\s+Updating '([^']+)' would lose untracked files in it\.?$/iu;
 
-const formatBoundedFileList = (files: ReadonlyArray<string>, maxChars: number): string => {
+function formatBoundedFileList(files: ReadonlyArray<string>, maxChars: number): string {
   const unique = [...new Set(files)];
   const shown: Array<string> = [];
   let used = 0;
@@ -1256,7 +1511,7 @@ const formatBoundedFileList = (files: ReadonlyArray<string>, maxChars: number): 
   }
   const omitted = unique.length - shown.length;
   return omitted > 0 ? `${shown.join(", ")}, and ${omitted} more` : shown.join(", ");
-};
+}
 
 /**
  * Turns Git's low-level `read-tree -m -u` plumbing diagnostics into a plain
@@ -1507,6 +1762,7 @@ export const isCleanZeroDriftReviewedWorktree = Effect.fn(
   if (head.exitCode !== 0 || firstLine(head.stdout) !== input.reviewedCommit) {
     return false;
   }
+  yield* ensureVibeScratchExcluded(git, input.worktree);
   const status = yield* git.run(input.worktree, [
     "status",
     "--porcelain=v1",
@@ -1724,6 +1980,7 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
     readonly targetBranch: string;
   },
 ): Effect.fn.Return<string | null, VibeGitError> {
+  yield* ensureVibeScratchExcluded(git, input.worktree);
   const status = yield* git.run(input.worktree, [
     "status",
     "--porcelain=v1",
