@@ -142,7 +142,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         yield* prepareSessionAgentContext(input.binding.threadId);
         yield* boundAgentRules(persistedCwd);
         return yield* validateDeployAdmission(input.binding.threadId, persistedCwd).pipe(
-          Effect.andThen(runtime.startProcesses(input.binding.threadId, persistedCwd)),
+          Effect.andThen(runtime.startProcesses(input.binding.threadId, persistedCwd, adapter)),
           Effect.andThen(() =>
             adapter.startSession({
               threadId: input.binding.threadId,
@@ -495,7 +495,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         Effect.onError(() => clearMcpSession(threadId)),
       );
       yield* runtime
-        .startProcesses(threadId, effectiveCwd)
+        .startProcesses(threadId, effectiveCwd, ownerChanged ? undefined : adapter)
         .pipe(Effect.onError(() => clearMcpSession(threadId)));
       const session = yield* adapter
         .startSession({

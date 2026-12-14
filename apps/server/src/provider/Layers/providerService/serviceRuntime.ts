@@ -809,9 +809,19 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     withSessionLifecycleLock,
     removeSessionShellBridge,
     boundAgentRules,
-    startProcesses: (thread: ThreadId, cwd: string | undefined) =>
+    startProcesses: (
+      thread: ThreadId,
+      cwd: string | undefined,
+      adapter: ProviderAdapterShape<ProviderAdapterError> | undefined,
+    ) =>
       vibeStore?.processes
-        ?.start(thread, cwd)
+        ?.start(
+          thread,
+          cwd,
+          adapter?.capabilities.reusesExistingSession
+            ? adapter.hasSession(thread)
+            : Effect.succeed(false),
+        )
         .pipe(
           Effect.mapError(() =>
             toValidationError(

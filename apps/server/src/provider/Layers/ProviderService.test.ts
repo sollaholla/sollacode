@@ -149,7 +149,11 @@ type LegacyProviderRuntimeEvent = {
 
 function makeFakeCodexAdapter(
   provider: ProviderDriverKind = CODEX_DRIVER,
-  options?: { readonly messageDeliveryReceipts?: boolean; readonly nativeHostTools?: boolean },
+  options?: {
+    readonly messageDeliveryReceipts?: boolean;
+    readonly nativeHostTools?: boolean;
+    readonly reusesExistingSession?: boolean;
+  },
 ) {
   const sessions = new Map<ThreadId, ProviderSession>();
   const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
@@ -157,6 +161,8 @@ function makeFakeCodexAdapter(
   const startSession = vi.fn(
     (input: ProviderSessionStartInput): Effect.Effect<ProviderSession, ProviderAdapterError> =>
       Effect.sync(() => {
+        const existing = sessions.get(input.threadId);
+        if (options?.reusesExistingSession && existing) return existing;
         const now = "2026-01-01T00:00:00.000Z";
         const session: ProviderSession = {
           provider,
@@ -288,6 +294,7 @@ function makeFakeCodexAdapter(
     provider,
     capabilities: {
       sessionModelSwitch: "in-session",
+      ...(options?.reusesExistingSession ? { reusesExistingSession: true } : {}),
       ...(options?.messageDeliveryReceipts === true ? { messageDeliveryReceipts: true } : {}),
       ...(options?.nativeHostTools === true ? { nativeHostTools: true } : {}),
     },
@@ -361,7 +368,7 @@ function makeProviderServiceLayer() {
     nativeHostTools: true,
   });
   const cursor = makeFakeCodexAdapter(CURSOR_DRIVER);
-  const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER);
+  const antigravity = makeFakeCodexAdapter(ANTIGRAVITY_DRIVER, { reusesExistingSession: true });
   const registry = makeAdapterRegistryMock({
     [ProviderDriverKind.make("codex")]: codex.adapter,
     [ProviderDriverKind.make("claudeAgent")]: claude.adapter,
@@ -2934,6 +2941,89 @@ routing.layer("ProviderServiceLive routing", (it) => {
           .map((session) => session.provider),
         ["claudeAgent"],
       );
+    }),
+  );
+
+  it.effect("keeps a running Vibe CLI when an access-mode change reuses the adapter session", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const { processes } = yield* VibeStore;
+      assert.isDefined(processes);
+      const cwd = NodePath.resolve("mode-fixture");
+      const threadId = asThreadId("vibe-item:mode");
+      const providerInstanceId = ProviderInstanceId.make("antigravity");
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('mode','running',1,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+        VALUES('mode','mode','Fixture','','working',1,${threadId},${cwd},4,'now','now')`;
+      const input = { threadId, providerInstanceId, cwd };
+      yield* provider.startSession(threadId, { ...input, runtimeMode: "full-access" });
+      const token = currentSession(threadId);
+      assert.isDefined(token);
+      const member = {
+        pid: 910,
+        group: 910,
+        session: 910,
+        executable: "validator",
+        started: "100",
+      };
+      const live = new Map([[token, [member]]]);
+      const inspect = vi
+        .spyOn(processHost, "inspect")
+        .mockImplementation(
+          async (owners) =>
+            new Map(owners.map((owner) => [owner.token, live.get(owner.token) ?? []])),
+        );
+      const stop = vi.spyOn(processHost, "stop").mockImplementation(async (owner) => {
+        live.delete(owner.token);
+      });
+      try {
+        routing.antigravity.updateSession(threadId, (session) => ({
+          ...session,
+          status: "running",
+        }));
+        const reused = yield* provider.startSession(
+          threadId,
+          { ...input, runtimeMode: "approval-required" },
+          { reuseMatchingSession: true },
+        );
+        assert.equal(reused.status, "running");
+        yield* processes.sweep;
+        assert.equal(stop.mock.calls.length, 0);
+        assert.deepEqual(live.get(token), [member]);
+        assert.equal(currentSession(threadId), token);
+        const rows = yield* sql<{ token: string; stopping: number; snapshot: string }>`
+          SELECT token,stopping,snapshot FROM vibe_process_sessions WHERE thread_id=${threadId}`;
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0]?.token, token);
+        assert.equal(rows[0]?.stopping, 0);
+        assert.include(rows[0]?.snapshot, "validator");
+        assert.equal(
+          (yield* sql`SELECT note_id FROM vibe_item_notes WHERE item_id='mode'`).length,
+          0,
+        );
+        // A pending stop cannot be cleared by a second mode change.
+        yield* processes.stop(threadId);
+        const refused = yield* provider
+          .startSession(threadId, {
+            ...input,
+            runtimeMode: "approval-required",
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "Cannot verify Vibe process ownership");
+        assert.equal(currentSession(threadId), token);
+        yield* provider.stopSession({ threadId });
+        yield* processes.sweep;
+        assert.isFalse(live.has(token));
+        yield* processes.sweep;
+        assert.isUndefined(currentSession(threadId));
+      } finally {
+        inspect.mockRestore();
+        stop.mockRestore();
+        const bound = currentSession(threadId);
+        if (bound) forgetProcessSession(threadId, bound);
+      }
     }),
   );
 

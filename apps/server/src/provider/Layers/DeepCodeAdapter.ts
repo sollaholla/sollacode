@@ -913,6 +913,7 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
   return {
     provider: DEEPCODE_DRIVER_KIND,
     capabilities: {
+      reusesExistingSession: true,
       sessionModelSwitch: "in-session",
       // `--exec` runs one prompt per process and reads no steering channel, so
       // a mid-turn message cannot join the running turn.

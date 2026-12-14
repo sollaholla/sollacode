@@ -279,10 +279,31 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     // Only the board can retire a previous server's surviving jobs.
     yield* sql`UPDATE vibe_process_sessions SET stopping=1 WHERE thread_id=${thread} AND epoch=${epoch} AND settled=0 AND stopping=0`;
   });
-  const start = Effect.fn("VibeProcess.start")(function* (thread: string, cwd: string | undefined) {
+  const start = Effect.fn("VibeProcess.start")(function* (
+    thread: string,
+    cwd: string | undefined,
+    reusesSession: Effect.Effect<boolean> = Effect.succeed(false),
+  ) {
     if (!trackedThread(thread)) return;
+    const reuse = yield* reusesSession;
     yield* exclusive(
       Effect.gen(function* () {
+        // A per-turn adapter may keep its session across an access-mode
+        // change. Keep its live CLI and future turns on the original token.
+        if (reuse) {
+          const token = currentSession(thread);
+          const entry = yield* owner(thread);
+          if (token && entry) {
+            const [active] = yield* sql`
+              SELECT 1 FROM vibe_process_sessions
+              WHERE token=${token} AND thread_id=${thread} AND epoch=${epoch}
+                AND (item_id=${entry.item_id} OR release_id=${entry.release_id})
+                AND stopping=0 AND settled=0
+            `;
+            if (active) return;
+          }
+          return yield* Effect.fail(new Error("Inactive Vibe process binding"));
+        }
         const token = NodeCrypto.randomBytes(16).toString("hex");
         const started = yield* Clock.currentTimeMillis;
         const root =
