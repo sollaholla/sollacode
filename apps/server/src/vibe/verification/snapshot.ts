@@ -346,18 +346,20 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
     // A path cut by the cap would escape redaction, so a full buffer keeps whole lines only.
     const complete =
       stderr.length < MAX_GIT_STDERR ? stderr : stderr.subarray(0, stderr.lastIndexOf(0x0a) + 1);
-    const said = Array.from(
-      redactPaths(complete.toString("utf8"), [
-        [gitDir, "<git-dir>"],
-        [options.store.objects, "<objects>"],
-        [repository, "<repository>"],
-        [NodePath.dirname(options.store.git), "<git>"],
-        [NodeOS.tmpdir(), "<temp>"],
-        [NodeOS.homedir(), "~"],
-      ])
-        .replace(CONTROL_CHARACTERS, " ")
-        .trim(),
-    );
+    const paths = [
+      [gitDir, "<git-dir>"],
+      [options.store.objects, "<objects>"],
+      [repository, "<repository>"],
+      [NodePath.dirname(options.store.git), "<git>"],
+      [NodeOS.tmpdir(), "<temp>"],
+      [NodeOS.homedir(), "~"],
+    ] as const;
+    // A path with a line break could be cut there too; then git's words are left out.
+    const said = paths.some(([path]) => /[\r\n]/u.test(path))
+      ? []
+      : Array.from(
+          redactPaths(complete.toString("utf8"), paths).replace(CONTROL_CHARACTERS, " ").trim(),
+        );
     // Cut by code point, so no half of a surrogate pair is kept.
     const reason = said.slice(0, MAX_GIT_REASON).join("");
     return `git ${args[0]} failed (exit ${exitStatus(code)})${reason ? `: ${reason}` : ""}`;

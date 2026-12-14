@@ -504,6 +504,20 @@ describe("snapshots", () => {
     },
   );
 
+  it.skipIf(NodePath.sep !== "/")("ends the blob read when cat-file cannot start", async () => {
+    write("a.txt", "a");
+    const identity = await resolveCommit(source(), commit());
+    const plan = await planSnapshot(source(), identity, undefined, limits);
+    const out = NodePath.join(root, "out-no-exec");
+    NodeFS.mkdirSync(out);
+    // Hashes like a pinned git, but Node can only report EACCES after spawning.
+    const unstartable = pinnedScript("no-exec-cat-file", "exit 0", 0o644);
+    NodeAssert.equal(
+      await refusal(writeSnapshot(unstartable, identity, plan, out)),
+      "git cat-file could not start (EACCES)",
+    );
+  });
+
   it.skipIf(NodePath.sep !== "/")("reports why the pinned git could not run", async () => {
     write("a.txt", "a");
     const sha = commit();
