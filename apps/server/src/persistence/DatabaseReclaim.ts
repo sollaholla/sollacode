@@ -45,6 +45,7 @@ const FIRST_BATCH_PAGES = 256;
 
 /** How long the reclaim connection waits for the server's lock before it stops early. */
 const RECLAIM_BUSY_TIMEOUT_MS = 1_000;
+const CHECKPOINT_BUSY_TIMEOUT_MS = 100;
 
 export interface ReclaimDatabaseInput {
   readonly dbPath: string;
@@ -113,6 +114,9 @@ export const reclaimDatabaseSpace = Effect.fn("DatabaseReclaim.reclaim")(functio
   const beforeBytes = yield* onDiskBytes(input.dbPath);
   const connection = yield* input.sqlite.open(input.dbPath);
   yield* connection.exec(`PRAGMA busy_timeout = ${RECLAIM_BUSY_TIMEOUT_MS}`);
+  // As the server's own connection: WAL commits are durable at checkpoints,
+  // and a crash still leaves the last committed batch.
+  yield* connection.exec("PRAGMA synchronous = NORMAL");
   const autoVacuum = yield* readAutoVacuum(connection);
   const pageSize = Math.max(1, yield* pragmaNumber(connection, "page_size"));
   const startFree = yield* pragmaNumber(connection, "freelist_count");
@@ -144,7 +148,10 @@ export const reclaimDatabaseSpace = Effect.fn("DatabaseReclaim.reclaim")(functio
   }
 
   // A reader on an old snapshot (or the server's own write in progress) keeps
-  // TRUNCATE from finishing; that is reported, not retried.
+  // TRUNCATE from finishing; that is reported, not retried. The short wait
+  // matters: while it waits on readers it holds the write lock, and the
+  // server's next commit waits on the main thread behind it.
+  yield* connection.exec(`PRAGMA busy_timeout = ${CHECKPOINT_BUSY_TIMEOUT_MS}`);
   const checkpoint = yield* connection.all("PRAGMA wal_checkpoint(TRUNCATE)").pipe(
     Effect.map((rows) => numberField(rows[0], "busy") === 0),
     Effect.catchIf(isLockContention, () => Effect.succeed(false)),

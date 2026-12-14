@@ -8,9 +8,14 @@ import * as NodeSqlite from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 
-import { makeWorkerSqlite } from "./DatabaseCompactionWorker.ts";
+import {
+  type CompactionConnection,
+  type CompactionSqlite,
+  makeWorkerSqlite,
+} from "./DatabaseCompactionWorker.ts";
 import { nextBatchPages, reclaimDatabaseSpace } from "./DatabaseReclaim.ts";
 
 const scratch: string[] = [];
@@ -110,10 +115,42 @@ function pragma(dbPath: string, name: string): unknown {
   }
 }
 
-const reclaim = (dbPath: string, options: { budgetMs?: number } = {}) =>
+/**
+ * The worker SQLite, with a hook called after each `incremental_vacuum`
+ * batch commits, so tests can act at an exact point in a run.
+ */
+const observedSqlite = (afterBatch: (batches: number) => Effect.Effect<void>) =>
+  Effect.gen(function* () {
+    const sqlite = yield* makeWorkerSqlite;
+    let batches = 0;
+    return {
+      open: (path: string) =>
+        Effect.map(
+          sqlite.open(path),
+          (connection): CompactionConnection => ({
+            ...connection,
+            exec: (sql) =>
+              connection
+                .exec(sql)
+                .pipe(
+                  Effect.tap(() =>
+                    sql.startsWith("PRAGMA incremental_vacuum")
+                      ? Effect.suspend(() => afterBatch(++batches))
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        ),
+    } satisfies CompactionSqlite;
+  });
+
+const reclaim = (
+  dbPath: string,
+  options: { budgetMs?: number; afterBatch?: (batches: number) => Effect.Effect<void> } = {},
+) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const sqlite = yield* makeWorkerSqlite;
+      const sqlite = yield* observedSqlite(options.afterBatch ?? (() => Effect.void));
       return yield* reclaimDatabaseSpace({
         dbPath,
         sqlite,
@@ -194,18 +231,57 @@ describe("reclaimDatabaseSpace", () => {
       const before = historyFingerprint(dbPath);
       const freeBefore = pragma(dbPath, "freelist_count") as number;
 
-      const fiber = yield* Effect.forkChild(reclaim(dbPath));
-      // Let a few batches commit, then stop it mid-run.
-      yield* Effect.sleep("30 millis");
+      const twoBatchesDone = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(
+        reclaim(dbPath, {
+          afterBatch: (batches) =>
+            batches === 2 ? Deferred.succeed(twoBatchesDone, undefined) : Effect.void,
+        }),
+      );
+      // Stop it after two batches have committed, with free pages left.
+      yield* Deferred.await(twoBatchesDone);
       yield* Fiber.interrupt(fiber);
 
       expect(pragma(dbPath, "quick_check")).toBe("ok");
       expect(historyFingerprint(dbPath)).toEqual(before);
-      expect(pragma(dbPath, "freelist_count") as number).toBeLessThanOrEqual(freeBefore);
+      const freeAfterInterrupt = pragma(dbPath, "freelist_count") as number;
+      expect(freeAfterInterrupt).toBeLessThan(freeBefore);
+      expect(freeAfterInterrupt).toBeGreaterThan(0);
       // A later run finishes the job.
       const outcome = yield* reclaim(dbPath);
       expect(outcome.remainingFreePages).toBe(0);
       expect(historyFingerprint(dbPath)).toEqual(before);
+    }),
+  );
+
+  it.live("keeps every row the server writes while a reclaim runs", () =>
+    Effect.gen(function* () {
+      const dbPath = scratchPath();
+      // The server's connection: it keeps writing between the reclaim's batches.
+      const server = buildFixture(dbPath, "INCREMENTAL", 6_000);
+      held.push(server);
+      server.exec("PRAGMA busy_timeout = 5000");
+      server.exec("CREATE TABLE live_writes (n INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+      const insert = server.prepare("INSERT INTO live_writes (n, body) VALUES (?, ?)");
+      let written = 0;
+      // A writer fiber commits while the worker's batches run, so the two
+      // connections really contend for the write lock.
+      const writer = yield* Effect.forkChild(
+        Effect.forever(
+          Effect.sync(() => {
+            insert.run(written, "w".repeat(3_000));
+            written += 1;
+          }).pipe(Effect.andThen(Effect.sleep("1 millis"))),
+        ),
+      );
+      const outcome = yield* reclaim(dbPath);
+      yield* Fiber.interrupt(writer);
+
+      expect(written).toBeGreaterThan(1);
+      const count = server.prepare("SELECT count(*) AS n FROM live_writes").get() as { n: number };
+      expect(count.n).toBe(written);
+      expect(outcome.reclaimedPages).toBeGreaterThan(0);
+      expect(pragma(dbPath, "quick_check")).toBe("ok");
     }),
   );
 

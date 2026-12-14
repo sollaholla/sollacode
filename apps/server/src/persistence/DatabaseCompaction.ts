@@ -833,6 +833,9 @@ export const readDatabaseStorageStatus = Effect.fn("DatabaseCompaction.readStatu
   const freePageCount = yield* pragma("freelist_count");
   const liveBytes = Math.max(0, pageCount - freePageCount) * pageSize;
   const autoVacuum = AUTO_VACUUM_MODES[yield* pragma("auto_vacuum")] ?? "none";
+  // Reclaim runs on node:sqlite in a worker thread; under Bun the field is
+  // left out, which tells clients not to offer it.
+  const reclaimSupported = process.versions.bun === undefined;
   const request = yield* readCompactionRequest(dbPath);
   return {
     fileBytes: yield* fileSize(dbPath),
@@ -847,7 +850,7 @@ export const readDatabaseStorageStatus = Effect.fn("DatabaseCompaction.readStatu
     estimatedSeconds: compactionEstimatedSeconds(liveBytes),
     scheduled: request?.schedule ?? null,
     lastResult: yield* readLastCompactionResult(dbPath),
-    autoVacuum,
+    ...(reclaimSupported ? { autoVacuum } : {}),
   } satisfies DatabaseStorageStatus;
 });
 
@@ -909,6 +912,11 @@ export const layer = Layer.effect(
 
     const reclaim = withServices(
       Effect.gen(function* () {
+        if (process.versions.bun !== undefined) {
+          return yield* new DatabaseStorageError({
+            detail: "Servers running under Bun cannot reclaim database space.",
+          });
+        }
         const outcome = yield* runReclaim({ budget: MANUAL_RECLAIM_BUDGET });
         yield* Effect.logInfo("Database space reclaimed.", { ...outcome });
         return {

@@ -169,14 +169,16 @@ and the next run carries on. Nothing is deleted; only empty pages are returned.
 **Reclaim now…** is also offered on a database that was never compacted when its write-ahead log is
 over 32 MB; there it only truncates the log, and the result suggests compacting once.
 
-Every 10 minutes the server also returns up to 256 MB of free space on its own, for at most 3
-seconds, when more than 64 MB is free. Older servers do not report incremental vacuum, so clients
+Every 10 minutes, whatever else is running, the server also returns up to 256 MB of free space on
+its own, for at most 3 seconds, when more than 64 MB is free. It uses the same small batches. Databases
+created by this version start with incremental auto-vacuum, so they never need a first compaction.
+Servers running under Bun do not offer **Reclaim now…**. Older servers do not report incremental vacuum, so clients
 show only compaction for them.
 
 ## Measuring what fills the database
 
-`scripts/measure-state-db.ts` reports where a `state.sqlite` spends its space. It needs Node 22.13 or
-newer and runs from a checkout of this repository:
+`scripts/measure-state-db.ts` reports where a `state.sqlite` spends its space. It needs the
+repository's Node version (24.13 or newer) and runs from a checkout of this repository:
 
 ```sh
 node scripts/measure-state-db.ts /path/to/userdata/state.sqlite --snapshot-dir /a/volume/with/room
@@ -186,7 +188,9 @@ It reads only the page counters and the write-ahead log size from the file you n
 the log exist only there), then measures a `VACUUM INTO` snapshot, which is consistent even while
 Solla Code is running. It refuses to start unless the snapshot's volume has the database's live size
 plus 10% and 512 MB free, and deletes the snapshot when it finishes or is interrupted
-(`--keep-snapshot` keeps it). The report lists:
+(`--keep-snapshot` keeps it). While the snapshot is being written, the running server's write-ahead
+log cannot be folded back into the database, so it may grow until the snapshot finishes. The report
+lists:
 
 - the file, write-ahead log, free-page, and live sizes, and the auto-vacuum mode;
 - every table's and index's size from SQLite's `dbstat`, with row counts;
@@ -202,8 +206,11 @@ What a long-used install measured (2026-12-14, a 20.6 GB database): 53% of the f
 Of the live data, about 4 GB was the event store (`orchestration_events`, mostly
 `thread.activity-appended`) and about 3 GB the activity projection, almost all of it completed tool
 results; each tool result is in both, because the projection is rebuilt from the events. Command
-receipts and their indexes took about 0.7 GB. Free pages are what Solla Code returns; history and
-the events it is rebuilt from are never pruned to save space.
+receipts and their indexes took about 0.7 GB. In-progress tool updates added about 0.4 GB, nearly all
+from before the newest day; in the newest 60,000 activities they took 20 MB against 54 MB of completed
+results, so no table was writing the same large payload again each round. Reclaiming and compaction
+return only free pages and never remove history. The only feature that deletes chats to save space
+is [Delete old chat history](#delete-old-chat-history), which you start and confirm yourself.
 
 ## Archived chat retention
 

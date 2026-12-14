@@ -19,7 +19,8 @@
  *    review round, and large payloads stored more than once.
  * 4. Removes the snapshot unless `--keep-snapshot` is given.
  *
- * Nothing here writes to the source. Run it with Node 22.13+ (node:sqlite).
+ * Nothing here writes to the source. Run it with the repository's Node (24.13+),
+ * which runs TypeScript directly and has node:sqlite with dbstat.
  * See docs/user/storage.md#measuring-what-fills-the-database.
  */
 import * as NodeCrypto from "node:crypto";
@@ -27,6 +28,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
 
 type Row = Record<string, unknown>;
 
@@ -327,46 +329,64 @@ function measureGrowth(
       }
     }
   }
-  if (
-    hasColumns(db, "vibe_reviews", ["item_id", "round", "reviewer_thread_id"]) &&
-    hasColumns(db, "orchestration_events", ["stream_id", "aggregate_kind", "payload_json"])
-  ) {
+  if (hasColumns(db, "vibe_reviews", ["item_id", "round", "reviewer_thread_id"])) {
     const rounds = num(
       db
         .prepare("SELECT count(*) AS n FROM (SELECT DISTINCT item_id, round FROM vibe_reviews)")
         .get() as Row,
       "n",
     );
-    if (rounds > 0) {
-      const size = `${byteLength("payload_json")} + ${byteLength("metadata_json")}`;
-      const builder = num(
-        db
-          .prepare(
-            `SELECT sum(${size}) AS b FROM orchestration_events
-             WHERE aggregate_kind = 'thread' AND stream_id >= 'vibe-item:' AND stream_id < 'vibe-item;'`,
-          )
-          .get() as Row,
-        "b",
+    // Builder chats are `vibe-item:<item>:…`; reviewer chats are whatever
+    // vibe_reviews names, minus any that are builder chats too.
+    const builderRange = (column: string) =>
+      `(${column} >= 'vibe-item:' AND ${column} < 'vibe-item;')`;
+    const sources = [
+      {
+        table: "orchestration_events",
+        thread: "stream_id",
+        size: `${byteLength("payload_json")} + ${byteLength("metadata_json")}`,
+        columns: ["stream_id", "aggregate_kind", "payload_json", "metadata_json"],
+        where: "aggregate_kind = 'thread'",
+      },
+      {
+        table: "projection_thread_activities",
+        thread: "thread_id",
+        size: byteLength("payload_json"),
+        columns: ["thread_id", "payload_json"],
+        where: "1",
+      },
+      {
+        table: "projection_thread_messages",
+        thread: "thread_id",
+        size: byteLength("text"),
+        columns: ["thread_id", "text"],
+        where: "1",
+      },
+    ];
+    for (const source of rounds > 0 ? sources : []) {
+      if (!hasColumns(db, source.table, source.columns)) continue;
+      const sum = (filter: string) =>
+        num(
+          db
+            .prepare(
+              `SELECT sum(${source.size}) AS b FROM ${quoteIdentifier(source.table)}
+               WHERE ${source.where} AND ${filter}`,
+            )
+            .get() as Row,
+          "b",
+        );
+      const builder = sum(builderRange(source.thread));
+      const reviewer = sum(
+        `${source.thread} IN (SELECT reviewer_thread_id FROM vibe_reviews) AND NOT ${builderRange(source.thread)}`,
       );
-      const reviewer = num(
-        db
-          .prepare(
-            `SELECT sum(${size}) AS b FROM orchestration_events
-             WHERE aggregate_kind = 'thread'
-               AND stream_id IN (SELECT reviewer_thread_id FROM vibe_reviews)
-               AND NOT (stream_id >= 'vibe-item:' AND stream_id < 'vibe-item;')`,
-          )
-          .get() as Row,
-        "b",
-      );
-      for (const [table, bytes] of [
-        ["orchestration_events (Vibe builder chats)", builder],
-        ["orchestration_events (Vibe reviewer chats)", reviewer],
+      for (const [role, bytes] of [
+        ["builder", builder],
+        ["reviewer", reviewer],
       ] as const) {
         growth.push({
           unit: "vibe-review-round",
           units: rounds,
-          table,
+          table: `${source.table} (Vibe ${role} chats)`,
           bytes,
           bytesPerUnit: Math.round(bytes / rounds),
         });
@@ -661,7 +681,14 @@ export function parseArguments(argv: ReadonlyArray<string>): CliArguments {
   };
 }
 
-if (import.meta.main) {
+// `import.meta.main` exists from Node 24.2; compare paths on anything older
+// rather than silently doing nothing.
+const runAsScript =
+  (import.meta as { main?: boolean }).main ??
+  (process.argv[1] !== undefined &&
+    NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url)));
+
+if (runAsScript) {
   try {
     const options = parseArguments(process.argv.slice(2));
     const report = measureStateDatabase(options);

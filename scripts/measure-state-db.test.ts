@@ -131,7 +131,19 @@ describe("measureStateDatabase", () => {
     expect(report.growth).toContainEqual(
       expect.objectContaining({ unit: "turn", units: 3, table: "orchestration_events" }),
     );
-    const vibeBuilder = report.growth.find((entry) => entry.table.includes("builder"));
+    expect(report.growth).toContainEqual(
+      expect.objectContaining({
+        unit: "vibe-review-round",
+        table: "projection_thread_activities (Vibe builder chats)",
+      }),
+    );
+    const vibeReviewer = report.growth.find(
+      (entry) => entry.table === "orchestration_events (Vibe reviewer chats)",
+    );
+    expect(vibeReviewer!.bytes).toBeGreaterThan(5_000);
+    const vibeBuilder = report.growth.find(
+      (entry) => entry.table === "orchestration_events (Vibe builder chats)",
+    );
     expect(vibeBuilder).toMatchObject({ unit: "vibe-review-round", units: 1 });
     expect(vibeBuilder!.bytes).toBeGreaterThan(600_000);
     expect(report.duplicates).toEqual([
