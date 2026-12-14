@@ -435,6 +435,57 @@ export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnaps
     : null;
 }
 
+/** Agents write disposable output here; see docs/user/projects.md. */
+const VIBE_SCRATCH_EXCLUDE = ".solla-cache/";
+
+/**
+ * Adds `.solla-cache/` to the repository's `info/exclude`, so status, snapshots
+ * and leftover commits treat agent scratch as ignored even when the project's
+ * `.gitignore` lacks it. Scratch can hold archives whose headers carry local
+ * account names, and a commit keeps them in history. Never fails: without the
+ * rule Vibe behaves as it did before, so a write error is only logged.
+ */
+export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) =>
+  Effect.gen(function* () {
+    const located = yield* git.run(worktree, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "info/exclude",
+    ]);
+    const excludePath = firstLine(located.stdout);
+    if (located.exitCode !== 0 || !NodePath.isAbsolute(excludePath)) {
+      return yield* new VibeGitError({
+        operation: "Locate Git exclude file",
+        detail: brief(located),
+      });
+    }
+    yield* Effect.tryPromise({
+      try: async () => {
+        const current = await NodeFSP.readFile(excludePath, "utf8").catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+          throw error;
+        });
+        if (current.split(/\r?\n/u).some((line) => line.trim() === VIBE_SCRATCH_EXCLUDE)) return;
+        await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
+        const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
+        await NodeFSP.appendFile(
+          excludePath,
+          `${separator}# Solla Vibe: agent scratch output is never committed.\n${VIBE_SCRATCH_EXCLUDE}\n`,
+        );
+      },
+      catch: (error) =>
+        new VibeGitError({ operation: "Update Git exclude file", detail: String(error) }),
+    });
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not exclude Vibe scratch output", {
+        worktree,
+        detail: error.detail,
+      }),
+    ),
+  );
+
 const snapshotVibeCheckoutInScope = (
   git: VibeGitRunner,
   worktree: string,
@@ -445,6 +496,7 @@ const snapshotVibeCheckoutInScope = (
   Scope.Scope
 > =>
   Effect.gen(function* () {
+    yield* ensureVibeScratchExcluded(git, worktree);
     const status = yield* git.run(
       worktree,
       ["status", "--porcelain=v2", "--untracked-files=normal", "--ignore-submodules=none"],
@@ -708,6 +760,7 @@ export const commitVibeWorktreeLeftovers = (
   input: { readonly worktree: string; readonly title: string; readonly expectedTree?: string },
 ) =>
   Effect.gen(function* () {
+    yield* ensureVibeScratchExcluded(git, input.worktree);
     const status = yield* git.run(input.worktree, [
       "status",
       "--porcelain=v1",
