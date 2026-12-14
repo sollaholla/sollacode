@@ -499,6 +499,7 @@ describe("VibeVerification runs", () => {
           const listed = yield* verification.list("vibe-review:i-adhoc" as never);
           NodeAssert.equal(listed.enabled, true);
           NodeAssert.equal(listed.adHocSupported, true);
+          NodeAssert.match(listed.hint ?? "", /criteria=\['C1', …\]/u);
 
           // Shells are still banned in ad-hoc mode.
           const shellErr = yield* Effect.flip(

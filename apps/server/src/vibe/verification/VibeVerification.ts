@@ -778,7 +778,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             enabled: true,
             adHocSupported: true,
             ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
-            hint: "Ad-hoc sandboxed verification is active (no vibe-verification.json needed). Call vibe_verification with action='run' and argv=[...] (e.g. ['pnpm','exec','vp','test','run','<test>'], ['pnpm','--filter','t3','run','typecheck'], or ['node','--test','<file>']) to run commands on this exact commit and obtain a Solla-proven receipt.",
+            hint: "Ad-hoc sandboxed verification is active (no vibe-verification.json needed). Call vibe_verification with action='run', argv=[...] (e.g. ['pnpm','exec','vp','test','run','<test>'], ['pnpm','--filter','t3','run','typecheck'], or ['node','--test','<file>']) and criteria=['C1', …] naming the criteria the command proves, to run it on this exact commit and obtain a Solla-proven receipt. The receipt can be cited only for those criteria.",
             commands: [],
             adHocReceipts,
           };
@@ -845,6 +845,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         }
         return {
           enabled: true,
+          hint: `Cite a receipt only for a criterion its command lists in criteria (ad-hoc runs: the criteria given with argv). A command with no criteria proves none until the owner binds it in vibe-verification.json${adHoc ? "; use an ad-hoc run with criteria instead" : ""}.`,
           ...(adHoc ? { adHocSupported: true } : {}),
           ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
           ...(tree ? { tree } : {}),

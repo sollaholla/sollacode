@@ -204,7 +204,7 @@ export const VibeVerificationInput = Schema.Struct({
       .check(Schema.isMinLength(1), Schema.isMaxLength(64))
       .annotate({
         description:
-          "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']). Shells like sh/bash/cmd are refused.",
+          "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']), with criteria naming the criteria it proves. Shells like sh/bash/cmd are refused.",
       }),
   ),
   criteria: Schema.optionalKey(
