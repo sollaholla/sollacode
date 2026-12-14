@@ -274,7 +274,7 @@ Vibe leaves local files and referenced evidence in place. It records the dropped
 
 Durable verification jobs are long commands, such as a test suite or a cold preparation, that keep running while Solla restarts for an update. They are separate from the reviewer's sandboxed `vibe_verification` runner. Durable jobs run in the item's checkout under the host account and never count as review evidence.
 
-Open an item in the web or desktop board, expand **Durable verification jobs**, and choose **Enable**. The setting is off for every project until a person turns it on, and it needs an administrative connection with terminal access.
+Open an item in the web, mobile, or desktop board, expand **Durable verification jobs**, and choose **Enable**. The setting is off for every project until a person turns it on, and it requires a session with terminal access.
 
 **Starting a job.** While the builder is working, either:
 
