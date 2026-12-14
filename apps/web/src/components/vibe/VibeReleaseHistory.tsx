@@ -4,6 +4,7 @@ import type {
   ProjectId,
   ThreadId,
   VibeDeployAttemptsInput,
+  VibeDeployDrain,
   VibeItemId,
   VibeReleaseHistoryCursor,
   VibeReleaseHistoryEntry,
@@ -497,6 +498,7 @@ type DeployDetailsEntry = Pick<
   | "deployStatus"
   | "deployError"
   | "deploySummary"
+  | "deployDrain"
 > & {
   readonly deployApprovalRequired?: boolean | undefined;
 };
@@ -556,6 +558,7 @@ function DeployDetails({
           />
         </div>
       ) : null}
+      {entry.deployDrain ? <DeployDrainDetails drain={entry.deployDrain} /> : null}
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
           className={cn(
@@ -574,6 +577,85 @@ function DeployDetails({
         </div>
       ) : null}
     </>
+  );
+}
+
+const DRAIN_ENTRIES_SHOWN = 8;
+
+const drainHeadline = (drain: VibeDeployDrain) => {
+  const count = drain.entries.length;
+  const jobs = `${count} running Vibe ${count === 1 ? "job" : "jobs"}`;
+  switch (drain.state) {
+    case "waiting":
+      return `Waiting for ${jobs} before installing (up to ${drain.minutes} min)`;
+    case "cleared":
+      return "Started after running Vibe work finished";
+    case "bound":
+      return `Started after the ${drain.minutes}-min wait ran out with ${jobs}. They end if this deploy restarts Solla`;
+    case "off":
+      return count > 0
+        ? `${count === 1 ? "1 Vibe job was" : `${count} Vibe jobs were`} running when this deploy started. They end if it restarts Solla`
+        : "No Vibe work was running when this deploy started";
+    case "unavailable":
+      return "Started without waiting: running Vibe work could not be read";
+  }
+};
+
+/** Stable keys for drain rows. One chat can run two tasks with the same description. */
+function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number]>) {
+  const seen = new Map<string, number>();
+  return entries.map((item) => {
+    const base = `${item.threadId}:${item.kind}:${item.pid ?? item.label}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return { item, key: count === 0 ? base : `${base}#${count}` };
+  });
+}
+
+/** What the pre-install drain waited on, or what the restart ended. */
+function DeployDrainDetails({ drain }: { readonly drain: VibeDeployDrain }) {
+  const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
+  const hidden = drain.entries.length - shown.length;
+  // Only a wait that ran out is a warning; the owner chose not to wait otherwise.
+  const warn = drain.state === "bound" && drain.entries.length > 0;
+  return (
+    <div
+      className={cn(
+        "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
+        warn
+          ? "border-amber-500/30 bg-amber-500/8 text-amber-900 dark:text-amber-100"
+          : "border-border/70 bg-muted/35 text-muted-foreground",
+      )}
+    >
+      <p>
+        {drainHeadline(drain)}
+        {drain.state === "waiting" && drain.until ? (
+          <>
+            {", until "}
+            <time dateTime={drain.until}>{formatShortTimestamp(drain.until)}</time>
+          </>
+        ) : null}
+        .
+      </p>
+      {shown.length > 0 ? (
+        <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
+          {drainEntryKeys(shown).map(({ item, key }) => (
+            <li key={key}>
+              {item.role} · <RedactedInlineText text={item.itemTitle} /> ·{" "}
+              {item.kind === "process" ? "detached process" : "background task"}{" "}
+              <RedactedInlineText text={item.label} />
+              {item.startedAt ? (
+                <>
+                  {" · since "}
+                  <time dateTime={item.startedAt}>{formatShortTimestamp(item.startedAt)}</time>
+                </>
+              ) : null}
+            </li>
+          ))}
+          {hidden > 0 ? <li>and {hidden} more</li> : null}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 

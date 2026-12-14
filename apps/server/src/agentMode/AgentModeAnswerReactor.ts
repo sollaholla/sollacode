@@ -1,9 +1,6 @@
 import {
   ApprovalRequestId,
   CommandId,
-  isVibeAdvisorThreadId,
-  isVibeReviewThreadId,
-  isVibeWorkerThreadId,
   type AgentModeAutoAnswer,
   type AgentModeAutoAnswerHoldInput,
   type AgentModeAutoAnswersSnapshot,
@@ -27,7 +24,7 @@ import * as Stream from "effect/Stream";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { agentModeAnswersEnabled } from "./agentModeSettings.ts";
+import { agentModeAnswersEnabled, isVibeOwnerQuestionThread } from "./agentModeSettings.ts";
 import { AGENT_MODE_ANSWER_DELAY_MS, makeAutoAnswerSchedule } from "./autoAnswerSchedule.ts";
 import { loadOpenUserInputRequests, type OpenUserInputRequest } from "./openUserInputRequests.ts";
 
@@ -54,19 +51,6 @@ export function agentModeAnswerForEvent(event: OrchestrationEvent): AgentModeAns
   if (activity.kind !== "user-input.requested") return null;
   const answer = agentModeAnswersForRequest(activity.payload);
   return answer === null ? null : { threadId, ...answer, createdAt: activity.createdAt };
-}
-
-/**
- * Vibe Builder, Reviewer, and Advisor chats escalate owner-only decisions
- * through question cards. Agent-mode auto-answers must never answer them
- * behind the owner's back.
- */
-export function isVibeOwnerQuestionThread(threadId: string): boolean {
-  return (
-    isVibeWorkerThreadId(threadId) ||
-    isVibeReviewThreadId(threadId) ||
-    isVibeAdvisorThreadId(threadId)
-  );
 }
 
 /**
@@ -194,6 +178,8 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
 
       const respond = (answer: AgentModeAnswer) =>
         Effect.gen(function* () {
+          // Every path ends here, so no route answers a Vibe owner question.
+          if (isVibeOwnerQuestionThread(answer.threadId)) return;
           const createdAt = DateTime.formatIso(yield* DateTime.now);
           yield* engine.dispatch({
             type: "thread.user-input.respond",
@@ -217,6 +203,7 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
       /** Starts a countdown from now, or answers an approval card at once. */
       const start = (answer: AgentModeAnswer) =>
         Effect.gen(function* () {
+          if (isVibeOwnerQuestionThread(answer.threadId)) return;
           if (answersAtOnce(answer)) return yield* respond(answer);
           if (schedule.has(answer.requestId)) return;
           schedule.schedule(answer, (yield* Clock.currentTimeMillis) + AGENT_MODE_ANSWER_DELAY_MS);

@@ -25,7 +25,7 @@ const MiB = 1024 * 1024;
 export const DEFAULT_LIMITS = {
   maxFiles: 200_000,
   maxSnapshotBytes: 4 * GiB,
-  diskReserveBytes: 8 * GiB,
+  diskReserveBytes: 2 * GiB,
   /**
    * Host memory kept free while a command runs. This is a guard checked
    * twice a second, not a hard cap: a run is stopped once free memory falls

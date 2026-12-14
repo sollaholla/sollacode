@@ -29,7 +29,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
-import { makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import { decodeSnapshot, makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import * as Option from "effect/Option";
+import { windowsJobCommand } from "./windowsJobs.ts";
 
 const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const fromJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
@@ -544,6 +546,12 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           const warning = yield* restarted.recovery(thread);
           assert.include(warning?.text, "Surviving processes");
           assert.include(warning?.text, String(pid));
+          // launchd adopted the orphan: the restart-impact list may name it.
+          const [saved] = yield* sql<{
+            snapshot: string;
+          }>`SELECT snapshot FROM vibe_process_sessions WHERE token=${token}`;
+          const members = Option.getOrThrow(decodeSnapshot(saved?.snapshot ?? ""));
+          assert.isTrue(members.find((member) => member.pid === pid)?.detached);
           yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
           yield* restarted.sweep;
           yield* Effect.promise(() => exited);
@@ -761,6 +769,18 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           SELECT status FROM vibe_items WHERE item_id='a'
         `;
         assert.equal(promoted?.status, "working");
+
+        // Waiting on an owner question must keep the live worker CLI alive instead of stopping it.
+        const { start, stopped } = yield* fixture;
+        const token = yield* start("vibe-item:a", 150);
+        yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='owner-question' WHERE item_id='a'`;
+        yield* first.sweep;
+        const [row] = yield* sql<{ stopping: number; settled: number }>`
+          SELECT stopping, settled FROM vibe_process_sessions WHERE token=${token}
+        `;
+        assert.equal(row?.stopping, 0);
+        assert.equal(row?.settled, 0);
+        assert.deepEqual(stopped, []);
       }),
   );
 });
@@ -833,13 +853,70 @@ it("strips stale launch credentials from an untracked chat", () => {
 
 it("parses only known Windows job members, never a command name", () => {
   const token = "a".repeat(32);
-  assert.throws(() => parseWindowsJobs(token + " 1 110 app", new Set([token])));
+  assert.throws(() => parseWindowsJobs(token + " 1 110 0 app", new Set([token])));
   const executable = String.raw`C:\Example Tools\runner.exe`;
+  // The detached flag is required, so an older listing cannot shift the path.
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])),
+  );
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 2 " + executable, new Set([token])),
+  );
   assert.deepEqual(
-    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])).get(token),
-    [{ pid: 420, started: "132123456789012345", executable, group: 0 }],
+    parseWindowsJobs(
+      [
+        token + " 420 132123456789012345 0 " + executable,
+        token + " 421 132123456789012346 1 " + String.raw`C:\Unity\1 Unity.exe`,
+      ].join("\r\n"),
+      new Set([token]),
+    ).get(token),
+    [
+      { pid: 420, started: "132123456789012345", executable, group: 0 },
+      {
+        pid: 421,
+        started: "132123456789012346",
+        executable: String.raw`C:\Unity\1 Unity.exe`,
+        group: 0,
+        detached: true,
+      },
+    ],
   );
   assert.throws(() => parseWindowsJobs("x".repeat(1024 * 1024 + 1), new Set([token])));
+});
+
+it("compiles the parent lookup inside the one Windows job helper and degrades on failure", ({
+  skip,
+}) => {
+  // Every wrapper launch and scan compiles exactly one C# type. The parent
+  // lookup lives in it, so a scan pays no second compile.
+  const launch = windowsJobCommand({ command: "runner.exe", args: [], shell: false }, {});
+  const encoded = launch.args[launch.args.indexOf("-EncodedCommand") + 1]!;
+  const program = Buffer.from(encoded, "base64").toString("utf16le");
+  assert.strictEqual(program.match(/Add-Type/gu)?.length, 1);
+  const source = /Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@/u.exec(program)?.[1];
+  assert.include(source, "public static long Parent(IntPtr process)");
+  const script = `Add-Type -TypeDefinition @'\n${source}\n'@\n[VibeJob]::Parent([Diagnostics.Process]::GetCurrentProcess().Handle)`;
+  for (const shell of ["powershell.exe", "pwsh"]) {
+    const result = NodeChildProcess.spawnSync(
+      shell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(script, "utf16le").toString("base64"),
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    if (result.error && "code" in result.error && result.error.code === "ENOENT") continue;
+    assert.strictEqual(result.status, 0, result.stderr);
+    const parent = Number(result.stdout.trim());
+    // Off Windows ntdll is missing: the lookup reads as unknown, never throws.
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- The helper targets the real kernel.
+    if (process.platform === "win32") assert.isAbove(parent, 0);
+    else assert.strictEqual(parent, -1);
+    return;
+  }
+  skip("PowerShell is unavailable");
 });
 
 it("retains bounded partial evidence without following links or changing originals", async () => {

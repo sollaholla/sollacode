@@ -70,9 +70,10 @@ const makeThread = (
 
 const invocation = (
   capabilities = new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+  askingThreadId: ThreadId = threadId,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-action-approval"),
-  threadId,
+  threadId: askingThreadId,
   providerSessionId: "provider-session-action-approval",
   providerInstanceId: ProviderInstanceId.make("codex"),
   capabilities,
@@ -93,6 +94,7 @@ const run = (
   liveTurnId: TurnId | null = null,
   agentModeAnswers = true,
   runtimeMode: OrchestrationThreadShell["runtimeMode"] = "approval-required",
+  askingThreadId: ThreadId = threadId,
 ) => {
   const request = vi.fn(() => Effect.succeed(outcome));
   const getThreadShellById = vi.fn(() =>
@@ -100,7 +102,10 @@ const run = (
   );
   const openByFingerprint = new Map<string, typeof requestId>();
   const effect = handleActionApproval(input).pipe(
-    Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+    Effect.provideService(
+      McpInvocationContext.McpInvocationContext,
+      invocation(capabilities, askingThreadId),
+    ),
     Effect.provideService(
       ProjectionSnapshotQuery,
       ProjectionSnapshotQuery.of({
@@ -243,6 +248,33 @@ it.effect("auto-approves in agent mode without opening a prompt", () => {
     expect(harness.request).not.toHaveBeenCalled();
   });
 });
+
+it.effect("asks the owner for a Vibe Builder, Reviewer or Advisor in agent mode", () =>
+  Effect.gen(function* () {
+    for (const vibeThread of [
+      ThreadId.make("vibe-item:item-1:abcd"),
+      ThreadId.make("vibe-review:item-1"),
+      ThreadId.make("vibe-advisor:item-1"),
+    ]) {
+      const harness = run(
+        "agent",
+        { status: "pending", requestId },
+        undefined,
+        null,
+        null,
+        true,
+        "approval-required",
+        vibeThread,
+      );
+      expect(yield* harness.effect).toMatchObject({
+        status: "pending",
+        approvalMode: "user",
+        requestId,
+      });
+      expect(harness.request).toHaveBeenCalledWith(input, { threadId: vibeThread, turnId: null });
+    }
+  }),
+);
 
 it.effect("asks the person in agent mode while Agent mode answers are off", () => {
   const harness = run("agent", { status: "pending", requestId }, undefined, null, null, false);

@@ -4,7 +4,12 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$ExpectedVersion,
   [Parameter(Mandatory = $true)]
-  [string]$ExpectedSha256
+  [string]$ExpectedSha256,
+  # Hashes of files every build changes, written by build-desktop-artifact.ts
+  # --payload-manifest-out. ProductVersion alone cannot tell builds of one
+  # version apart, so this is what proves the new payload was installed.
+  [Parameter(Mandatory = $true)]
+  [string]$PayloadManifestPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,6 +84,106 @@ function Stop-ExactAppProcesses {
     $summary = @($remaining | ForEach-Object { "PID $($_.ProcessId)" }) -join '; '
     throw "Captured Solla Code processes did not stop: $summary"
   }
+}
+
+# Reads the build's payload manifest. Same rules as
+# scripts/lib/windows-payload-manifest.ts; keep them in step. Windows
+# PowerShell 5.1 compatible: it unwraps one-element arrays from ConvertFrom-Json.
+function Read-PayloadManifest([string]$Path) {
+  $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+  if ($file.Length -gt 16384) {
+    throw "Windows payload manifest is too large: $Path"
+  }
+  try {
+    $data = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+  } catch {
+    throw "Windows payload manifest is not valid JSON: $Path"
+  }
+  # [pscustomobject] in a type test means [psobject], which a wrapped string
+  # also is; ConvertFrom-Json objects are PSCustomObject.
+  if ($data -isnot [System.Management.Automation.PSCustomObject]) {
+    throw 'Windows payload manifest is not an object.'
+  }
+  # Windows PowerShell reads JSON integers as Int32, PowerShell 7 as Int64.
+  $schemaVersion = $data.schemaVersion
+  if (($schemaVersion -isnot [int] -and $schemaVersion -isnot [long]) -or $schemaVersion -ne 1) {
+    throw "Windows payload manifest has schemaVersion $schemaVersion; expected 1."
+  }
+  # A JSON array property arrives as a list in both editions; @() keeps it whole.
+  if ($data.files -isnot [System.Collections.IList]) {
+    throw 'Windows payload manifest must list 1 to 16 files.'
+  }
+  $entries = @($data.files)
+  if ($entries.Count -lt 1 -or $entries.Count -gt 16) {
+    throw 'Windows payload manifest must list 1 to 16 files.'
+  }
+  $seen = @{}
+  $files = @()
+  for ($index = 0; $index -lt $entries.Count; $index++) {
+    $entry = $entries[$index]
+    if ($entry -isnot [System.Management.Automation.PSCustomObject]) {
+      throw "Windows payload manifest entry $index is not an object."
+    }
+    $relative = $entry.path
+    if ($relative -isnot [string] -or
+        $relative -cnotmatch '\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z' -or
+        @($relative.Split('/') | Where-Object { $_ -eq '.' -or $_ -eq '..' }).Count -gt 0) {
+      throw "Windows payload manifest entry $index has an invalid path."
+    }
+    $hash = $entry.sha256
+    if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-f]{64}\z') {
+      throw "Windows payload manifest entry $index ($relative) has an invalid sha256."
+    }
+    # Hashtable keys are case-insensitive, like Windows paths.
+    if ($seen.ContainsKey($relative)) {
+      throw "Windows payload manifest lists $relative twice."
+    }
+    $seen[$relative] = $true
+    $files += [pscustomobject]@{ Path = $relative; Sha256 = $hash }
+  }
+  $files
+}
+
+function Get-PayloadFileHash([string]$AppDirectory, [string]$RelativePath) {
+  $filePath = Join-Path $AppDirectory $RelativePath
+  if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+    return $null
+  }
+  (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# Hashes of the payload files as installed, $null for a missing one. Used
+# before the install to tell "left in place" apart from "some other build".
+function Get-InstalledPayloadHashes([string]$AppDirectory, $Files) {
+  $hashes = @{}
+  foreach ($entry in @($Files)) {
+    try {
+      $hashes[$entry.Path] = Get-PayloadFileHash -AppDirectory $AppDirectory -RelativePath $entry.Path
+    } catch {
+      $hashes[$entry.Path] = $null
+    }
+  }
+  $hashes
+}
+
+# Proves the installed files are this build's. The installer can exit 0 and
+# leave the previous build in place, and the version check cannot see that.
+function Assert-InstalledPayload([string]$AppDirectory, $Files, $PreviousHashes = @{}) {
+  foreach ($entry in @($Files)) {
+    $actual = Get-PayloadFileHash -AppDirectory $AppDirectory -RelativePath $entry.Path
+    if ($null -eq $actual) {
+      throw "Installed Solla Code payload is missing $($entry.Path)."
+    }
+    if ($actual -cne $entry.Sha256) {
+      $cause = if ($null -ne $PreviousHashes[$entry.Path] -and $PreviousHashes[$entry.Path] -ceq $actual) {
+        'It is unchanged since before the install, so the installer reported success but left the previous build in place.'
+      } else {
+        'The installer reported success but another build is installed.'
+      }
+      throw "Installed Solla Code payload does not match this build: $($entry.Path) is $actual, expected $($entry.Sha256). $cause ProductVersion is shared by every build of this version, so only these hashes tell them apart."
+    }
+  }
+  @($Files | ForEach-Object { "$($_.Path)=$($_.Sha256)" })
 }
 
 function Get-InstallDirectory {
@@ -484,6 +589,8 @@ $installerSha = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Has
 if ($installerSha -ne $ExpectedSha256.ToLowerInvariant()) {
   throw "Windows installer SHA-256 mismatch: $installerSha"
 }
+# Validated before the app is stopped, so a bad manifest changes nothing.
+$expectedPayload = @(Read-PayloadManifest $PayloadManifestPath)
 
 # A failed update must not leave the machine without Solla Code. Stopping the
 # app and then failing (processes slow to exit, an installer error) used to
@@ -520,6 +627,55 @@ function Restore-InstalledApp {
   }
 }
 
+# Names the Vibe work this restart ends, from the restart-impact file the
+# running server keeps in its state directory, so the deploy summary shows
+# lost work. Display only: it never waits for, stops or looks up a process,
+# and an unreadable file never delays or fails the install.
+function Get-VibeRestartImpactPath {
+  $base = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.solla-code' }
+  Join-Path $base 'userdata\vibe-restart-impact.json'
+}
+function Format-VibeText($Value, [int]$Max) {
+  # PowerShell 7 reads ISO timestamps in JSON as dates; 5.1 keeps strings.
+  if ($Value -is [datetime]) { $Value = $Value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
+  $text = ([string]$Value) -replace '[\x00-\x1f\x7f]+', ' '
+  if ($text.Length -gt $Max) { $text = $text.Substring(0, $Max - 1) + '...' }
+  $text
+}
+function Write-VibeRestartImpact([string]$Path) {
+  try {
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($file.Length -gt 262144) { return 'Vibe restart impact: unavailable (file too large).' }
+    $data = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entries = @($data.entries | Where-Object { $null -ne $_ })
+    $checked = Format-VibeText $data.checkedAt 40
+    # The server rewrites the list every 5 minutes; an older one is from a server that stopped.
+    $checkedAt = [datetime]::MinValue
+    if (-not [datetime]::TryParse($checked, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$checkedAt) -or
+        ([datetime]::UtcNow - $checkedAt).TotalMinutes -gt 10) {
+      return "Vibe restart impact: unavailable (the list from $checked is out of date)."
+    }
+    if ($entries.Count -eq 0) { return "Vibe restart impact (checked $checked): no Vibe background tasks or detached worker processes running." }
+    $lines = @("Vibe restart impact (checked $checked): this restart ends $($entries.Count) running Vibe job(s):")
+    foreach ($entry in ($entries | Select-Object -First 64)) {
+      $kind = if ($entry.kind -eq 'process') { 'detached process' } else { 'background task' }
+      $since = if ($entry.startedAt) { ', since ' + (Format-VibeText $entry.startedAt 40) } else { '' }
+      $lines += ('- {0} chat of "{1}": {2} {3}{4}' -f (Format-VibeText $entry.role 16), (Format-VibeText $entry.itemTitle 160), $kind, (Format-VibeText $entry.label 120), $since)
+    }
+    $lines -join [Environment]::NewLine
+  } catch [System.Management.Automation.ItemNotFoundException] {
+    'Vibe restart impact: unavailable (no list from the running server).'
+  } catch {
+    'Vibe restart impact: unavailable (unreadable list).'
+  }
+}
+
+try { Write-Output (Write-VibeRestartImpact (Get-VibeRestartImpactPath)) }
+catch { Write-Output 'Vibe restart impact: unavailable.' }
+
+# Diagnostic only: lets a mismatch say the old build was left in place.
+$previousPayloadHashes = Get-InstalledPayloadHashes -AppDirectory (Get-InstallDirectory) -Files $expectedPayload
+
 try {
   $wslProcesses = @(Get-AppWslProcesses)
   Request-AppQuit
@@ -538,12 +694,20 @@ try {
 Start-Sleep -Seconds 3
 Stop-ExactAppProcesses
 
-if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
-  throw "Installed Solla Code executable is missing: $appExecutable"
-}
-$installedVersion = (Get-Item -LiteralPath $appExecutable).VersionInfo.ProductVersion
-if ($installedVersion -ne $ExpectedVersion -and $installedVersion -ne "$ExpectedVersion.0") {
-  throw "Installed Solla Code version is $installedVersion; expected $ExpectedVersion"
+# A failed check relaunches whatever is installed, as a failed install does,
+# rather than leaving the machine with nothing running.
+try {
+  if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
+    throw "Installed Solla Code executable is missing: $appExecutable"
+  }
+  $installedVersion = (Get-Item -LiteralPath $appExecutable).VersionInfo.ProductVersion
+  if ($installedVersion -ne $ExpectedVersion -and $installedVersion -ne "$ExpectedVersion.0") {
+    throw "Installed Solla Code version is $installedVersion; expected $ExpectedVersion"
+  }
+  $installedPayload = Assert-InstalledPayload -AppDirectory (Get-InstallDirectory) -Files $expectedPayload -PreviousHashes $previousPayloadHashes
+} catch {
+  Restore-InstalledApp
+  throw
 }
 
 function Sync-SollaElevationService {
@@ -663,6 +827,7 @@ if ($consecutiveStableChecks -lt 6) {
 [pscustomobject]@{
   ComputerName = $env:COMPUTERNAME
   InstalledVersion = $installedVersion
+  Payload = @($installedPayload)
   RootProcessId = [int]$stableState.Roots[0].ProcessId
   RootParent = if ($null -eq $stableState.RootParent) { $null } else { $stableState.RootParent.Name }
   RootSessionId = [int]$stableState.RootSessionId

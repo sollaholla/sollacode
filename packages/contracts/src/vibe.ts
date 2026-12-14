@@ -142,6 +142,54 @@ export type VibeDeployQueuePolicy = typeof VibeDeployQueuePolicy.Type;
 export const VibeAutoDeploySettleMinutes = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 240 }),
 );
+/**
+ * Minutes a deploy waits for running Vibe work on this host before it starts
+ * the Deploy Agent. `0` (the default) installs at once.
+ */
+export const VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES = 120;
+export const VibePreInstallDrainMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES }),
+);
+/** Most entries a restart-impact list or drain record carries. */
+export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
+
+/**
+ * Running Vibe work a Solla restart would end: a background task the provider
+ * reported, or a process left running in a worker's job after its parent exited.
+ */
+export const VibeRestartImpactEntry = Schema.Struct({
+  threadId: ThreadId,
+  role: Schema.Literals(["Builder", "Advisor", "Reviewer"]),
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  itemTitle: Schema.String.check(Schema.isMaxLength(160)),
+  kind: Schema.Literals(["background-task", "process"]),
+  label: Schema.String.check(Schema.isMaxLength(120)),
+  pid: Schema.optionalKey(Schema.Int),
+  startedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
+
+/**
+ * The pre-install drain of one deploy. `waiting` is live (the deploy is held);
+ * the rest record how it started: `off` (setting off, installed at once),
+ * `cleared` (nothing left running), `bound` (the wait ran out) or
+ * `unavailable` (running work could not be read, so it installed at once).
+ * `entries` is what was still running then, which a restart of Solla ends.
+ */
+export const VibeDeployDrain = Schema.Struct({
+  state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),
+  minutes: VibePreInstallDrainMinutes,
+  startedAt: IsoDateTime,
+  until: Schema.NullOr(IsoDateTime),
+  entries: Schema.Array(VibeRestartImpactEntry).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+  notifiedThreadIds: Schema.Array(ThreadId).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+});
+export type VibeDeployDrain = typeof VibeDeployDrain.Type;
 export const VibeDeployedCommit = Schema.String.check(
   Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
 );
@@ -286,6 +334,10 @@ export const VibeBoard = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
   autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
@@ -537,6 +589,8 @@ export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Pre-install drain of the current or last deploy attempt. */
+  deployDrain: Schema.optionalKey(Schema.NullOr(VibeDeployDrain)),
   carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
   deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
@@ -614,6 +668,7 @@ export const VibeDeployAttempt = Schema.Struct({
   attemptId: NonNegativeInt,
   deployStatus: Schema.Literals(["succeeded", "failed"]),
   deployedCommit: VibeReleaseHistoryEntry.fields.deployedCommit,
+  deployDrain: VibeReleaseHistoryEntry.fields.deployDrain,
   deployThreadId: VibeReleaseHistoryEntry.fields.deployThreadId,
   deploySummary: VibeReleaseHistoryEntry.fields.deploySummary,
   deployError: VibeReleaseHistoryEntry.fields.deployError,
@@ -929,6 +984,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   autoReleaseReview: Schema.optional(Schema.Boolean),
   deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
   autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
+  preInstallDrainMinutes: Schema.optional(VibePreInstallDrainMinutes),
   deployMode: Schema.optional(VibeDeployMode),
   deployWorkflowFiles: Schema.optional(
     Schema.Array(VibeDeployWorkflowFile).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES)),
@@ -1257,6 +1313,10 @@ export const VibeReleasePreviewResult = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
   autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */

@@ -436,6 +436,7 @@ it.effect(
                 autoReleaseReview: true,
                 deployQueuePolicy: "every" as const,
                 autoDeploySettleMinutes: 0,
+                preInstallDrainMinutes: 0,
                 deployMode: "manual" as const,
                 deployWorkflowFiles: [],
                 deployPrompt: null,
@@ -470,6 +471,7 @@ it.effect(
               autoReleaseReview: true,
               deployQueuePolicy: "every" as const,
               autoDeploySettleMinutes: 0,
+              preInstallDrainMinutes: 0,
               deployMode: "manual",
               deployWorkflowFiles: [],
               deployPrompt: null,
@@ -500,6 +502,7 @@ it.effect(
                   autoReleaseReview: input.autoReleaseReview ?? true,
                   deployQueuePolicy: input.deployQueuePolicy ?? "every",
                   autoDeploySettleMinutes: input.autoDeploySettleMinutes ?? 0,
+                  preInstallDrainMinutes: input.preInstallDrainMinutes ?? 0,
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
                   deployPrompt: input.deployPrompt ?? null,
@@ -622,6 +625,7 @@ it.effect(
         deployMode: "auto",
         deployQueuePolicy: "newest",
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 45,
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
         builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
@@ -635,6 +639,8 @@ it.effect(
       assert.strictEqual(updated.board?.board.deployQueuePolicy, "newest");
       assert.strictEqual(updated.board?.board.autoDeploySettleMinutes, 0);
       assert.include(updated.detail, "deployQueuePolicy=newest");
+      assert.strictEqual(updated.board?.board.preInstallDrainMinutes, 45);
+      assert.include(updated.detail, "preInstallDrainMinutes=45");
       assert.include(updates[1] as object, { gitRepoPath: "./app" });
       const cleared = yield* handleVibeBoard({
         action: "update_board",
@@ -784,6 +790,7 @@ it.effect(
         autoReleaseReview: true,
         deployQueuePolicy: "every" as const,
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
         deployMode: "manual" as const,
         deployWorkflowFiles: [],
         deployPrompt: null,

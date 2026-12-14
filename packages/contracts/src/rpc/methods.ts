@@ -224,6 +224,7 @@ export const WS_METHODS = {
   serverDeleteChatHistory: "server.deleteChatHistory",
   serverScheduleDatabaseCompaction: "server.scheduleDatabaseCompaction",
   serverCancelDatabaseCompaction: "server.cancelDatabaseCompaction",
+  serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   webPushStatus: "webPush.status",
   webPushSubscribe: "webPush.subscribe",
   webPushUnsubscribe: "webPush.unsubscribe",

@@ -7,6 +7,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
 
+import {
+  parseWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_MANIFEST_MAX_BYTES,
+} from "./lib/windows-payload-manifest.ts";
+
 interface CommandResult {
   readonly exitCode: number;
   readonly stderr: string;
@@ -40,6 +45,7 @@ export interface WindowsReleaseBuildContext {
 
 const WINDOWS_ARCH = "x64";
 const WINDOWS_INSTALLER_SCRIPT = "windows-release-install.ps1";
+const WINDOWS_PAYLOAD_MANIFEST = "windows-payload.json";
 const SSH_OPTIONS = [
   "-o",
   "BatchMode=yes",
@@ -230,6 +236,7 @@ export function resolveWindowsSshDestinations(input: {
 export function buildWindowsArtifactArgs(input: {
   readonly artifactBuildScript: string;
   readonly outputDirectory: string;
+  readonly payloadManifestOut: string;
   readonly resourceMonitorPrebuild: string;
   readonly wslPrebuild: string;
 }): ReadonlyArray<string> {
@@ -247,6 +254,8 @@ export function buildWindowsArtifactArgs(input: {
     input.resourceMonitorPrebuild,
     "--wsl-prebuild",
     input.wslPrebuild,
+    "--payload-manifest-out",
+    input.payloadManifestOut,
   ];
 }
 
@@ -580,14 +589,43 @@ async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Pr
   }
 }
 
-function sha256(filePath: string): string {
+// Streamed: the installer is a couple of hundred megabytes.
+async function sha256(filePath: string): Promise<string> {
   const hash = NodeCrypto.createHash("sha256");
-  hash.update(NodeFS.readFileSync(filePath));
+  for await (const chunk of NodeFS.createReadStream(filePath)) hash.update(chunk as Buffer);
   return hash.digest("hex");
 }
 
 function powerShellLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
+}
+
+/** The ssh command that runs the guarded installer from `remoteDirectory` under the user profile. */
+export function buildWindowsInstallCommand(input: {
+  readonly installerName: string;
+  readonly installerSha256: string;
+  readonly remoteDirectory: string;
+  readonly version: string;
+}): string {
+  const remotePath = (name: string) =>
+    `(Join-Path $env:USERPROFILE ${powerShellLiteral(`${input.remoteDirectory}/${name}`)})`;
+  return [
+    "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command",
+    `"& ${remotePath(WINDOWS_INSTALLER_SCRIPT)}`,
+    `-InstallerPath ${remotePath(input.installerName)}`,
+    `-ExpectedVersion ${powerShellLiteral(input.version)}`,
+    `-ExpectedSha256 ${powerShellLiteral(input.installerSha256)}`,
+    `-PayloadManifestPath ${remotePath(WINDOWS_PAYLOAD_MANIFEST)}"`,
+  ].join(" ");
+}
+
+/** Reads the manifest the Windows build wrote, refusing one the installer would reject. */
+function readWindowsPayloadManifest(filePath: string) {
+  const resolved = assertExistingFile(filePath, "The Windows payload manifest");
+  if (NodeFS.statSync(resolved).size > WINDOWS_PAYLOAD_MANIFEST_MAX_BYTES) {
+    throw new Error(`The Windows payload manifest at ${resolved} is too large.`);
+  }
+  return parseWindowsPayloadManifest(NodeFS.readFileSync(resolved, "utf8"));
 }
 
 async function createRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
@@ -681,12 +719,16 @@ export async function installWindowsReleaseOverSshIfAvailable(
       outputDirectory,
       `Solla-Code-${context.version}-${WINDOWS_ARCH}.exe`,
     );
+    // In the fresh temporary directory, so it can never be a stale copy from
+    // an earlier build of the same version.
+    const payloadManifestPath = NodePath.join(temporaryDirectory, WINDOWS_PAYLOAD_MANIFEST);
 
     await runCommand(
       process.execPath,
       buildWindowsArtifactArgs({
         artifactBuildScript: context.artifactBuildScript,
         outputDirectory,
+        payloadManifestOut: payloadManifestPath,
         resourceMonitorPrebuild,
         wslPrebuild,
       }),
@@ -696,6 +738,10 @@ export async function installWindowsReleaseOverSshIfAvailable(
       },
     );
     assertExistingFile(artifactPath, "The Windows NSIS release artifact");
+    const payloadSummary = readWindowsPayloadManifest(payloadManifestPath)
+      .files.map((file) => `${NodePath.posix.basename(file.path)} ${file.sha256.slice(0, 12)}`)
+      .join(", ");
+    const installerSha256 = await sha256(artifactPath);
 
     await createRemoteDirectory(probe, remoteDirectory);
     remoteDirectoryCreated = true;
@@ -710,14 +756,18 @@ export async function installWindowsReleaseOverSshIfAvailable(
       installerScriptPath,
       `${remoteDirectory}/${WINDOWS_INSTALLER_SCRIPT}`,
     );
+    await copyToWindows(
+      probe,
+      payloadManifestPath,
+      `${remoteDirectory}/${WINDOWS_PAYLOAD_MANIFEST}`,
+    );
 
-    const installerCommand = [
-      "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command",
-      `"& (Join-Path $env:USERPROFILE ${powerShellLiteral(`${remoteDirectory}/${WINDOWS_INSTALLER_SCRIPT}`)})`,
-      `-InstallerPath (Join-Path $env:USERPROFILE ${powerShellLiteral(`${remoteDirectory}/${installerName}`)})`,
-      `-ExpectedVersion ${powerShellLiteral(context.version)}`,
-      `-ExpectedSha256 ${powerShellLiteral(sha256(artifactPath))}"`,
-    ].join(" ");
+    const installerCommand = buildWindowsInstallCommand({
+      installerName,
+      installerSha256,
+      remoteDirectory,
+      version: context.version,
+    });
     await runCommand(
       "ssh",
       [...SSH_OPTIONS, ...SSH_KEEPALIVE_OPTIONS, probe.destination, installerCommand],
@@ -731,7 +781,7 @@ export async function installWindowsReleaseOverSshIfAvailable(
     });
     await verifyExternalWindowsHealth(probe);
     process.stdout.write(
-      `Windows ${context.version} is installed, running with --auto-resume, and remotely healthy.\n`,
+      `Windows ${context.version} is installed with this build's payload (${payloadSummary}), running with --auto-resume, and remotely healthy.\n`,
     );
     return true;
   } finally {
