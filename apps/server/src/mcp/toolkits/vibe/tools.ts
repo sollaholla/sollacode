@@ -17,6 +17,8 @@ import {
   VibeSubmitWorkInput,
   VibeToolError,
   VibeToolResult,
+  VibeVerificationInput,
+  VibeVerificationResult,
 } from "./types.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, VibeBoards];
@@ -107,7 +109,20 @@ const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
   .annotate(Tool.Title, "Inspect attested CI")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, true);
+
+export const VibeVerificationTool = Tool.make("vibe_verification", {
+  description:
+    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. Cite a passed receipt in evidence as source runner with artifact receipt:<id>. Reports unsupported when the owner has not enabled the runner.",
+  parameters: VibeVerificationInput,
+  success: VibeVerificationResult,
+  failure: VibeToolError,
+  dependencies: [McpInvocationContext.McpInvocationContext],
+})
+  .annotate(Tool.Title, "Vibe verification runner")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
 export const VibeToolkit = Toolkit.make(
@@ -117,6 +132,7 @@ export const VibeToolkit = Toolkit.make(
   VibeSubmitReviewTool,
   VibeSubmitReleaseDecisionTool,
   VibeSubmitDeployResultTool,
+  VibeVerificationTool,
 );
 
 export const VibeBoardTool = Tool.make("vibe_board", {

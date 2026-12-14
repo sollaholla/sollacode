@@ -147,6 +147,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { expandHomePath } from "../pathExpansion.ts";
@@ -2592,7 +2593,16 @@ export const make = Effect.gen(function* () {
           const latest = yield* store
             .latestReview(item.itemId)
             .pipe(Effect.mapError(storeFailure("checking staged review")));
-          const blockers = releaseBlockers(item, Option.getOrNull(latest));
+          const review = Option.getOrNull(latest);
+          const blockers = releaseBlockers(
+            item,
+            review,
+            yield* runnerGateFor({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: review?.reviewedCommit,
+            }),
+          );
           if (blockers.length)
             return yield* new VibeInvalidRequestError({
               detail: clip(
@@ -6241,7 +6251,12 @@ export const make = Effect.gen(function* () {
           summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
         };
         if (vibeReviewPasses(grades, next.targetGrade)) {
-          const blockers = reviewBlockers(item, next);
+          const runner = yield* runnerGateFor({
+            repositoryRoot: item.repositoryRoot,
+            worktreePath: item.worktreePath,
+            commit: next.reviewedCommit,
+          });
+          const blockers = reviewBlockers(item, next, runner);
           if (blockers.length) {
             const detail = clip("Retest before approval. " + blockers.join(". "), 1800);
             yield* addNote({ item, kind: "system", text: clip(detail, VIBE_NOTE_MAX_LENGTH) });

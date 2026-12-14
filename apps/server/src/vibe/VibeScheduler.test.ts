@@ -2283,7 +2283,7 @@ describe("VibeScheduler in a folder project", () => {
           [
             invalid({ ...check, source: "private".repeat(10000) }),
             "evidence.checks[0].source",
-            "reviewer|builder|attested-ci",
+            "reviewer|builder|runner|attested-ci",
           ],
           [invalid(null), "evidence.checks[0]", "criterion"],
           [{ ...input, summary: null }, "summary", "string"],

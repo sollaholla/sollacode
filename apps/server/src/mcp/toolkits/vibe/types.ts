@@ -184,6 +184,28 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
 });
 export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
 
+export const VibeVerificationInput = Schema.Struct({
+  action: Schema.Literals(["list", "get", "run"]).annotate({
+    description:
+      "list: owner-approved commands, this review's commit and receipts. get: one receipt with its result files. run: start a command on this review's exact commit, or reuse a passed receipt.",
+  }),
+  commandId: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(64)).annotate({
+      description: "For run: a command id from list.",
+    }),
+  ),
+  receiptId: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(64)).annotate({ description: "For get: a receipt id." }),
+  ),
+});
+export type VibeVerificationInput = typeof VibeVerificationInput.Type;
+
+export const VibeVerificationResult = Schema.Struct({
+  action: Schema.String,
+  result: Schema.Unknown,
+});
+export type VibeVerificationResult = typeof VibeVerificationResult.Type;
+
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
   detail: Schema.String,

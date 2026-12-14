@@ -30,6 +30,7 @@ import {
 } from "@t3tools/contracts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -3089,7 +3090,12 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const blockers = reviewBlockers(item, review);
+        const runner = yield* runnerGateFor({
+          repositoryRoot: item.repositoryRoot,
+          worktreePath: item.worktreePath,
+          commit: review.reviewedCommit,
+        });
+        const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
           yield* invalidateVerdict(
             item,
@@ -4183,7 +4189,15 @@ export const make = Effect.gen(function* () {
                 : !release.autoApproved && release.createdAt === item.releaseApprovedAt),
           );
         if (!explicitOverride) {
-          const blockers = releaseBlockers(item, latest);
+          const blockers = releaseBlockers(
+            item,
+            latest,
+            yield* runnerGateFor({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: latest?.reviewedCommit,
+            }),
+          );
           if (atAdmission && !blockers.length) {
             const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
@@ -4537,9 +4551,17 @@ export const make = Effect.gen(function* () {
               .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
               .toSorted((left, right) => left.round - right.round)
               .at(-1) ?? null;
+          // The fast path rechecks the runner gate like every other release path.
+          const fastRunner = latestGradedReview
+            ? yield* runnerGateFor({
+                repositoryRoot: item.repositoryRoot,
+                worktreePath: item.worktreePath,
+                commit: latestGradedReview.reviewedCommit,
+              })
+            : undefined;
           const reviewedCommit =
             latestGradedReview?.status === "passed" &&
-            !reviewBlockers(item, latestGradedReview).length
+            !reviewBlockers(item, latestGradedReview, fastRunner).length
               ? (latestGradedReview.reviewedCommit ?? null)
               : null;
           if (reviewedCommit !== null) {

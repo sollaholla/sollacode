@@ -63,6 +63,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "vibe_submit_release_decision",
   "vibe_submit_review",
   "vibe_submit_work",
+  "vibe_verification",
   "workspace_consult",
   "workspace_orchestration",
 ] as const;
@@ -926,6 +927,12 @@ export function describeSollaToolCall(
       return described("send", "Handed the work in for review", text(args, "summary"));
     case "vibe_submit_review":
       return described("approval", "Submitted the review grades", text(args, "summary"));
+    case "vibe_verification":
+      return text(args, "action") === "run"
+        ? described("task", "Ran a verification command", text(args, "commandId"))
+        : text(args, "action") === "get"
+          ? described("task", "Read a verification receipt")
+          : described("task", "Listed verification commands");
     case "vibe_submit_deploy_result":
       return described(
         "rocket",
