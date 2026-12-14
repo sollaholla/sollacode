@@ -217,7 +217,7 @@ export async function openObjectStore(
 const gitDirectories = new Map<ObjectFormat, string>();
 
 /** A private, empty bare git directory with a fixed config, made once per process. */
-function runnerGitDirectory(format: ObjectFormat) {
+export function runnerGitDirectory(format: ObjectFormat) {
   const existing = gitDirectories.get(format);
   if (existing && realDirectory(existing)) return existing;
   const directory = ensurePrivateDirectory(
@@ -257,7 +257,7 @@ interface GitOptions {
 
 const MAX_GIT_STDERR = 2048;
 // eslint-disable-next-line no-control-regex -- control characters are what it removes.
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]+/gu;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/gu;
 
 /**
  * Starts git with the runner's fixed environment. Its stderr is always
@@ -309,10 +309,11 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
     });
     child.stdin.on("error", () => undefined);
     child.stdin.end(options.input ?? "");
-    child.on("error", (error) => {
+    child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      reject(error);
+      // A git that cannot start is a host problem: unsupported, never a failed run.
+      reject(new SnapshotRefused(`git ${args[0]} could not start (${error.code ?? "error"})`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -600,10 +601,21 @@ export async function writeSnapshot(
   );
   const onAbort = () => child.kill("SIGKILL");
   signal?.addEventListener("abort", onAbort, { once: true });
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", resolve);
-  });
+  // Settles exactly once, never rejects: a start failure is a status like an exit.
+  const exited = new Promise<{ readonly code: number | null; readonly startError?: string }>(
+    (resolve) => {
+      child.on("error", (error: NodeJS.ErrnoException) =>
+        resolve({ code: null, startError: error.code ?? "error" }),
+      );
+      child.on("close", (code) => resolve({ code }));
+    },
+  );
+  /** Why git stopped early, once it has: its start error or exit status and stderr. */
+  const stoppedEarly = async () => {
+    const { code, startError } = await exited;
+    if (startError) return new SnapshotRefused(`git cat-file could not start (${startError})`);
+    return code !== 0 ? new SnapshotRefused(failure(code)) : undefined;
+  };
   child.stdin.on("error", () => undefined);
   child.stdin.end(plan.entries.map((entry) => entry.oid + "\n").join(""));
   const directories = new Set<string>();
@@ -663,9 +675,9 @@ export async function writeSnapshot(
       }
     }
     if (current || index !== plan.entries.length || pending.length)
-      throw new SnapshotRefused("incomplete object stream");
-    const code = await exited;
-    if (code !== 0) throw new SnapshotRefused(failure(code));
+      throw (await stoppedEarly()) ?? new SnapshotRefused("incomplete object stream");
+    const stopped = await stoppedEarly();
+    if (stopped) throw stopped;
   } catch (error) {
     if (current) NodeFS.closeSync(current.fd);
     child.kill("SIGKILL");

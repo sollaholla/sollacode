@@ -8,7 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 
-import { sha256Hex } from "./files.ts";
+import { isWindows, sha256Hex } from "./files.ts";
 import {
   type ReceiptStore,
   type VerificationReceipt,
@@ -30,6 +30,7 @@ import {
   gitArgs,
   gitEnv,
   openObjectStore,
+  runnerGitDirectory,
   checkDiskBudget,
   planSnapshot,
   resolveCommit,
@@ -40,7 +41,10 @@ const limits = { maxFiles: 1000, maxSnapshotBytes: 10 * 1024 * 1024 };
 
 // The real git binary behind the one on PATH, pinned the way an owner pins it.
 const gitPath = NodeFS.realpathSync(
-  NodePath.join(NodeChildProcess.execFileSync("git", ["--exec-path"]).toString().trim(), "git"),
+  NodePath.join(
+    NodeChildProcess.execFileSync("git", ["--exec-path"]).toString().trim(),
+    isWindows ? "git.exe" : "git",
+  ),
 );
 const pinnedGit = { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) };
 const source = () => ({ repositoryRoot: repo, git: pinnedGit });
@@ -53,7 +57,8 @@ const git = (...args: string[]) =>
     env: {
       PATH: process.env.PATH ?? "",
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: NodeOS.devNull,
+      // Git for Windows refuses `\\.\nul` (os.devNull there) but accepts `NUL`.
+      GIT_CONFIG_GLOBAL: isWindows ? "NUL" : NodeOS.devNull,
       GIT_AUTHOR_NAME: "Example",
       GIT_AUTHOR_EMAIL: "dev@example.com",
       GIT_COMMITTER_NAME: "Example",
@@ -367,6 +372,75 @@ describe("snapshots", () => {
     NodeAssert.ok(args.includes("core.hooksPath=" + NodePath.join("C:/g", "no-hooks")));
     NodeAssert.ok(!args.some((arg) => arg.includes(NodeOS.devNull)));
   });
+
+  it("keeps git's empty config and hooks inside its private directory, and real git runs there", () => {
+    const gitDir = runnerGitDirectory("sha1");
+    try {
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(gitDir, "empty-config"), "utf8"), "");
+      NodeAssert.equal(NodeFS.readdirSync(NodePath.join(gitDir, "no-hooks")).length, 0);
+      const run = (args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(pinnedGit.path, gitArgs(gitDir, args), {
+          cwd: gitDir,
+          env: gitEnv(
+            { git: pinnedGit.path, gitDir, objects: NodePath.join(repo, ".git", "objects") },
+            64 * 1024 * 1024,
+          ),
+        }).toString();
+      NodeAssert.match(run(["--version"]), /^git version \d+\.\d+/u);
+      // Reads the global config file itself, the step Git for Windows failed on.
+      NodeAssert.equal(run(["config", "--global", "--list"]), "");
+    } finally {
+      NodeFS.rmSync(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  /** A pinned stand-in for git: a shell script, hashed like the real one. */
+  const pinnedScript = (name: string, body: string, mode = 0o755) => {
+    const path = NodePath.join(root, name);
+    NodeFS.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode });
+    return { ...source(), git: { path, sha256: sha256Hex(NodeFS.readFileSync(path)) } };
+  };
+
+  it.skipIf(NodePath.sep !== "/")("refuses a git that runs but reports no version", async () => {
+    write("a.txt", "a");
+    const sha = commit();
+    NodeAssert.equal(
+      await refusal(resolveCommit(pinnedScript("quiet-git", "echo hello"), sha)),
+      "git did not report a version",
+    );
+  });
+
+  it.skipIf(NodePath.sep !== "/")(
+    "reports a pinned git that cannot start as unsupported, not failed",
+    async () => {
+      write("a.txt", "a");
+      const sha = commit();
+      NodeAssert.match(
+        await refusal(resolveCommit(pinnedScript("no-exec-git", "exit 0", 0o644), sha)),
+        /git --version could not start \(EACCES\)/u,
+      );
+    },
+  );
+
+  it.skipIf(NodePath.sep !== "/")(
+    "keeps git's reason when cat-file fails while writing",
+    async () => {
+      write("a.txt", "a");
+      const identity = await resolveCommit(source(), commit());
+      const plan = await planSnapshot(source(), identity, undefined, limits);
+      // Behaves like git except for the blob stream, which dies with a message.
+      const failing = pinnedScript(
+        "failing-git",
+        `for a in "$@"; do if [ "$a" = "--batch" ]; then echo "fatal: cat-file died" >&2; exit 128; fi; done\nexec "${pinnedGit.path}" "$@"`,
+      );
+      const out = NodePath.join(root, "out-failing");
+      NodeFS.mkdirSync(out);
+      NodeAssert.match(
+        await refusal(writeSnapshot(failing, identity, plan, out)),
+        /git cat-file failed \(exit 128\): fatal: cat-file died/u,
+      );
+    },
+  );
 
   it.skipIf(NodePath.sep !== "/")("reports why the pinned git could not run", async () => {
     write("a.txt", "a");
