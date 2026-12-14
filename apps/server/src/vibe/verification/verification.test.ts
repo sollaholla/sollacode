@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import { describe, it } from "vite-plus/test";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
+import { isForbiddenWorkspaceRootPath } from "@t3tools/shared/fileView";
 
 import {
   VerificationConfig,
@@ -22,12 +23,15 @@ import { openReceiptStore, receiptProves } from "./receipts.ts";
 import { PathCollisions, repoPathProblem } from "./repoPaths.ts";
 import { linkReadOnlyNodeModules, receiptKey, runVerification } from "./runner.ts";
 import {
+  createRunTempDirectory,
   expandArgv,
   hostVerificationEnv,
   isSensitiveVerificationEnvKey,
   runLayout,
+  runTempPrefix,
   sandboxArgs,
   sandboxEnv,
+  sweepRunTempDirectories,
 } from "./sandbox.ts";
 
 const decodeConfig = Schema.decodeUnknownExit(VerificationConfig);
@@ -280,6 +284,58 @@ describe("sandbox arguments", () => {
         "--",
         "/usr/bin/node",
         "-v",
+      ],
+    );
+  });
+
+  it("grants an explicit write root when the run temp folder lives outside the snapshot", () => {
+    const externalTmp = "/private/var/folders/example/T/solla-vibe-verify-tmp-abc-123";
+    const externalLayout = runLayout("/runs/r1", externalTmp);
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["/opt/example"], layout: externalLayout },
+        "solla_verify_p4",
+        ["/usr/bin/node", "-v"],
+        false,
+      ),
+      [
+        "sandbox",
+        "-C",
+        externalLayout.work,
+        "-P",
+        "solla_verify_p4",
+        "-c",
+        `permissions.solla_verify_p4.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},'${externalTmp}'='write',':slash_tmp'='none','/opt/example'='read'}`,
+        "-c",
+        "permissions.solla_verify_p4.network.enabled=false",
+        "--",
+        "/usr/bin/node",
+        "-v",
+      ],
+    );
+    const winTmp = "C:\\Users\\me\\AppData\\Local\\Temp\\solla-vibe-verify-tmp-abc-123";
+    const winLayout = runLayout("C:\\runs\\r1", winTmp);
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["C:/ProgramData/miniconda3"], layout: winLayout },
+        "solla_verify_p5",
+        ["C:/Python/python.exe"],
+        true,
+      ),
+      [
+        "sandbox",
+        "--enable",
+        "prefer_mxc",
+        "-C",
+        winLayout.work,
+        "-P",
+        "solla_verify_p5",
+        "-c",
+        `permissions.solla_verify_p5.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},'${winTmp}'='write','C:/ProgramData/miniconda3'='read'}`,
+        "-c",
+        "permissions.solla_verify_p5.network.enabled=false",
+        "--",
+        "C:/Python/python.exe",
       ],
     );
   });
@@ -746,6 +802,232 @@ describe("host-worktree verification security and isolation", () => {
       if (prevSecret === undefined) delete process.env.T3CODE_TEST_SECRET_TOKEN;
       else process.env.T3CODE_TEST_SECRET_TOKEN = prevSecret;
       NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("verification run temp placement outside Solla userdata", () => {
+  const posix = !isWindows;
+
+  it.skipIf(!posix)(
+    "hands commands a private 0700 TMPDIR outside stateDir/baseDir that passes isForbiddenWorkspaceRootPath in both runner modes and removes it after each run",
+    async () => {
+      const scratch = NodeFS.realpathSync.native(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-tmp-regression-")),
+      );
+      try {
+        // Realistic Solla layout: <home>/.solla-code/userdata/vibe-verification/runs
+        const homeDir = NodePath.join(scratch, "home-me");
+        const baseDir = NodePath.join(homeDir, ".solla-code");
+        const stateDir = NodePath.join(baseDir, "userdata");
+        const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
+        const repo = NodePath.join(scratch, "repo");
+        NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+        NodeFS.mkdirSync(repo, { recursive: true });
+
+        // Confirm the path guard rejects paths inside stateDir/vibe-verification (the original bug).
+        NodeAssert.equal(
+          isForbiddenWorkspaceRootPath(NodePath.join(runsDirectory, "run-1", "tmp"), {
+            stateDir,
+            baseDir,
+            homeDir,
+          }),
+          true,
+        );
+
+        const gitBin = NodeFS.realpathSync.native(
+          NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim(),
+        );
+        const gitSha = await hashFile(gitBin, 2 * 1024 * 1024 * 1024);
+        NodeAssert.ok(gitSha);
+
+        const git = (...args: string[]) =>
+          NodeChildProcess.execFileSync(gitBin, args, {
+            cwd: repo,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_GLOBAL: NodeOS.devNull,
+              GIT_AUTHOR_NAME: "Acme",
+              GIT_AUTHOR_EMAIL: "work@example.com",
+              GIT_COMMITTER_NAME: "Acme",
+              GIT_COMMITTER_EMAIL: "work@example.com",
+            },
+          }).trim();
+        git("init", "-b", "main");
+        NodeFS.writeFileSync(NodePath.join(repo, "hello.txt"), "hello\n");
+        git("add", ".");
+        git("commit", "-m", "init");
+        const commit = git("rev-parse", "HEAD");
+
+        // Fake codex harness that enforces the sandbox profile's filesystem rules
+        // so sandbox-mode runVerification is exercised end-to-end without requiring
+        // an external codex binary in CI.
+        const fakeCodex = NodePath.join(scratch, "fake-codex");
+        const fakeCodexSource = [
+          `#!${process.execPath}`,
+          "const cp = require('node:child_process');",
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          "const args = process.argv.slice(2);",
+          "if (args[0] === '--version') { console.log('codex-cli 0.177.4'); process.exit(0); }",
+          "const sep = args.indexOf('--');",
+          "if (args[0] !== 'sandbox' || sep < 0) process.exit(90);",
+          "const cwdIdx = args.indexOf('-C');",
+          "const cwd = cwdIdx >= 0 ? args[cwdIdx + 1] : process.cwd();",
+          "const fsRule = args.find((a) => a.includes('.filesystem=')) || '';",
+          "const cmd = args.slice(sep + 1);",
+          "const prog = cmd[0];",
+          "const tmp = process.env.TMPDIR || '';",
+          "if (!tmp || !fsRule.includes(`'${tmp}'='write'`) || !fsRule.includes(\"':slash_tmp'='none'\")) {",
+          "  console.error('missing tmp write root or slash_tmp deny in profile: ' + fsRule);",
+          "  process.exit(91);",
+          "}",
+          "const target = cmd[1] || '';",
+          "if (prog === '/usr/bin/curl') process.exit(7);",
+          "if (prog === '/bin/cat' || prog === '/usr/bin/touch') {",
+          "  const resolved = path.resolve(target);",
+          "  const allowed = resolved === path.resolve(tmp) || resolved.startsWith(path.resolve(tmp) + path.sep) || resolved === path.resolve(cwd) || resolved.startsWith(path.resolve(cwd) + path.sep);",
+          "  if (!allowed) process.exit(1);",
+          "}",
+          "const res = cp.spawnSync(prog, cmd.slice(1), { cwd, env: process.env, stdio: 'inherit' });",
+          "process.exit(res.status ?? 1);",
+        ].join("\n");
+        NodeFS.writeFileSync(fakeCodex, fakeCodexSource + "\n", { mode: 0o755 });
+        const codexSha = await hashFile(fakeCodex, 2 * 1024 * 1024 * 1024);
+        NodeAssert.ok(codexSha);
+
+        const store = openReceiptStore(stateDir);
+        NodeAssert.ok(store);
+
+        const inspectScript = [
+          "const fs = require('node:fs');",
+          "const os = require('node:os');",
+          "const path = require('node:path');",
+          "const tmpdir = process.env.TMPDIR;",
+          "const temp = process.env.TEMP;",
+          "const tmp = process.env.TMP;",
+          "if (!tmpdir || tmpdir !== temp || tmpdir !== tmp) process.exit(11);",
+          "if (path.resolve(os.tmpdir()) !== path.resolve(tmpdir)) process.exit(12);",
+          "const stat = fs.lstatSync(tmpdir);",
+          "if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0) process.exit(13);",
+          "const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'fixture-repo-'));",
+          "fs.writeFileSync(path.join(fixture, 'marker.txt'), 'ok');",
+          "console.log('RUN_TMP=' + tmpdir);",
+          "console.log('FIXTURE=' + fixture);",
+        ].join(" ");
+
+        const assertMode = async (mode: "host-worktree" | "sandbox") => {
+          const cmd: VerificationCommand = {
+            id: `tmp-check-${mode}`,
+            argv: [process.execPath, "-e", inspectScript],
+            timeoutSeconds: 60,
+            resultFiles: [],
+            captureStdout: true,
+          };
+          const proj: VerificationProject = {
+            repositoryRoot: repo,
+            codex:
+              mode === "sandbox"
+                ? { path: fakeCodex, sha256: codexSha }
+                : { path: "host-worktree", sha256: "0".repeat(64) },
+            git: { path: gitBin, sha256: gitSha },
+            limits: { diskReserveBytes: 1, memoryReserveBytes: 0 },
+            commands: [cmd],
+          };
+          const receipt = await runVerification({
+            store,
+            runsDirectory,
+            stateDir,
+            baseDir,
+            project: proj,
+            command: cmd,
+            commit,
+            key: receiptKey(proj, cmd, commit),
+            now: () => "2026-12-14T19:00:00.000Z",
+            executionMode: mode,
+            ...(mode === "sandbox" ? { allowUncontainedHostForTests: true } : {}),
+          });
+          NodeAssert.equal(receipt.status, "passed", `${mode}: ${receipt.reason ?? ""}`);
+          const tmpMatch = /RUN_TMP=(.+)$/mu.exec(receipt.stdoutTail ?? "");
+          const fixtureMatch = /FIXTURE=(.+)$/mu.exec(receipt.stdoutTail ?? "");
+          NodeAssert.ok(tmpMatch?.[1], `${mode}: expected RUN_TMP in stdout`);
+          NodeAssert.ok(fixtureMatch?.[1], `${mode}: expected FIXTURE in stdout`);
+          const handedTmp = tmpMatch[1].trim();
+          const handedFixture = fixtureMatch[1].trim();
+          NodeAssert.equal(
+            isForbiddenWorkspaceRootPath(handedTmp, { stateDir, baseDir, homeDir }),
+            false,
+            `${mode}: handed TMPDIR must not be forbidden (${handedTmp})`,
+          );
+          NodeAssert.equal(
+            isForbiddenWorkspaceRootPath(handedFixture, { stateDir, baseDir, homeDir }),
+            false,
+            `${mode}: fixture repo under TMPDIR must not be forbidden (${handedFixture})`,
+          );
+          // Per-run temp directory must be deleted after the run completes.
+          NodeAssert.equal(NodeFS.existsSync(handedTmp), false, `${mode}: temp dir still exists`);
+        };
+
+        await assertMode("host-worktree");
+        await assertMode("sandbox");
+
+        // Even when the server's TMPDIR is tainted inside stateDir, createRunTempDirectory
+        // falls back outside stateDir/baseDir to a non-forbidden OS temp location.
+        const taintedTmp = NodePath.join(stateDir, "tainted-tmp");
+        NodeFS.mkdirSync(taintedTmp, { recursive: true, mode: 0o700 });
+        const fallbackTmp = createRunTempDirectory(runsDirectory, {
+          stateDir,
+          baseDir,
+          homeDir,
+          osTmpDir: taintedTmp,
+        });
+        NodeAssert.ok(fallbackTmp, "expected fallback run temp directory");
+        try {
+          NodeAssert.equal(
+            isForbiddenWorkspaceRootPath(fallbackTmp, { stateDir, baseDir, homeDir }),
+            false,
+          );
+          NodeAssert.equal(fallbackTmp.startsWith(stateDir), false);
+          NodeAssert.equal(fallbackTmp.startsWith(baseDir), false);
+        } finally {
+          NodeFS.rmSync(fallbackTmp, { recursive: true, force: true });
+        }
+      } finally {
+        NodeFS.rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("sweeps only leftover run temp folders scoped to its own runsDirectory", async () => {
+    const scratch = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-sweep-test-")),
+    );
+    try {
+      const fakeOsTmp = NodePath.join(scratch, "os-tmp");
+      NodeFS.mkdirSync(fakeOsTmp, { recursive: true });
+      const runsA = NodePath.join(scratch, "server-a", "vibe-verification", "runs");
+      const runsB = NodePath.join(scratch, "server-b", "vibe-verification", "runs");
+      NodeFS.mkdirSync(NodePath.dirname(runsA), { recursive: true });
+      NodeFS.mkdirSync(NodePath.dirname(runsB), { recursive: true });
+
+      const staleA1 = createRunTempDirectory(runsA, { osTmpDir: fakeOsTmp });
+      const staleA2 = createRunTempDirectory(runsA, { osTmpDir: fakeOsTmp });
+      const activeB = createRunTempDirectory(runsB, { osTmpDir: fakeOsTmp });
+      const unrelated = NodeFS.mkdtempSync(NodePath.join(fakeOsTmp, "unrelated-"));
+      NodeAssert.ok(staleA1 && staleA2 && activeB);
+      NodeAssert.equal(NodePath.basename(staleA1).startsWith(runTempPrefix(runsA)), true);
+      NodeAssert.equal(NodePath.basename(activeB).startsWith(runTempPrefix(runsB)), true);
+
+      await sweepRunTempDirectories(runsA, { osTmpDir: fakeOsTmp });
+
+      NodeAssert.equal(NodeFS.existsSync(staleA1), false);
+      NodeAssert.equal(NodeFS.existsSync(staleA2), false);
+      NodeAssert.equal(NodeFS.existsSync(activeB), true);
+      NodeAssert.equal(NodeFS.existsSync(unrelated), true);
+    } finally {
+      NodeFS.rmSync(scratch, { recursive: true, force: true });
     }
   });
 });

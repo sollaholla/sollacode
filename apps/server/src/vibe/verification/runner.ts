@@ -29,6 +29,7 @@ import {
 } from "./receipts.ts";
 import {
   type RunLayout,
+  createRunTempDirectory,
   expandArgv,
   hostVerificationEnv,
   prepareRunDirectories,
@@ -96,6 +97,9 @@ export interface RunRequest {
   readonly store: ReceiptStore;
   /** Where run directories are created; private to this user. */
   readonly runsDirectory: string;
+  /** Optional Solla stateDir/baseDir to keep per-run temp folders strictly outside them. */
+  readonly stateDir?: string;
+  readonly baseDir?: string;
   readonly project: VerificationProject;
   readonly command: VerificationCommand;
   readonly commit: string;
@@ -379,12 +383,13 @@ export async function runVerification(request: RunRequest): Promise<Verification
     const runsRoot = ensurePrivateDirectory(request.runsDirectory);
     if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
 
-    const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
+    const runRoot = NodePath.join(runsRoot, receipt.receiptId);
     // Place TMPDIR under the host OS temp directory rather than inside Solla's
-    // stateDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
+    // stateDir/baseDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
     // are not rejected by `isForbiddenWorkspaceRootPath`.
     let hostTmp: string | null = null;
-    const emptyHooks = NodePath.join(layout.root, "empty-hooks");
+    const layoutBase = runLayout(runRoot);
+    const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
     let worktreeCreated = false;
     try {
       const identity = await resolveCommit(project, request.commit, signal);
@@ -393,15 +398,19 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
         return finish("unsupported", "free disk space is below the reserve");
       }
-      NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-      hostTmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-vibe-verify-tmp-"));
-      if (!isWindows) {
-        try {
-          NodeFS.chmodSync(hostTmp, 0o700);
-        } catch {
-          // Best-effort tightening; mkdtemp already creates 0o700 on POSIX.
-        }
+      NodeFS.mkdirSync(layoutBase.root, { mode: 0o700 });
+      hostTmp =
+        createRunTempDirectory(runsRoot, {
+          stateDir: request.stateDir,
+          baseDir: request.baseDir,
+        }) ?? null;
+      if (!hostTmp) {
+        return finish(
+          "unsupported",
+          "a private run temp directory outside stateDir could not be created",
+        );
       }
+      const layout = runLayout(runRoot, hostTmp);
       NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
       receipt = { ...receipt, tree: identity.tree };
       saveReceipt(request.store, receipt);
@@ -610,9 +619,6 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
-      if (hostTmp) {
-        await removeRunFolder(hostTmp);
-      }
       if (worktreeCreated) {
         await runProcess({
           program: project.git.path,
@@ -624,15 +630,18 @@ export async function runVerification(request: RunRequest): Promise<Verification
             "--force",
             "--force",
             "--",
-            layout.work,
+            layoutBase.work,
           ],
           cwd: runsRoot,
-          env: hostVerificationEnv({ tmpDir: NodeOS.tmpdir(), windows: isWindows }),
+          env: hostVerificationEnv({ tmpDir: hostTmp ?? NodeOS.tmpdir(), windows: isWindows }),
           timeoutMs: 30_000,
           maxOutputBytes: 64 * 1024,
         }).catch(() => undefined);
       }
-      await removeRunFolder(layout.root);
+      if (hostTmp) {
+        await removeRunFolder(hostTmp);
+      }
+      await removeRunFolder(layoutBase.root);
     }
   }
 
@@ -678,7 +687,8 @@ export async function runVerification(request: RunRequest): Promise<Verification
     return finish("unsupported", "the sandbox executable did not report its version");
   receipt = { ...receipt, adapter: { ...receipt.adapter, codexVersion } };
 
-  const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
+  const runRoot = NodePath.join(runsRoot, receipt.receiptId);
+  let runTmp: string | null = null;
   try {
     const identity = await resolveCommit(project, request.commit, signal);
     const plan = await planSnapshot(
@@ -689,8 +699,20 @@ export async function runVerification(request: RunRequest): Promise<Verification
       signal,
       request.adHoc ? { skipSubmodules: true } : undefined,
     );
-    NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-    checkDiskBudget(layout.root, plan, limits.diskReserveBytes);
+    NodeFS.mkdirSync(runRoot, { mode: 0o700 });
+    checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+    runTmp =
+      createRunTempDirectory(runsRoot, {
+        stateDir: request.stateDir,
+        baseDir: request.baseDir,
+      }) ?? null;
+    if (!runTmp) {
+      return finish(
+        "unsupported",
+        "a private run temp directory outside stateDir could not be created",
+      );
+    }
+    const layout = runLayout(runRoot, runTmp);
     NodeFS.mkdirSync(layout.work, { mode: 0o700 });
     receipt = {
       ...receipt,
@@ -817,6 +839,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
     );
   } finally {
     // Off the event loop: the command decides how much there is to delete.
-    await removeRunFolder(layout.root);
+    if (runTmp) {
+      await removeRunFolder(runTmp);
+    }
+    await removeRunFolder(runRoot);
   }
 }

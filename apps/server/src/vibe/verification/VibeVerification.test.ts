@@ -16,6 +16,7 @@ import { isWindows } from "./files.ts";
 import { VERIFICATION_CONFIG_FILE, commandHash, type VerificationProject } from "./config.ts";
 import { openReceiptStore, saveReceipt } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
+import { createRunTempDirectory } from "./sandbox.ts";
 import {
   MAX_QUEUED_RUNS,
   VibeVerification,
@@ -508,6 +509,57 @@ describe("VibeVerification runs", () => {
           );
           NodeAssert.match(denied.detail, /Full access/iu);
         }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "sweeps stale run temp folders for its stateDir at startup without touching other servers",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = NodePath.join(stateDir, "home", ".solla-code");
+        const realisticStateDir = NodePath.join(baseDir, "userdata");
+        const otherStateDir = NodePath.join(stateDir, "other-userdata");
+        NodeFS.mkdirSync(realisticStateDir, { recursive: true, mode: 0o700 });
+        NodeFS.mkdirSync(otherStateDir, { recursive: true, mode: 0o700 });
+
+        const ownRunsDir = NodePath.join(realisticStateDir, "vibe-verification", "runs");
+        const otherRunsDir = NodePath.join(otherStateDir, "vibe-verification", "runs");
+        // Ensure parent dirs exist before creating run temp dirs so scope hashes match startup.
+        NodeAssert.ok(openReceiptStore(realisticStateDir));
+        NodeAssert.ok(openReceiptStore(otherStateDir));
+
+        const staleOwnTmp = createRunTempDirectory(ownRunsDir, {
+          stateDir: realisticStateDir,
+          baseDir,
+        });
+        const activeOtherTmp = createRunTempDirectory(otherRunsDir, {
+          stateDir: otherStateDir,
+        });
+        NodeAssert.ok(staleOwnTmp, "expected stale own run temp dir");
+        NodeAssert.ok(activeOtherTmp, "expected active other run temp dir");
+        try {
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), true);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+
+          const layer = VibeVerificationLive.pipe(
+            Layer.provide(
+              Layer.succeed(
+                ServerConfig,
+                ServerConfig.of({ stateDir: realisticStateDir, baseDir } as never),
+              ),
+            ),
+            Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+          );
+          yield* Effect.flatMap(VibeVerification, (verification) =>
+            verification.gate({ repositoryRoot: repo, commit }),
+          ).pipe(Effect.provide(layer));
+
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), false);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+        } finally {
+          NodeFS.rmSync(staleOwnTmp, { recursive: true, force: true });
+          NodeFS.rmSync(activeOtherTmp, { recursive: true, force: true });
+        }
       }),
   );
 

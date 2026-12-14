@@ -40,6 +40,7 @@ import {
 import { removeRunFolder } from "./removal.ts";
 import { repoPathProblem } from "./repoPaths.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
+import { sweepRunTempDirectories } from "./sandbox.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
 import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
@@ -844,7 +845,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const runner = options.runner ?? runVerification;
     const vibeStore = yield* VibeStore;
     const projections = yield* Effect.serviceOption(ProjectionSnapshotQuery);
-    const { stateDir } = yield* ServerConfig;
+    const { stateDir, baseDir } = yield* ServerConfig;
     const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());
 
@@ -856,6 +857,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
         await pruneReceipts(receipts).catch(() => undefined);
         await removeRunFolder(runsDirectory);
+        await sweepRunTempDirectories(runsDirectory, { stateDir, baseDir }).catch(() => undefined);
       });
     }
     // One reservation per command and commit, held from the moment a run is
@@ -1226,6 +1228,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const request = {
             store: setup.store,
             runsDirectory,
+            stateDir,
+            ...(baseDir ? { baseDir } : {}),
             project,
             command,
             commit,
@@ -1351,6 +1355,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
             store: host.store,
             runsDirectory,
+            stateDir,
+            ...(baseDir ? { baseDir } : {}),
             project,
             command,
             commit,
