@@ -126,12 +126,12 @@ function Read-PayloadManifest([string]$Path) {
     }
     $relative = $entry.path
     if ($relative -isnot [string] -or
-        $relative -cnotmatch '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$' -or
+        $relative -cnotmatch '\A[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z' -or
         @($relative.Split('/') | Where-Object { $_ -eq '.' -or $_ -eq '..' }).Count -gt 0) {
       throw "Windows payload manifest entry $index has an invalid path."
     }
     $hash = $entry.sha256
-    if ($hash -isnot [string] -or $hash -cnotmatch '^[0-9a-f]{64}$') {
+    if ($hash -isnot [string] -or $hash -cnotmatch '\A[0-9a-f]{64}\z') {
       throw "Windows payload manifest entry $index ($relative) has an invalid sha256."
     }
     # Hashtable keys are case-insensitive, like Windows paths.

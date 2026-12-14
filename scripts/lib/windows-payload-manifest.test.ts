@@ -65,6 +65,12 @@ describe("Windows payload manifest", () => {
       manifestText([{ path: "resources//app.asar", sha256: HASH_A }]),
       "invalid path",
     ],
+    ["a path ending in a newline", manifestText([{ path: "a\n", sha256: HASH_A }]), "invalid path"],
+    [
+      "a hash ending in a newline",
+      manifestText([{ path: "a", sha256: `${HASH_A}\n` }]),
+      "invalid sha256",
+    ],
     ["a missing path", manifestText([{ sha256: HASH_A }]), "invalid path"],
     [
       "an uppercase hash",

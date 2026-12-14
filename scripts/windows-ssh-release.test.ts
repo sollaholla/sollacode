@@ -173,7 +173,11 @@ describe("windows SSH desktop release", () => {
     );
   });
 
-  it("waits for late Windows exits and blocks persistent processes", ({ skip }) => {
+  // The PowerShell suite also covers the installed-payload comparison: a real
+  // install passes, and an installer that leaves the previous build fails.
+  it("runs the guarded installer suite: shutdown, installer, readiness and installed payload", ({
+    skip,
+  }) => {
     const script = NodeURL.fileURLToPath(
       new URL("./windows-release-install.test.ps1", import.meta.url),
     );

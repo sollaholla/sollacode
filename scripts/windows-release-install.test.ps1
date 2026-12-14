@@ -363,6 +363,8 @@ try {
     @('{"schemaVersion":1,"files":[{"path":"resources\\app.asar","sha256":"' + $hash + '"}]}', 'invalid path'),
     @('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash.ToUpperInvariant() + '"}]}', 'invalid sha256'),
     @('{"schemaVersion":1,"files":[{"path":"a","sha256":"ab"}]}', 'invalid sha256'),
+    @('{"schemaVersion":1,"files":[{"path":"a\n","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash + '\n"}]}', 'invalid sha256'),
     @('{"schemaVersion":1,"files":[{"path":"a/b","sha256":"' + $hash + '"},{"path":"A/B","sha256":"' + $hash + '"}]}', 'lists A/B twice'),
     @(('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash + '"}]}' + (' ' * 16384)), 'too large')
   )

@@ -1604,7 +1604,7 @@ const stageWslNodePtyPrebuild = Effect.fn("stageWslNodePtyPrebuild")(function* (
 const sha256File = Effect.fn("sha256File")(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
   const hash = NodeCrypto.createHash("sha256");
-  // Streamed: app.asar is hundreds of megabytes.
+  // Streamed, so file size never decides memory use.
   yield* fs
     .stream(filePath)
     .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
