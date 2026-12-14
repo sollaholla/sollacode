@@ -912,7 +912,14 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (!vibeCanActivate(gate, item.itemId)) return null;
+            const resumingAnsweredOwnerQuestion =
+              current.value.attention?.kind === "owner-question" && next.status === "working";
+            if (
+              gate.pendingInterrupts ||
+              (!resumingAnsweredOwnerQuestion && !vibeCanActivate(gate, item.itemId))
+            ) {
+              return null;
+            }
           }
           if (admit && !(yield* admit(current.value))) return null;
           yield* (
@@ -4347,6 +4354,10 @@ export const make = Effect.gen(function* () {
 
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (item.workspaceKind === "worktree") {
+        const gate = yield* boards.activationGate(item.projectId);
+        if (!vibeCanActivate(gate, item.itemId)) return;
+      }
       if (
         item.deployRecovery &&
         (item.workspaceKind !== "worktree" ||
@@ -4504,7 +4515,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(storeFailure("recording the landed release")));
           if (saved !== null) {
             yield* boards.changed(item.projectId);
-            if (saved.autoDeployQueued) yield* boards.wake;
+            if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
           }
           yield* note(
             item,
@@ -5679,9 +5690,10 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           !item.deployRecovery?.manual &&
-          // Ordinary cards can return to the queue behind an exclusive blocker.
-          // Dequeue still checks the gate before creating a checkout or starting a chat.
+          // Answered owner questions already have a live Builder session running, and
+          // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
+            item.attention?.kind === "owner-question" ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;

@@ -4790,9 +4790,13 @@ export const make = Effect.gen(function* () {
           item.baseBranch;
         const now = yield* nowIso;
 
-        if (!vibeItemHoldsAgentSlot(item.status) || item.workspaceKind === "worktree") {
-          yield* requireActivation(item.projectId, item.itemId);
+        const gate = yield* activationGate(item.projectId);
+        if (gate.pendingInterrupts) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Wait for the interrupted Vibe chats to stop before starting more work.",
+          });
         }
+        const waitingOnPriorityBlocker = !vibeCanActivate(gate, item.itemId);
 
         // Resolve and validate the target graded review before interrupting any active work.
         const itemReviews = yield* store
@@ -4937,7 +4941,9 @@ export const make = Effect.gen(function* () {
         const destinationNote = !isWorktree
           ? " Marked Done."
           : shouldMergeNow
-            ? ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
+            ? waitingOnPriorityBlocker
+              ? ` Queued to merge into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"} automatically once the priority blocker finishes.`
+              : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
           item: accepted,
@@ -6437,7 +6443,9 @@ export const make = Effect.gen(function* () {
           .getItemByWorkerThread(threadId)
           .pipe(Effect.mapError(storeFailure("finding this chat's item")));
         if (Option.isNone(item)) return yield* notVibeChat();
-        if (item.value.status !== "working") {
+        const isAnsweredOwnerQuestion =
+          item.value.status === "needs-you" && item.value.attention?.kind === "owner-question";
+        if (item.value.status !== "working" && !isAnsweredOwnerQuestion) {
           return yield* new VibeInvalidRequestError({
             detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
           });
@@ -6445,6 +6453,8 @@ export const make = Effect.gen(function* () {
         const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item.value,
+          status: "working",
+          attention: null,
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
           updatedAt: now,

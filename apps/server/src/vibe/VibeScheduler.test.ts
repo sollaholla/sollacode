@@ -12966,6 +12966,148 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
   );
 
   it.effect(
+    "reconciles answered owner questions and accepts vibe_submit_work even while another item holds mergePriority",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-owner-q-priority-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+        const priorityBlocker = yield* startItem(world, "Priority merge blocker");
+        const askingItem = yield* startItem(world, "Item paused on owner question");
+        const blockerRecord = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({ ...blockerRecord, mergePriority: true });
+
+        // Pause askingItem on an owner question while priorityBlocker owns the activation gate.
+        const askingRecord = yield* getItem(askingItem.itemId);
+        yield* store.saveItem({
+          ...askingRecord,
+          status: "needs-you",
+          attention: {
+            kind: "owner-question",
+            message: "Waiting for your answer to a question in the Builder chat.",
+            at: "2026-12-14T18:01:25.000Z",
+          },
+        });
+
+        // 1. Calling vibe_submit_work right after the owner answers must succeed even before
+        //    reconcileNeedsYou runs and while priorityBlocker holds mergePriority.
+        yield* boards.submitWork({
+          threadId: askingItem.workerThreadId!,
+          summary: "Owner approved proceeding as-is.",
+        });
+        const afterSubmit = yield* getItem(askingItem.itemId);
+        assert.strictEqual(afterSubmit.status, "working");
+        assert.strictEqual(afterSubmit.attention, null);
+        assert.strictEqual(afterSubmit.submittedSummary, "Owner approved proceeding as-is.");
+
+        // 2. If the owner answers and the Builder has not yet submitted, reconcileNeedsYou
+        //    must still clear owner-question back to working despite priorityBlocker.
+        yield* store.saveItem({
+          ...afterSubmit,
+          status: "needs-you",
+          submittedSummary: null,
+          submittedAt: null,
+          attention: {
+            kind: "owner-question",
+            message: "Waiting for your answer to a question in the Builder chat.",
+            at: "2026-12-14T18:02:00.000Z",
+          },
+        });
+        const turnId = TurnId.make("turn-q-priority");
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${askingItem.workerThreadId!}, ${turnId}, ${askingItem.promptMessageId!}, 'running', ${now}, '[]')
+        `;
+        const shell = world.shells.get(askingItem.workerThreadId!)!;
+        world.shells.set(askingItem.workerThreadId!, {
+          ...shell,
+          hasPendingUserInput: false,
+          session: { ...shell.session!, status: "running", activeTurnId: turnId },
+          updatedAt: "2099-01-01T00:00:00.000Z",
+        });
+
+        yield* scheduler.drain;
+        const reconciled = yield* getItem(askingItem.itemId);
+        assert.strictEqual(reconciled.status, "working");
+        assert.strictEqual(reconciled.attention, null);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "acceptItem succeeds while another item holds mergePriority and queues the merge behind the priority blocker",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-priority-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 2,
+          releaseApproval: "auto",
+          autoReleaseReview: false,
+        });
+
+        const priorityBlocker = yield* startItem(world, "Priority merge blocker");
+        const second = yield* startItem(world, "Second worktree item");
+        NodeFS.writeFileSync(NodePath.join(second.worktreePath!, "accepted-change.txt"), "ok\n");
+        const blockerRecord = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({ ...blockerRecord, mergePriority: true });
+
+        // Accept second while priorityBlocker owns mergePriority: must succeed immediately
+        // instead of failing with "Resolve the priority blocker".
+        const accepted = yield* boards.acceptItem({
+          itemId: second.itemId,
+          shipImmediately: true,
+        });
+        assert.strictEqual(accepted.status, "merging");
+
+        // While priorityBlocker holds mergePriority, stepMerging must wait instead of
+        // merging second ahead of the priority blocker.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(second.itemId)).status, "merging");
+        assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), false);
+
+        // Once priorityBlocker clears, the next drain merges second automatically.
+        const latestBlocker = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({
+          ...latestBlocker,
+          status: "done",
+          mergePriority: false,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(second.itemId)).status, "done");
+        assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), true);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "stops immediately in Needs you (review-cap) when a review fails only on unavailable verification evidence",
     () => {
       const world = newWorld();

@@ -663,6 +663,7 @@ export function VibeItemDetailPanel({
   onKeepWorktreeChange,
   savingRetention,
   activationHold,
+  acceptHold,
   releaseApproval = "auto",
   targetBranch,
   activeMergeCount = 0,
@@ -690,6 +691,7 @@ export function VibeItemDetailPanel({
   readonly onKeepWorktreeChange?: ((keep: boolean) => void) | undefined;
   readonly savingRetention?: boolean;
   readonly activationHold?: string | null;
+  readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
   readonly activeMergeCount?: number | undefined;
@@ -1051,7 +1053,8 @@ export function VibeItemDetailPanel({
             : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
           : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
   const canAcceptAsIs = canAcceptVibeItem(item);
-  const acceptHeld = isVibeItemAcceptHeld(item, activationHold);
+  const effectiveAcceptHold = acceptHold !== undefined ? acceptHold : activationHold;
+  const acceptHeld = isVibeItemAcceptHeld(item, effectiveAcceptHold);
   const recoveryReason = item.deployRecovery?.reason;
   const displayBrief =
     recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
@@ -2084,8 +2087,8 @@ export function VibeItemDetailPanel({
                                 className="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-ring"
                                 tabIndex={acceptHeld ? 0 : undefined}
                                 aria-label={
-                                  acceptHeld && activationHold
-                                    ? `Accept unavailable: ${activationHold}`
+                                  acceptHeld && effectiveAcceptHold
+                                    ? `Accept unavailable: ${effectiveAcceptHold}`
                                     : undefined
                                 }
                               />
@@ -2106,7 +2109,7 @@ export function VibeItemDetailPanel({
                             </Button>
                           </TooltipTrigger>
                           <TooltipPopup>
-                            {acceptHeld ? activationHold : topAcceptOutcome.buttonTooltip}
+                            {acceptHeld ? effectiveAcceptHold : topAcceptOutcome.buttonTooltip}
                           </TooltipPopup>
                         </Tooltip>
                       ) : null}
@@ -2754,9 +2757,13 @@ export function VibeItemDetailPanel({
                 Reviews from before or at a merge conflict or deploy error cannot be accepted.
               </p>
             ) : null}
-            {canAcceptAsIs && acceptHeld && activationHold && latestAcceptableReview !== null ? (
+            {canAcceptAsIs &&
+            acceptHeld &&
+            effectiveAcceptHold &&
+            latestAcceptableReview !== null ? (
               <p className="text-[11px] text-muted-foreground">
-                Accepting a review round is paused while the board hold is active: {activationHold}
+                Accepting a review round is paused while the board hold is active:{" "}
+                {effectiveAcceptHold}
               </p>
             ) : null}
             {orderedReviews.length === 0 ? (
@@ -2785,7 +2792,7 @@ export function VibeItemDetailPanel({
                       review={review}
                       defaultExpanded={index === 0}
                       canAccept={reviewAcceptable}
-                      acceptDisabledReason={acceptHeld ? activationHold : null}
+                      acceptDisabledReason={acceptHeld ? effectiveAcceptHold : null}
                       acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
                       onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                     />
