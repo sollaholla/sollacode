@@ -7,6 +7,7 @@ import {
   VibeItemMoveInput,
   VibeItemStartInput,
   VibeReleasePreviewResult,
+  VibeReviewEvidence,
 } from "./vibe.ts";
 
 const decodeVibeBoard = Schema.decodeUnknownSync(VibeBoard);
@@ -84,5 +85,28 @@ describe("Vibe quick start/stop RPC inputs", () => {
 
     const swapped = decodeVibeItemStartInput({ itemId: "item-2", replaceItemId: "item-1" });
     expect(swapped.replaceItemId).toBe("item-1");
+  });
+});
+
+describe("Vibe review evidence decoding", () => {
+  const decode = Schema.decodeUnknownSync(VibeReviewEvidence);
+  const check = {
+    criterion: "C1",
+    source: "reviewer",
+    status: "passed",
+    steps: "Compare the diff",
+    result: "Matches",
+    artifact: "review.diff",
+  };
+  it("reads legacy inspections and preserves only reported fields for new checks", () => {
+    expect(decode({ revision: "r1", checks: [check] }).checks).toEqual([check]);
+    for (const kind of ["inspection", "execution"]) {
+      expect(
+        decode({ revision: "r1", checks: [{ ...check, kind, attested: true }] }).checks,
+      ).toEqual([{ ...check, kind }]);
+    }
+  });
+  it.each([null, "verified", "ci"])("rejects invalid evidence kind %s", (kind) => {
+    expect(() => decode({ revision: "r1", checks: [{ ...check, kind }] })).toThrow();
   });
 });

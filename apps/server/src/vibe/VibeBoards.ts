@@ -114,6 +114,7 @@ import {
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
   lowestVibeGrade,
+  vibeCheckLabel,
   vibeReviewPasses,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
@@ -2202,7 +2203,18 @@ export const make = Effect.gen(function* () {
         notes,
         reviews: reviews.map((review) => {
           const dto = toVibeReview(review);
-          if (!doneItemIds.has(review.itemId)) return dto;
+          if (!doneItemIds.has(review.itemId)) {
+            if (!review.evidence?.checks.length) return dto;
+            return {
+              ...dto,
+              reportedChecks: review.evidence.checks.map(({ criterion, kind, source, status }) => ({
+                criterion,
+                ...(kind ? { kind } : {}),
+                source,
+                status,
+              })),
+            };
+          }
           // Compact bulky findings text for historical Done items in the live
           // stream; opening an item hydrates full findings via `vibe.item.detail`.
           return {
@@ -6367,7 +6379,15 @@ export const make = Effect.gen(function* () {
         yield* addNote({
           item,
           kind: "system",
-          text: `Review round ${review.value.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+          text: clip(
+            [
+              `Review round ${review.value.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+              ...(boundEvidence?.checks.map((check) =>
+                vibeCheckLabel(check, boundEvidence.attestations),
+              ) ?? []),
+            ].join("\n"),
+            VIBE_NOTE_MAX_LENGTH,
+          ),
         });
         return item;
       }),

@@ -429,14 +429,20 @@ const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128)
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
+const ReportedCheck = Schema.Struct({
+  criterion: EvidenceLabel,
+  // Legacy checks carry no kind. Neither value is an execution receipt.
+  kind: Schema.optionalKey(Schema.Literals(["inspection", "execution"])),
+  // `runner` checks name a verification runner receipt that Solla itself checks.
+  source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
+  status: EvidenceStatus,
+});
+
 export const VibeReviewSubmission = Schema.Struct({
   revision: EvidenceLabel,
   checks: Schema.Array(
     Schema.Struct({
-      criterion: EvidenceLabel,
-      // `runner` checks name a verification runner receipt that Solla itself checks.
-      source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
-      status: EvidenceStatus,
+      ...ReportedCheck.fields,
       steps: EvidenceText,
       result: EvidenceText,
       artifact: EvidenceText,
@@ -492,6 +498,10 @@ export const VibeReviewEvidence = Schema.Struct({
 export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
 
 export const VibeReview = Schema.Struct({
+  /** Active board snapshots omit the full evidence payload. */
+  reportedChecks: Schema.optionalKey(
+    Schema.Array(ReportedCheck).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  ),
   ciReceipts: Schema.optionalKey(Schema.Array(CiReceipt).check(Schema.isMaxLength(32))),
   evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,

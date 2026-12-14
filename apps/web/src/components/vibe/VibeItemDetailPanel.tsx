@@ -30,6 +30,7 @@ import {
   latestAcceptableVibeReview,
   lowestVibeGrade,
   resolveVibeAllowedTags,
+  vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHasLegacyTags,
@@ -442,7 +443,9 @@ function VibeReviewCard({
   const bodyId = useId();
   const hasSummary = (review.summary?.trim().length ?? 0) > 0;
   const hasGrades = review.grades.length > 0;
-  const hasBodyContent = hasSummary || hasGrades || Boolean(review.ciReceipts?.length);
+  const checks = review.evidence?.checks ?? review.reportedChecks;
+  const hasBodyContent =
+    hasSummary || hasGrades || Boolean(checks?.length || review.ciReceipts?.length);
   const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
@@ -554,6 +557,16 @@ function VibeReviewCard({
 
       {isExpanded ? (
         <div id={bodyId} className="flex flex-col gap-2.5 border-t border-border/60 p-3">
+          {checks?.length ? (
+            <ul
+              aria-label="Reported checks"
+              className="space-y-1 text-xs leading-relaxed text-foreground"
+            >
+              {checks.map((check) => (
+                <li key={check.criterion}>{vibeCheckLabel(check, review.ciReceipts)}</li>
+              ))}
+            </ul>
+          ) : null}
           {review.ciReceipts?.length ? (
             <ul aria-label="Attested CI receipts" className="min-w-0 space-y-1 text-xs">
               {review.ciReceipts.map(({ criterion, keySha256 }) => (
