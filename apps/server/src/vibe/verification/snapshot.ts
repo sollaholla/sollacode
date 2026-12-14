@@ -343,8 +343,11 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
   /** Why git failed, for a receipt: its exit status and the start of its stderr. */
   const failure = (code: number | null, timedOut: boolean) => {
     if (timedOut) return `git ${args[0]} timed out`;
+    // A path cut by the cap would escape redaction, so a full buffer keeps whole lines only.
+    const complete =
+      stderr.length < MAX_GIT_STDERR ? stderr : stderr.subarray(0, stderr.lastIndexOf(0x0a) + 1);
     const said = Array.from(
-      redactPaths(stderr.toString("utf8"), [
+      redactPaths(complete.toString("utf8"), [
         [gitDir, "<git-dir>"],
         [options.store.objects, "<objects>"],
         [repository, "<repository>"],
@@ -686,9 +689,12 @@ export async function writeSnapshot(
   // Settles exactly once, never rejects: a start failure is a status like an exit.
   const exited = new Promise<{ readonly code: number | null; readonly startError?: string }>(
     (resolve) => {
-      child.on("error", (error: NodeJS.ErrnoException) =>
-        resolve({ code: null, startError: error.code ?? "error" }),
-      );
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        const startError = error.code ?? "error";
+        // A git that never started never ends its stdout; end the read with the reason.
+        child.stdout.destroy(new SnapshotRefused(`git cat-file could not start (${startError})`));
+        resolve({ code: null, startError });
+      });
       child.on("close", (code) => resolve({ code }));
     },
   );

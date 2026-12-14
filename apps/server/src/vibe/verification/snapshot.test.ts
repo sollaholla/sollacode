@@ -417,6 +417,17 @@ describe("snapshots", () => {
     }
   });
 
+  it.skipIf(NodePath.sep !== "/")("drops a line cut off by the stderr cap", async () => {
+    write("a.txt", "a");
+    const sha = commit();
+    // Control bytes fill the cap but collapse to nothing, then the cap cuts a path in half.
+    const noisy = pinnedScript(
+      "noisy-git",
+      `head -c 2040 /dev/zero | tr '\\0' '\\001' >&2; echo >&2; printf 'at %s' "$GIT_OBJECT_DIRECTORY" >&2; exit 2`,
+    );
+    NodeAssert.equal(await refusal(resolveCommit(noisy, sha)), "git --version failed (exit 2)");
+  });
+
   it("keeps host paths out of git's words", () => {
     const home = isWindows ? "C:\\Users\\me" : "/Users/me";
     const project = NodePath.join(home, "proj");
