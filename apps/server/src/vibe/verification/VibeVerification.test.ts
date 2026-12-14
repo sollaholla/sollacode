@@ -20,7 +20,11 @@ import {
   MAX_QUEUED_RUNS,
   VibeVerification,
   VibeVerificationLive,
+  isBroadWindowsReadRoot,
+  isWindowsAppAliasStub,
   makeWith,
+  windowsNpmCodexCandidates,
+  windowsPnpmCandidates,
 } from "./VibeVerification.ts";
 
 let stateDir: string;
@@ -519,4 +523,55 @@ describe("VibeVerification runs", () => {
         );
       }),
   );
+
+  it("discovers native Windows Codex/pnpm locations, filters WindowsApps stubs, and avoids broad Windows read roots", () => {
+    NodeAssert.equal(
+      isWindowsAppAliasStub("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"),
+      true,
+    );
+    NodeAssert.equal(isWindowsAppAliasStub("C:\\Python312\\python.exe"), false);
+
+    const codexCandidates = windowsNpmCodexCandidates(
+      {
+        APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local",
+      },
+      "C:\\Users\\me",
+    );
+    NodeAssert.equal(
+      codexCandidates.some((entry) =>
+        entry.endsWith(
+          "\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe",
+        ),
+      ),
+      true,
+    );
+
+    const pnpmCandidates = windowsPnpmCandidates(
+      "C:\\Program Files\\nodejs\\node.exe",
+      {
+        APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local",
+      },
+      "C:\\Users\\me",
+    );
+    NodeAssert.equal(
+      pnpmCandidates.includes("C:\\Users\\me\\AppData\\Local\\pnpm\\pnpm.exe"),
+      true,
+    );
+    NodeAssert.equal(
+      pnpmCandidates.includes(
+        "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs",
+      ),
+      true,
+    );
+
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files", "C:\\Users\\me"), true);
+    NodeAssert.equal(
+      isBroadWindowsReadRoot("C:\\Users\\me\\AppData\\Roaming", "C:\\Users\\me"),
+      true,
+    );
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files\\nodejs", "C:\\Users\\me"), false);
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Python312", "C:\\Users\\me"), false);
+  });
 });

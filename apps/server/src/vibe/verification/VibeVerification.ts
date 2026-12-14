@@ -220,12 +220,123 @@ const isRegularFile = (target: string): boolean => {
   }
 };
 
+export const isWindowsAppAliasStub = (candidatePath: string): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").toLowerCase();
+  return normalized.includes("\\microsoft\\windowsapps\\");
+};
+
+export const windowsNpmCodexCandidates = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const npmRoots = [
+    NodePath.win32.join(appData, "npm", "node_modules"),
+    NodePath.win32.join(localAppData, "pnpm", "global", "5", "node_modules"),
+    NodePath.win32.join(home, ".npm-global", "node_modules"),
+  ];
+  const archSubpaths = [
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+  ];
+  const results: string[] = [
+    NodePath.win32.join(home, ".local", "bin", "codex.exe"),
+    NodePath.win32.join(localAppData, "Programs", "codex", "codex.exe"),
+  ];
+  for (const root of npmRoots) {
+    for (const sub of archSubpaths) {
+      results.push(NodePath.win32.join(root, sub));
+    }
+  }
+  return results;
+};
+
+export const windowsPnpmCandidates = (
+  nodeBin: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  return [
+    NodePath.win32.join(localAppData, "pnpm", "pnpm.exe"),
+    NodePath.win32.join(home, ".local", "share", "pnpm", "pnpm.exe"),
+    NodePath.win32.join(appData, "npm", "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(NodePath.win32.dirname(nodeBin), "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(
+      NodePath.win32.dirname(nodeBin),
+      "node_modules",
+      "corepack",
+      "dist",
+      "pnpm.js",
+    ),
+  ];
+};
+
+export const isBroadWindowsReadRoot = (
+  candidatePath: string,
+  home: string = NodeOS.homedir(),
+): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const normHome = home.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const broad = new Set([
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\windows",
+    "c:\\users",
+    normHome,
+    `${normHome}\\appdata`,
+    `${normHome}\\appdata\\local`,
+    `${normHome}\\appdata\\roaming`,
+    `${normHome}\\appdata\\local\\programs`,
+  ]);
+  return broad.has(normalized);
+};
+
 const trustedHostSearchDirs = (checkouts: ReadonlyArray<string | null | undefined>): string[] => {
   const home = NodeOS.homedir();
   const candidates = isWindows
     ? [
         ...(process.env.PATH ?? "").split(";"),
         "C:\\Program Files\\nodejs",
+        "C:\\Program Files\\Git\\cmd",
         "C:\\Program Files\\Git\\mingw64\\bin",
         "C:\\Program Files\\Git\\usr\\bin",
       ]
@@ -259,9 +370,11 @@ const findHostBinary = (
 ): string | undefined => {
   const tryPath = (candidate: string | undefined): string | undefined => {
     if (!candidate) return undefined;
+    if (isWindows && isWindowsAppAliasStub(candidate)) return undefined;
     if (!isRegularFile(candidate)) return undefined;
     const real = realPathSafe(candidate);
     if (!real || !isRegularFile(real)) return undefined;
+    if (isWindows && isWindowsAppAliasStub(real)) return undefined;
     if (!outsideCheckouts(real, checkouts)) return undefined;
     return real;
   };
@@ -280,11 +393,14 @@ const findHostBinary = (
 
 const discoverHostGit = (
   checkouts: ReadonlyArray<string | null | undefined>,
+  configuredPaths: ReadonlyArray<string> = [],
 ): string | undefined => {
-  const explicit: Array<string | undefined> = [];
+  const explicit: Array<string | undefined> = [...configuredPaths];
   if (isWindows) {
     explicit.push(
+      "C:\\Program Files\\Git\\cmd\\git.exe",
       "C:\\Program Files\\Git\\mingw64\\bin\\git.exe",
+      "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
       "C:\\Program Files (x86)\\Git\\mingw64\\bin\\git.exe",
     );
   } else {
@@ -304,17 +420,48 @@ const discoverHostGit = (
 
 const discoverHostCodex = (
   checkouts: ReadonlyArray<string | null | undefined>,
+  configuredPaths: ReadonlyArray<string> = [],
 ): string | undefined => {
   const home = NodeOS.homedir();
   const explicit = isWindows
-    ? [process.env.CODEX_BINARY, NodePath.join(home, ".local", "bin", "codex.exe")]
+    ? [
+        process.env.CODEX_BINARY,
+        ...configuredPaths,
+        ...windowsNpmCodexCandidates(process.env, home),
+      ]
     : [
         process.env.CODEX_BINARY,
+        ...configuredPaths,
         NodePath.join(home, ".local", "bin", "codex"),
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
       ];
-  return findHostBinary(isWindows ? ["codex.exe", "codex"] : ["codex"], explicit, checkouts);
+  return findHostBinary(isWindows ? ["codex.exe"] : ["codex"], explicit, checkouts);
+};
+
+const discoverWindowsDartSdk = (
+  checkouts: ReadonlyArray<string | null | undefined>,
+):
+  | { readonly dartExe: string; readonly flutterRoot?: string; readonly flutterSnapshot?: string }
+  | undefined => {
+  const searchDirs = trustedHostSearchDirs(checkouts);
+  for (const dir of searchDirs) {
+    const candidate = NodePath.join(dir, "cache", "dart-sdk", "bin", "dart.exe");
+    const real = isRegularFile(candidate) ? realPathSafe(candidate) : undefined;
+    if (real && outsideCheckouts(real, checkouts)) {
+      const flutterRoot = realPathSafe(NodePath.dirname(dir));
+      const snapshot = NodePath.join(dir, "cache", "flutter_tools.snapshot");
+      const realSnapshot = isRegularFile(snapshot) ? realPathSafe(snapshot) : undefined;
+      return {
+        dartExe: real,
+        ...(flutterRoot && outsideCheckouts(flutterRoot, checkouts) ? { flutterRoot } : {}),
+        ...(realSnapshot && outsideCheckouts(realSnapshot, checkouts)
+          ? { flutterSnapshot: realSnapshot }
+          : {}),
+      };
+    }
+  }
+  return undefined;
 };
 
 const discoverHostNode = (
@@ -353,12 +500,19 @@ const safeToolchainReadRoot = (
     parent &&
     parent !== NodePath.parse(parent).root &&
     parent !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(parent, home ?? NodeOS.homedir())) &&
     outsideCheckouts(parent, checkouts)
   ) {
     return parent;
   }
   const dir = NodePath.dirname(real);
-  if (dir && dir !== NodePath.parse(dir).root && dir !== home && outsideCheckouts(dir, checkouts)) {
+  if (
+    dir &&
+    dir !== NodePath.parse(dir).root &&
+    dir !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(dir, home ?? NodeOS.homedir())) &&
+    outsideCheckouts(dir, checkouts)
+  ) {
     return dir;
   }
   return undefined;
@@ -378,6 +532,7 @@ const resolveAdHocInvocation = (input: {
       readonly argv: ReadonlyArray<string>;
       readonly readRoots: ReadonlyArray<string>;
       readonly extraPath: ReadonlyArray<string>;
+      readonly extraEnv?: Readonly<Record<string, string>>;
       readonly linkNodeModules: boolean;
     }
   | { readonly ok: false; readonly reason: string } => {
@@ -434,8 +589,10 @@ const resolveAdHocInvocation = (input: {
       return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
     addBinaryRoots(nodeBin);
     const pnpmCandidate = findHostBinary(
-      isWindows ? ["pnpm.exe", "pnpm.cjs", "pnpm"] : ["pnpm"],
-      isWindows ? [] : ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
+      isWindows ? ["pnpm.exe", "pnpm.cjs"] : ["pnpm"],
+      isWindows
+        ? windowsPnpmCandidates(nodeBin)
+        : ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
       checkouts,
     );
     if (!pnpmCandidate) {
@@ -464,13 +621,84 @@ const resolveAdHocInvocation = (input: {
     };
   }
 
+  const resolvePubCache = () => {
+    const home = NodeOS.homedir();
+    const candidates = [
+      process.env.PUB_CACHE,
+      ...(isWindows
+        ? [
+            NodePath.win32.join(
+              process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local"),
+              "Pub",
+              "Cache",
+            ),
+          ]
+        : [NodePath.join(home, ".pub-cache")]),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const real = realPathSafe(candidate);
+      if (real && NodeFS.existsSync(real) && outsideCheckouts(real, checkouts)) {
+        return real;
+      }
+    }
+    return undefined;
+  };
+
+  if (isWindows && isBareName && (lower === "dart" || lower === "dart.exe")) {
+    const dartExe =
+      findHostBinary(["dart.exe"], [], checkouts) ?? discoverWindowsDartSdk(checkouts)?.dartExe;
+    if (!dartExe) {
+      return { ok: false, reason: "Could not locate host dart.exe outside the checkout." };
+    }
+    addBinaryRoots(dartExe);
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (sdk?.flutterRoot) readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [dartExe, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      ...(pubCache ? { extraEnv: { PUB_CACHE: pubCache } } : {}),
+      linkNodeModules: false,
+    };
+  }
+
+  if (isWindows && isBareName && (lower === "flutter" || lower === "flutter.bat")) {
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (!sdk?.flutterSnapshot || !sdk.flutterRoot) {
+      return {
+        ok: false,
+        reason:
+          "Could not locate Flutter SDK's native dart.exe and flutter_tools.snapshot outside the checkout.",
+      };
+    }
+    addBinaryRoots(sdk.dartExe);
+    readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [sdk.dartExe, "--disable-dart-dev", sdk.flutterSnapshot, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      extraEnv: {
+        FLUTTER_ROOT: sdk.flutterRoot,
+        ...(pubCache ? { PUB_CACHE: pubCache } : {}),
+      },
+      linkNodeModules: false,
+    };
+  }
+
   let resolvedProgram: string | undefined;
   if (isBareName) {
-    const names = isWindows ? [`${first}.exe`, first] : [first];
+    const names = isWindows ? (lower.endsWith(".exe") ? [first] : [`${first}.exe`]) : [first];
     resolvedProgram =
-      lower === "node"
+      lower === "node" || lower === "node.exe"
         ? discoverHostNode(checkouts)
-        : lower === "git"
+        : lower === "git" || lower === "git.exe"
           ? discoverHostGit(checkouts)
           : findHostBinary(names, [], checkouts);
     if (!resolvedProgram) {
@@ -715,8 +943,13 @@ export const makeWith = (options: VerificationOptions = {}) =>
       const realRepo = realPathSafe(repositoryRoot);
       if (!realRepo) return null;
       const checkouts = [repositoryRoot, worktreePath];
-      const codexPath = discoverHostCodex(checkouts);
-      const gitPath = discoverHostGit(checkouts);
+      const loaded = loadVerificationConfig(stateDir);
+      const configuredCodex =
+        loaded.status === "ok" ? loaded.config.projects.map((p) => p.codex.path) : [];
+      const configuredGit =
+        loaded.status === "ok" ? loaded.config.projects.map((p) => p.git.path) : [];
+      const codexPath = discoverHostCodex(checkouts, configuredCodex);
+      const gitPath = discoverHostGit(checkouts, configuredGit);
       if (!codexPath || !gitPath) return null;
       return { repositoryRoot: realRepo, codexPath, gitPath, store };
     };
@@ -1000,6 +1233,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           codex: { path: host.codexPath, sha256: codexSha },
           git: { path: host.gitPath, sha256: gitSha },
           ...(resolved.readRoots.length > 0 ? { readRoots: [...resolved.readRoots] } : {}),
+          ...(resolved.extraEnv ? { env: resolved.extraEnv } : {}),
           commands: [command],
         };
         const hash = commandHash(project, command);

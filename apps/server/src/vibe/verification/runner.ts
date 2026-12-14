@@ -148,8 +148,15 @@ export function linkReadOnlyNodeModules(repositoryRoot: string, workDir: string)
       const real = NodeFS.realpathSync.native(srcPath);
       const target = isWorkspaceTarget(real)
         ? NodePath.join(workDir, NodePath.relative(realRepo, real))
-        : srcPath;
-      NodeFS.symlinkSync(target, dstPath, isWindows ? "junction" : undefined);
+        : isWindows
+          ? real
+          : srcPath;
+      if (isWindows) {
+        if (!NodeFS.statSync(real).isDirectory()) return;
+        NodeFS.symlinkSync(target, dstPath, "junction");
+        return;
+      }
+      NodeFS.symlinkSync(target, dstPath);
     } catch {
       // Skip broken or unreadable entries without weakening snapshot integrity.
     }
