@@ -8,6 +8,7 @@ import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
 import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const WORKTREE_CREATE_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 const decodeRef = Schema.decodeUnknownEffect(SafeGitRefName);
@@ -56,12 +57,12 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           })
           .pipe(
             Effect.timeoutOrElse({
-              duration: Duration.millis(DEFAULT_TIMEOUT_MS),
+              duration: Duration.millis(WORKTREE_CREATE_TIMEOUT_MS),
               orElse: () =>
                 Effect.fail(
                   new VibeGitError({
                     operation: "creating the item's worktree",
-                    detail: `Timed out after ${Math.round(DEFAULT_TIMEOUT_MS / 1000)}s.`,
+                    detail: `Timed out after ${Math.round(WORKTREE_CREATE_TIMEOUT_MS / 1000)}s.`,
                   }),
                 ),
             }),

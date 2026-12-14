@@ -137,12 +137,14 @@ import {
   type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
+  cleanUpPartialVibeWorktree,
   cleanUpVibeItemDetailed,
   checkoutFromFingerprint,
   checkoutFingerprint,
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
+  ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
   resolveVibeDeployCommit,
@@ -1950,8 +1952,15 @@ export const make = Effect.gen(function* () {
                   })
                   .pipe(Effect.result);
                 if (created._tag === "Failure") {
+                  yield* cleanUpPartialVibeWorktree(boards.git, {
+                    root: context.workspaceRoot,
+                    branch,
+                    baseBranch: effectiveBaseBranch,
+                  });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
+                // Before the builder starts, so even its own `git add -A` skips scratch.
+                yield* ensureVibeScratchExcluded(boards.git, created.success);
                 const baseBranch = effectiveBaseBranch;
                 const saved = yield* patchItem(current, (latest, now) => ({
                   ...latest,

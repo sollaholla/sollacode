@@ -7,6 +7,8 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { openUserInputActivityIds } from "../persistence/OpenUserInputActivities.ts";
+
 /** Question rows read per waiting chat; older questions are long settled. */
 const ROWS_PER_THREAD = 40;
 
@@ -33,25 +35,21 @@ const parse = (json: string): unknown => {
 export const loadOpenUserInputRequestsForThread = (threadId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    // The same settling rule as the projection's pending count
-    // (ProjectionPipeline.refreshPendingUserInputSummary): a failed answer the
-    // provider called stale or unroutable settles its request.
-    const rows = yield* sql<{ kind: string; payload: string; createdAt: string }>`
-      SELECT kind, payload_json AS payload, created_at AS "createdAt"
+    // Share the exact same open-request predicate as ProjectionPipeline so Spark,
+    // Agent mode, Vibe, and the chat UI never disagree on superseded pre-restart prompts.
+    const rows = yield* sql<{ payload: string; createdAt: string }>`
+      SELECT payload_json AS payload, created_at AS "createdAt"
       FROM projection_thread_activities
-        INDEXED BY idx_projection_thread_activities_user_input_req
-      WHERE thread_id = ${threadId}
-        AND user_input_request_id IS NOT NULL
+      WHERE activity_id IN (${openUserInputActivityIds(sql, threadId)})
       ORDER BY created_at DESC, activity_id DESC LIMIT ${ROWS_PER_THREAD}`;
-    const settled = new Set<string>();
+    const seen = new Set<string>();
     const open: Array<OpenUserInputRequest> = [];
     for (const row of rows) {
       const payload = parse(row.payload);
       if (typeof payload !== "object" || payload === null) continue;
       const requestId = (payload as { requestId?: unknown }).requestId;
-      if (typeof requestId !== "string" || settled.has(requestId)) continue;
-      settled.add(requestId);
-      if (row.kind !== "user-input.requested") continue;
+      if (typeof requestId !== "string" || seen.has(requestId)) continue;
+      seen.add(requestId);
       open.push({
         threadId,
         requestId,

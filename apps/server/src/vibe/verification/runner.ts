@@ -380,7 +380,10 @@ export async function runVerification(request: RunRequest): Promise<Verification
     if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
 
     const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
-    const hostTmp = NodePath.join(layout.root, "tmp");
+    // Place TMPDIR under the host OS temp directory rather than inside Solla's
+    // stateDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
+    // are not rejected by `isForbiddenWorkspaceRootPath`.
+    let hostTmp: string | null = null;
     const emptyHooks = NodePath.join(layout.root, "empty-hooks");
     let worktreeCreated = false;
     try {
@@ -391,7 +394,14 @@ export async function runVerification(request: RunRequest): Promise<Verification
         return finish("unsupported", "free disk space is below the reserve");
       }
       NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-      NodeFS.mkdirSync(hostTmp, { mode: 0o700 });
+      hostTmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-vibe-verify-tmp-"));
+      if (!isWindows) {
+        try {
+          NodeFS.chmodSync(hostTmp, 0o700);
+        } catch {
+          // Best-effort tightening; mkdtemp already creates 0o700 on POSIX.
+        }
+      }
       NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
       receipt = { ...receipt, tree: identity.tree };
       saveReceipt(request.store, receipt);
@@ -600,17 +610,29 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
-      await removeRunFolder(layout.root);
+      if (hostTmp) {
+        await removeRunFolder(hostTmp);
+      }
       if (worktreeCreated) {
         await runProcess({
           program: project.git.path,
-          args: ["-C", project.repositoryRoot, "worktree", "prune", "--expire", "now"],
+          args: [
+            "-C",
+            project.repositoryRoot,
+            "worktree",
+            "remove",
+            "--force",
+            "--force",
+            "--",
+            layout.work,
+          ],
           cwd: runsRoot,
           env: hostVerificationEnv({ tmpDir: NodeOS.tmpdir(), windows: isWindows }),
           timeoutMs: 30_000,
           maxOutputBytes: 64 * 1024,
         }).catch(() => undefined);
       }
+      await removeRunFolder(layout.root);
     }
   }
 
