@@ -5761,11 +5761,17 @@ export const make = Effect.gen(function* () {
             shell.value.session?.status !== "interrupted" &&
             liveBackgroundTasks(shell.value, nowMs) !== null) ||
           (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
+        const ownerQuestionSessionAlive =
+          shell.value.session?.status !== "stopped" &&
+          shell.value.session?.status !== "error" &&
+          shell.value.session?.status !== "interrupted";
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : ownerQuestion
             ? active ||
-              (item.attention?.at !== undefined && shell.value.updatedAt > item.attention.at)
+              (ownerQuestionSessionAlive &&
+                item.attention?.at !== undefined &&
+                shell.value.updatedAt > item.attention.at)
             : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
