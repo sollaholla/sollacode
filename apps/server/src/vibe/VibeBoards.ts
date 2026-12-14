@@ -6759,7 +6759,15 @@ export const make = Effect.gen(function* () {
           const untrackedArchives = yield* findUntrackedVibeArchives(
             git,
             item.value.worktreePath,
-          ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+          ).pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "checking for untracked binary archives",
+                  detail: error.detail,
+                }),
+            ),
+          );
           if (untrackedArchives.length > 0) {
             return yield* new VibeInvalidRequestError({
               detail: formatUntrackedVibeArchiveDetail(untrackedArchives),

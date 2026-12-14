@@ -520,7 +520,19 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
   git: VibeGitRunner,
   worktree: string,
 ): Effect.fn.Return<ReadonlyArray<string>, VibeGitError> {
-  yield* ensureVibeScratchExcluded(git, worktree);
+  const topLevel = yield* git.run(worktree, ["rev-parse", "--show-toplevel"], {
+    env: { GIT_OPTIONAL_LOCKS: "0" },
+  });
+  const worktreeRoot = firstLine(topLevel.stdout);
+  if (topLevel.exitCode !== 0 || topLevel.stdoutTruncated || !NodePath.isAbsolute(worktreeRoot)) {
+    return yield* new VibeGitError({
+      operation: "Locate worktree root",
+      detail: topLevel.stdoutTruncated
+        ? "Git worktree root path was truncated and could not be verified safely."
+        : brief(topLevel),
+    });
+  }
+  yield* ensureVibeScratchExcluded(git, worktreeRoot);
   const candidates: Array<string> = [];
   let consumed = false;
   let pending: Array<Uint8Array> = [];
@@ -549,10 +561,14 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
       pending.push(Buffer.from(chunk.subarray(start)));
     }
   };
-  const listing = yield* git.run(worktree, ["ls-files", "--others", "--exclude-standard", "-z"], {
-    env: { GIT_OPTIONAL_LOCKS: "0" },
-    consumeStdout,
-  });
+  const listing = yield* git.run(
+    worktreeRoot,
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    {
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+      consumeStdout,
+    },
+  );
   if (listing.exitCode !== 0) {
     return yield* new VibeGitError({
       operation: "Check untracked files",
@@ -583,7 +599,7 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
   const deletedByPath = new Map<string, string>();
   const collectDeleted = (args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
-      const diff = yield* git.run(worktree, args, { env: { GIT_OPTIONAL_LOCKS: "0" } });
+      const diff = yield* git.run(worktreeRoot, args, { env: { GIT_OPTIONAL_LOCKS: "0" } });
       if (diff.exitCode !== 0 || diff.stdoutTruncated || diff.stdout.length === 0) return;
       const parts = diff.stdout.split("\0");
       for (let index = 0; index + 1 < parts.length; index += 2) {
@@ -629,7 +645,7 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
   const candidateOids = new Map<string, string | null>();
   for (const candidate of sortedCandidates) {
     const isRegularFile = yield* Effect.tryPromise({
-      try: async () => (await NodeFSP.lstat(NodePath.join(worktree, candidate))).isFile(),
+      try: async () => (await NodeFSP.lstat(NodePath.join(worktreeRoot, candidate))).isFile(),
       catch: () => false,
     }).pipe(Effect.orElseSucceed(() => false));
     if (isRegularFile) {
@@ -641,7 +657,7 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
 
   for (let offset = 0; offset < regularFiles.length; offset += HASH_OBJECT_BATCH_SIZE) {
     const batch = regularFiles.slice(offset, offset + HASH_OBJECT_BATCH_SIZE);
-    const hashed = yield* git.run(worktree, ["hash-object", "--", ...batch], {
+    const hashed = yield* git.run(worktreeRoot, ["hash-object", "--", ...batch], {
       env: { GIT_OPTIONAL_LOCKS: "0" },
     });
     const lines = hashed.stdout.trimEnd().split(/\r?\n/u);
@@ -653,7 +669,7 @@ export const findUntrackedVibeArchives = Effect.fn("vibeGit.findUntrackedVibeArc
       continue;
     }
     for (const file of batch) {
-      const single = yield* git.run(worktree, ["hash-object", "--", file], {
+      const single = yield* git.run(worktreeRoot, ["hash-object", "--", file], {
         env: { GIT_OPTIONAL_LOCKS: "0" },
       });
       const oid = firstLine(single.stdout);

@@ -1066,6 +1066,95 @@ describe("workspaceFingerprint", () => {
           expect(committedPaths(worktree)).not.toContain("x.tar");
         }),
     );
+
+    it.effect(
+      "detects root-level and sibling untracked archives and reports repo-relative paths when invoked from a worktree subdirectory",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithTrackedArchive();
+          NodeFS.mkdirSync(NodePath.join(repo, "packages", "web"), { recursive: true });
+          write(repo, "packages/web/index.ts", "export const ok = true;\n");
+          git(repo, "add", "--all");
+          git(repo, "commit", "--message", "add nested workspace subdir");
+
+          const worktree = makeItemWorktree();
+          const subdir = NodePath.join(worktree, "packages", "web");
+          const head = git(worktree, "rev-parse", "HEAD");
+
+          write(worktree, "x.tar", "root-level untracked archive\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "other"), { recursive: true });
+          write(worktree, "other/sibling.zip", "sibling untracked archive\n");
+          write(worktree, "packages/web/local.tgz", "subdir untracked archive\n");
+
+          // All three archives are reported with repo-relative paths from a subdirectory cwd.
+          expect(yield* findUntrackedVibeArchives(runner, subdir)).toEqual([
+            "other/sibling.zip",
+            "packages/web/local.tgz",
+            "x.tar",
+          ]);
+
+          // commitVibeWorktreeLeftovers invoked from subdir refuses and does not commit any archive.
+          const leftover = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir leftover commit",
+          });
+          expect(leftover).toEqual({
+            ok: false,
+            reason: "untracked-archive",
+            untrackedArchives: ["other/sibling.zip", "packages/web/local.tgz", "x.tar"],
+            detail: formatUntrackedVibeArchiveDetail([
+              "other/sibling.zip",
+              "packages/web/local.tgz",
+              "x.tar",
+            ]),
+          });
+          expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+
+          // commitAcknowledgedVibeCheckout invoked from subdir returns blocked (never changed or committed).
+          const snapshotWithArchives = yield* snapshotVibeCheckout(runner, subdir);
+          const acked = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree: subdir,
+            title: "Subdir acknowledged commit",
+            accepted: snapshotWithArchives,
+          });
+          expect(acked.kind).toBe("blocked");
+          if (acked.kind === "blocked") {
+            expect(acked.detail).toContain("x.tar");
+            expect(acked.detail).toContain("other/sibling.zip");
+            expect(acked.detail).toContain("packages/web/local.tgz");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+
+          // Fails closed with VibeGitError if rev-parse --show-toplevel fails.
+          const brokenTopLevel: VibeGitRunner = {
+            ...runner,
+            run: (cwd, args, options) =>
+              args[0] === "rev-parse" && args.includes("--show-toplevel")
+                ? Effect.succeed({ exitCode: 128, stdout: "", stderr: "not a git repository" })
+                : runner.run(cwd, args, options),
+          };
+          const failed = yield* findUntrackedVibeArchives(brokenTopLevel, subdir).pipe(
+            Effect.result,
+          );
+          expect(failed._tag).toBe("Failure");
+
+          // Removing the untracked archives lets an unstaged rename of a tracked root archive commit from subdir.
+          NodeFS.unlinkSync(NodePath.join(worktree, "x.tar"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "other/sibling.zip"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "packages/web/local.tgz"));
+          NodeFS.renameSync(
+            NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
+            NodePath.join(worktree, "apps/mobile/deps/pkg-v2.tgz"),
+          );
+          const renamed = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir tracked archive rename",
+          });
+          expect(renamed).toEqual({ ok: true, committed: true });
+          expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-v2.tgz");
+          expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+        }),
+    );
   });
 
   it.effect("commits untracked files even when status.showUntrackedFiles is no", () =>
