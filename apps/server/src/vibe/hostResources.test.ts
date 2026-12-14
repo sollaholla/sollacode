@@ -57,6 +57,8 @@ interface HarnessWorld {
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   readonly liveProcesses: Map<string, Array<JobProcess>>;
+  readonly stubbornTokens: Set<string>;
+  readonly stopCalls: Array<string>;
   readonly projects: Map<ProjectId, OrchestrationProjectShell>;
 }
 
@@ -66,6 +68,8 @@ const makeWorld = (rootA: string, rootB: string): HarnessWorld => {
     commands: [],
     shells: new Map(),
     liveProcesses: new Map(),
+    stubbornTokens: new Set(),
+    stopCalls: [],
     projects: new Map([
       [
         projectA,
@@ -109,7 +113,10 @@ const buildServerLayer = (options: {
     inspect: async (owners: readonly JobOwner[]) =>
       new Map(owners.map(({ token }) => [token, world.liveProcesses.get(token) ?? []])),
     stop: async ({ token }: JobOwner) => {
-      world.liveProcesses.delete(token);
+      world.stopCalls.push(token);
+      if (!world.stubbornTokens.has(token)) {
+        world.liveProcesses.delete(token);
+      }
     },
   };
 
@@ -290,11 +297,9 @@ const callResourceLease = (
     }
     if (outcome.value.isFailure) {
       const failure = outcome.value.result;
-      return yield* Effect.fail(
-        isVibeToolError(failure)
-          ? failure
-          : new VibeToolError({ threadId, detail: String(failure) }),
-      );
+      return yield* isVibeToolError(failure)
+        ? failure
+        : new VibeToolError({ threadId, detail: String(failure) });
     }
     return { result: outcome.value.result as VibeResourceLeaseResult };
   }).pipe(
@@ -310,6 +315,19 @@ const callResourceLease = (
 
 const drainTimes = (scheduler: typeof VibeScheduler.Service, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => scheduler.drain, { discard: true });
+
+const finishWorkerTurn = (world: HarnessWorld, threadId: ThreadId) => {
+  const existing = world.shells.get(threadId);
+  if (!existing?.session) return;
+  world.shells.set(threadId, {
+    ...existing,
+    session: {
+      ...existing.session,
+      status: "ready",
+      activeTurnId: null,
+    },
+  });
+};
 
 const initRepo = (dir: string) => {
   NodeFS.mkdirSync(dir, { recursive: true });
@@ -440,6 +458,7 @@ describe("Vibe host resource leases", () => {
             });
             assert.strictEqual(req2.result.status, "waiting");
             assert.strictEqual(req2.result.position, 1);
+            finishWorkerTurn(world, thread2);
 
             snap = yield* boards.snapshot(projectA);
             const waitingItem2 = byId().get(item2.itemId)!;
@@ -469,6 +488,7 @@ describe("Vibe host resource leases", () => {
             });
             assert.strictEqual(req3.result.status, "waiting");
             assert.strictEqual(req3.result.position, 2);
+            finishWorkerTurn(world, thread3);
 
             // Now item 4 starts in the newly freed slot 2!
             yield* scheduler.drain;
@@ -580,6 +600,7 @@ describe("Vibe host resource leases", () => {
                 .result.status,
               "waiting",
             );
+            finishWorkerTurn(world, thread2);
 
             // First sweep observes thread1's live process.
             yield* store.processes!.sweep;
@@ -610,6 +631,7 @@ describe("Vibe host resource leases", () => {
                 .result.status,
               "waiting",
             );
+            finishWorkerTurn(world, thread3);
 
             // Cancel holder item2 (return to queue) -> immediately grants lease to item3!
             yield* boards.moveItem({ itemId: item2.itemId, beforeItemId: null });
@@ -919,6 +941,537 @@ describe("Vibe host resource leases", () => {
             assert.strictEqual(afterIncrease.hostResources?.[0]?.capacity, 2);
             assert.strictEqual(afterIncrease.hostResources?.[0]?.holders.length, 2);
             assert.strictEqual(afterIncrease.hostResources?.[0]?.queue.length, 0);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "waits for turn-1 wind-down before resuming a granted waiter and does not prematurely release on stale pre-wait snapshots",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-1" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("game-engine"),
+                  capacity: NonNegativeInt.make(1),
+                },
+              ],
+            });
+
+            const item1 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Initial holder",
+              description: "Holds engine",
+            });
+            const item2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Waiter with turn-1 process",
+              description: "Waits for engine",
+            });
+            const item3 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Queued bystander",
+              description: "Must not steal reserved slot",
+            });
+
+            yield* drainTimes(scheduler, 2);
+            let snap = yield* boards.snapshot(projectA);
+            const thread1 = snap.items.find((i) => i.itemId === item1.itemId)!.workerThreadId!;
+            const thread2 = snap.items.find((i) => i.itemId === item2.itemId)!.workerThreadId!;
+
+            // Item 2 has a live turn-1 process session with a populated snapshot in SQLite.
+            yield* store.processes!.start(thread2, dirs.rootA);
+            yield* store.processes!.finishLaunch(thread2);
+            ownedCommand(
+              { command: "worker-cli", args: [], shell: false },
+              { SOLLA_THREAD_ID: thread2 },
+            );
+            const turn1Token = currentSession(thread2)!;
+            world.liveProcesses.set(turn1Token, [
+              { pid: 6101, group: 6101, session: 6101, started: "300", executable: "worker-cli" },
+            ]);
+            // Populate snapshot on turn1Token via sweep.
+            yield* store.processes!.sweep;
+
+            // Item 1 acquires lease; Item 2 requests and enters waiting-resource while turn 1 is still active.
+            assert.strictEqual(
+              (yield* callResourceLease(thread1, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(thread2, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "waiting",
+            );
+
+            // Item 1 releases lease and leaves its slot (returns to queue); item 2 is granted.
+            yield* callResourceLease(thread1, { action: "release", resource: "game-engine" });
+            yield* boards.moveItem({ itemId: item1.itemId, beforeItemId: null });
+            // Pause auto-unpause side-effect if moveItem paused board (item1 went to end behind item3, so still running).
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(snap.board.status, "running");
+            assert.strictEqual(
+              snap.items.find((i) => i.itemId === item2.itemId)?.resourceWait?.state,
+              "granted",
+            );
+
+            // While item 2's turn 1 is STILL running, drain must NOT resume item 2 yet!
+            yield* scheduler.drain;
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snap.items.find((i) => i.itemId === item2.itemId)?.status,
+              "waiting-resource",
+            );
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item2.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "granted");
+
+            // Now turn 1 finishes and its CLI process exits, while `turn1Token.snapshot` in SQLite
+            // is STILL stale (non-empty) before the next periodic sample.
+            finishWorkerTurn(world, thread2);
+            world.liveProcesses.delete(turn1Token);
+
+            // Drain claims item 2 cleanly into working with processToken=null, processObserved=false.
+            yield* scheduler.drain;
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snap.items.find((i) => i.itemId === item2.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item2.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "held");
+
+            // Before turn 2 spawns a new CLI process, the 2s sweep observes live=[] on turn1Token.
+            // Because processObserved was NOT falsely set from the stale turn-1 snapshot, item 2
+            // MUST keep its lease!
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(snap.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item2.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "held");
+            assert.notStrictEqual(
+              snap.items.find((i) => i.itemId === item3.itemId)?.status,
+              "waiting-resource",
+            );
+
+            // Once turn 2 actually spawns a process, sweep observes it (`process_observed=1`),
+            // and when turn 2's process later exits, the lease releases immediately.
+            world.liveProcesses.set(turn1Token, [
+              { pid: 6102, group: 6102, session: 6102, started: "301", executable: "editor" },
+            ]);
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).hostResources?.[0]?.holders[0]?.itemId,
+              item2.itemId,
+            );
+
+            world.liveProcesses.delete(turn1Token);
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).hostResources?.[0]?.holders.length,
+              0,
+            );
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "rebinds a held lease when the holder rotates its provider session via processRegistry.start(..., false)",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-1" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("game-engine"),
+                  capacity: NonNegativeInt.make(1),
+                },
+              ],
+            });
+
+            const item1 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Rotating holder",
+              description: "Rotates provider session mid-run",
+            });
+            const item2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Next waiter",
+              description: "Must wait until rotated job exits",
+            });
+
+            yield* drainTimes(scheduler, 2);
+            let snap = yield* boards.snapshot(projectA);
+            const thread1 = snap.items.find((i) => i.itemId === item1.itemId)!.workerThreadId!;
+            const thread2 = snap.items.find((i) => i.itemId === item2.itemId)!.workerThreadId!;
+
+            // Start session token1 and observe a live process.
+            yield* store.processes!.start(thread1, dirs.rootA);
+            yield* store.processes!.finishLaunch(thread1);
+            ownedCommand(
+              { command: "editor", args: [], shell: false },
+              { SOLLA_THREAD_ID: thread1 },
+            );
+            const token1 = currentSession(thread1)!;
+            world.liveProcesses.set(token1, [
+              { pid: 6201, group: 6201, session: 6201, started: "400", executable: "editor" },
+            ]);
+
+            assert.strictEqual(
+              (yield* callResourceLease(thread1, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(thread2, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, thread2);
+
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+
+            // Provider rotates session (reusesSession=false): marks token1 stopping=1, inserts token2.
+            yield* store.processes!.start(thread1, dirs.rootA, Effect.succeed(false));
+            yield* store.processes!.finishLaunch(thread1);
+            ownedCommand(
+              { command: "editor", args: [], shell: false },
+              { SOLLA_THREAD_ID: thread1 },
+            );
+            const token2 = currentSession(thread1)!;
+            assert.notStrictEqual(token2, token1);
+            world.liveProcesses.set(token2, [
+              { pid: 6202, group: 6202, session: 6202, started: "401", executable: "editor" },
+            ]);
+
+            // Old session token1 exits and settles on sweep; lease MUST rebind to token2!
+            world.liveProcesses.delete(token1);
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(snap.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item1.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "held");
+            assert.strictEqual(snap.hostResources?.[0]?.queue[0]?.itemId, item2.itemId);
+
+            // Sweep observes token2 live (`process_observed=1`), then token2 exits -> releases cleanly!
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).hostResources?.[0]?.holders[0]?.itemId,
+              item1.itemId,
+            );
+
+            world.liveProcesses.delete(token2);
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item2.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "granted");
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "does not let paused or blocker-held boards starve host-wide resource capacity for other running projects",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-1" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                { name: VibeHostResourceName.make("gpu-slot"), capacity: NonNegativeInt.make(1) },
+              ],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                { name: VibeHostResourceName.make("gpu-slot"), capacity: NonNegativeInt.make(1) },
+              ],
+            });
+
+            const itemA1 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A holder",
+              description: "Holds GPU",
+            });
+            const itemA2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A waiter",
+              description: "Waits #1",
+            });
+            const itemA3 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A slot filler",
+              description: "Fills A's 2nd concurrency slot",
+            });
+            const itemB1 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Project B waiter",
+              description: "Waits #2 on running board",
+            });
+
+            // Start A1, A2 on Project A and B1 on Project B.
+            yield* drainTimes(scheduler, 3);
+            let snapA = yield* boards.snapshot(projectA);
+            let snapB = yield* boards.snapshot(projectB);
+            const threadA1 = snapA.items.find((i) => i.itemId === itemA1.itemId)!.workerThreadId!;
+            const threadA2 = snapA.items.find((i) => i.itemId === itemA2.itemId)!.workerThreadId!;
+            const threadB1 = snapB.items.find((i) => i.itemId === itemB1.itemId)!.workerThreadId!;
+
+            // A1 holds; A2 waits (#1); B1 waits (#2).
+            assert.strictEqual(
+              (yield* callResourceLease(threadA1, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(threadA2, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadA2);
+            assert.strictEqual(
+              (yield* callResourceLease(threadB1, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadB1);
+
+            // Let A3 fill A's second concurrency slot so when A1 releases, A2 is granted but not yet claimed.
+            yield* scheduler.drain;
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(
+              snapA.items.find((i) => i.itemId === itemA3.itemId)?.status,
+              "working",
+            );
+
+            // A1 releases gpu-slot -> A2 (FIFO #1 on running board A) is granted while A's slots are 2/2.
+            yield* callResourceLease(threadA1, { action: "release", resource: "gpu-slot" });
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
+
+            // Now pause Project A -> A2's granted reservation MUST demote back to waiting (keeping FIFO seq)
+            // and running Project B's waiter B1 MUST be granted immediately instead of starving!
+            yield* boards.updateBoard({ projectId: projectA, status: "paused" });
+            snapB = yield* boards.snapshot(projectB);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB1.itemId);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.state, "granted");
+            assert.strictEqual(snapB.hostResources?.[0]?.queue[0]?.itemId, itemA2.itemId);
+
+            // Project B claims B1 into working and holds the lease.
+            yield* scheduler.drain;
+            snapB = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === itemB1.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB1.itemId);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.state, "held");
+
+            // Unpause Project A, then B1 releases -> A2 (still holding its FIFO position) is granted!
+            yield* boards.updateBoard({ projectId: projectA, status: "running" });
+            yield* callResourceLease(threadB1, { action: "release", resource: "gpu-slot" });
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
+
+            // Also verify a priority blocker on Project A demotes A2 so another waiter isn't starved.
+            const itemB2 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Project B second waiter",
+              description: "Waits behind A2",
+            });
+            yield* scheduler.drain;
+            const threadB2 = (yield* boards.snapshot(projectB)).items.find(
+              (i) => i.itemId === itemB2.itemId,
+            )!.workerThreadId!;
+            assert.strictEqual(
+              (yield* callResourceLease(threadB2, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadB2);
+
+            // Make A3 a priority merge/deploy blocker on Project A (activationBlocker != null).
+            const storedA3 = Option.getOrThrow(yield* store.getItem(itemA3.itemId));
+            yield* store.saveItem({ ...storedA3, mergePriority: true });
+            yield* boards.reconcileResourceLeases();
+
+            snapB = yield* boards.snapshot(projectB);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB2.itemId);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.state, "granted");
+            assert.strictEqual(snapB.hostResources?.[0]?.queue[0]?.itemId, itemA2.itemId);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
+
+  it.effect(
+    "pauses a working holder and stops its tracked OS job before promoting the next waiter on owner revoke, and enforces board scope",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-1" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            // Only Project A configures "game-engine"; Project B does NOT.
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                {
+                  name: VibeHostResourceName.make("game-engine"),
+                  capacity: NonNegativeInt.make(1),
+                },
+              ],
+            });
+            yield* boards.snapshot(projectB);
+
+            const item1 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Active exclusive holder",
+              description: "Runs engine",
+            });
+            const item2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Queued resource waiter",
+              description: "Must not start while old process is still running",
+            });
+
+            yield* drainTimes(scheduler, 2);
+            let snap = yield* boards.snapshot(projectA);
+            const thread1 = snap.items.find((i) => i.itemId === item1.itemId)!.workerThreadId!;
+            const thread2 = snap.items.find((i) => i.itemId === item2.itemId)!.workerThreadId!;
+
+            // Start a tracked OS process for item1 and mark it stubborn for the first stop check.
+            yield* store.processes!.start(thread1, dirs.rootA);
+            yield* store.processes!.finishLaunch(thread1);
+            ownedCommand(
+              { command: "editor", args: [], shell: false },
+              { SOLLA_THREAD_ID: thread1 },
+            );
+            const token1 = currentSession(thread1)!;
+            world.liveProcesses.set(token1, [
+              { pid: 7001, group: 7001, session: 7001, started: "500", executable: "editor" },
+            ]);
+            world.stubbornTokens.add(token1);
+
+            assert.strictEqual(
+              (yield* callResourceLease(thread1, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(thread2, { action: "request", resource: "game-engine" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, thread2);
+
+            snap = yield* boards.snapshot(projectA);
+            const lease1 = snap.hostResources?.[0]?.holders[0]!;
+            assert.strictEqual(lease1.itemId, item1.itemId);
+
+            // Scope check: Project B does not own the lease or configure "game-engine" -> rejected!
+            const outOfScope = yield* Effect.result(
+              boards.revokeResourceLease({ projectId: projectB, leaseId: lease1.leaseId }),
+            );
+            assert.strictEqual(outOfScope._tag, "Failure");
+
+            // Owner revokes on Project A while token1 is still stubbornly alive:
+            // 1. Holder item1 is paused to needs-you (stopped) and its worker thread is interrupted.
+            // 2. processHost.stop is invoked for token1.
+            // 3. Because token1 has NOT exited yet (settled=0), waiter item2 is NOT promoted yet!
+            const whileStopping = yield* boards.revokeResourceLease({
+              projectId: projectA,
+              leaseId: lease1.leaseId,
+            });
+            const pausedItem1 = whileStopping.items.find((i) => i.itemId === item1.itemId)!;
+            assert.strictEqual(pausedItem1.status, "needs-you");
+            assert.strictEqual(pausedItem1.attention?.kind, "stopped");
+            assert.isTrue(
+              world.commands.some(
+                (cmd) => cmd.type === "thread.turn.interrupt" && cmd.threadId === thread1,
+              ),
+            );
+            assert.isTrue(world.stopCalls.includes(token1));
+            assert.strictEqual(whileStopping.hostResources?.[0]?.holders[0]?.itemId, item1.itemId);
+            assert.strictEqual(whileStopping.hostResources?.[0]?.queue[0]?.itemId, item2.itemId);
+
+            // Once the stubborn OS process exits, sweep settles token1 and immediately promotes item2!
+            world.stubbornTokens.delete(token1);
+            world.liveProcesses.delete(token1);
+            yield* store.processes!.sweep;
+            yield* boards.reconcileResourceLeases();
+
+            snap = yield* boards.snapshot(projectA);
+            assert.strictEqual(snap.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.itemId, item2.itemId);
+            assert.strictEqual(snap.hostResources?.[0]?.holders[0]?.state, "granted");
+            assert.strictEqual(snap.hostResources?.[0]?.queue.length, 0);
           }).pipe(Effect.provide(layer));
         } finally {
           dirs.cleanup();

@@ -2135,6 +2135,38 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.mapError(mapLeaseError("reading host resource lease status")));
     });
 
+  const hasUnsettledHeldLeaseProcess = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const leases = yield* store
+        .listItemResourceLeases(itemId)
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const lease of leases) {
+        if (lease.state !== "held" || lease.processToken === null) continue;
+        const session = yield* store
+          .getProcessSessionByToken(lease.processToken)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isSome(session) && !session.value.settled) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+  /**
+   * Stops and confirms exit for any tracked process session belonging to a revoked/cancelled
+   * host resource lease holder before promoting the next FIFO waiter. If a stubborn OS process
+   * stays alive, the lease stays held until the 2s background sweep observes exit.
+   */
+  const sweepStoppingLeaseProcesses = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      if (!store.processes) return;
+      if (!(yield* hasUnsettledHeldLeaseProcess(itemId))) return;
+      yield* store.processes.sweep;
+      if (yield* hasUnsettledHeldLeaseProcess(itemId)) {
+        yield* store.processes.sweep;
+      }
+    });
+
   const revokeResourceLease: VibeBoardsShape["revokeResourceLease"] = ({ projectId, leaseId }) =>
     Effect.gen(function* () {
       yield* requireProject(projectId);
@@ -2145,6 +2177,7 @@ export const make = Effect.gen(function* () {
             .withTransaction(
               revokeHostResourceLeaseTx({
                 store,
+                projectId,
                 leaseId,
                 now,
                 addSystemNote: addLeaseSystemNote,
@@ -2153,6 +2186,13 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
         }),
       );
+      for (const threadId of outcome.threadsToInterrupt) {
+        yield* interruptThreadIfRunning(threadId);
+      }
+      if (outcome.waitForProcessStop) {
+        yield* sweepStoppingLeaseProcesses(outcome.itemId);
+      }
+      yield* reconcileResourceLeases();
       const affected = new Set<ProjectId>(outcome.changedProjects);
       affected.add(projectId);
       yield* notifyLeaseChanges(affected, outcome.wake);
@@ -3243,7 +3283,9 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.tap(() =>
-        input.hostResources !== undefined ? reconcileResourceLeases() : Effect.void,
+        input.hostResources !== undefined || input.status !== undefined
+          ? reconcileResourceLeases()
+          : Effect.void,
       ),
       Effect.tap(() => finishChange(input.projectId)),
       Effect.andThen(snapshot(input.projectId)),
@@ -3894,8 +3936,10 @@ export const make = Effect.gen(function* () {
         return { next, returningToQueue };
       }),
     ).pipe(
-      Effect.tap(({ returningToQueue }) =>
-        returningToQueue ? reconcileResourceLeases() : Effect.void,
+      Effect.tap(({ next, returningToQueue }) =>
+        returningToQueue
+          ? sweepStoppingLeaseProcesses(next.itemId).pipe(Effect.andThen(reconcileResourceLeases()))
+          : Effect.void,
       ),
       Effect.tap(({ next, returningToQueue }) =>
         returningToQueue ? finishChange(next.projectId) : changed(next.projectId),
@@ -5294,7 +5338,9 @@ export const make = Effect.gen(function* () {
         return accepted;
       }),
     ).pipe(
-      Effect.tap(() => reconcileResourceLeases()),
+      Effect.tap((item) =>
+        sweepStoppingLeaseProcesses(item.itemId).pipe(Effect.andThen(reconcileResourceLeases())),
+      ),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -8170,7 +8216,10 @@ export const make = Effect.gen(function* () {
           .clearPendingInterrupts(projectId)
           .pipe(Effect.mapError(storeFailure("clearing the interrupt hold")));
       }),
-    ).pipe(Effect.tap(() => finishChange(projectId)));
+    ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
+      Effect.tap(() => finishChange(projectId)),
+    );
 
   const acknowledgeDeployFailure: VibeBoardsShape["acknowledgeDeployFailure"] = Effect.fn(
     "VibeBoards.acknowledgeDeployFailure",

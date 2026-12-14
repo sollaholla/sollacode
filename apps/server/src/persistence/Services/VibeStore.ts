@@ -881,9 +881,9 @@ export interface VibeStoreShape {
     itemId: VibeItemId,
     resourceKey?: string,
   ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
-  /** Oldest granted resource waiter on this board ready to claim the next free concurrency slot. */
-  readonly nextGrantedResourceWaiter: (projectId: ProjectId) => Effect.Effect<
-    Option.Option<{
+  /** Granted resource waiters on this board ordered by priority to claim free concurrency slots. */
+  readonly listGrantedResourceWaiters: (projectId: ProjectId) => Effect.Effect<
+    ReadonlyArray<{
       readonly itemId: VibeItemId;
       readonly leaseId: VibeResourceLeaseId;
       readonly resourceKey: string;

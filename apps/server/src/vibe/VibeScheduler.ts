@@ -5838,64 +5838,65 @@ export const make = Effect.gen(function* () {
               continue;
             }
             // Items whose host resource lease was granted take the next free slot ahead of queued items.
-            const grantedWaiter =
+            const grantedWaiters =
               gate.blockerId === null
-                ? Option.getOrNull(yield* store.nextGrantedResourceWaiter(board.projectId))
-                : null;
-            if (grantedWaiter !== null) {
+                ? yield* store.listGrantedResourceWaiters(board.projectId)
+                : [];
+            let claimedGrantedWaiter = false;
+            let windingDownGrantedWaiters = 0;
+            for (const grantedWaiter of grantedWaiters) {
               const waiting = Option.getOrNull(yield* store.getItem(grantedWaiter.itemId));
-              if (waiting !== null && waiting.status === "waiting-resource") {
-                const now = yield* nowIso;
-                const lease = Option.getOrNull(
-                  yield* store.getResourceLease(grantedWaiter.leaseId),
-                );
-                if (lease !== null && lease.state === "granted") {
-                  const session =
-                    waiting.workerThreadId !== null
-                      ? Option.getOrNull(
-                          yield* store.findActiveProcessSession(
-                            waiting.workerThreadId,
-                            waiting.itemId,
-                          ),
-                        )
-                      : null;
-                  const resumed: VibeItemRecord = {
-                    ...waiting,
-                    status: "working",
-                    attention: null,
-                    promptMessageId: null,
-                    promptText: null,
-                    promptDispatchedAt: null,
-                    promptAttempts: 0,
-                    resumeNote: `Host resource lease granted for "${grantedWaiter.resourceName}". You now hold the lease. Proceed with the work that needed "${grantedWaiter.resourceName}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
-                    updatedAt: now,
-                  };
-                  yield* store.withTransaction(
-                    Effect.gen(function* () {
-                      yield* store.saveItem(resumed);
-                      yield* store.updateResourceLease({
-                        leaseId: lease.leaseId,
-                        state: "held",
-                        processToken: session?.token ?? null,
-                        holderEpoch: store.runtimeEpoch,
-                        processObserved:
-                          session !== null &&
-                          session.snapshot.trim().length > 2 &&
-                          session.snapshot.trim() !== "[]",
-                        grantedAt: lease.grantedAt ?? now,
-                      });
-                    }),
-                  );
-                  started.push({
-                    item: resumed,
-                    noteText: `Host resource lease granted: ${grantedWaiter.resourceName}. Resuming work.`,
-                  });
-                  reservedByProject.set(board.projectId, occupied + 1);
-                  progressed = true;
-                  continue;
-                }
+              if (waiting === null || waiting.status !== "waiting-resource") continue;
+              const lease = Option.getOrNull(yield* store.getResourceLease(grantedWaiter.leaseId));
+              if (lease === null || lease.state !== "granted") continue;
+              // Wait for turn 1 to finish winding down before resuming the waiter so we never
+              // dispatch over a live turn or bind stale pre-wait process snapshots.
+              const shell =
+                waiting.workerThreadId !== null
+                  ? Option.getOrNull(yield* getShell(waiting.workerThreadId))
+                  : null;
+              if (shell !== null && vibeThreadHasActiveTurn(shell)) {
+                windingDownGrantedWaiters += 1;
+                continue;
               }
+              const now = yield* nowIso;
+              const resumed: VibeItemRecord = {
+                ...waiting,
+                status: "working",
+                attention: null,
+                promptMessageId: null,
+                promptText: null,
+                promptDispatchedAt: null,
+                promptAttempts: 0,
+                resumeNote: `Host resource lease granted for "${grantedWaiter.resourceName}". You now hold the lease. Proceed with the work that needed "${grantedWaiter.resourceName}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                updatedAt: now,
+              };
+              yield* store.withTransaction(
+                Effect.gen(function* () {
+                  yield* store.saveItem(resumed);
+                  yield* store.updateResourceLease({
+                    leaseId: lease.leaseId,
+                    state: "held",
+                    processToken: null,
+                    holderEpoch: store.runtimeEpoch,
+                    processObserved: false,
+                    grantedAt: lease.grantedAt ?? now,
+                  });
+                }),
+              );
+              started.push({
+                item: resumed,
+                noteText: `Host resource lease granted: ${grantedWaiter.resourceName}. Resuming work.`,
+              });
+              reservedByProject.set(board.projectId, occupied + 1);
+              progressed = true;
+              claimedGrantedWaiter = true;
+              break;
             }
+            if (claimedGrantedWaiter) continue;
+            // Reserve free slots for granted waiters still finishing turn 1 so regular queued
+            // items cannot steal their priority slot.
+            if (occupied + windingDownGrantedWaiters >= capacity) continue;
             if (board.autoDequeue === false) continue;
             const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
             if (nextId === null) continue;

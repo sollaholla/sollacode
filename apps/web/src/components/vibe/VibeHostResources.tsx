@@ -9,9 +9,10 @@ import {
   type VibeItemId,
   type VibeResourceLeaseId,
 } from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { normalizeVibeHostResources } from "@t3tools/shared/vibe";
 import { CpuIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
@@ -19,6 +20,37 @@ import { vibeEnvironment } from "../../state/vibe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+
+function describeCommandFailure(result: { readonly cause?: unknown }, fallback: string): string {
+  const squashed =
+    result.cause !== undefined
+      ? squashAtomCommandFailure(result as Parameters<typeof squashAtomCommandFailure>[0])
+      : undefined;
+  if (
+    squashed &&
+    typeof squashed === "object" &&
+    "detail" in squashed &&
+    typeof squashed.detail === "string" &&
+    squashed.detail.trim().length > 0
+  ) {
+    return squashed.detail.trim();
+  }
+  if (squashed instanceof Error && squashed.message.trim().length > 0) {
+    return squashed.message.trim();
+  }
+  if (typeof squashed === "string" && squashed.trim().length > 0) {
+    return squashed.trim();
+  }
+  return fallback;
+}
+
+function parseCapacityDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (parsed < 1 || parsed > VIBE_MAX_HOST_RESOURCE_CAPACITY) return null;
+  return parsed;
+}
 
 /**
  * Compact board strip showing each configured host resource's active holder(s) and FIFO queue,
@@ -58,6 +90,7 @@ export function VibeHostResourcesStrip({
         toastManager.add({
           type: "error",
           title: `Could not revoke ${resourceName} lease`,
+          description: describeCommandFailure(result, `Could not revoke ${resourceName} lease.`),
         });
       }
     } finally {
@@ -139,7 +172,7 @@ export function VibeHostResourcesStrip({
                       aria-label={`Revoke ${resource.name} lease for ${holder.itemTitle}`}
                       title="Revoke lease"
                       onClick={() => void handleRevoke(holder.leaseId, resource.name)}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-200"
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-sky-800 hover:bg-sky-500/20 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-sky-200"
                     >
                       <XIcon aria-hidden="true" className="size-2.5" />
                       Revoke
@@ -184,7 +217,7 @@ export function VibeHostResourcesStrip({
                           aria-label={`Revoke ${resource.name} wait for ${waiter.itemTitle}`}
                           title="Cancel wait"
                           onClick={() => void handleRevoke(waiter.leaseId, resource.name)}
-                          className="inline-flex shrink-0 items-center rounded p-0.5 text-amber-800 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
+                          className="inline-flex shrink-0 items-center rounded p-0.5 text-amber-800 hover:bg-amber-500/20 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 dark:text-amber-200"
                         >
                           <XIcon aria-hidden="true" className="size-2.5" />
                         </button>
@@ -217,8 +250,18 @@ export function VibeHostResourcesSettingsSection({
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const [nameInput, setNameInput] = useState("");
   const [capacityInput, setCapacityInput] = useState("1");
+  const [capacityDrafts, setCapacityDrafts] = useState<Readonly<Record<string, string>>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const clearCapacityDraft = (name: string) => {
+    setCapacityDrafts((prev) => {
+      if (!(name in prev)) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
 
   const persistResources = async (next: ReadonlyArray<VibeHostResourceConfig>) => {
     setSaving(true);
@@ -231,7 +274,7 @@ export function VibeHostResourcesSettingsSection({
       if (result._tag === "Success") {
         return true;
       }
-      setError("Could not update host resources.");
+      setError(describeCommandFailure(result, "Could not update host resources."));
       return false;
     } finally {
       setSaving(false);
@@ -240,7 +283,11 @@ export function VibeHostResourcesSettingsSection({
 
   const handleAdd = async (event: FormEvent) => {
     event.preventDefault();
-    const parsedCapacity = Number.parseInt(capacityInput.trim() || "1", 10);
+    const parsedCapacity = parseCapacityDraft(capacityInput.trim() || "1");
+    if (parsedCapacity === null) {
+      setError(`Capacity must be a whole number between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`);
+      return;
+    }
     const candidate = normalizeVibeHostResources([
       ...hostResources,
       { name: nameInput, capacity: parsedCapacity },
@@ -258,21 +305,49 @@ export function VibeHostResourcesSettingsSection({
 
   const handleRemove = async (name: string) => {
     const next = hostResources.filter((entry) => entry.name !== name);
-    await persistResources(next);
+    const ok = await persistResources(next);
+    if (ok) {
+      clearCapacityDraft(name);
+    }
   };
 
-  const handleCapacityChange = async (name: string, nextCapacity: number) => {
-    if (
-      !Number.isInteger(nextCapacity) ||
-      nextCapacity < 1 ||
-      nextCapacity > VIBE_MAX_HOST_RESOURCE_CAPACITY
-    ) {
+  const commitCapacityDraft = async (resource: VibeHostResourceConfig) => {
+    const raw = capacityDrafts[resource.name];
+    if (raw === undefined || saving) return;
+    const trimmed = raw.trim();
+    if (trimmed === String(resource.capacity)) {
+      clearCapacityDraft(resource.name);
+      setError(null);
+      return;
+    }
+    const parsed = parseCapacityDraft(trimmed);
+    if (parsed === null) {
+      setError(
+        `Capacity for "${resource.name}" must be a whole number between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
+      );
       return;
     }
     const next = hostResources.map((entry) =>
-      entry.name === name ? { ...entry, capacity: NonNegativeInt.make(nextCapacity) } : entry,
+      entry.name === resource.name ? { ...entry, capacity: NonNegativeInt.make(parsed) } : entry,
     );
-    await persistResources(next);
+    const ok = await persistResources(next);
+    if (ok) {
+      clearCapacityDraft(resource.name);
+    }
+  };
+
+  const handleCapacityKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+    resource: VibeHostResourceConfig,
+  ) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void commitCapacityDraft(resource);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      clearCapacityDraft(resource.name);
+      setError(null);
+    }
   };
 
   return (
@@ -305,19 +380,18 @@ export function VibeHostResourcesSettingsSection({
               <label className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
                 <span>slots</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={VIBE_MAX_HOST_RESOURCE_CAPACITY}
+                  type="text"
+                  inputMode="numeric"
                   aria-label={`Capacity for ${resource.name}`}
-                  value={resource.capacity}
-                  disabled={saving}
+                  value={capacityDrafts[resource.name] ?? String(resource.capacity)}
                   onChange={(event) => {
-                    const value = Number.parseInt(event.target.value, 10);
-                    if (Number.isInteger(value) && value >= 1) {
-                      void handleCapacityChange(resource.name, value);
-                    }
+                    const nextValue = event.target.value;
+                    setCapacityDrafts((prev) => ({ ...prev, [resource.name]: nextValue }));
+                    if (error) setError(null);
                   }}
-                  className="h-5 w-11 rounded border border-input bg-background px-1 text-center font-mono text-[11px] text-foreground"
+                  onKeyDown={(event) => handleCapacityKeyDown(event, resource)}
+                  onBlur={() => void commitCapacityDraft(resource)}
+                  className="h-5 w-11 rounded border border-input bg-background px-1 text-center font-mono text-[11px] text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 />
               </label>
               <button
@@ -325,7 +399,7 @@ export function VibeHostResourcesSettingsSection({
                 disabled={saving}
                 aria-label={`Remove host resource ${resource.name}`}
                 onClick={() => void handleRemove(resource.name)}
-                className="inline-flex items-center rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                className="inline-flex items-center rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
               >
                 <Trash2Icon aria-hidden="true" className="size-3" />
               </button>

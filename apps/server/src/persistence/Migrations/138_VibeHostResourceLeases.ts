@@ -60,12 +60,24 @@ export default Effect.gen(function* () {
     END
   `;
 
-  // Release any resource lease or wait entry atomically when its item leaves active work or is deleted.
+  // Release resource leases/waits atomically when an item leaves active work or is deleted,
+  // unless a held lease still has an unsettled tracked process session that must finish stopping
+  // before the next waiter can be promoted.
   yield* sql`
     CREATE TRIGGER vibe_resource_lease_item_leave AFTER UPDATE ON vibe_items
     WHEN NEW.status NOT IN ('working','waiting-resource') AND NEW.status IS NOT OLD.status
     BEGIN
-      DELETE FROM vibe_resource_leases WHERE item_id = OLD.item_id;
+      DELETE FROM vibe_resource_leases
+      WHERE item_id = OLD.item_id
+        AND (
+          state <> 'held'
+          OR process_token IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM vibe_process_sessions p
+            WHERE p.token = vibe_resource_leases.process_token
+              AND p.settled = 0
+          )
+        );
     END
   `;
   yield* sql`

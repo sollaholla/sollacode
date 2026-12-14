@@ -229,31 +229,31 @@ function isProcessSessionDeadForLease(input: {
   readonly session: VibeProcessSessionInfo | null;
   readonly runtimeEpoch: string;
   readonly isTokenPendingLaunch: (token: string) => boolean;
-}): { readonly dead: boolean; readonly observedLive: boolean } {
+}): boolean {
   const { lease, session, runtimeEpoch, isTokenPendingLaunch } = input;
   if (session === null) {
-    return { dead: true, observedLive: false };
+    return true;
   }
   if (session.settled) {
-    return { dead: true, observedLive: false };
+    return true;
   }
   const hasLive = hasLiveSnapshotProcesses(session.snapshot);
   if (session.epoch !== runtimeEpoch) {
     // Previous server epoch: wait for processRegistry.sweep to inspect (`notice !== null`).
     // Once inspected, a live process keeps the lease; an empty snapshot releases it.
     if (session.notice === null) {
-      return { dead: false, observedLive: hasLive };
+      return false;
     }
-    return { dead: !hasLive, observedLive: hasLive };
+    return !hasLive;
   }
   // Same server epoch, unsettled.
   if (hasLive) {
-    return { dead: false, observedLive: true };
+    return false;
   }
   if (lease.processObserved && session.launcher === null && !isTokenPendingLaunch(session.token)) {
-    return { dead: true, observedLive: false };
+    return true;
   }
-  return { dead: false, observedLive: false };
+  return false;
 }
 
 export interface HostResourceReconcileOutcome {
@@ -302,6 +302,32 @@ export const reconcileHostResourceLeasesTx = (input: {
         return found;
       });
 
+    const pendingInterruptsCache = new Map<ProjectId, boolean>();
+    const blockerCache = new Map<ProjectId, VibeItemId | null>();
+    const isWaiterClaimable = (
+      projectId: ProjectId,
+      itemId: VibeItemId,
+      resourceName: VibeHostResourceName,
+    ) =>
+      Effect.gen(function* () {
+        const board = boardByProject.get(projectId);
+        if (!board || board.status !== "running") return false;
+        if (!findConfiguredBoardResource(board, resourceName)) return false;
+        let hasInterrupts = pendingInterruptsCache.get(projectId);
+        if (hasInterrupts === undefined) {
+          hasInterrupts = yield* store.hasPendingInterrupts(projectId);
+          pendingInterruptsCache.set(projectId, hasInterrupts);
+        }
+        if (hasInterrupts) return false;
+        let blockerId = blockerCache.get(projectId);
+        if (blockerId === undefined) {
+          const blocker = yield* store.activationBlocker(projectId);
+          blockerId = blocker?.itemId ?? null;
+          blockerCache.set(projectId, blockerId);
+        }
+        return blockerId === null || blockerId === itemId;
+      });
+
     const surviving: Array<VibeResourceLeaseRow> = [];
     for (const lease of initialLeases) {
       const item = yield* loadItem(lease.itemId);
@@ -313,6 +339,21 @@ export const reconcileHostResourceLeasesTx = (input: {
             (item.status === "waiting-resource" || item.status === "working")));
 
       if (!itemStillValid) {
+        if (
+          lease.state === "held" &&
+          lease.processToken !== null &&
+          store.processes !== undefined
+        ) {
+          const retiringSession = Option.getOrNull(
+            yield* store.getProcessSessionByToken(lease.processToken),
+          );
+          if (retiringSession !== null && !retiringSession.settled) {
+            // Holder left active work (e.g. revoked or cancelled) while its tracked OS job is
+            // still stopping. Keep capacity reserved until processRegistry confirms exit.
+            surviving.push(lease);
+            continue;
+          }
+        }
         yield* store.deleteResourceLease(lease.leaseId);
         markResourceAffected(lease.resourceKey, lease.projectId);
         continue;
@@ -346,6 +387,53 @@ export const reconcileHostResourceLeasesTx = (input: {
       }
 
       if (lease.state === "granted") {
+        if (item.status === "waiting-resource") {
+          const board = boardByProject.get(lease.projectId);
+          if (!board || !findConfiguredBoardResource(board, lease.resourceName)) {
+            yield* store.deleteResourceLease(lease.leaseId);
+            const paused: VibeItemRecord = {
+              ...item,
+              status: "needs-you",
+              attention: {
+                kind: "stopped",
+                message: `Host resource "${lease.resourceName}" was removed from board settings.`,
+                at: now,
+              },
+              updatedAt: now,
+            };
+            yield* store.saveItem(paused);
+            itemCache.set(item.itemId, paused);
+            yield* addSystemNote(
+              paused,
+              `Released wait for "${lease.resourceName}" because it was removed from board settings.`,
+            );
+            markResourceAffected(lease.resourceKey, lease.projectId);
+            continue;
+          }
+          // If the waiter's board is paused, holding pending interrupts, or blocked by a
+          // priority/deploy blocker, demote the granted reservation back to waiting (keeping its
+          // original FIFO `seq`) so host-wide capacity stays available to eligible running boards.
+          if (!(yield* isWaiterClaimable(lease.projectId, lease.itemId, lease.resourceName))) {
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: "waiting",
+              processToken: null,
+              holderEpoch: null,
+              processObserved: false,
+              grantedAt: null,
+            });
+            markResourceAffected(lease.resourceKey, lease.projectId);
+            surviving.push({
+              ...lease,
+              state: "waiting",
+              processToken: null,
+              holderEpoch: null,
+              processObserved: false,
+              grantedAt: null,
+            });
+            continue;
+          }
+        }
         surviving.push(lease);
         continue;
       }
@@ -353,73 +441,108 @@ export const reconcileHostResourceLeasesTx = (input: {
       // `lease.state === "held"`: verify process registry liveness & restart survival.
       let processToken = lease.processToken;
       let processObserved = lease.processObserved;
+      let holderEpoch = lease.holderEpoch;
       let session: VibeProcessSessionInfo | null = null;
 
       if (processToken === null) {
-        const discovered = Option.getOrNull(
-          yield* store.findActiveProcessSession(lease.threadId, lease.itemId),
-        );
-        if (
-          discovered !== null &&
-          (discovered.epoch === store.runtimeEpoch || hasLiveSnapshotProcesses(discovered.snapshot))
-        ) {
-          processToken = discovered.token;
-          session = discovered;
-          if (hasLiveSnapshotProcesses(discovered.snapshot)) {
-            processObserved = true;
-          }
-          yield* store.updateResourceLease({
-            leaseId: lease.leaseId,
-            state: "held",
-            processToken,
-            holderEpoch: lease.holderEpoch,
-            processObserved,
-            grantedAt: lease.grantedAt,
-          });
-        } else if (lease.holderEpoch !== store.runtimeEpoch) {
-          // Server restarted and no live process session exists for this holder.
-          yield* store.deleteResourceLease(lease.leaseId);
-          yield* addSystemNote(
-            item,
-            `Released host resource lease "${lease.resourceName}" after restart (no live job found).`,
+        if (holderEpoch !== store.runtimeEpoch) {
+          const discovered = Option.getOrNull(
+            yield* store.findActiveProcessSession(lease.threadId, lease.itemId),
           );
-          markResourceAffected(lease.resourceKey, lease.projectId);
-          continue;
+          if (
+            discovered !== null &&
+            (discovered.epoch === store.runtimeEpoch ||
+              hasLiveSnapshotProcesses(discovered.snapshot))
+          ) {
+            processToken = discovered.token;
+            session = discovered;
+            processObserved = false;
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: "held",
+              processToken,
+              holderEpoch,
+              processObserved: false,
+              grantedAt: lease.grantedAt,
+            });
+          } else {
+            // Server restarted and no live process session exists for this holder.
+            yield* store.deleteResourceLease(lease.leaseId);
+            yield* addSystemNote(
+              item,
+              `Released host resource lease "${lease.resourceName}" after restart (no live job found).`,
+            );
+            markResourceAffected(lease.resourceKey, lease.projectId);
+            continue;
+          }
+        } else if (item.promptDispatchedAt !== null) {
+          // Only bind a current-epoch process session after the turn holding this lease has been
+          // dispatched, and leave `processObserved: false` until `processRegistry.sweep()` observes
+          // a real live process for this token.
+          const discovered = Option.getOrNull(
+            yield* store.findActiveProcessSession(lease.threadId, lease.itemId),
+          );
+          if (discovered !== null && discovered.epoch === store.runtimeEpoch) {
+            processToken = discovered.token;
+            session = discovered;
+            processObserved = false;
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: "held",
+              processToken,
+              holderEpoch,
+              processObserved: false,
+              grantedAt: lease.grantedAt,
+            });
+          }
         }
       } else {
         session = Option.getOrNull(yield* store.getProcessSessionByToken(processToken));
       }
 
       if (processToken !== null) {
-        const liveness = isProcessSessionDeadForLease({
-          lease: { ...lease, processToken, processObserved },
+        const dead = isProcessSessionDeadForLease({
+          lease: { ...lease, processToken, processObserved, holderEpoch },
           session,
           runtimeEpoch: store.runtimeEpoch,
           isTokenPendingLaunch,
         });
-        if (liveness.dead) {
-          yield* store.deleteResourceLease(lease.leaseId);
-          yield* addSystemNote(
-            item,
-            `Released host resource lease "${lease.resourceName}" because the holder's job exited.`,
+        if (session === null || session.stopping || session.settled || dead) {
+          // When a worker rotates its provider session (`processRegistry.start(..., false)`),
+          // the previous token is marked `stopping=1` and settled while a new current-epoch token
+          // takes over. Rebind to the replacement session before treating the job as exited.
+          const replacement = Option.getOrNull(
+            yield* store.findActiveProcessSession(lease.threadId, lease.itemId),
           );
-          markResourceAffected(lease.resourceKey, lease.projectId);
-          continue;
-        }
-        if (liveness.observedLive && !processObserved) {
-          processObserved = true;
-          yield* store.updateResourceLease({
-            leaseId: lease.leaseId,
-            state: "held",
-            processToken,
-            holderEpoch: lease.holderEpoch,
-            processObserved: true,
-            grantedAt: lease.grantedAt,
-          });
+          if (
+            replacement !== null &&
+            replacement.token !== processToken &&
+            replacement.epoch === store.runtimeEpoch
+          ) {
+            processToken = replacement.token;
+            processObserved = false;
+            holderEpoch = store.runtimeEpoch;
+            yield* store.updateResourceLease({
+              leaseId: lease.leaseId,
+              state: "held",
+              processToken,
+              holderEpoch,
+              processObserved: false,
+              grantedAt: lease.grantedAt,
+            });
+          } else if (dead) {
+            yield* store.deleteResourceLease(lease.leaseId);
+            yield* addSystemNote(
+              item,
+              `Released host resource lease "${lease.resourceName}" because the holder's job exited.`,
+            );
+            markResourceAffected(lease.resourceKey, lease.projectId);
+            continue;
+          }
         }
       }
 
-      surviving.push({ ...lease, processToken, processObserved });
+      surviving.push({ ...lease, processToken, processObserved, holderEpoch });
     }
 
     // Promote FIFO waiters for every resource with spare capacity.
@@ -447,6 +570,11 @@ export const reconcileHostResourceLeasesTx = (input: {
         if (!item || item.status !== "waiting-resource") {
           yield* store.deleteResourceLease(waiter.leaseId);
           markResourceAffected(resourceKey, waiter.projectId);
+          continue;
+        }
+        // Skip waiters on paused/blocked boards without dropping their FIFO position so other
+        // running projects sharing the resource are not starved.
+        if (!(yield* isWaiterClaimable(waiter.projectId, waiter.itemId, waiter.resourceName))) {
           continue;
         }
         yield* store.updateResourceLease({
@@ -586,12 +714,14 @@ export const requestHostResourceLeaseTx = (input: {
           const session = Option.getOrNull(
             yield* store.findActiveProcessSession(threadId, item.itemId),
           );
+          const token =
+            session !== null && session.epoch === store.runtimeEpoch ? session.token : null;
           yield* store.updateResourceLease({
             leaseId: existing.leaseId,
             state: "held",
-            processToken: session?.token ?? null,
+            processToken: token,
             holderEpoch: store.runtimeEpoch,
-            processObserved: session ? hasLiveSnapshotProcesses(session.snapshot) : false,
+            processObserved: false,
             grantedAt: existing.grantedAt ?? now,
           });
           markAffected();
@@ -631,12 +761,14 @@ export const requestHostResourceLeaseTx = (input: {
 
     const leaseId = VibeResourceLeaseId.make(NodeCrypto.randomUUID());
 
-    // Grant immediately only when capacity is available, nobody is waiting ahead in FIFO order,
-    // and this item currently holds an active working slot.
-    if (item.status === "working" && activeCount < effectiveCapacity && waitersCount === 0) {
+    // Grant immediately when capacity is available and this item holds an active working slot.
+    // (`reconcileHostResourceLeasesTx` above already promoted any claimable FIFO waiters into
+    // `granted`, so remaining `waiting` rows belong to paused/blocked boards.)
+    if (item.status === "working" && activeCount < effectiveCapacity) {
       const session = Option.getOrNull(
         yield* store.findActiveProcessSession(threadId, item.itemId),
       );
+      const token = session !== null && session.epoch === store.runtimeEpoch ? session.token : null;
       yield* store.insertResourceLease({
         leaseId,
         resourceKey,
@@ -645,9 +777,9 @@ export const requestHostResourceLeaseTx = (input: {
         itemId: item.itemId,
         threadId,
         state: "held",
-        processToken: session?.token ?? null,
+        processToken: token,
         holderEpoch: store.runtimeEpoch,
-        processObserved: session ? hasLiveSnapshotProcesses(session.snapshot) : false,
+        processObserved: false,
         requestedAt: now,
         grantedAt: now,
       });
@@ -818,6 +950,7 @@ export const releaseHostResourceLeaseTx = (input: {
 
 export const revokeHostResourceLeaseTx = (input: {
   readonly store: VibeStoreShape;
+  readonly projectId: ProjectId;
   readonly leaseId: VibeResourceLeaseId;
   readonly now: IsoDateTime;
   readonly addSystemNote: (
@@ -828,11 +961,14 @@ export const revokeHostResourceLeaseTx = (input: {
   {
     readonly changedProjects: ReadonlySet<ProjectId>;
     readonly wake: boolean;
+    readonly threadsToInterrupt: ReadonlyArray<ThreadId>;
+    readonly waitForProcessStop: boolean;
+    readonly itemId: VibeItemId;
   },
   VibeError | ProjectionRepositoryError
 > =>
   Effect.gen(function* () {
-    const { store, leaseId, now, addSystemNote } = input;
+    const { store, projectId, leaseId, now, addSystemNote } = input;
     const leaseOption = yield* store.getResourceLease(leaseId);
     if (Option.isNone(leaseOption)) {
       return yield* new VibeNotFoundError({
@@ -840,12 +976,80 @@ export const revokeHostResourceLeaseTx = (input: {
       });
     }
     const lease = leaseOption.value;
-    yield* store.deleteResourceLease(leaseId);
+
+    // Validate that the caller's board either owns the lease or configures this shared resource.
+    if (lease.projectId !== projectId) {
+      const boardOption = yield* store.getBoard(projectId);
+      if (
+        Option.isNone(boardOption) ||
+        !findConfiguredBoardResource(boardOption.value, lease.resourceName)
+      ) {
+        return yield* new VibeInvalidRequestError({
+          detail: `Host resource lease "${lease.resourceName}" does not belong to this board or any resource configured on it.`,
+        });
+      }
+    }
+
+    const threadsToInterrupt: Array<ThreadId> = [];
+    let waitForProcessStop = false;
 
     const itemOption = yield* store.getItem(lease.itemId);
     if (Option.isSome(itemOption)) {
       const item = itemOption.value;
-      if (item.status === "waiting-resource") {
+      if (item.status === "working") {
+        // Bind any active tracked process session before pausing the item so `vibe_process_pause`
+        // marks it stopping=1 and `vibe_resource_lease_item_leave` retains the lease until
+        // processRegistry confirms the exclusive job has stopped.
+        const existingSession =
+          lease.processToken !== null
+            ? Option.getOrNull(yield* store.getProcessSessionByToken(lease.processToken))
+            : Option.getOrNull(yield* store.findActiveProcessSession(lease.threadId, item.itemId));
+        const hasUnsettledProcess =
+          store.processes !== undefined && existingSession !== null && !existingSession.settled;
+        if (lease.processToken === null && hasUnsettledProcess) {
+          yield* store.updateResourceLease({
+            leaseId: lease.leaseId,
+            state: "held",
+            processToken: existingSession.token,
+            holderEpoch: lease.holderEpoch ?? store.runtimeEpoch,
+            processObserved: lease.processObserved,
+            grantedAt: lease.grantedAt ?? now,
+          });
+        }
+        const paused: VibeItemRecord = {
+          ...item,
+          status: "needs-you",
+          attention: {
+            kind: "stopped",
+            message: `Host resource lease "${lease.resourceName}" was revoked by the owner.`,
+            at: now,
+          },
+          promptText: null,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          advisorThreadId: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
+          resumeNote: null,
+          updatedAt: now,
+        };
+        yield* store.saveItem(paused);
+        if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
+        if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
+        if (hasUnsettledProcess) {
+          waitForProcessStop = true;
+        } else {
+          yield* store.deleteResourceLease(leaseId);
+        }
+        yield* addSystemNote(
+          paused,
+          `Owner revoked host resource lease "${lease.resourceName}" and paused the holder.`,
+        );
+      } else if (item.status === "waiting-resource") {
+        yield* store.deleteResourceLease(leaseId);
         const paused: VibeItemRecord = {
           ...item,
           status: "needs-you",
@@ -854,29 +1058,70 @@ export const revokeHostResourceLeaseTx = (input: {
             message: `Host resource lease for "${lease.resourceName}" was revoked by the owner.`,
             at: now,
           },
+          promptText: null,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          advisorThreadId: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
+          resumeNote: null,
           updatedAt: now,
         };
         yield* store.saveItem(paused);
+        if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
+        if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
         yield* addSystemNote(
           paused,
           `Owner revoked host resource lease request for "${lease.resourceName}".`,
         );
       } else {
+        const retiringSession =
+          lease.state === "held" && lease.processToken !== null && store.processes !== undefined
+            ? Option.getOrNull(yield* store.getProcessSessionByToken(lease.processToken))
+            : null;
+        if (retiringSession !== null && !retiringSession.settled) {
+          waitForProcessStop = true;
+        } else {
+          yield* store.deleteResourceLease(leaseId);
+        }
         yield* addSystemNote(item, `Owner revoked host resource lease "${lease.resourceName}".`);
+      }
+    } else {
+      const retiringSession =
+        lease.state === "held" && lease.processToken !== null && store.processes !== undefined
+          ? Option.getOrNull(yield* store.getProcessSessionByToken(lease.processToken))
+          : null;
+      if (retiringSession !== null && !retiringSession.settled) {
+        waitForProcessStop = true;
+      } else {
+        yield* store.deleteResourceLease(leaseId);
       }
     }
 
-    const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
-    const changedProjects = new Set<ProjectId>(reconciled.changedProjects);
-    changedProjects.add(lease.projectId);
+    const changedProjects = new Set<ProjectId>([lease.projectId, projectId]);
+    if (!waitForProcessStop) {
+      const reconciled = yield* reconcileHostResourceLeasesTx({ store, now, addSystemNote });
+      for (const affectedProject of reconciled.changedProjects) {
+        changedProjects.add(affectedProject);
+      }
+    }
     const boards = yield* store.listBoards();
     const capacities = computeHostResourceCapacities(boards);
     const cap = capacities.get(lease.resourceKey);
     if (cap) {
-      for (const projectId of cap.projectIds) changedProjects.add(projectId);
+      for (const affectedProject of cap.projectIds) changedProjects.add(affectedProject);
     }
 
-    return { changedProjects, wake: true };
+    return {
+      changedProjects,
+      wake: !waitForProcessStop,
+      threadsToInterrupt,
+      waitForProcessStop,
+      itemId: lease.itemId,
+    };
   });
 
 export const readWorkerHostResourceStatus = (input: {

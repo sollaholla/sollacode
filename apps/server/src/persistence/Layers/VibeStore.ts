@@ -3527,7 +3527,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ),
           Effect.mapError(mapStoreError("VibeStore.deleteItemResourceLeases")),
         ),
-      nextGrantedResourceWaiter: (projectId) =>
+      listGrantedResourceWaiters: (projectId) =>
         sql<{
           readonly itemId: string;
           readonly leaseId: string;
@@ -3545,19 +3545,16 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           AND l.state = 'granted'
           AND i.status = 'waiting-resource'
         ORDER BY i.merge_priority DESC, COALESCE(l.granted_at, l.requested_at) ASC, l.seq ASC
-        LIMIT 1
       `.pipe(
-          Effect.map((rows) => {
-            const row = rows[0];
-            if (!row) return Option.none();
-            return Option.some({
+          Effect.map((rows) =>
+            rows.map((row) => ({
               itemId: VibeItemId.make(row.itemId),
               leaseId: VibeResourceLeaseId.make(row.leaseId),
               resourceKey: row.resourceKey,
               resourceName: row.resourceName as VibeHostResourceName,
-            });
-          }),
-          Effect.mapError(mapStoreError("VibeStore.nextGrantedResourceWaiter")),
+            })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listGrantedResourceWaiters")),
         ),
       findActiveProcessSession: (threadId, itemId) =>
         sql<{
