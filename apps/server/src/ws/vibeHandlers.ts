@@ -100,6 +100,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
+      // Gated by `terminal:operate` in RpcAuthorization because durable jobs
+      // inspect and run host commands in the item's checkout.
+      [WS_METHODS.vibeDurableJobs]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeDurableJobs, boards.durableJobs(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeItemDetail]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemDetail, boards.itemDetail(input.itemId), {
           "rpc.aggregate": "vibe-item",

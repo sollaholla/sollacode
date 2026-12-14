@@ -10,7 +10,11 @@ import {
 } from "@t3tools/contracts";
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
-import { noRunnerGate, type RunnerGate } from "./verification/VibeVerification.ts";
+import {
+  noRunnerGate,
+  type ProvenReceipt,
+  type RunnerGate,
+} from "./verification/VibeVerification.ts";
 
 export const evidenceBytes = (evidence: VibeReviewEvidence) =>
   Buffer.byteLength(JSON.stringify(evidence));
@@ -22,15 +26,106 @@ type Round = Pick<
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
+// Only the revision-bound brief sets the requirement. Unknown work needs execution.
+// A runtime instruction takes precedence over an inspection label or docs scope.
+const inspectionScope =
+  /^(?:\[inspection\]|(?:docs?[- ]only|documentation[- ]only|inspection[- ]only|pure refactor|refactor[- ]only)(?:\s*[:-]|$))/iu;
+// Only consume the edit prefix if the remainder is empty or a complete explanation.
+const documentEdit =
+  /^(?:update|edit|fix|clarify|correct|revise|add) (?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog|typos?)\b/iu;
+const editTarget =
+  /^(?:in|for|of|on|within|under) (?:the |a |an )?([\p{L}\p{N}._/#-]+(?: [\p{L}\p{N}._/#-]+){0,2})$/iu;
+const documentTarget =
+  /^(?:readme(?:\.md)?|docs?|documentation|changelog|glossary|[\w./-]+\.(?:md|mdx|rst|txt))$/iu;
+const documentSubject = /^(?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog)\b/iu;
+// A comparison can have a reference ("with main"). Only explanatory prose
+// permits a conjunction, and then only for a list of terms, not another clause.
+const compound =
+  /\b(?:or|then|also|plus|while|before|after|by|followed|including)\b|[;,&+!?]|\.\s|[–—]/iu;
+const inspectionAction = /^(?:compare|inspect|read|review)\s+\S/iu;
+const staticTarget =
+  /\b(?:source|code|diff|patch|signatures?|exports?|readme(?:\.md)?|documentation|glossary|changelog|comments?)(?: (?:with|against) [\w.-]+)?\.?$/iu;
+const refactorAction =
+  /^(?:rename|extract|move|reorganize) (?:a |an |the )?(?:helpers?|functions?|methods?|classes|class|modules?|imports?|types?|variables?)\b/iu;
+
+const runtimeInstruction =
+  /\b(?:runtime|at run time|run(?:s|ning)? (?:the |a )?(?:tests?|app|suite|demo|command)|execute|launch|restart|click|tap|reload|refresh|persist\w*|renders?|returns?|responds?|measure|latency|fps|tests? pass|typecheck|lint)\b/iu;
+
+function explainsTerms(task: string) {
+  const topics = task.replace(
+    /^(?:explain|define|describe|explains|describes|lists?|covers?|includes?) /iu,
+    "",
+  );
+  if (topics === task) return false;
+  const [first = "", ...rest] = topics.replace(/\.$/u, "").split(/\band\b/iu);
+  return (
+    /^[\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+)*$/u.test(first.trim()) &&
+    rest.every((term) => /^[\p{L}\p{N}-]+$/u.test(term.trim()) && !runtimeInstruction.test(term))
+  );
+}
+
+function requiredKind(text: string, title: string, leaf: string) {
+  if (/\[(?:execution|runtime)\]/iu.test(text) || /^\[(?:execution|runtime)\]/iu.test(title))
+    return "execution";
+  const task = leaf.replace(inspectionScope, "").trim();
+  const headings = text.slice(0, text.length - leaf.length);
+  if (runtimeInstruction.test(headings)) return "execution";
+  if (compound.test(task)) return "execution";
+  const scoped =
+    inspectionScope.test(text) || inspectionScope.test(leaf) || inspectionScope.test(title);
+  // A glossary topic can name a metric without requiring a measurement.
+  const edit = documentEdit.exec(task);
+  if (edit) {
+    const rest = task.slice(edit[0].length).trim().replace(/\.$/u, "");
+    if (!rest) return "inspection";
+    if (/^to /iu.test(rest)) return explainsTerms(rest.slice(3)) ? "inspection" : "execution";
+    // A location or target ("in the README", "for 1.4") keeps the edit static. Without
+    // an inspection tag or docs scope, the target must itself be a document.
+    const target = editTarget.exec(rest)?.[1];
+    if (!target || /\band\b/iu.test(target) || runtimeInstruction.test(target)) return "execution";
+    return scoped || documentTarget.test(target) ? "inspection" : "execution";
+  }
+  const subject = documentSubject.exec(task);
+  if (subject)
+    return explainsTerms(task.slice(subject[0].length).trim()) ? "inspection" : "execution";
+  // Scope can qualify a static action, but never turns an unknown assertion
+  // into an inspection. Evaluate every leaf independently of its siblings.
+  if (!scoped) return "execution";
+  if (explainsTerms(task)) return "inspection";
+  if (/\band\b/iu.test(task) || runtimeInstruction.test(task)) return "execution";
+  if (refactorAction.test(task)) return "inspection";
+  if (!inspectionAction.test(task)) return "execution";
+  // A title alone cannot authorize inspection of an arbitrary workflow.
+  return inspectionScope.test(leaf) || staticTarget.test(task) ? "inspection" : "execution";
+}
+
 export function reviewCriteria(item: Brief) {
   const all: string[] = [];
-  const selected: string[] = [];
+  const selected: { text: string; leaf: string }[] = [];
   const path: { depth: number; label: string }[] = [];
   let acceptanceDepth = 0;
   // An empty section or leaf cannot safely be replaced by the title or a sibling.
   let awaitingContent = false;
+  let fence: { char: "`" | "~"; length: number } | null = null;
   for (const raw of item.description.split(/\r?\n/u)) {
     const line = raw.trim();
+    if (fence) {
+      const close = /^(`{3,}|~{3,})\s*$/u.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+        fence = null;
+      }
+      continue;
+    }
+    const open = /^(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (open) {
+      const marker = open[1]!;
+      const char = marker[0] as "`" | "~";
+      // Backtick info strings cannot contain backticks (CommonMark fenced code block).
+      if (char === "~" || !open[2]!.includes("`")) {
+        fence = { char, length: marker.length };
+        continue;
+      }
+    }
     if (!line) continue;
     const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
     const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
@@ -53,15 +148,24 @@ export function reviewCriteria(item: Brief) {
       if (!text || /^([-*+]|\d+[.)])$/u.test(text)) return [];
       // Bound expansion of long headings across many short checklist entries.
       if (selected.length >= VIBE_MAX_REVIEW_CHECKS) return [];
-      selected.push([...path.map((section) => section.label), text].join(" / "));
+      selected.push({
+        text: [...path.map((section) => section.label), text].join(" / "),
+        leaf: text,
+      });
       awaitingContent = false;
     }
     if (text) all.push(text);
   }
   if (awaitingContent) return [];
-  const criteria = selected.length ? selected : all;
-  if (criteria.length > VIBE_MAX_REVIEW_CHECKS) return [];
-  return (criteria.length ? criteria : [item.title]).map((text, i) => ({ id: `C${i + 1}`, text }));
+  if (!selected.length) {
+    if (all.length > VIBE_MAX_REVIEW_CHECKS) return [];
+    for (const text of all.length ? all : [item.title]) selected.push({ text, leaf: text });
+  }
+  return selected.map(({ text, leaf }, i) => ({
+    id: `C${i + 1}`,
+    text,
+    required: requiredKind(text, item.title, leaf),
+  }));
 }
 
 export function reviewRevision(item: Brief, review: Round) {
@@ -126,23 +230,47 @@ const missing = (value: string) =>
     value.trim(),
   );
 
+/**
+ * The severity tag a reviewer uses when a criterion's only gap is attested
+ * proof that could not be produced on this host. The reviewer prompt and the
+ * parser both use it, so they cannot drift. `[Major - verification only]` is
+ * accepted too. The tag can never make anything pass: the cited check stays
+ * unavailable and the gate still blocks.
+ */
+export const VERIFICATION_ONLY_TAG = "[Blocker - verification only]";
+
 export function evidencePrompt(item: Brief, review: Round) {
   return [
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
-    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
+    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), kind (${reviewChoices.checkKind}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
     "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
-    "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, status passed, suite steps, counts as result and digest as artifact.",
-    ...reviewCriteria(item).map(({ id, text }) => `${id} ${text}`),
+    "Reading files, diffs, logs or captures is inspection. A reviewer report cannot prove execution. A criterion marked [requires execution] passes only with a runner receipt or an attested-ci receipt, both with kind execution. Without one mark it unavailable and grade below target.",
+    "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
+    ...reviewCriteria(item).map(({ id, text, required }) => `${id} [requires ${required}] ${text}`),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
+    `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
   ].join("\n");
 }
 
 /** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
 const receiptIdOf = (artifact: string) =>
   /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
+
+/** Why a proven receipt cannot stand for a criterion its command is not bound to. */
+const runnerBindingMismatch = (criterion: string, receiptId: string, proven: ProvenReceipt) => {
+  const source = proven.adHoc
+    ? `ad-hoc runner check ${proven.commandId}`
+    : `runner command ${proven.commandId}`;
+  const scope = proven.criteria.length
+    ? `which is bound to ${proven.criteria.join(", ")}, not ${criterion}`
+    : proven.adHoc
+      ? `which was run without criteria; rerun it with criteria including ${criterion}`
+      : "which proves no criterion until the owner binds it in vibe-verification.json";
+  return `${criterion} cites receipt ${receiptId} from ${source}, ${scope}`;
+};
 
 /**
  * Why a review cannot approve its item yet. `runner` holds the receipts Solla
@@ -168,13 +296,31 @@ export function reviewBlockers(
   const issues: string[] = [...runner.blockers];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
     issues.push("Discipline grades are missing or below target");
-  const pending = new Map(criteria.map((c) => [c.id, c.text]));
+  const pending = new Map(criteria.map((c) => [c.id, c]));
   const ci = evidence.checks.some((c) => c.source === "attested-ci")
     ? inspectCi(item, review)
     : null;
   for (const check of evidence.checks) {
-    if (!pending.delete(check.criterion))
-      issues.push(`Unknown or duplicate criterion ${check.criterion}`);
+    const criterion = pending.get(check.criterion);
+    if (!criterion) {
+      issues.push("Unknown or duplicate criterion");
+      continue;
+    }
+    pending.delete(check.criterion);
+    // A receipt Solla proved for this commit is the other attested form of execution.
+    if (check.source === "runner") {
+      const receiptId = receiptIdOf(check.artifact);
+      const proven = receiptId ? runner.provenReceipts.get(receiptId) : undefined;
+      if (check.status !== "passed" || !receiptId || !proven)
+        issues.push(
+          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
+        );
+      else if (check.kind !== "execution")
+        issues.push(`${check.criterion} requires kind execution for a runner receipt`);
+      else if (!proven.criteria.includes(check.criterion))
+        issues.push(runnerBindingMismatch(check.criterion, receiptId, proven));
+      continue;
+    }
     if (check.source === "attested-ci" && ci) {
       const block = (reason: string) => issues.push(check.criterion + " " + reason);
       if ("error" in ci) {
@@ -203,14 +349,19 @@ export function reviewBlockers(
         block("missing or changed CI provenance");
         continue;
       }
-    }
-    if (check.source === "runner") {
-      const receiptId = receiptIdOf(check.artifact);
-      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
-        issues.push(
-          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
-        );
-      continue;
+      if (check.kind !== "execution") block("requires kind execution for attested CI");
+    } else if (criterion.required === "execution") {
+      const reported =
+        check.kind === "execution"
+          ? "reviewer-reported execution is unverified"
+          : "inspection alone is insufficient";
+      issues.push(
+        `${criterion.id} requires Solla-attested execution for runtime proof (${reported})`,
+      );
+    } else if (check.kind === "execution") {
+      issues.push(
+        `${criterion.id} reports unverified execution. Provide an independent inspection`,
+      );
     }
     if (
       (check.source !== "reviewer" && check.source !== "attested-ci") ||
@@ -220,10 +371,11 @@ export function reviewBlockers(
       missing(check.artifact)
     )
       issues.push(
-        `${check.criterion} needs an independent passing run with steps, result and artifact (${check.source}, ${check.status})`,
+        `${check.criterion} needs an independent passing check with steps, result and artifact (${check.source}, ${check.status})`,
       );
   }
-  for (const [id, text] of pending) issues.push(`${id} has no result for ${text.slice(0, 100)}`);
+  for (const [id, { text }] of pending)
+    issues.push(`${id} has no result for ${text.slice(0, 100)}`);
   for (const grade of review.grades)
     if (/\[(?:blocker|major)\]/iu.test(grade.findings))
       issues.push(`${grade.discipline} has unresolved findings`);
@@ -304,4 +456,173 @@ export function reviewBlockers(
   }
   for (const asset of expected) issues.push(`${asset} is unreviewed`);
   return [...new Set(issues)];
+}
+
+export interface VerificationOnlyStop {
+  readonly kind: "unattestable-host" | "unchanged-commit";
+  readonly criteriaIds: ReadonlyArray<string>;
+  readonly message: string;
+}
+
+const sameReviewedRevision = (
+  current: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+  previous: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+) => {
+  if (current.reviewedCommit !== null && previous.reviewedCommit !== null) {
+    return (
+      current.reviewedCommit === previous.reviewedCommit &&
+      (current.workspaceFingerprint === null ||
+        previous.workspaceFingerprint === null ||
+        current.workspaceFingerprint === previous.workspaceFingerprint)
+    );
+  }
+  return (
+    current.workspaceFingerprint !== null &&
+    current.workspaceFingerprint === previous.workspaceFingerprint
+  );
+};
+
+// A tag opens an entry only at the start of a line, after an optional bullet or number.
+const findingTag = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\[(blocker|major|nit)\b([^\]]*)\]/iu;
+const verificationOnlySuffix = /^\s*[-–—:]\s*verification[- ]only\s*$/iu;
+const criterionIds = /\bC[1-9]\d{0,2}\b/gu;
+
+/**
+ * A grade's findings split into entries: each starts at a severity tag and
+ * keeps its continuation lines (such as retest steps). Text before the first
+ * tag is an untagged entry.
+ */
+const findingEntries = (findings: string) => {
+  const entries: { blocking: boolean; verificationOnly: boolean; text: string }[] = [];
+  for (const line of findings.split(/\r?\n/u)) {
+    const tag = findingTag.exec(line);
+    const last = entries.at(-1);
+    if (tag || !last) {
+      const severity = tag?.[1]?.toLowerCase();
+      entries.push({
+        blocking: severity === "blocker" || severity === "major",
+        verificationOnly: tag !== null && verificationOnlySuffix.test(tag[2] ?? ""),
+        text: line,
+      });
+    } else last.text += "\n" + line;
+  }
+  return entries.filter((entry) => entry.text.trim());
+};
+
+/**
+ * Whether a below-target grade reports anything other than missing attested
+ * proof. It does unless every blocker or major entry carries the
+ * verification-only tag and cites only criteria whose execution proof is
+ * unavailable. Untagged prose, a tag without a criterion, or a below-target
+ * grade with no blocker or major entry all count as defects.
+ */
+const hasCodeDefectFinding = (
+  grades: VibeReview["grades"],
+  targetGrade: VibeReview["targetGrade"],
+  unattestedIds: ReadonlySet<string>,
+) =>
+  grades.some((entry) => {
+    if (vibeGradeMeetsTarget(entry.grade, targetGrade)) return false;
+    const blocking = findingEntries(entry.findings).filter((finding) => finding.blocking);
+    return (
+      blocking.length === 0 ||
+      blocking.some((finding) => {
+        if (!finding.verificationOnly) return true;
+        const cited = finding.text.match(criterionIds) ?? [];
+        return cited.length === 0 || cited.some((id) => !unattestedIds.has(id));
+      })
+    );
+  });
+
+/**
+ * Whether attested CI could ever produce a receipt for this review on this
+ * server. A missing or failed bundle on a configured server is still a path.
+ */
+export function attestedCiAvailableFor(item: Brief, review: Round): boolean {
+  const report = inspectCi(item, review);
+  return !("error" in report) || !report.error.startsWith("unsupported");
+}
+
+const OWNER_OPTIONS =
+  "Accept the work manually, supply owner-side evidence, or review it on a host with a verification runner or attested CI. Retry starts another round.";
+
+/**
+ * Detects failed reviews that cannot be fixed by another Builder/Reviewer loop:
+ * 1) Unchanged reviewed commit/fingerprint with zero failed checks (only
+ *    unavailable/unverified execution evidence or verification-only findings).
+ * 2) Unattestable host: execution criteria marked unavailable while neither
+ *    the verification runner nor attested CI is available, and no code defects remain.
+ */
+export function classifyVerificationOnlyFailure(input: {
+  readonly item: Brief;
+  readonly review: Submission;
+  readonly previousFailed: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint"> | null;
+  readonly attestationAvailable: boolean;
+}): VerificationOnlyStop | null {
+  const { item, review, previousFailed, attestationAvailable } = input;
+  const criteria = reviewCriteria(item);
+  const executionIds = new Set(
+    criteria.filter((criterion) => criterion.required === "execution").map((c) => c.id),
+  );
+  const checks = review.evidence?.checks ?? [];
+  if (checks.some((check) => check.status === "failed")) return null;
+
+  const unavailableExecutionIds = checks
+    .filter(
+      (check) =>
+        executionIds.has(check.criterion) &&
+        (check.status === "unavailable" ||
+          check.status === "skipped" ||
+          (check.source === "reviewer" && check.kind === "execution")),
+    )
+    .map((check) => check.criterion);
+  const missingExecutionIds = criteria
+    .filter(
+      (criterion) =>
+        criterion.required === "execution" &&
+        !checks.some((check) => check.criterion === criterion.id && check.status === "passed"),
+    )
+    .map((criterion) => criterion.id);
+  const unresolvedIds = [
+    ...new Set(unavailableExecutionIds.length ? unavailableExecutionIds : missingExecutionIds),
+  ];
+
+  const unchanged = previousFailed !== null && sameReviewedRevision(review, previousFailed);
+  const codeDefects = hasCodeDefectFinding(
+    review.grades,
+    review.targetGrade,
+    new Set(unavailableExecutionIds),
+  );
+  const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
+
+  if (
+    !attestationAvailable &&
+    executionIds.size > 0 &&
+    unavailableExecutionIds.length > 0 &&
+    !codeDefects
+  ) {
+    return {
+      kind: "unattestable-host",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: ${criteriaLabel} require execution proof, but neither the verification runner nor attested CI is available on this host. ` +
+        OWNER_OPTIONS,
+    };
+  }
+
+  if (
+    unchanged &&
+    !codeDefects &&
+    (unavailableExecutionIds.length > 0 || checks.some((c) => c.status === "unavailable"))
+  ) {
+    return {
+      kind: "unchanged-commit",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: commit is unchanged since the previous round and only verification findings remain (${criteriaLabel}). ` +
+        OWNER_OPTIONS,
+    };
+  }
+
+  return null;
 }

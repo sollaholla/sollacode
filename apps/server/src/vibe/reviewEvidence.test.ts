@@ -1,19 +1,24 @@
 import { VibeReviewId, VibeReviewSubmission, type VibeReviewEvidence } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+import * as attestedCi from "./attestedCi.ts";
 import {
+  attestedCiAvailableFor,
+  classifyVerificationOnlyFailure,
+  VERIFICATION_ONLY_TAG,
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
   reviewRevision,
   reviewCriteria,
 } from "./reviewEvidence.ts";
+import type { ProvenReceipt, RunnerGate } from "./verification/VibeVerification.ts";
 
 const item = {
   title: "Improve 2D and 3D art",
   description:
-    "## Acceptance\n- Inspect the fountain\n- Verify the button states\n## Assets\n- Fountain\n- Button",
+    "## Acceptance\n- [inspection] Inspect the fountain\n- [inspection] Inspect the button states\n## Assets\n- Fountain\n- Button",
 };
 const round = {
   reviewId: VibeReviewId.make("round"),
@@ -184,14 +189,14 @@ describe("review evidence", () => {
 
 it("requires nested and repeated acceptance sections at submission and release", () => {
   const brief = {
-    title: "Delivery",
+    title: "Inspection only: Delivery",
     description:
-      "# Acceptance\n## Mobile\n- Verify Resume\n## Server\n- Verify Stop\n# Notes\nContext\n# Acceptance criteria\n- Verify Retry",
+      "# Acceptance\n## Mobile\n- Inspect Resume source\n## Server\n- Inspect Stop source\n# Notes\nContext\n# Acceptance criteria\n- Inspect Retry source",
   };
   expect(reviewCriteria(brief).map((c) => c.text)).toEqual([
-    "Mobile / Verify Resume",
-    "Server / Verify Stop",
-    "Verify Retry",
+    "Mobile / Inspect Resume source",
+    "Server / Inspect Stop source",
+    "Inspect Retry source",
   ]);
   const review = {
     ...round,
@@ -199,7 +204,7 @@ it("requires nested and repeated acceptance sections at submission and release",
     evidence: { revision: reviewRevision(brief, round), checks: checks.slice(0, 1) },
   };
   for (const validate of [reviewBlockers, releaseBlockers]) {
-    expect(validate(brief, review).join(" ")).toContain("Verify Stop");
+    expect(validate(brief, review).join(" ")).toContain("Inspect Stop source");
     expect(
       validate(brief, {
         ...review,
@@ -245,6 +250,7 @@ describe("runner evidence", () => {
         {
           criterion: "C1",
           source: "runner" as const,
+          kind: "execution" as const,
           status: "passed" as const,
           steps: "vibe_verification run unit-tests",
           result: "Ran 12 tests, OK",
@@ -254,7 +260,18 @@ describe("runner evidence", () => {
       ],
     },
   });
-  const proven = { provenReceipts: new Set([receiptId]), blockers: [] };
+  const gateWith = (
+    criteria: ReadonlyArray<string>,
+    proof: Partial<ProvenReceipt> = {},
+    blockers: ReadonlyArray<string> = [],
+  ): RunnerGate => ({
+    provenReceipts: new Map([
+      [receiptId, { commandId: "unit-tests", adHoc: false, criteria, ...proof }],
+    ]),
+    blockers,
+  });
+  const nothingProven: RunnerGate = { provenReceipts: new Map(), blockers: [] };
+  const proven = gateWith(["C1", "C2"]);
 
   it("accepts a check that cites a receipt Solla proved for this commit", () => {
     expect(reviewBlockers(brief, submission({}), proven)).toEqual([]);
@@ -263,9 +280,7 @@ describe("runner evidence", () => {
 
   it("refuses runner checks without a proven receipt, whatever the text says", () => {
     // A valid citation, but this commit has no proven receipt.
-    expect(
-      reviewBlockers(brief, submission({}), { provenReceipts: new Set(), blockers: [] }),
-    ).not.toEqual([]);
+    expect(reviewBlockers(brief, submission({}), nothingProven)).not.toEqual([]);
     for (const check of [
       { artifact: "receipt:ffffffffffffffffffffffffffffffff" },
       { artifact: "Ran all tests on my machine, all green" },
@@ -281,7 +296,7 @@ describe("runner evidence", () => {
     expect(releaseBlockers(brief, passed, proven)).toEqual([]);
     // Without the gate a receipt citation proves nothing, so release must be given it.
     expect(releaseBlockers(brief, passed)).not.toEqual([]);
-    const required = { provenReceipts: new Set([receiptId]), blockers: ["Required check x"] };
+    const required = gateWith(["C1"], {}, ["Required check x"]);
     expect(releaseBlockers(brief, passed, required)).toContain("Required check x");
   });
 
@@ -304,9 +319,588 @@ describe("runner evidence", () => {
       },
     };
     const blocked = reviewBlockers(brief, reviewerChecked, {
-      provenReceipts: new Set(),
+      provenReceipts: new Map(),
       blockers: ["Required runner check unit-tests has no passed receipt for abc"],
     });
     expect(blocked).toContain("Required runner check unit-tests has no passed receipt for abc");
+  });
+
+  it("treats a proven receipt as the only runner proof of execution, in either order", () => {
+    const two = {
+      title: "Fix the parser",
+      description: "## Acceptance\n- [inspection] Compare the diff\n- Unit tests pass",
+    };
+    const reviewerCheck = {
+      criterion: "C1",
+      source: "reviewer" as const,
+      kind: "inspection" as const,
+      status: "passed" as const,
+      steps: "Read the diff",
+      result: "Matches the brief",
+      artifact: "review notes",
+    };
+    const runnerCheck = {
+      criterion: "C2",
+      source: "runner" as const,
+      status: "passed" as const,
+      steps: "vibe_verification run unit-tests",
+      result: "Ran 12 tests, OK",
+      artifact: `receipt:${receiptId}`,
+    };
+    const run = (kind: "inspection" | "execution" | undefined, gate = proven) =>
+      [false, true].map((reverse) => {
+        const ordered = [reviewerCheck, { ...runnerCheck, ...(kind ? { kind } : {}) }];
+        return reviewBlockers(
+          two,
+          {
+            ...round,
+            evidence: {
+              revision: reviewRevision(two, round),
+              checks: reverse ? ordered.toReversed() : ordered,
+            },
+          },
+          gate,
+        );
+      });
+    for (const issues of run("execution")) expect(issues).toEqual([]);
+    for (const kind of ["inspection", undefined] as const)
+      for (const issues of run(kind))
+        expect(issues).toEqual(["C2 requires kind execution for a runner receipt"]);
+    for (const issues of run("execution", nothingProven))
+      expect(issues).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
+    // A reviewer cannot borrow a proven receipt by describing it.
+    const claimed = reviewBlockers(
+      two,
+      {
+        ...round,
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: [
+            reviewerCheck,
+            {
+              ...runnerCheck,
+              source: "reviewer",
+              kind: "execution",
+              steps: `Ran unit tests, see receipt:${receiptId}`,
+            },
+          ],
+        },
+      },
+      proven,
+    );
+    expect(claimed.join()).toContain("C2 requires Solla-attested execution");
+  });
+
+  describe("criterion binding", () => {
+    const two = {
+      title: "Keep drafts",
+      description:
+        "## Acceptance\n- [execution] Unit tests pass\n- [execution] A saved draft survives a power cycle",
+    };
+    const cite = (criterion: string, gate: RunnerGate, status?: "passed") => {
+      const review = {
+        ...round,
+        grades: [{ discipline: "Testing", grade: "A+" as const, findings: "" }],
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: ["C1", "C2"].map((id) => ({
+            criterion: id,
+            source: "runner" as const,
+            kind: "execution" as const,
+            status: "passed" as const,
+            steps: "vibe_verification run unit-tests",
+            result: "Ran 12 tests, OK",
+            artifact: `receipt:${receiptId}`,
+          })),
+        },
+      };
+      const only = review.evidence.checks.filter((c) => c.criterion === criterion);
+      const single = { ...review, evidence: { ...review.evidence, checks: only } };
+      const issues = (blockers: string[]) => blockers.filter((b) => b.startsWith(criterion));
+      return {
+        submission: issues(reviewBlockers(two, single, gate)),
+        release: issues(releaseBlockers(two, { ...single, status: status ?? "passed" }, gate)),
+      };
+    };
+    const mismatch =
+      `C2 cites receipt ${receiptId} from runner command unit-tests, ` +
+      "which is bound to C1, not C2";
+
+    it("accepts a receipt for a command bound to the cited criterion", () => {
+      expect(cite("C1", gateWith(["C1"]))).toEqual({ submission: [], release: [] });
+      expect(cite("C2", gateWith(["C1", "C2"]))).toEqual({ submission: [], release: [] });
+    });
+
+    it("rejects the same receipt against another criterion, naming the mismatch at submission and release", () => {
+      expect(cite("C2", gateWith(["C1"]))).toEqual({
+        submission: [mismatch],
+        release: [mismatch],
+      });
+    });
+
+    it("rejects a receipt whose owner command is bound to no criterion", () => {
+      const reason =
+        `C1 cites receipt ${receiptId} from runner command unit-tests, ` +
+        "which proves no criterion until the owner binds it in vibe-verification.json";
+      expect(cite("C1", gateWith([]))).toEqual({ submission: [reason], release: [reason] });
+    });
+
+    it("binds ad-hoc receipts to the criteria their run was started for", () => {
+      const adHoc = { commandId: "adhoc-0123456789abcdef", adHoc: true };
+      expect(cite("C1", gateWith(["C1"], adHoc))).toEqual({ submission: [], release: [] });
+      expect(cite("C2", gateWith(["C1"], adHoc)).submission).toEqual([
+        `C2 cites receipt ${receiptId} from ad-hoc runner check adhoc-0123456789abcdef, which is bound to C1, not C2`,
+      ]);
+      // Receipts from before binding carry no criteria and prove none.
+      expect(cite("C1", gateWith([], adHoc)).submission).toEqual([
+        `C1 cites receipt ${receiptId} from ad-hoc runner check adhoc-0123456789abcdef, which was run without criteria; rerun it with criteria including C1`,
+      ]);
+    });
+
+    it("keeps the proven-receipt, status and kind checks ahead of the binding", () => {
+      const unproven = cite("C2", nothingProven).submission;
+      expect(unproven).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
+      const review = {
+        ...round,
+        grades: [{ discipline: "Testing", grade: "A+" as const, findings: "" }],
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: [
+            {
+              criterion: "C1",
+              source: "runner" as const,
+              kind: "inspection" as const,
+              status: "passed" as const,
+              steps: "s",
+              result: "r",
+              artifact: `receipt:${receiptId}`,
+            },
+            {
+              criterion: "C2",
+              source: "runner" as const,
+              kind: "execution" as const,
+              status: "failed" as const,
+              steps: "s",
+              result: "r",
+              artifact: `receipt:${receiptId}`,
+            },
+          ],
+        },
+      };
+      expect(reviewBlockers(two, review, gateWith(["C1", "C2"]))).toEqual([
+        "C1 requires kind execution for a runner receipt",
+        "C2 cites no runner receipt that passed at this commit (failed)",
+      ]);
+    });
+  });
+
+  it("accepts a proven runner receipt on an inspection-only criterion", () => {
+    const brief = { title: "Docs only: Typos", description: "## Acceptance\n- Update the README" };
+    expect(
+      reviewBlockers(
+        brief,
+        {
+          ...submission({}),
+          evidence: { ...submission({}).evidence, revision: reviewRevision(brief, round) },
+        },
+        proven,
+      ),
+    ).toEqual([]);
+  });
+
+  it("names the check kind values when a submitted kind is invalid", () => {
+    const decode = Schema.decodeUnknownSync(VibeSubmitReviewInput);
+    const input = {
+      grades: round.grades,
+      summary: "Checked",
+      evidence: { ...complete, checks: [{ ...checks[0]!, kind: "runtime" }] },
+    };
+    expect(() => decode(input)).toThrow("evidence.checks[0].kind: expected inspection|execution.");
+  });
+});
+
+describe("runtime evidence", () => {
+  for (const validate of [reviewBlockers, releaseBlockers]) {
+    it.each([
+      ["[inspection] Update the README to explain latency", true],
+      ["[inspection] Compare exported signatures with main", true],
+      ["Update the README to explain input and output", true],
+      ["Update the README to explain input and verify a draft survives a power cycle", false],
+      ["[inspection] Compare exported signatures with main and run tests", false],
+      ["Verify a saved draft survives a power cycle", false],
+      ["Move a card into Done", false],
+      ["Inspect whether a saved draft survives a power cycle", false],
+      ["Compare exported signatures with main", true],
+      ["[inspection] Measure latency", false],
+      ["Update the README to measure latency", false],
+      ["Update the README to verify a draft survives a power cycle", false],
+      ["Update the README; verify a draft survives a power cycle", false],
+      ["Update the README and verify a saved draft survives a power cycle", false],
+      ["Verify a saved draft survives a power cycle and update the README", false],
+      ["[execution] Update the README to explain latency", false],
+      ["[inspection] Update the README to explain latency, then measure it", false],
+      ["[inspection] Fix typos in the README", true],
+      ["Fix typos in the README", true],
+      ["[inspection] Update the changelog for 1.4", true],
+      ["Update the README and verify a draft survives a power cycle", false],
+      ["[inspection] Update the docs for restart", false],
+      ["[inspection] Fix typos in the README and run tests", false],
+    ] as const)(`${validate.name} checks glossary scope for %s`, (line, allowed) => {
+      const brief = { title: "Docs only: Glossary", description: "## Acceptance\n- " + line };
+      const evidence = {
+        revision: reviewRevision(brief, round),
+        checks: [{ ...checks[0]!, kind: "inspection" as const }],
+      };
+      const issues = validate(brief, { ...round, status: "passed", evidence });
+      if (allowed) expect(issues).toEqual([]);
+      else expect(issues.join()).toContain("C1 requires Solla-attested execution");
+    });
+    it.each(["inspection", "execution", undefined] as const)(
+      `${validate.name} rejects %s for behavior in either order`,
+      (kind) => {
+        for (const reverse of [false, true]) {
+          const lines = ["[inspection] Compare the diff", "A saved draft survives a power cycle"];
+          if (reverse) lines.reverse();
+          const brief = { title: "Drafts", description: "## Acceptance\n" + lines.join("\n") };
+          const runtime = reverse ? "C1" : "C2";
+          const reported = checks.map((c) => ({
+            ...c,
+            ...(c.criterion === runtime && kind ? { kind } : {}),
+            steps: "Compared blob IDs and read the supplied log",
+            result: "Metadata consistent with successful execution",
+            artifact: "ci/results.log",
+            attested: true,
+          }));
+          for (const order of [reported, reported.toReversed()]) {
+            const issues = validate(brief, {
+              ...round,
+              status: "passed",
+              evidence: { revision: reviewRevision(brief, round), checks: order },
+            });
+            expect(issues).toHaveLength(1);
+            expect(issues[0]).toContain(runtime + " requires Solla-attested execution");
+            expect(issues[0]).toContain(kind === "execution" ? "unverified" : "inspection alone");
+          }
+        }
+      },
+    );
+    it.each([
+      "Update the README",
+      "The README explains latency",
+      "Update the README to explain latency",
+      "[inspection] Compare exported signatures",
+      "[inspection] Compare exported signatures with main",
+      "Update the README to explain input and output",
+      "Pure refactor: extract a helper",
+      "[inspection] Fix typos in the README",
+      "[inspection] Update the changelog for 1.4",
+      "Fix typos in the README.",
+      ["Docs only: Typos", "## Acceptance\n- Fix typos in the README"] as const,
+    ])(`${validate.name} accepts inspection for %s`, (entry) => {
+      const brief =
+        typeof entry === "string"
+          ? { title: "Maintenance", description: entry }
+          : { title: entry[0], description: entry[1] };
+      const review = {
+        ...round,
+        status: "passed" as const,
+        evidence: {
+          revision: reviewRevision(brief, round),
+          checks: [{ ...checks[0]!, kind: "inspection" as const }],
+        },
+      };
+      expect(validate(brief, review)).toEqual([]);
+      expect(
+        validate(brief, {
+          ...review,
+          evidence: { ...review.evidence, checks: [{ ...checks[0]!, kind: "execution" }] },
+        }).join(" "),
+      ).toContain("unverified");
+    });
+  }
+  it("keeps unscoped edits with a non-document target at execution", () => {
+    for (const line of ["Update the changelog for 1.4", "Fix typos in the startup flow"])
+      expect(reviewCriteria({ title: "Setup", description: line })[0]?.required).toBe("execution");
+  });
+  it("shows requirements from the brief in the prompt and binds them to the revision", () => {
+    const brief = {
+      title: "Change",
+      description:
+        "## Acceptance\n### Source\n- [inspection] Compare signatures\n- [execution] Verify output",
+    };
+    const prompt = evidencePrompt(brief, round);
+    expect(prompt).toContain("C1 [requires inspection]");
+    expect(prompt).toContain("C2 [requires execution]");
+    const edited = {
+      ...brief,
+      description: brief.description.replace("[execution]", "[inspection]"),
+    };
+    expect(reviewRevision(edited, round)).not.toBe(reviewRevision(brief, round));
+  });
+  it("keeps execution requirements in nested sections and ambiguous title-only briefs", () => {
+    expect(
+      reviewCriteria({
+        title: "Docs only",
+        description:
+          "## Acceptance\n### [execution] Smoke check\n- Verify output\n- [inspection] Launch the app",
+      }).map((c) => c.required),
+    ).toEqual(["execution", "execution"]);
+    expect(
+      reviewCriteria({ title: "Saved changes survive a power cycle", description: "" })[0]
+        ?.required,
+    ).toBe("execution");
+  });
+
+  it("ignores fenced code blocks so embedded metadata never becomes acceptance criteria", () => {
+    const criteria = reviewCriteria({
+      title: "Resolve failed deploy for v1.2.3",
+      description: [
+        "The release build failed.",
+        "Deployment metadata for the latest failure",
+        "```json",
+        "{",
+        '  "releaseId": "rel-1",',
+        '  "status": "failed"',
+        "}",
+        "```",
+        "~~~bash",
+        "echo ignored",
+        "~~~",
+      ].join("\n"),
+    });
+    const texts = criteria.map((entry) => entry.text).join("\n");
+    expect(texts).not.toContain("releaseId");
+    expect(texts).not.toContain("echo ignored");
+    expect(texts).not.toContain("```");
+  });
+
+  it("classifies verification-only failures on unattestable hosts or unchanged commits while preserving real defects", () => {
+    const brief = {
+      title: "Fix widget",
+      description: "## Acceptance\n- [execution] Widget test passes",
+    };
+    const baseReview = {
+      ...round,
+      round: 1,
+      status: "failed" as const,
+      reviewedCommit: "1".repeat(40),
+      grades: [
+        {
+          discipline: "Testing",
+          grade: "B" as const,
+          findings:
+            "[Blocker - verification only] C1 requires Solla-attested execution; no runner available on this host.",
+        },
+      ],
+      evidence: {
+        revision: reviewRevision(brief, { ...round, reviewedCommit: "1".repeat(40) }),
+        checks: [
+          {
+            criterion: "C1",
+            source: "reviewer" as const,
+            kind: "execution" as const,
+            status: "unavailable" as const,
+            steps: "vibe_verification",
+            result: "Runner unavailable",
+            artifact: "n/a",
+          },
+        ],
+      },
+    };
+    const hostStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: null,
+      attestationAvailable: false,
+    });
+    expect(hostStop?.kind).toBe("unattestable-host");
+
+    const unchangedStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: baseReview,
+      attestationAvailable: true,
+    });
+    expect(unchangedStop?.kind).toBe("unchanged-commit");
+
+    // Real code defect must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          grades: [
+            {
+              discipline: "Programming",
+              grade: "B" as const,
+              findings: "[Major] Missing null check in widget handler.",
+            },
+          ],
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+
+    // A genuinely failing test check must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          evidence: {
+            ...baseReview.evidence,
+            checks: [{ ...baseReview.evidence.checks[0]!, status: "failed" as const }],
+          },
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("verification-only findings as reviewers write them", () => {
+  const brief = {
+    title: "Typed settings",
+    description:
+      "## Acceptance\n- [execution] Targeted typecheck and lint pass\n- [inspection] Inspect the settings source",
+  };
+  const commit = "2".repeat(40);
+  const graded = (findings: string) => ({
+    ...round,
+    targetGrade: "A" as const,
+    reviewedCommit: commit,
+    grades: [
+      { discipline: "Programming", grade: "A" as const, findings: "" },
+      { discipline: "Testing", grade: "A-" as const, findings },
+    ],
+    evidence: {
+      revision: reviewRevision(brief, { ...round, targetGrade: "A", reviewedCommit: commit }),
+      checks: [
+        {
+          criterion: "C1",
+          source: "reviewer" as const,
+          kind: "execution" as const,
+          status: "unavailable" as const,
+          steps: "Listed runner commands",
+          result: "The sandbox refused the snapshot",
+          artifact: "vibe_verification listing",
+        },
+        {
+          criterion: "C2",
+          source: "reviewer" as const,
+          kind: "inspection" as const,
+          status: "passed" as const,
+          steps: "Read the settings source",
+          result: "Matches the brief",
+          artifact: "review.diff",
+        },
+      ],
+    },
+  });
+  const classify = (findings: string, attestationAvailable: boolean, previous: boolean) =>
+    classifyVerificationOnlyFailure({
+      item: brief,
+      review: graded(findings),
+      previousFailed: previous ? graded(findings) : null,
+      attestationAvailable,
+    })?.kind ?? null;
+
+  const stops: ReadonlyArray<[string, string]> = [
+    [
+      "the tag with multi-line retest steps",
+      `${VERIFICATION_ONLY_TAG} C1: the sandbox refused the snapshot, so typecheck has no receipt.\nRetest:\n1. Fix the snapshot on this host.\n2. Run the typecheck command and cite its receipt.`,
+    ],
+    ["the Major form", "[Major - verification only] C1: no attested run was possible."],
+    ["a bulleted tag", `- ${VERIFICATION_ONLY_TAG} C1: no attested run was possible.`],
+    [
+      "a continuation line that mentions an earlier [Major]",
+      `${VERIFICATION_ONLY_TAG} C1: still no attested run.\nThe case my previous [Major] asked for now has a test.`,
+    ],
+    [
+      "a tag next to nits",
+      `${VERIFICATION_ONLY_TAG} C1: still no attested run.\n[Nit] Rename the helper.`,
+    ],
+  ];
+  for (const [name, findings] of stops)
+    it(`stops for ${name}`, () => {
+      expect(classify(findings, false, false)).toBe("unattestable-host");
+      // A host with a runner path still stops when the commit did not change (case 2).
+      expect(classify(findings, true, true)).toBe("unchanged-commit");
+      expect(classify(findings, true, false)).toBeNull();
+    });
+
+  const keeps: ReadonlyArray<[string, string]> = [
+    [
+      "a defect that says the host has no runner path",
+      "[Major] The availability check reports no runner path on hosts where ad-hoc runs work.",
+    ],
+    [
+      "a defect that accepts unverified receipts",
+      "[Blocker] The gate accepts unverified runner receipts.",
+    ],
+    ["an untested retry path", "[Major] The retry path is not tested and drops the last round."],
+    [
+      "a wrong unavailable result",
+      "[Blocker] attestedCiAvailable returns true when the attester is unavailable.",
+    ],
+    ["a crash on missing evidence", "[Major] Missing evidence handling crashes the scheduler."],
+    [
+      "a verification gap written as a plain [Blocker]",
+      "[Blocker] C1 still has no Solla-attested execution because every sandbox run was refused.",
+    ],
+    [
+      "another plain verification gap",
+      "[Blocker] C1 is still not independently verifiable on this host.",
+    ],
+    ["a tag without a criterion", `${VERIFICATION_ONLY_TAG} The typecheck could not run here.`],
+    [
+      "a tag citing a criterion that is not an unavailable execution check",
+      `${VERIFICATION_ONLY_TAG} C2: could not run the inspection.`,
+    ],
+    [
+      "a tag next to a plain [Major]",
+      `${VERIFICATION_ONLY_TAG} C1: no attested run.\n[Major] The save handler drops the last field.`,
+    ],
+    ["a below-target grade with only prose", "C1 unavailable here."],
+    ["an empty below-target grade", ""],
+    ["a tag that is not at the start of a line", `See ${VERIFICATION_ONLY_TAG} C1 above.`],
+  ];
+  for (const [name, findings] of keeps)
+    it(`keeps the loop for ${name}`, () => {
+      expect(classify(findings, false, true)).toBeNull();
+    });
+
+  it("names all three owner options", () => {
+    const stop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: graded(`${VERIFICATION_ONLY_TAG} C1: no attested run.`),
+      previousFailed: null,
+      attestationAvailable: false,
+    });
+    for (const option of [
+      "Accept the work manually",
+      "supply owner-side evidence",
+      "host with a verification runner or attested CI",
+    ])
+      expect(stop?.message).toContain(option);
+  });
+
+  it("teaches reviewers the tag the classifier reads", () => {
+    expect(evidencePrompt(brief, graded(""))).toContain(`${VERIFICATION_ONLY_TAG} C<n>`);
+  });
+
+  it("treats a configured CI server without a receipt yet as an available path", () => {
+    const review = graded("");
+    const read = vi.spyOn(attestedCi, "readCi");
+    try {
+      read.mockReturnValue({ error: "missing or unreadable CI receipt bundle (check UTF-8)" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(true);
+      read.mockReturnValue({ error: "unsupported: attested CI requires a Linux server" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
   });
 });

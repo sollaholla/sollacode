@@ -5,6 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "vite-plus/test";
+import { isForbiddenWorkspaceRootPath } from "@t3tools/shared/fileView";
 
 import type { VerificationProject } from "./config.ts";
 import { sha256Hex } from "./files.ts";
@@ -60,6 +61,20 @@ it.skipIf(!codex || !posix)(
             captureStdout: true,
             required: true,
           },
+          {
+            id: "writes-tmp",
+            argv: ["/usr/bin/mktemp", "-d", "{tmp}/fixture.XXXXXX"],
+            timeoutSeconds: 60,
+            resultFiles: [],
+            captureStdout: true,
+          },
+          {
+            id: "prints-tmpdir",
+            argv: ["/usr/bin/printenv", "TMPDIR"],
+            timeoutSeconds: 60,
+            resultFiles: [],
+            captureStdout: true,
+          },
           { id: "fails", argv: ["/bin/ls", "missing-file"], timeoutSeconds: 60, resultFiles: [] },
           { id: "escapes", argv: ["/usr/bin/touch", canary], timeoutSeconds: 60, resultFiles: [] },
           {
@@ -71,7 +86,10 @@ it.skipIf(!codex || !posix)(
           },
         ],
       };
-      const state = NodePath.join(root, "state");
+      const homeDir = NodePath.join(root, "home-me");
+      const baseDir = NodePath.join(homeDir, ".solla-code");
+      const state = NodePath.join(baseDir, "userdata");
+      NodeFS.mkdirSync(state, { recursive: true, mode: 0o700 });
       const store = openReceiptStore(state);
       NodeAssert.ok(store);
       const run = (
@@ -83,19 +101,26 @@ it.skipIf(!codex || !posix)(
         const command = configured.commands.find((entry) => entry.id === id)!;
         return runVerification({
           store,
-          runsDirectory: NodePath.join(state, "runs"),
+          runsDirectory: NodePath.join(state, "vibe-verification", "runs"),
+          stateDir: state,
+          baseDir,
           project: configured,
           command,
           commit,
           key: receiptKey(configured, command, commit),
           now: () => new Date().toISOString(),
-          allowUncontainedHostForTests: options.contained ?? true,
+          ...(options.contained !== undefined
+            ? { allowUncontainedHostForTests: options.contained }
+            : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         });
       };
 
       const passed = await run("writes-result");
       NodeAssert.equal(passed.status, "passed", passed.reason);
+      if (NodeOS.type() === "Darwin") {
+        NodeAssert.equal(passed.adapter.containment, "macos-seatbelt");
+      }
       NodeAssert.equal(passed.selfTest?.passed, true);
       NodeAssert.equal(passed.snapshot?.kind, "full");
       NodeAssert.deepEqual(
@@ -105,6 +130,38 @@ it.skipIf(!codex || !posix)(
       NodeAssert.equal(
         await receiptProves(store, passed, { commit, commandHash: passed.commandHash }),
         true,
+      );
+
+      const tmpRun = await run("writes-tmp");
+      NodeAssert.equal(tmpRun.status, "passed", tmpRun.reason);
+      const createdSubdir = (tmpRun.stdoutTail ?? "").trim();
+      NodeAssert.ok(createdSubdir.length > 0, "expected mktemp output in sandbox stdout");
+      const sandboxTmp = NodePath.dirname(createdSubdir);
+      NodeAssert.equal(
+        isForbiddenWorkspaceRootPath(sandboxTmp, { stateDir: state, baseDir, homeDir }),
+        false,
+        `sandbox TMPDIR must not be forbidden: ${sandboxTmp}`,
+      );
+      NodeAssert.equal(
+        isForbiddenWorkspaceRootPath(createdSubdir, { stateDir: state, baseDir, homeDir }),
+        false,
+        `fixture subdir under sandbox TMPDIR must not be forbidden: ${createdSubdir}`,
+      );
+      NodeAssert.equal(NodeFS.existsSync(sandboxTmp), false, "sandbox TMPDIR must be cleaned up");
+
+      const envRun = await run("prints-tmpdir");
+      NodeAssert.equal(envRun.status, "passed", envRun.reason);
+      const envTmpDir = (envRun.stdoutTail ?? "").trim();
+      NodeAssert.ok(envTmpDir.length > 0, "expected TMPDIR in sandbox stdout");
+      NodeAssert.equal(
+        isForbiddenWorkspaceRootPath(envTmpDir, { stateDir: state, baseDir, homeDir }),
+        false,
+        `sandbox env TMPDIR must not be forbidden: ${envTmpDir}`,
+      );
+      NodeAssert.equal(
+        NodeFS.existsSync(envTmpDir),
+        false,
+        "sandbox env TMPDIR must be cleaned up",
       );
 
       const failed = await run("fails");
@@ -120,15 +177,17 @@ it.skipIf(!codex || !posix)(
         codex: { ...project.codex, sha256: "0".repeat(64) },
       });
       NodeAssert.equal(wrongHash.status, "unsupported");
-      // macOS cannot stop a child that detaches with setsid, so real runs refuse it.
       if (NodeOS.type() === "Darwin") {
         const uncontained = await run("writes-result", {}, { contained: false });
         NodeAssert.equal(uncontained.status, "unsupported");
-        NodeAssert.match(uncontained.reason ?? "", /only Windows/u);
+        NodeAssert.match(uncontained.reason ?? "", /Windows or macOS/u);
       }
       const stopped = await run("writes-result", {}, { signal: AbortSignal.abort() });
       NodeAssert.equal(stopped.status, "interrupted");
-      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(state, "runs")), []);
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(NodePath.join(state, "vibe-verification", "runs")),
+        [],
+      );
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

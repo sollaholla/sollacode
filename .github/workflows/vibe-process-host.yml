@@ -34,7 +34,7 @@ jobs:
         run: |
           set -o pipefail
           git rev-parse HEAD | tee native.log
-          node --test apps/server/src/vibe/processHost.native.ts 2>&1 | tee -a native.log
+          node --test apps/server/src/vibe/processHost.native.ts apps/server/src/vibe/durableJobs.native.ts 2>&1 | tee -a native.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

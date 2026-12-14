@@ -582,6 +582,7 @@ function makeSnapshot(overrides: {
       autoReleaseReview: true,
       deployQueuePolicy: "every" as const,
       autoDeploySettleMinutes: 0,
+      preInstallDrainMinutes: 0,
       deployMode: "manual",
       deployWorkflowFiles: [],
       deployPrompt: null,
@@ -2955,6 +2956,40 @@ describe("VibeBoardPage", () => {
       expect(pausedCard?.textContent).not.toContain("Last A+");
       expect(confirmedCard?.textContent).toContain("Confirmed review card");
       expect(confirmedCard?.textContent).toContain("Last A");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("warns on every board while the scheduler is stuck, naming this board's item", async () => {
+    const stuckItem: VibeItem = { ...makeItem("item-stuck-1", "working"), title: "Stuck feature" };
+    const baseSnapshot = makeSnapshot({ items: [stuckItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      schedulerStall: {
+        since: "2026-12-10T08:03:25.000Z",
+        phase: "item",
+        itemId: stuckItem.itemId,
+        itemStatus: "working",
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const banner = container.querySelector('[data-testid="vibe-scheduler-stall-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.getAttribute("role")).toBe("alert");
+      expect(banner?.textContent).toContain("“Stuck feature”");
+      expect(banner?.textContent).toContain("restart Solla");
+      const alerts = container.querySelector('[data-testid="vibe-board-alerts"]');
+      expect(alerts?.firstElementChild).toBe(banner);
+
+      fixture.boardResult = AsyncResult.success(baseSnapshot);
+      await render();
+      expect(container.querySelector('[data-testid="vibe-scheduler-stall-banner"]')).toBeNull();
     } finally {
       await unmount();
       container.remove();
@@ -5494,14 +5529,21 @@ describe("VibeBoardPage", () => {
             (b) => b.getAttribute("aria-label") === "Pause Vibe board",
           );
           const desktopRelease = desktopButtons.find((b) => b.textContent?.includes("Release"));
+          const desktopAutoTag = desktopButtons.find(
+            (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
+          );
           expect(desktopNew).toBeDefined();
           expect(desktopPause).toBeDefined();
           expect(desktopRelease).toBeDefined();
+          expect(desktopAutoTag).toBeDefined();
+          expect(desktopAutoTag!.innerText).toContain("Auto-tag");
+          expect(desktopAutoTag!.getBoundingClientRect().width).toBeGreaterThan(56);
+          expect(desktopAutoTag!.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
           expect(desktopRelease!.textContent).not.toContain("Deploying");
           expect(header430.textContent?.match(/Deploying/g)).toHaveLength(1);
-          expect(distinctRowCenters([heading, status430, desktopPause!, desktopNew!])).toHaveLength(
-            1,
-          );
+          expect(
+            distinctRowCenters([heading, status430, desktopAutoTag!, desktopPause!, desktopNew!]),
+          ).toHaveLength(1);
           const headingRect = heading.getBoundingClientRect();
           const statusRect = status430.getBoundingClientRect();
           expect(
@@ -7399,10 +7441,16 @@ describe("VibeBoardPage", () => {
         expect(select.className).not.toContain("border-zinc-500");
       }
 
-      expect(autoTagBtn.classList.contains("md:size-7")).toBe(true);
+      expect(autoTagBtn.className).toContain("h-7");
       expect(autoTagBtn.className).toContain("md:rounded-[10px]");
+      expect(autoTagBtn.className).toContain("md:px-2.5");
       expect(autoTagBtn.className).toContain("border-[var(--line-strong)]");
+      expect(autoTagBtn.className).not.toContain("md:size-7");
+      expect(autoTagBtn.className).not.toContain("md:px-0");
       expect(autoTagBtn.className).not.toContain("md:size-8");
+      const autoTagLabel = autoTagBtn.querySelector("span");
+      expect(autoTagLabel?.textContent).toBe("Auto-tag");
+      expect(autoTagLabel?.className).not.toContain("md:hidden");
 
       expect(gitInfoChip.className).toContain("h-7");
       expect(gitInfoChip.className).toContain("rounded-[10px]");
@@ -7612,6 +7660,13 @@ describe("VibeBoardPage", () => {
           expect(getComputedStyle(pushBtn).borderTopLeftRadius).toBe("10px");
           expect(getComputedStyle(gitOptionsBtn).borderTopRightRadius).toBe("10px");
 
+          // Auto-tag shows both sparkles icon and "Auto-tag" text label on desktop (not a square icon-only button).
+          expect(autoTagBtn.innerText).toContain("Auto-tag");
+          expect(autoTagBtn.getBoundingClientRect().width).toBeGreaterThan(56);
+          const autoTagIconRect = autoTagBtn.querySelector("svg")!.getBoundingClientRect();
+          expect(autoTagIconRect.width).toBe(14);
+          expect(autoTagIconRect.height).toBe(14);
+
           // Semantic accent on + New item is preserved (non-transparent primary fill).
           expect(getComputedStyle(newItemBtn).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
 
@@ -7681,10 +7736,31 @@ describe("VibeBoardPage", () => {
           }
         }
 
-        // Mobile viewport (375x812): compact controls stay proportional (no 44px visible chrome inflation)
-        // and mobile settings drawer controls share unified 36px height and border color.
+        // Narrow desktop widths (md=768px and 1024px): Auto-tag keeps its icon + text label without horizontal overflow.
         document.documentElement.classList.remove("dark");
         fixture.boardResult = AsyncResult.success(baseSnapshot);
+        for (const desktopWidth of [768, 1024]) {
+          await page.viewport(desktopWidth, 800);
+          await render();
+          const narrowDesktopHeader = container.querySelector<HTMLElement>("header")!;
+          expect(narrowDesktopHeader.scrollWidth).toBeLessThanOrEqual(
+            narrowDesktopHeader.clientWidth,
+          );
+          const narrowDesktopAutoTag = narrowDesktopHeader.querySelector<HTMLButtonElement>(
+            'button[aria-label="Auto-tag untagged items"]',
+          )!;
+          const autoTagRect = narrowDesktopAutoTag.getBoundingClientRect();
+          expect(narrowDesktopAutoTag.innerText).toContain("Auto-tag");
+          expect(autoTagRect.width).toBeGreaterThan(56);
+          expect(Math.abs(autoTagRect.height - 28)).toBeLessThanOrEqual(0.5);
+          expect(autoTagRect.right).toBeLessThanOrEqual(
+            narrowDesktopHeader.getBoundingClientRect().right + 0.5,
+          );
+          expect(narrowDesktopAutoTag.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
+        }
+
+        // Mobile viewport (375x812): compact controls stay proportional (no 44px visible chrome inflation)
+        // and mobile settings drawer controls share unified 36px height and border color.
         await page.viewport(375, 812);
         await render();
 

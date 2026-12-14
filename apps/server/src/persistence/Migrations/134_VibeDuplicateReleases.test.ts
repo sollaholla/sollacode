@@ -3,12 +3,16 @@ import { ProjectId, VibeReleaseId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { toVibeReleaseHistoryEntry } from "../../vibe/VibeBoards.ts";
 import { VibeStoreLive } from "../Layers/VibeStore.ts";
 import { runMigrations } from "../Migrations.ts";
 import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 import { VibeStore } from "../Services/VibeStore.ts";
+
+const encodeStrings = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeUnknownJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 
 it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))(
   "134_VibeDuplicateReleases",
@@ -31,11 +35,17 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           root = "/repo",
           branch = "main",
           project = "project",
-        ) =>
-          sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
+        ) => {
+          const outcomes = items.map((itemId, index) => ({
+            itemId,
+            status: "landed",
+            commit: landed[index],
+          }));
+          return sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
           deploy_status,item_ids_json,landed_commits_json,member_outcomes_json,deploy_summary,deployed_commit)
           VALUES (${id},${project},${root},${branch},'shipped',${id === "twin" ? now : "2026-11-30T23:00:00.000Z"},${now},
-          ${status},${JSON.stringify(items)},${JSON.stringify(landed)},${JSON.stringify(items.map((itemId, index) => ({ itemId, status: "landed", commit: landed[index] })))},'Prior summary',${sha})`;
+          ${status},${encodeStrings(items)},${encodeStrings(landed)},${encodeUnknownJson(outcomes)},'Prior summary',${sha})`;
+        };
         yield* insert("older", "queued");
         yield* insert("running", "running");
         yield* insert("failed", "failed");
@@ -50,7 +60,7 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
         // remains valid JSON, so only the byte limit can exclude it.
         yield* sql`UPDATE vibe_releases SET landed_commits_json = '[bad]' WHERE release_id='malformed'`;
         yield* insert("oversize", "queued");
-        yield* sql`UPDATE vibe_releases SET landed_commits_json = ${JSON.stringify(commits).padEnd(65537)}
+        yield* sql`UPDATE vibe_releases SET landed_commits_json = ${encodeStrings(commits).padEnd(65537)}
           WHERE release_id='oversize'`;
         const excluded = sql`SELECT * FROM vibe_releases WHERE release_id IN ('malformed','oversize') ORDER BY release_id`;
         const before = yield* excluded;
@@ -78,6 +88,8 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           (yield* excluded).map((row) => ({ ...row })),
           before.map((row) => ({ ...row, duplicate_of: null })),
         );
+        // The store reads columns from later migrations.
+        yield* runMigrations();
         const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
         assert.strictEqual(older.deployStatus, null);
         assert.strictEqual(older.duplicateOf, "twin");
@@ -126,7 +138,10 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           FROM vibe_releases WHERE project_id='large' ORDER BY release_id LIMIT 200`;
         const project = ProjectId.make("large");
         const pruned = yield* store.pruneOldReleases(project, 200);
-        assert.deepStrictEqual(yield* archived, priorAttempts);
+        assert.deepStrictEqual(
+          yield* archived,
+          priorAttempts.map((row) => ({ ...row, deploy_drain_json: null })),
+        );
         assert.deepStrictEqual(Option.getOrThrow(yield* store.getRelease(first.releaseId)), first);
         const canonical = Option.getOrThrow(
           yield* store.getRelease(VibeReleaseId.make("batch-04096")),

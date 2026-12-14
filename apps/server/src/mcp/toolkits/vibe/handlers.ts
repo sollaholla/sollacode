@@ -46,6 +46,7 @@ const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new 
   "list_boards",
   "get_board",
   "get_item_detail",
+  "durable_jobs",
   "create_item",
 ]);
 
@@ -204,8 +205,34 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
           .pipe(Effect.mapError(toToolError)),
       };
     case "run":
+      if (input.argv && input.argv.length > 0) {
+        if (!input.criteria?.length)
+          return yield* new VibeToolError({
+            threadId,
+            detail:
+              "criteria is required for an argv run: list the criterion IDs (such as C1) it proves. Its receipt counts for those only.",
+          });
+        return {
+          action: "run",
+          result: yield* service.value
+            .runAdHoc(threadId, {
+              argv: input.argv,
+              criteria: input.criteria,
+              ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.timeoutSeconds !== undefined
+                ? { timeoutSeconds: input.timeoutSeconds }
+                : {}),
+              ...(input.waitSeconds !== undefined ? { waitSeconds: input.waitSeconds } : {}),
+            })
+            .pipe(Effect.mapError(toToolError)),
+        };
+      }
       if (!input.commandId)
-        return yield* new VibeToolError({ threadId, detail: "commandId is required for run." });
+        return yield* new VibeToolError({
+          threadId,
+          detail: "commandId or argv is required for run.",
+        });
       return {
         action: "run",
         result: yield* service.value
@@ -361,6 +388,25 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         action: input.action,
         detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
+      };
+    }
+    case "durable_jobs": {
+      if (
+        !isVibeWorkerThreadId(threadId) ||
+        !invocation.capabilities.has("vibe") ||
+        !input.durableJobs
+      )
+        return yield* new VibeToolError({
+          threadId,
+          detail: "Only the assigned builder can control its durable verification jobs.",
+        });
+      const durableJobs = yield* boards
+        .workerDurableJobs(threadId, input.durableJobs)
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: "Current durable verification jobs for this item.",
+        durableJobs,
       };
     }
     case "get_item_detail": {
@@ -643,6 +689,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.autoDeploySettleMinutes != null
             ? { autoDeploySettleMinutes: input.autoDeploySettleMinutes }
             : {}),
+          ...(input.preInstallDrainMinutes != null
+            ? { preInstallDrainMinutes: input.preInstallDrainMinutes }
+            : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
           ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
           ...(input.deployWorkspacePath !== undefined
@@ -674,7 +723,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, deployQueuePolicy=${board.board.deployQueuePolicy}, autoDeploySettleMinutes=${board.board.autoDeploySettleMinutes}, preInstallDrainMinutes=${board.board.preInstallDrainMinutes}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }

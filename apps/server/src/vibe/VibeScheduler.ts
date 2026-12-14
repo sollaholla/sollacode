@@ -20,17 +20,30 @@ import {
   VibeDeployedCommit,
   VibeReleaseId,
   VibeReviewId,
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationThreadShell,
   type TurnId,
   type VibeAttentionKind,
   type VibeBoard,
+  type VibeDeployDrain,
   type VibeError,
+  type VibeRestartImpactEntry,
+  VIBE_NOTE_MAX_LENGTH,
+  isVibeWorkerThreadId,
 } from "@t3tools/contracts";
+import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImpact.ts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
-import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  attestedCiAvailableFor,
+  classifyVerificationOnlyFailure,
+  evidencePrompt,
+  releaseBlockers,
+  reviewBlockers,
+} from "./reviewEvidence.ts";
+import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -44,7 +57,9 @@ import {
   isPausedFailedSession,
   isUsageLockedError,
 } from "@t3tools/shared/threadPause";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
+  compareVibeReleaseOrder,
   lowestVibeGrade,
   sameVibeWorkspacePath,
   vibeItemHasBlockedCheckoutCommit,
@@ -55,6 +70,7 @@ import {
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -68,11 +84,20 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
+import {
+  loadOpenUserInputRequestsForThread,
+  userInputRequestText,
+} from "../agentMode/openUserInputRequests.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
+import { recoverDurableJobs } from "./durableJobs.ts";
 import {
   storagePolicy,
   minWorktreeFreeDiskBytes,
@@ -92,10 +117,12 @@ import type {
   VibePromptTurn,
   VibeReleaseRecord,
   VibeReviewRecord,
+  VibeStoredBoard,
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
   clearCancelledVibeDeploy,
+  releaseLabel,
   hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
@@ -108,20 +135,24 @@ import {
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
   type VibeProjectContext,
+  type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
+  cleanUpPartialVibeWorktree,
   cleanUpVibeItemDetailed,
   checkoutFromFingerprint,
   checkoutFingerprint,
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
+  ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
   resolveVibeDeployCommit,
   headCommit,
   localBranchHead,
   isCleanZeroDriftReviewedWorktree,
+  isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
   isValidVibeBranchName,
@@ -138,6 +169,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
+  vibeRestartPendingPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
   reviewSubmissionPrompt,
@@ -153,11 +185,16 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
+/** How often the stall watchdog looks, and how often it repeats its warning while stuck. */
+export const VIBE_SCHEDULER_STALL_CHECK_MS = 15_000;
+export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
 export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 /** Periodic background maintenance interval for retrying worktree cleanup and archiving old settled Vibe threads. */
-const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1_000;
+const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1_000;
+/** Proactive worktree cleanup threshold (20 GiB) matching the pressure monitor. */
+const VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES = 20 * 1024 ** 3;
 /** Settled Vibe helper threads (`vibe-intake:`, `vibe-tag:`) auto-archive after 24 hours. */
 const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 /** Settled finished Vibe item/review/advisor/deploy/rotated-release threads auto-archive after 7 days. */
@@ -198,8 +235,22 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
   );
 };
 
+/** Bound leaf provider/runner/dispatch waits so a hung dependency cannot wedge the drain loop. */
+const VIBE_PROVIDER_BUSY_TIMEOUT_MS = 15_000;
+const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
+const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
+/**
+ * How long a Vibe Builder, Reviewer or Advisor question card may wait before
+ * the board says the item needs the owner. Measured from the card itself, so
+ * a restart does not reset it.
+ */
+export const VIBE_OWNER_QUESTION_BOUND_MS = 2 * 60_000;
+/** Chats whose open card has no readable row, remembered to time the bound. */
+const VIBE_OWNER_QUESTION_FIRST_SEEN_MAX = 256;
+/** The longest question excerpt the board shows with the item. */
+const VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH = 600;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
@@ -252,6 +303,8 @@ export interface VibeSchedulerShape {
   readonly drain: Effect.Effect<void>;
   /** Runs one storage maintenance pass (worktree retries and old thread archival). */
   readonly runStorageMaintenance: Effect.Effect<void>;
+  /** One stall watchdog check: pushes every board when a stall starts or clears. */
+  readonly checkStall: Effect.Effect<void>;
 }
 
 export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
@@ -265,10 +318,34 @@ type MissedStart = {
   readonly cancelledAt: string | null;
 };
 
+type OwnerQuestion = {
+  /** Null when the projection says a card is open but its row was not found. */
+  readonly requestId: string | null;
+  readonly text: string | null;
+};
+
+/** What the board shows on an item whose chat is waiting on the owner. */
+export const vibeOwnerQuestionMessage = (threadId: string, question: OwnerQuestion) => {
+  const role = isVibeReviewThreadId(threadId)
+    ? "Reviewer"
+    : isVibeAdvisorThreadId(threadId)
+      ? "Advisor"
+      : "Builder";
+  const text = question.text?.replace(/\s+/gu, " ").trim();
+  return text
+    ? `The ${role} asked: "${clip(text, VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH)}" Answer it in the ${role} chat.`
+    : `The ${role} is waiting for your answer in its chat.`;
+};
+
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | MissedStart
-  | { readonly kind: "busy"; readonly authenticationRequired?: boolean }
+  | {
+      readonly kind: "busy";
+      readonly authenticationRequired?: boolean;
+      /** A question card past {@link VIBE_OWNER_QUESTION_BOUND_MS}, still waiting on the owner. */
+      readonly ownerQuestion?: OwnerQuestion;
+    }
   | {
       readonly kind: "settled";
       readonly prompt: VibePromptTurn;
@@ -346,6 +423,8 @@ function reviewerStartProblem(reason: string | null): string | null {
     return "The reviewer hit a usage or credit limit. Check the account limits or switch accounts.";
   if (pause === "model-unavailable" || detail.startsWith("Provider switch failed"))
     return "The reviewer model is unavailable. Select another model or account.";
+  if (detail.includes("cannot enforce background-only Vibe reviews"))
+    return "This provider cannot enforce background-only Vibe reviews. Switch the Reviewer model.";
   if (detail.startsWith("Provider rejected the request as invalid"))
     return "The provider rejected the review request. Check the model and attachments.";
   if (isTerminalProviderRefusal(detail) || pause === "access-refused")
@@ -384,8 +463,36 @@ const isCommit = Schema.is(VibeDeployedCommit);
 
 export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
-  const engine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const rawEngine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const engine: Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch"> = {
+    dispatch: (command) =>
+      rawEngine.dispatch(command).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(VIBE_ENGINE_DISPATCH_TIMEOUT_MS),
+          orElse: () =>
+            Effect.fail(
+              new OrchestrationCommandInvariantError({
+                commandType: command.type,
+                detail: `Orchestration dispatch timed out after ${Math.round(VIBE_ENGINE_DISPATCH_TIMEOUT_MS / 1000)}s.`,
+              }),
+            ),
+        }),
+      ),
+  };
+  const boundedRunnerGate = (input: Parameters<typeof runnerGateFor>[0]) =>
+    runnerGateFor(input).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
+        orElse: () =>
+          Effect.succeed({
+            provenReceipts: new Map<string, ProvenReceipt>(),
+            blockers: ["Verification runner check timed out; approvals wait until it responds"],
+            available: false,
+          }),
+      }),
+    );
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const sql = yield* SqlClient.SqlClient;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const providers = yield* Effect.serviceOption(ProviderService);
   const store = boards.store;
@@ -393,6 +500,13 @@ export const make = Effect.gen(function* () {
   const drainLock = yield* Semaphore.make(1);
 
   let nextPressureCleanup = 0;
+  const reclaimStorageUnderPressure = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (now < nextPressureCleanup) return false;
+    nextPressureCleanup = now + 60_000;
+    yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
+    return true;
+  });
   const budget = makeWorktreeBudget(boards.git);
   const checkSpace = (root: string, branch: string, project: string, polling = false) => {
     const policy = storagePolicy(project);
@@ -859,7 +973,14 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (!vibeCanActivate(gate, item.itemId)) return null;
+            const resumingAnsweredOwnerQuestion =
+              current.value.attention?.kind === "owner-question" && next.status === "working";
+            if (
+              gate.pendingInterrupts ||
+              (!resumingAnsweredOwnerQuestion && !vibeCanActivate(gate, item.itemId))
+            ) {
+              return null;
+            }
           }
           if (admit && !(yield* admit(current.value))) return null;
           yield* (
@@ -879,6 +1000,9 @@ export const make = Effect.gen(function* () {
 
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
+
+  const roundLimitMessage = (limit: number) =>
+    `Review round limit (${limit}) reached. Choose Retry for more rounds or Accept as-is.`;
 
   const needsYou = (
     item: VibeItemRecord,
@@ -1017,7 +1141,10 @@ export const make = Effect.gen(function* () {
 
   const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
     if (Option.isNone(providers)) return false;
-    const sessions = yield* providers.value.listSessions({ includeStale: true });
+    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+      Effect.map((opt) => Option.getOrElse(opt, () => [])),
+    );
     return sessions.some(
       (s) =>
         s.threadId === threadId &&
@@ -1027,6 +1154,19 @@ export const make = Effect.gen(function* () {
           (s.activeBackgroundTaskCount ?? 0) > 0),
     );
   });
+
+  const providerHasLiveBackgroundTasks = Effect.fn("VibeScheduler.providerHasLiveBackgroundTasks")(
+    function* (threadId: ThreadId) {
+      if (Option.isNone(providers)) return false;
+      const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+        Effect.map((opt) => Option.getOrElse(opt, () => [])),
+      );
+      return sessions.some(
+        (s) => s.threadId === threadId && (s.activeBackgroundTaskCount ?? 0) > 0,
+      );
+    },
+  );
 
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
@@ -1101,6 +1241,81 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
+  /**
+   * Parks a review whose Reviewer waits on the owner: the review pauses and
+   * the item moves to Needs you, freeing its slot, until the question closes.
+   */
+  const pauseReviewForQuestion = Effect.fn("VibeScheduler.pauseReviewForQuestion")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    question: OwnerQuestion,
+  ) {
+    const message = vibeOwnerQuestionMessage(review.reviewerThreadId, question);
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
+            if (
+              current?.status !== "reviewing" ||
+              current.activeReviewId !== review.reviewId ||
+              latest?.status !== "running" ||
+              latest.grades.length
+            )
+              return null;
+            const now = yield* nowIso;
+            yield* store.saveReview({ ...latest, status: "paused" });
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              attention: { kind: "owner-question", message, at: now },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("pausing the review for a question")));
+    if (saved) {
+      yield* note(saved, `Needs you: ${message}`);
+      yield* boards.changed(item.projectId);
+    }
+  });
+
+  /** When the projection lost the card's row, its age counts from first sight. */
+  const ownerQuestionFirstSeen = new Map<string, number>();
+  /**
+   * The oldest question card open in a Vibe chat, once it has waited past
+   * {@link VIBE_OWNER_QUESTION_BOUND_MS}; null while it is younger.
+   */
+  const openOwnerQuestion = (threadId: ThreadId, now: number) =>
+    Effect.gen(function* (): Effect.fn.Return<OwnerQuestion | null> {
+      const open = yield* loadOpenUserInputRequestsForThread(threadId).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.orElseSucceed(() => []),
+      );
+      const oldest = open[0];
+      let since = oldest ? Date.parse(oldest.createdAt) : Number.NaN;
+      if (Number.isFinite(since)) {
+        ownerQuestionFirstSeen.delete(threadId);
+      } else {
+        since = ownerQuestionFirstSeen.get(threadId) ?? now;
+        ownerQuestionFirstSeen.set(threadId, since);
+        // Chats deleted mid-question are never observed again; keep the newest.
+        for (const stale of ownerQuestionFirstSeen.keys()) {
+          if (ownerQuestionFirstSeen.size <= VIBE_OWNER_QUESTION_FIRST_SEEN_MAX) break;
+          ownerQuestionFirstSeen.delete(stale);
+        }
+      }
+      if (now - since < VIBE_OWNER_QUESTION_BOUND_MS) return null;
+      return {
+        requestId: oldest?.requestId ?? null,
+        text: oldest ? userInputRequestText(oldest.payload) : null,
+      };
+    });
+
   const observeChat = (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -1112,6 +1327,14 @@ export const make = Effect.gen(function* () {
       if (shell._tag === "Failure") return { kind: "busy" };
       if (Option.isNone(shell.success)) return { kind: "missing-thread" };
       const chat = shell.success.value;
+      // A card waiting on the owner holds the chat whatever its prompt is doing:
+      // the prompt may be the turn that asked, or queued behind it unstarted.
+      if (chat.hasPendingUserInput && isVibeOwnerQuestionThread(input.threadId)) {
+        settleSeen.delete(input.threadId);
+        const question = yield* openOwnerQuestion(input.threadId, now);
+        return question === null ? { kind: "busy" } : { kind: "busy", ownerQuestion: question };
+      }
+      ownerQuestionFirstSeen.delete(input.threadId);
       const receipt = yield* store
         .getPromptTurn({ threadId: input.threadId, messageId: input.messageId })
         .pipe(Effect.result);
@@ -1155,14 +1378,20 @@ export const make = Effect.gen(function* () {
           reason: turn?.blockedReason ?? null,
         };
       }
+      const shellHasLiveBackgroundTasks = (shellChat: OrchestrationThreadShell, nowMs: number) =>
+        shellChat.session?.status !== "error" &&
+        shellChat.session?.status !== "interrupted" &&
+        liveBackgroundTasks(shellChat, nowMs) !== null;
       const waiting =
         latest === null ||
         !TERMINAL_TURN_STATES.has(latest.state) ||
         // A completed steer uses the host turn, which can predate the prompt.
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
+        shellHasLiveBackgroundTasks(chat, now) ||
         chat.hasPendingUserInput ||
-        chat.hasPendingApprovals;
+        chat.hasPendingApprovals ||
+        (yield* providerHasLiveBackgroundTasks(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -1695,7 +1924,7 @@ export const make = Effect.gen(function* () {
                 branch,
               })
             : null;
-          const setupResult = yield* boards
+          const attemptWorktreeSetup = boards
             .withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
@@ -1733,8 +1962,15 @@ export const make = Effect.gen(function* () {
                   })
                   .pipe(Effect.result);
                 if (created._tag === "Failure") {
+                  yield* cleanUpPartialVibeWorktree(boards.git, {
+                    root: context.workspaceRoot,
+                    branch,
+                    baseBranch: effectiveBaseBranch,
+                  });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
+                // Before the builder starts, so even its own `git add -A` skips scratch.
+                yield* ensureVibeScratchExcluded(boards.git, created.success);
                 const baseBranch = effectiveBaseBranch;
                 const saved = yield* patchItem(current, (latest, now) => ({
                   ...latest,
@@ -1758,13 +1994,15 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(withWorktreeDisk);
+          let setupResult = yield* attemptWorktreeSetup;
+          if (setupResult.kind === "paused") {
+            const reclaimed = yield* reclaimStorageUnderPressure;
+            if (reclaimed) {
+              setupResult = yield* attemptWorktreeSetup;
+            }
+          }
           if (setupResult.kind === "paused") {
             yield* needsYou(current, "low-disk", setupResult.detail);
-            const now = yield* Clock.currentTimeMillis;
-            if (now >= nextPressureCleanup) {
-              nextPressureCleanup = now + 60_000;
-              yield* boards.retireDoneWorktrees();
-            }
             return;
           }
           if (setupResult.kind === "failed") {
@@ -1916,6 +2154,10 @@ export const make = Effect.gen(function* () {
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
+      if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
+        yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit));
+        return;
+      }
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
@@ -1995,6 +2237,24 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const latest = yield* store.getItem(item.itemId);
             if (Option.isNone(latest) || latest.value.status !== "working") return null;
+            const current = latest.value;
+            if (current.reviewRound !== item.reviewRound) return null;
+            // The limit may have been reached since this tick read the item.
+            if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
+              const capped: VibeItemRecord = {
+                ...current,
+                status: "needs-you",
+                reviewAcknowledgment: null,
+                attention: {
+                  kind: "review-cap",
+                  message: roundLimitMessage(current.reviewRoundLimit),
+                  at: now,
+                },
+                updatedAt: now,
+              };
+              yield* store.saveItem(capped);
+              return capped;
+            }
             yield* store.insertReview(review);
             const next: VibeItemRecord = {
               ...latest.value,
@@ -2011,6 +2271,10 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
       yield* boards.changed(item.projectId);
+      if (saved.status === "needs-you") {
+        yield* note(saved, `Needs you: ${saved.attention?.message ?? ""}`);
+        return;
+      }
       yield* note(
         saved,
         reusingWarmReviewer
@@ -2337,6 +2601,13 @@ export const make = Effect.gen(function* () {
       });
       switch (observed.kind) {
         case "busy":
+          if (observed.ownerQuestion) {
+            yield* needsYou(
+              item,
+              "owner-question",
+              vibeOwnerQuestionMessage(advisorThreadId, observed.ownerQuestion),
+            );
+          }
           return;
         case "missing-thread": {
           const advisorState = yield* getThreadState(advisorThreadId);
@@ -2692,10 +2963,12 @@ export const make = Effect.gen(function* () {
         item.workspaceKind === "folder" ||
         context.detection.kind === "folder"
       ) {
-        const pause = yield* checkBuilderDisk(
-          workingDirectory(item, context),
-          item.promptDispatchedAt !== null,
-        );
+        const dir = workingDirectory(item, context);
+        const running = item.promptDispatchedAt !== null;
+        let pause = yield* checkBuilderDisk(dir, running);
+        if (pause && (yield* reclaimStorageUnderPressure)) {
+          pause = yield* checkBuilderDisk(dir, running);
+        }
         if (pause) {
           yield* boards.pauseBuilderForDisk(item, pause);
           return;
@@ -2914,6 +3187,13 @@ export const make = Effect.gen(function* () {
               item,
               "dispatch-failed",
               "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
+              { builderAttempt: true },
+            );
+          } else if (observed.ownerQuestion) {
+            yield* needsYou(
+              item,
+              "owner-question",
+              vibeOwnerQuestionMessage(item.workerThreadId, observed.ownerQuestion),
               { builderAttempt: true },
             );
           }
@@ -3159,7 +3439,7 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const runner = yield* runnerGateFor({
+        const runner = yield* boundedRunnerGate({
           repositoryRoot: item.repositoryRoot,
           worktreePath: item.worktreePath,
           commit: review.reviewedCommit,
@@ -3460,6 +3740,56 @@ export const make = Effect.gen(function* () {
         previousLowest !== null &&
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
+
+      const runnerForFailure = yield* boundedRunnerGate({
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: item.worktreePath,
+        commit: review.reviewedCommit,
+      });
+      const attestationAvailable =
+        runnerForFailure.available === true || attestedCiAvailableFor(item, review);
+      const verificationStop = classifyVerificationOnlyFailure({
+        item,
+        review,
+        previousFailed,
+        attestationAvailable,
+      });
+      if (verificationStop !== null) {
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: verificationStop.message, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${verificationStop.message}`);
+        }
+        return;
+      }
+
+      if (item.reviewRoundLimit > 0 && review.round >= item.reviewRoundLimit) {
+        const capMessage = `Review round limit (${item.reviewRoundLimit}) reached (lowest grade ${lowest}, target ${review.targetGrade}). Choose Retry for more rounds or Accept as-is.`;
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: capMessage, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${capMessage}`);
+        }
+        return;
+      }
 
       if (gradeStalled && !item.reviewAcknowledgment && board.advisorModelSelection !== null) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
@@ -3907,6 +4237,8 @@ export const make = Effect.gen(function* () {
               null,
               "The reviewer is waiting for authentication. Sign in to the selected provider account.",
             );
+          else if (observed.ownerQuestion)
+            yield* pauseReviewForQuestion(item, review, observed.ownerQuestion);
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
@@ -4174,6 +4506,10 @@ export const make = Effect.gen(function* () {
 
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (item.workspaceKind === "worktree") {
+        const gate = yield* boards.activationGate(item.projectId);
+        if (!vibeCanActivate(gate, item.itemId)) return;
+      }
       if (
         item.deployRecovery &&
         (item.workspaceKind !== "worktree" ||
@@ -4261,7 +4597,7 @@ export const make = Effect.gen(function* () {
           const blockers = releaseBlockers(
             item,
             latest,
-            yield* runnerGateFor({
+            yield* boundedRunnerGate({
               repositoryRoot: item.repositoryRoot,
               worktreePath: item.worktreePath,
               commit: latest?.reviewedCommit,
@@ -4285,8 +4621,9 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      const finalizeLanded = (commit: string) =>
+      const finalizeLanded = (commit: string, options?: { readonly noChanges?: boolean }) =>
         Effect.gen(function* () {
+          const noChanges = options?.noChanges === true;
           const legacyScope = yield* boards.releaseLegacyScope(board, context);
           const saved = yield* boards
             .withLock(
@@ -4313,7 +4650,9 @@ export const make = Effect.gen(function* () {
                   yield* store.deleteDeployHoldsForItem(done.itemId);
                   const recorded = yield* boards.recordReleaseMember(
                     done,
-                    { itemId: item.itemId, status: "landed", commit },
+                    noChanges
+                      ? { itemId: item.itemId, status: "cancelled" }
+                      : { itemId: item.itemId, status: "landed", commit },
                     now,
                     legacyScope,
                   );
@@ -4328,11 +4667,13 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(storeFailure("recording the landed release")));
           if (saved !== null) {
             yield* boards.changed(item.projectId);
-            if (saved.autoDeployQueued) yield* boards.wake;
+            if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
           }
           yield* note(
             item,
-            `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
+            noChanges
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked Done and skipped deployment.`
+              : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
@@ -4406,7 +4747,7 @@ export const make = Effect.gen(function* () {
         const result = landed.success;
         switch (result.kind) {
           case "landed":
-            return yield* finalizeLanded(result.commit);
+            return yield* finalizeLanded(result.commit, { noChanges: result.noChanges === true });
           case "conflict": {
             yield* routeMergeConflictToBuilder(
               item,
@@ -4583,7 +4924,9 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (landed.success.kind === "landed") {
-          return yield* finalizeLanded(landed.success.commit);
+          return yield* finalizeLanded(landed.success.commit, {
+            noChanges: landed.success.noChanges === true,
+          });
         }
         yield* needsYou(
           activeItem,
@@ -4598,62 +4941,86 @@ export const make = Effect.gen(function* () {
 
       // Phase 2: Reuse the project's Release Agent thread (when reuseChats is on) or spawn a fresh one.
       if (item.releaseThreadId === null) {
-        // Fast-path clean zero-drift auto-releases: when auto-approval is active,
-        // the item targets the same base branch the reviewer audited, its latest
-        // non-invalid review passed, and `targetBranch` has not moved since that
-        // exact reviewed commit, fast-forward directly without another LLM pass.
-        // If `targetBranch` or `HEAD` moves concurrently, fall through to the audit.
+        // Redundant/already-landed work: if the item's worktree is clean and already
+        // contained in targetBranch (or has an identical tree), mark Done and skip
+        // both the Release Agent audit and any unnecessary deployment.
+        if (item.releaseAudit == null) {
+          const noOpCommit = yield* isVibeNoOpAgainstTarget(boards.git, {
+            root: repositoryRoot,
+            worktree: worktreePath,
+            targetBranch,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (noOpCommit !== null) {
+            return yield* finalizeLanded(noOpCommit, { noChanges: true });
+          }
+        }
+        // Fast-path clean zero-drift releases: when auto-approval is active (with a
+        // passed review matching HEAD) or the owner explicitly accepted the item as-is,
+        // and `targetBranch` has not moved since the worktree commit, fast-forward
+        // directly to deploy without another LLM pass. If `targetBranch` or `HEAD`
+        // moves concurrently, fall through to the Release Agent audit.
         if (
           board.releaseApproval === "auto" &&
-          !item.mergePriority &&
-          !item.deployRecovery &&
           item.releaseAudit == null &&
           item.releaseVersion === null &&
           item.baseBranch !== null &&
           item.baseBranch === targetBranch
         ) {
-          const allReviewsForFastPath = yield* store
-            .listReviews(item.projectId)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-          const latestGradedReview =
-            allReviewsForFastPath
-              .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
-              .toSorted((left, right) => left.round - right.round)
-              .at(-1) ?? null;
-          // The fast path rechecks the runner gate like every other release path.
-          const fastRunner = latestGradedReview
-            ? yield* runnerGateFor({
-                repositoryRoot: item.repositoryRoot,
-                worktreePath: item.worktreePath,
-                commit: latestGradedReview.reviewedCommit,
-              })
-            : undefined;
-          const reviewedCommit =
-            latestGradedReview?.status === "passed" &&
-            !reviewBlockers(item, latestGradedReview, fastRunner).length
-              ? (latestGradedReview.reviewedCommit ?? null)
-              : null;
-          if (reviewedCommit !== null) {
+          let fastPathCommit: string | null = null;
+          let fastPathNote: string | null = null;
+          if (item.acceptedReleaseId != null) {
+            fastPathCommit = yield* headCommit(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (owner-accepted commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          } else {
+            const allReviewsForFastPath = yield* store
+              .listReviews(item.projectId)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+            const latestGradedReview =
+              allReviewsForFastPath
+                .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+                .toSorted((left, right) => left.round - right.round)
+                .at(-1) ?? null;
+            // The fast path rechecks the runner gate like every other release path.
+            const fastRunner = latestGradedReview
+              ? yield* boundedRunnerGate({
+                  repositoryRoot: item.repositoryRoot,
+                  worktreePath: item.worktreePath,
+                  commit: latestGradedReview.reviewedCommit,
+                })
+              : undefined;
+            fastPathCommit =
+              latestGradedReview?.status === "passed" &&
+              !reviewBlockers(item, latestGradedReview, fastRunner).length
+                ? (latestGradedReview.reviewedCommit ?? null)
+                : null;
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          }
+          if (fastPathCommit !== null) {
             const zeroDrift = yield* isCleanZeroDriftReviewedWorktree(boards.git, {
               root: repositoryRoot,
               worktree: worktreePath,
               targetBranch,
-              reviewedCommit,
+              reviewedCommit: fastPathCommit,
             }).pipe(Effect.orElseSucceed(() => false));
             if (zeroDrift) {
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
                 root: repositoryRoot,
                 worktree: worktreePath,
                 targetBranch,
-                expectedHead: reviewedCommit,
+                expectedHead: fastPathCommit,
               }).pipe(Effect.result);
               if (fastLanded._tag === "Success") {
                 if (fastLanded.success.kind === "landed") {
-                  yield* note(
-                    item,
-                    `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${reviewedCommit.slice(0, 10)}); skipped redundant Release Agent audit.`,
-                  );
-                  return yield* finalizeLanded(fastLanded.success.commit);
+                  if (fastPathNote) yield* note(item, fastPathNote);
+                  return yield* finalizeLanded(fastLanded.success.commit, {
+                    noChanges: fastLanded.success.noChanges === true,
+                  });
                 }
                 if (fastLanded.success.kind === "blocked") {
                   yield* needsYou(item, "merge-blocked", fastLanded.success.detail);
@@ -5368,6 +5735,13 @@ export const make = Effect.gen(function* () {
           return;
       }
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepItem", {
+        attributes: {
+          itemId: record.itemId,
+          projectId: record.projectId,
+          status: record.status,
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logError("vibe.scheduler.item-step-failed", { itemId: record.itemId, cause }),
       ),
@@ -5376,12 +5750,62 @@ export const make = Effect.gen(function* () {
   /** Starts queued items while their boards, and the host, have room. Boards take turns. */
   const claim = Effect.gen(function* () {
     const allBoards = yield* store.listBoards();
-    const liveProjects = new Map(allBoards.map((board) => [board.projectId, false]));
+    const liveProjects = new Map<string, boolean>();
+    const liveContexts = new Map<string, VibeProjectContext>();
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
-      if (Option.isNone(context)) liveProjects.delete(board.projectId);
-      else liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
+      if (Option.isSome(context)) {
+        liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
+        liveContexts.set(board.projectId, context.value);
+      }
     }
+    // Check disk headroom for new worktrees outside the board lock so tight
+    // volumes automatically reclaim done/deleted/orphan checkouts and throttle
+    // concurrent new checkouts cleanly in Queue instead of dumping extra cards
+    // into Needs you (low-disk) while active work is already moving.
+    const reserveBytes = minWorktreeFreeDiskBytes();
+    const spaceBlockedBoards = new Set<string>();
+    const tightDiskBoards = new Set<string>();
+    const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeBoard>) =>
+      Effect.gen(function* () {
+        for (const board of boardsToProbe) {
+          if (board.status !== "running" || board.autoDequeue === false) continue;
+          const context = liveContexts.get(board.projectId);
+          if (!context || context.detection.kind !== "worktree") continue;
+          const scoped = storagePolicy(board.projectId)
+            ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))
+            : board;
+          const branch = scoped.targetBranch ?? context.detection.baseBranch;
+          const policy = storagePolicy(board.projectId);
+          const effectiveReserve = Math.max(
+            reserveBytes,
+            policy && policy !== "invalid" ? (policy.reserveBytes ?? 0) : 0,
+          );
+          if (effectiveReserve <= 0) continue;
+          const directory = Option.isSome(serverConfig)
+            ? worktreeDiskDirectory(serverConfig.value.worktreesDir, context.workspaceRoot)
+            : context.workspaceRoot;
+          const free = yield* destinationFreeBytes(directory);
+          if (free !== null && free < effectiveReserve * 2.5) {
+            tightDiskBoards.add(board.projectId);
+          }
+          const pause = yield* withWorktreeDisk(
+            checkSpace(context.workspaceRoot, branch, board.projectId, true),
+          );
+          if (pause !== null) {
+            spaceBlockedBoards.add(board.projectId);
+          } else {
+            spaceBlockedBoards.delete(board.projectId);
+          }
+        }
+      });
+    yield* probeWorktreeHeadroom(allBoards);
+    if (spaceBlockedBoards.size > 0 && (yield* reclaimStorageUnderPressure)) {
+      yield* probeWorktreeHeadroom(
+        allBoards.filter((board) => spaceBlockedBoards.has(board.projectId)),
+      );
+    }
+
     const claimed = yield* boards.withLock(
       Effect.gen(function* () {
         const active = (yield* store.listCapacityItems()).filter(
@@ -5397,12 +5821,30 @@ export const make = Effect.gen(function* () {
             board.status === "running" &&
             board.autoDequeue !== false,
         );
+        // Stop draining queued items into doomed worktrees once a board's Builder or
+        // Advisor model is already paused on a provider usage limit; switching models
+        // or retrying the paused item clears this automatically.
+        const usageLimitedBoards = new Set<string>();
+        for (const board of candidates) {
+          const paused = yield* store.listProjectItemsByStatus(board.projectId, ["needs-you"]);
+          if (
+            paused.some(
+              (entry) =>
+                entry.attention?.kind === "usage-limit" &&
+                /^(?:Builder|Advisor) paused on a usage limit/u.test(entry.attention.message),
+            )
+          ) {
+            usageLimitedBoards.add(board.projectId);
+          }
+        }
         const started: Array<VibeItemRecord> = [];
+        let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
           progressed = false;
           for (const board of candidates) {
             if (active.length + started.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+            if (usageLimitedBoards.has(board.projectId)) continue;
             const capacity = liveProjects.get(board.projectId)
               ? Math.max(1, board.maxConcurrentAgents)
               : 1;
@@ -5416,10 +5858,27 @@ export const make = Effect.gen(function* () {
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
+            const needsFreshWorktree =
+              liveProjects.get(board.projectId) === true && next.value.worktreePath === null;
+            if (needsFreshWorktree) {
+              // When active work is already running and will free disk as it finishes,
+              // keep extra new-worktree items cleanly queued instead of bouncing them
+              // into Needs you (low-disk). When zero items are active anywhere, allow
+              // one item through so setup can reclaim or surface a single clear card.
+              if (spaceBlockedBoards.has(board.projectId) && active.length + started.length > 0) {
+                continue;
+              }
+              // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
+              // per drain pass so its real disk footprint is measured before claiming more.
+              if (tightDiskBoards.has(board.projectId) && claimedNewWorktrees >= 1) {
+                continue;
+              }
+            }
             const now = yield* nowIso;
             const item = startQueuedItem(next.value, now);
             yield* store.saveItem(item);
             started.push(item);
+            if (needsFreshWorktree) claimedNewWorktrees += 1;
             reservedByProject.set(board.projectId, occupied + 1);
             progressed = true;
           }
@@ -5468,15 +5927,17 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           !item.deployRecovery?.manual &&
-          // Ordinary cards can return to the queue behind an exclusive blocker.
-          // Dequeue still checks the gate before creating a checkout or starting a chat.
+          // Answered owner questions already have a live Builder session running, and
+          // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
+            item.attention?.kind === "owner-question" ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;
       // 0. Automatically re-queue items paused for low disk once sufficient space returns.
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
+        yield* reclaimStorageUnderPressure;
         const { workspaceRoot, detection } = context.value;
         // Match setup's repository-specific target. A different (smaller)
         // default tree could otherwise requeue a blocked card on every drain.
@@ -5558,11 +6019,76 @@ export const make = Effect.gen(function* () {
           continue;
         }
         if (item.workerThreadId === null) continue;
+        const builderDispatch = item.attention?.kind === "dispatch-failed";
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        if (ownerQuestion && item.activeReviewId !== null) {
+          const reviewId = VibeReviewId.make(item.activeReviewId);
+          const parked = yield* store.getReview(reviewId).pipe(Effect.result);
+          if (parked._tag === "Failure" || Option.isNone(parked.success)) continue;
+          const asking = yield* projections
+            .getThreadShellById(parked.success.value.reviewerThreadId)
+            .pipe(Effect.result);
+          if (asking._tag === "Failure") continue;
+          if (Option.isSome(asking.success) && asking.success.value.hasPendingUserInput) continue;
+          const reopened = yield* boards
+            .withLock(
+              store.withTransaction(
+                Effect.gen(function* () {
+                  const current = Option.getOrNull(yield* store.getItem(item.itemId));
+                  const review = Option.getOrNull(yield* store.getReview(reviewId));
+                  if (current === null || review === null) return null;
+                  if (current.attention?.at !== item.attention?.at) return null;
+                  return yield* reopenOwnerQuestionReview(store, current, review, yield* nowIso);
+                }),
+              ),
+            )
+            .pipe(Effect.mapError(storeFailure("reopening the review")));
+          if (reopened !== null) {
+            settleSeen.delete(parked.success.value.reviewerThreadId);
+            yield* boards.changed(item.projectId);
+            yield* note(reopened.item, "The question is closed. The review continues.");
+          }
+          continue;
+        }
+        if (ownerQuestion) {
+          // The chat that asked: the Advisor while it consults, else the Builder.
+          const asking = yield* projections
+            .getThreadShellById(item.advisorThreadId ?? item.workerThreadId)
+            .pipe(Effect.result);
+          // A failed read proves nothing; wait for the next poll.
+          if (asking._tag === "Failure") continue;
+          // Answered, settled without an answer (stale after a restart), or the
+          // chat is gone: back to work either way, where the normal checks take over.
+          if (Option.isNone(asking.success) || !asking.success.value.hasPendingUserInput) {
+            const saved = yield* patchItem(item, (latest, now) =>
+              canReconcileNeedsYou(latest) &&
+              latest.attention?.kind === "owner-question" &&
+              latest.attention.at === item.attention?.at &&
+              latest.workerThreadId === item.workerThreadId &&
+              latest.advisorThreadId === item.advisorThreadId &&
+              latest.promptMessageId === item.promptMessageId
+                ? // The prompt's dispatch time stays: a hand-in made before the
+                  // question must still count once the turn settles.
+                  { ...latest, status: "working", attention: null, updatedAt: now }
+                : null,
+            );
+            if (saved !== null) {
+              settleSeen.delete(item.workerThreadId);
+              yield* note(saved, "The question is closed. Back to work.");
+            }
+          }
+          continue;
+        }
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
 
-        const builderDispatch = item.attention?.kind === "dispatch-failed";
-        const active = vibeThreadHasActiveTurn(shell.value);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const active =
+          vibeThreadHasActiveTurn(shell.value) ||
+          (shell.value.session?.status !== "error" &&
+            shell.value.session?.status !== "interrupted" &&
+            liveBackgroundTasks(shell.value, nowMs) !== null) ||
+          (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : active;
@@ -5734,6 +6260,278 @@ export const make = Effect.gen(function* () {
     return { deployedCommit, carriedReleases };
   });
 
+  /**
+   * Vibe chats whose provider reports a live background task right now. It
+   * covers a long command that has gone quiet, which the projected task
+   * list drops after 30 minutes. Bounded by the provider-busy timeout.
+   */
+  const liveBackgroundTaskThreads = Effect.gen(function* () {
+    if (Option.isNone(providers)) return [];
+    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+      Effect.map((opt) => Option.getOrElse(opt, () => [])),
+    );
+    return sessions.flatMap((session) =>
+      (session.activeBackgroundTaskCount ?? 0) > 0 &&
+      (isVibeWorkerThreadId(session.threadId) ||
+        isVibeAdvisorThreadId(session.threadId) ||
+        isVibeReviewThreadId(session.threadId))
+        ? [session.threadId]
+        : [],
+    );
+  });
+
+  const restartImpactNow = (nowMs: number) =>
+    liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
+
+  /** Tells each chat in `entries` that a restart is pending. Best effort, never retried. */
+  const notifyRestartPending = Effect.fn("VibeScheduler.notifyRestartPending")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+    entries: ReadonlyArray<VibeRestartImpactEntry>,
+    projectTitle: string,
+    until: string | null,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const threadId of threadIds) {
+      const own = entries.filter((entry) => entry.threadId === threadId);
+      const role = own[0]?.role;
+      if (!role) continue;
+      const running = own.map((entry) => describeRestartImpactEntry(entry, nowMs));
+      const shell = Option.getOrNull(yield* getShell(threadId));
+      // A question or approval waits on the person; a message would answer it.
+      // A chat the owner stopped, or one that failed, is not woken for this.
+      if (
+        !shell ||
+        shell.hasPendingUserInput ||
+        shell.hasPendingApprovals ||
+        shell.session?.status === "stopped" ||
+        shell.session?.status === "error" ||
+        shell.session?.status === "interrupted"
+      )
+        continue;
+      const session = shell.session;
+      const activeTurnId =
+        session?.status === "running" && session.activeTurnId !== null
+          ? session.activeTurnId
+          : null;
+      yield* dispatchTurn({
+        commandId: `vibe-restart-notice:${threadId}:${randomSuffix()}`,
+        threadId,
+        messageId: MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}restart:${threadId}:${randomSuffix()}`,
+        ),
+        text: vibeRestartPendingPrompt({ projectTitle, until, running, role }),
+        ...(activeTurnId !== null ? { expectedActiveTurnId: activeTurnId } : {}),
+      }).pipe(Effect.ignoreCause({ log: true }));
+    }
+  });
+
+  /**
+   * Decides whether a ready deploy may start now. Returns the drain record to
+   * start it with, or null to hold it for a later pass. Never blocks: a held
+   * deploy is rechecked on the next pass, the bound comes from the persisted
+   * per-project drain start, and the live setting is read each time so the
+   * owner can shorten or end a wait. With the setting off it never holds.
+   */
+  /**
+   * A deploy that would start now still waits while another project on this
+   * host is draining, since its restart would end that work too. Only up to
+   * that drain's own bound, and only while something is running. The other
+   * project's gate tells the chats; this one only shows the wait.
+   */
+  const waitForOtherDrain = Effect.fn("VibeScheduler.waitForOtherDrain")(function* (
+    release: VibeReleaseRecord,
+    decision: VibeDeployDrain,
+    now: string,
+  ) {
+    if (decision.entries.length === 0) return decision;
+    const other = Option.getOrNull(yield* store.otherWaitingDeployDrain(release.projectId, now));
+    if (!other) return decision;
+    const shown: VibeDeployDrain = {
+      ...other,
+      entries: decision.entries,
+      notifiedThreadIds: decision.notifiedThreadIds,
+    };
+    yield* patchRelease(release, (current) =>
+      current.deployStatus === "queued" && !NodeUtil.isDeepStrictEqual(current.deployDrain, shown)
+        ? { ...current, deployDrain: shown }
+        : null,
+    );
+    return null;
+  });
+
+  const decidePreInstallDrain = Effect.fn("VibeScheduler.decidePreInstallDrain")(function* (
+    release: VibeReleaseRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) {
+    const minutes = yield* boards.preInstallDrainMinutes(board, context, workspaceRoot);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const now = new Date(nowMs).toISOString();
+    const entries = yield* restartImpactNow(nowMs);
+    const open =
+      minutes > 0 && entries.length > 0
+        ? yield* store.openDeployDrain(release.projectId, now)
+        : Option.getOrNull(yield* store.getDeployDrain(release.projectId));
+    const startedAt = open?.startedAt ?? now;
+    const notifiedThreadIds = open?.drain?.notifiedThreadIds ?? [];
+    if (minutes === 0) {
+      return yield* waitForOtherDrain(
+        release,
+        { state: "off", minutes: 0, startedAt, until: null, entries, notifiedThreadIds },
+        now,
+      );
+    }
+    const untilMs = Date.parse(startedAt) + minutes * 60_000;
+    const until = new Date(Number.isFinite(untilMs) ? untilMs : nowMs).toISOString();
+    if (entries.length === 0 || !(nowMs < untilMs)) {
+      return yield* waitForOtherDrain(
+        release,
+        {
+          state: entries.length === 0 ? "cleared" : "bound",
+          minutes,
+          startedAt,
+          until,
+          entries,
+          notifiedThreadIds,
+        },
+        now,
+      );
+    }
+    // Chats with work listed now; a chat already told is not told again.
+    // The list holds at most 64 entries, so no listed chat is ever dropped.
+    const running = [...new Set(entries.map((entry) => entry.threadId))];
+    const notified = new Set<string>(notifiedThreadIds);
+    const pending = running.filter((threadId) => !notified.has(threadId));
+    const drain: VibeDeployDrain = {
+      state: "waiting",
+      minutes,
+      startedAt,
+      until,
+      entries,
+      notifiedThreadIds: running.filter((threadId) => notified.has(threadId)).concat(pending),
+    };
+    // One release shows and records the project's wait: the newest held one.
+    // An older one still held in another workspace waits silently, so two
+    // held deploys never trade the record back and forth on every pass.
+    const holder =
+      open?.releaseId && open.releaseId !== release.releaseId
+        ? Option.getOrNull(yield* store.getRelease(open.releaseId))
+        : null;
+    if (holder?.deployStatus === "queued" && compareVibeReleaseOrder(holder, release) > 0) {
+      return null;
+    }
+    if (open?.releaseId !== release.releaseId || !NodeUtil.isDeepStrictEqual(open?.drain, drain)) {
+      // Record the notices before sending them, so a failed send is not repeated.
+      yield* store.updateDeployDrain(release.projectId, release.releaseId, drain);
+      if (holder) {
+        yield* patchRelease(holder, (current) =>
+          current.deployDrain?.state === "waiting" ? { ...current, deployDrain: null } : null,
+        );
+      }
+      yield* patchRelease(release, (current) =>
+        current.deployStatus === "queued" ? { ...current, deployDrain: drain } : null,
+      );
+      if (pending.length > 0) {
+        yield* Effect.logInfo("vibe.deploy.drain-waiting", {
+          releaseId: release.releaseId,
+          until,
+          waitingOn: entries.length,
+        });
+      }
+    }
+    yield* notifyRestartPending(pending, entries, context.title, until);
+    return null;
+  });
+
+  /**
+   * The gate fails open: when the running work or the setting cannot be
+   * read, the deploy starts at once, as with the setting off, and records
+   * that the list was unavailable. A broken read never holds a deploy.
+   */
+  const preInstallDrain = (
+    release: VibeReleaseRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) =>
+    decidePreInstallDrain(release, board, context, workspaceRoot).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.gen(function* () {
+              yield* Effect.logWarning("vibe.deploy.drain-unavailable", {
+                releaseId: release.releaseId,
+                cause,
+              });
+              return {
+                state: "unavailable",
+                minutes: 0,
+                startedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+                until: null,
+                entries: [],
+                notifiedThreadIds: [],
+              } satisfies VibeDeployDrain;
+            }),
+      ),
+    );
+
+  /**
+   * After a deploy started at the drain bound: notes on each affected item
+   * name what the restart ends, and each chat learns to rerun it afterwards.
+   */
+  const markDrainInterrupted = Effect.fn("VibeScheduler.markDrainInterrupted")(function* (
+    release: VibeReleaseRecord,
+    drain: VibeDeployDrain,
+    projectTitle: string,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const label = displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
+    for (const itemId of new Set(drain.entries.map((entry) => entry.itemId))) {
+      const item = Option.getOrNull(yield* store.getItem(itemId));
+      if (!item) continue;
+      const lines = drain.entries
+        .filter((entry) => entry.itemId === itemId)
+        .map((entry) => describeRestartImpactEntry(entry, nowMs));
+      yield* note(
+        item,
+        clip(
+          `The deploy of ${label} restarts Solla after the ${drain.minutes}-minute pre-install drain ran out. Still running, so ended by the restart: ${lines.join("; ")}. Resume: rerun these after the restart.`,
+          VIBE_NOTE_MAX_LENGTH,
+        ),
+      );
+    }
+    yield* notifyRestartPending(
+      [...new Set(drain.entries.map((entry) => entry.threadId))],
+      drain.entries,
+      projectTitle,
+      null,
+    );
+  });
+
+  const describeDrainOutcome = (drain: VibeDeployDrain | null | undefined) => {
+    if (!drain) return null;
+    const waited = Math.max(
+      0,
+      Math.round(
+        (Date.parse(drain.until ?? drain.startedAt) - Date.parse(drain.startedAt)) / 60_000,
+      ),
+    );
+    switch (drain.state) {
+      case "off":
+        return "off; installed without waiting.";
+      case "cleared":
+        return `on (${drain.minutes} min); nothing left running, installing now.`;
+      case "bound":
+        return `on (${drain.minutes} min); waited ${waited} min, the bound ran out, so the work below ends with the restart.`;
+      case "unavailable":
+        return "could not read running Vibe work; installed without waiting.";
+      case "waiting":
+        return null;
+    }
+  };
+
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
@@ -5763,8 +6561,29 @@ export const make = Effect.gen(function* () {
       landedCommits: release.landedCommits,
       workflowFiles: execution.workflowFiles,
       customPrompt: execution.customPrompt,
+      restartImpact: (release.deployDrain?.entries ?? []).map((entry) =>
+        describeRestartImpactEntry(
+          entry,
+          Date.parse(release.deployStartedAt ?? release.createdAt) || 0,
+        ),
+      ),
+      drainOutcome: describeDrainOutcome(release.deployDrain),
     });
   };
+
+  /**
+   * Retires a superseded deploy. Call with the board lock held and a freshly read row. A
+   * labelled supersede is a terminal, persisted state; a still-running crash-recovered row or
+   * an unlabelled ("Every release") supersede keeps the previous clear-only behavior.
+   */
+  const retireSupersededDeploy = (latest: VibeReleaseRecord, by: string | null) =>
+    (by === null ? Effect.succeed(false) : store.supersedeQueuedDeploy(latest.releaseId, by)).pipe(
+      Effect.flatMap((retired) =>
+        retired ? Effect.void : store.saveRelease(clearCancelledVibeDeploy(latest)),
+      ),
+      Effect.mapError(storeFailure("saving the release")),
+      Effect.andThen(boards.changed(latest.projectId)),
+    );
 
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {
@@ -5811,11 +6630,8 @@ export const make = Effect.gen(function* () {
             });
             if (Option.isSome(contextOpt)) {
               const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
-              if (order === "superseded") {
-                yield* store
-                  .saveRelease(clearCancelledVibeDeploy(latest))
-                  .pipe(Effect.mapError(storeFailure("saving the release")));
-                yield* boards.changed(release.projectId);
+              if (order.kind === "superseded") {
+                yield* retireSupersededDeploy(latest, order.by);
                 return;
               }
             }
@@ -5867,22 +6683,32 @@ export const make = Effect.gen(function* () {
       // Start a fresh agent only after rechecking superseding, queue order, and approved paths.
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
         const order = yield* boards.queuedDeployOrder(release, board, context);
-        if (order === "superseded") {
-          yield* patchRelease(release, (latest) =>
-            latest.deployStatus === release.deployStatus &&
-            latest.deployThreadId === release.deployThreadId
-              ? clearCancelledVibeDeploy(latest)
-              : null,
+        if (order.kind === "superseded") {
+          yield* boards.withLock(
+            Effect.gen(function* () {
+              const current = yield* store
+                .getRelease(release.releaseId)
+                .pipe(Effect.mapError(storeFailure("loading the release")));
+              if (
+                Option.isNone(current) ||
+                current.value.deployStatus !== release.deployStatus ||
+                current.value.deployThreadId !== release.deployThreadId
+              )
+                return;
+              yield* retireSupersededDeploy(current.value, order.by);
+            }),
           );
           return;
         }
-        if (order === "deferred") return;
+        if (order.kind === "deferred") return;
         if (
           release.deployNotBefore &&
           (yield* Clock.currentTimeMillis) < Date.parse(release.deployNotBefore)
         )
           return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
+        const drain = yield* preInstallDrain(release, board, context, workspaceRoot);
+        if (drain === null) return;
         if (!(yield* validateExecution(release))) return;
         const pin =
           execution.deployQueuePolicy === "newest"
@@ -5951,14 +6777,11 @@ export const make = Effect.gen(function* () {
               latestBoard,
               latestContextOpt.value,
             );
-            if (recheckedOrder === "superseded") {
-              yield* store
-                .saveRelease(clearCancelledVibeDeploy(latest))
-                .pipe(Effect.mapError(storeFailure("saving the release")));
-              yield* boards.changed(release.projectId);
+            if (recheckedOrder.kind === "superseded") {
+              yield* retireSupersededDeploy(latest, recheckedOrder.by);
               return null;
             }
-            if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            if (recheckedOrder.kind === "deferred" || latestBoard.status === "paused") return null;
             if (
               latest.deployNotBefore &&
               (yield* Clock.currentTimeMillis) < Date.parse(latest.deployNotBefore)
@@ -5975,6 +6798,7 @@ export const make = Effect.gen(function* () {
               ...latest,
               deployStatus: "running",
               deployNotBefore: null,
+              deployDrain: drain,
               ...(pin
                 ? {
                     deployedCommit: pin.deployedCommit,
@@ -5995,6 +6819,19 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveRelease(next)
               .pipe(Effect.mapError(storeFailure("saving the release")));
+            // The pin verified these older releases' commits by ancestry; their queued
+            // deploys can never add anything, so retire them as this deploy starts.
+            const carrierLabel = releaseLabel(next);
+            for (const carried of pin?.carriedReleases ?? []) {
+              yield* store
+                .supersedeQueuedDeploy(carried.releaseId, carrierLabel)
+                .pipe(Effect.mapError(storeFailure("retiring superseded deploys")));
+            }
+            // The next deploy of this project opens its own drain. A failure
+            // here must not stop this deploy; the pass's prune closes it later.
+            yield* store
+              .clearDeployDrain(release.projectId)
+              .pipe(Effect.ignoreCause({ log: true }));
             yield* boards.changed(release.projectId);
             return next;
           }),
@@ -6011,6 +6848,7 @@ export const make = Effect.gen(function* () {
         }
         runningDeployProjects.add(release.projectId);
         settleSeen.delete(deployThreadId);
+        if (drain.state === "bound") yield* markDrainInterrupted(saved, drain, context.title);
         const prompt = buildDeployPrompt(
           saved,
           saved.deployExecution ?? execution,
@@ -6197,6 +7035,13 @@ export const make = Effect.gen(function* () {
         "Deploy Agent finished without submitting a deploy result, even after a reminder.",
       );
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepDeploy", {
+        attributes: {
+          releaseId: release.releaseId,
+          projectId: release.projectId,
+          deployStatus: release.deployStatus ?? "none",
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logWarning("vibe.scheduler.step-deploy-failed", {
           releaseId: release.releaseId,
@@ -6205,27 +7050,80 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Runs one part of a pass as the scheduler's current step. A pass steps every
+   * board on this host, so the boards report a step that outlives the stall
+   * bound. A stuck step never ends its span, so this record is what names it.
+   */
+  const inStep = <A, E, R>(
+    step: Omit<VibeSchedulerStep, "startedAtMs">,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((startedAtMs) => boards.setSchedulerStep({ ...step, startedAtMs })),
+      Effect.andThen(effect),
+      Effect.ensuring(boards.setSchedulerStep(null)),
+    );
+  const stepItemNow = (item: VibeItemRecord) =>
+    inStep({ phase: "item", itemId: item.itemId, itemStatus: item.status }, stepItem(item));
+
+  // The restart-impact file is refreshed at most this often, and rewritten
+  // only when the list changes or the last check is getting old.
+  const RESTART_IMPACT_CHECK_MS = 15_000;
+  const RESTART_IMPACT_REWRITE_MS = 5 * 60_000;
+  let restartImpactCheckAt = 0;
+  let restartImpactWritten: { readonly body: string; readonly at: number } | null = null;
+  const refreshRestartImpactFile = Effect.gen(function* () {
+    if (Option.isNone(serverConfig) || !serverConfig.value.stateDir) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (nowMs < restartImpactCheckAt) return;
+    restartImpactCheckAt = nowMs + RESTART_IMPACT_CHECK_MS;
+    const entries = yield* restartImpactNow(nowMs);
+    const body = JSON.stringify(entries);
+    if (
+      restartImpactWritten?.body === body &&
+      nowMs - restartImpactWritten.at < RESTART_IMPACT_REWRITE_MS
+    )
+      return;
+    const stateDir = serverConfig.value.stateDir;
+    yield* Effect.tryPromise(() =>
+      writeRestartImpactFile(stateDir, new Date(nowMs).toISOString(), entries),
+    );
+    restartImpactWritten = { body, at: nowMs };
+  }).pipe(Effect.ignoreCause({ log: true }));
+
   const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
-    const activeDeploys = yield* store.listActiveDeploys();
+    const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     const runningDeployProjects = new Set<string>(
       activeDeploys
         .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
         .map((entry) => entry.projectId),
     );
-    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
-    yield* reconcileNeedsYou;
-    const active = yield* store.listActiveItems();
-    for (const item of active) yield* stepItem(item);
-    yield* claim;
+    for (const release of activeDeploys) {
+      yield* inStep(
+        { phase: "deploy", releaseId: release.releaseId },
+        stepDeploy(release, runningDeployProjects),
+      );
+    }
+    // A drain whose project has no queued deploy left (failed, cancelled or
+    // rejected) closes, so the next deploy waits its full bound.
+    yield* inStep({ phase: "load" }, store.pruneDeployDrains()).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
+    yield* refreshRestartImpactFile;
+    yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
+    const active = yield* inStep({ phase: "load" }, store.listActiveItems());
+    for (const item of active) yield* stepItemNow(item);
+    yield* inStep({ phase: "claim" }, claim);
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
-    const claimed = yield* store.listActiveItems();
+    const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of claimed) {
       if (
         item.status === "working" &&
         (item.workerThreadId === null || item.promptMessageId === null || item.resumeNote !== null)
       ) {
-        yield* stepItem(item);
+        yield* stepItemNow(item);
       }
     }
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
@@ -6238,7 +7136,7 @@ export const make = Effect.gen(function* () {
       if (item.advisorThreadId) activeThreadIds.add(item.advisorThreadId);
       if (item.releaseThreadId) activeThreadIds.add(item.releaseThreadId);
     }
-    const remainingDeploys = yield* store.listActiveDeploys();
+    const remainingDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     for (const release of remainingDeploys) {
       if (release.deployThreadId) activeThreadIds.add(release.deployThreadId);
     }
@@ -6256,11 +7154,42 @@ export const make = Effect.gen(function* () {
     for (const itemId of releaseMissingThreadRecoveries.keys()) {
       if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
     }
-    yield* settleRemainingDoneThreads;
+    yield* inStep({ phase: "settle" }, settleRemainingDoneThreads);
   }).pipe(
     // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
     Semaphore.withPermits(drainLock, 1),
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
+    Effect.withSpan("VibeScheduler.drain"),
+  );
+
+  // Pushes every board when a step crosses the stall bound and when it clears,
+  // so open boards show the banner without other news. While stuck it logs
+  // again every 10 minutes: the stuck step's own span is never written.
+  const announced = yield* Ref.make({ stalled: false, loggedAtMs: 0 });
+  const announceStall = Effect.gen(function* () {
+    const stall = yield* boards.schedulerStall;
+    const now = yield* Clock.currentTimeMillis;
+    const previous = yield* Ref.get(announced);
+    if (
+      stall !== null &&
+      (!previous.stalled || now - previous.loggedAtMs >= VIBE_SCHEDULER_STALL_RELOG_MS)
+    ) {
+      yield* Effect.logWarning("vibe.scheduler.stalled", stall);
+      yield* Ref.update(announced, (state) => ({ ...state, loggedAtMs: now }));
+    }
+    const stalled = stall !== null;
+    if (stalled === previous.stalled) return;
+    // The store may be what hangs, and the watchdog must outlive it. A failed
+    // or late read leaves the flag unchanged, so the next check pushes again.
+    const allBoards = yield* store
+      .listBoards()
+      .pipe(Effect.timeout(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS)));
+    for (const board of allBoards) yield* boards.changed(board.projectId);
+    yield* Ref.update(announced, (state) => ({ ...state, stalled }));
+    if (!stalled) yield* Effect.logInfo("vibe.scheduler.stall-cleared");
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.stall-check-failed", { cause })),
+    Effect.withSpan("VibeScheduler.stallCheck"),
   );
 
   const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(
@@ -6308,14 +7237,26 @@ export const make = Effect.gen(function* () {
         yield* Effect.forkScoped(
           store.processes.sweep.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
         );
-      if (Option.isSome(serverConfig) && Option.isSome(providers)) {
-        const monitor = makeWorktreePressureCheck(
-          serverConfig.value.worktreesDir,
-          providers.value,
-          projections,
-        );
+      if (Option.isSome(serverConfig)) {
+        const root = serverConfig.value.stateDir;
         yield* Effect.forkScoped(
-          monitor.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
+          Effect.tryPromise(() => recoverDurableJobs(root)).pipe(
+            Effect.catch(() => Effect.logWarning("vibe.durable-jobs.recovery-failed")),
+          ),
+        );
+      }
+      if (Option.isSome(serverConfig) && Option.isSome(providers)) {
+        const worktreesDir = serverConfig.value.worktreesDir;
+        const monitor = makeWorktreePressureCheck(worktreesDir, providers.value, projections);
+        const monitorAndReclaim = Effect.gen(function* () {
+          const free = yield* destinationFreeBytes(worktreesDir);
+          if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
+            yield* reclaimStorageUnderPressure;
+          }
+          yield* monitor;
+        });
+        yield* Effect.forkScoped(
+          monitorAndReclaim.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
         );
       }
       yield* Effect.forkScoped(
@@ -6329,6 +7270,11 @@ export const make = Effect.gen(function* () {
       );
       yield* Effect.forkScoped(
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
+      );
+      yield* Effect.forkScoped(
+        announceStall.pipe(
+          Effect.repeat(Schedule.spaced(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS))),
+        ),
       );
       yield* Effect.forkScoped(
         Effect.sleep(Duration.seconds(15)).pipe(
@@ -6347,7 +7293,12 @@ export const make = Effect.gen(function* () {
     Effect.andThen(drainBoardWork),
     Effect.andThen(boards.reconcilePendingInterrupts),
   );
-  return { start, drain, runStorageMaintenance } satisfies VibeSchedulerShape;
+  return {
+    start,
+    drain,
+    runStorageMaintenance,
+    checkStall: announceStall,
+  } satisfies VibeSchedulerShape;
 });
 
 export const VibeSchedulerLive = Layer.effect(VibeScheduler, make);

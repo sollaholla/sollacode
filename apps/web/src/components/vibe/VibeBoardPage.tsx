@@ -143,7 +143,7 @@ import {
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
 import { cn } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
@@ -259,6 +259,7 @@ import {
   type VibeDragItemKind,
 } from "./vibeBoardDnd";
 import { buildVibeRolePresets } from "./vibePresets";
+import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
@@ -1185,7 +1186,9 @@ function VibeItemCard({
           )}
         >
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
-          <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
+          <span className="line-clamp-2 min-w-0 wrap-anywhere">
+            <RedactedInlineText text={item.attention.message} />
+          </span>
         </div>
       ) : latestNote ? (
         <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
@@ -1721,6 +1724,7 @@ export function VibeBoardPage({
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = configs.get(environmentId);
   const environmentSettings = useEnvironmentSettings(environmentId);
+  const { timestampFormat } = useClientSettings();
   const recordProviderUsage = useProviderUsageStore((state) => state.record);
   const project = useMemo(
     () =>
@@ -2455,15 +2459,20 @@ export function VibeBoardPage({
 
   const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
   const heldByBlocker = useCallback(
     (item: VibeItem) =>
       !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId),
     [blocker?.itemId, pendingInterrupts],
   );
+  const acceptHoldMessage = pendingInterrupts
+    ? interruptStopUnconfirmed
+      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
+      : "Waiting for the interrupted chats to stop."
+    : null;
   const canAcceptBoardItem = useCallback(
-    (item: VibeItem) =>
-      canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, heldByBlocker(item) ? "held" : null),
-    [heldByBlocker],
+    (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldMessage),
+    [acceptHoldMessage],
   );
 
   const draggingItem = useMemo(
@@ -3390,7 +3399,6 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
   const isPriorityMergeBlocker =
     blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
@@ -3648,15 +3656,13 @@ export function VibeBoardPage({
       setClearingInterruptHold(false);
     }
   };
-  const queueHoldMessage = pendingInterrupts
-    ? interruptStopUnconfirmed
-      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
-      : "Waiting for the interrupted chats to stop."
-    : blocker?.status === "needs-you"
+  const queueHoldMessage =
+    acceptHoldMessage ??
+    (blocker?.status === "needs-you"
       ? "The blocker needs your input."
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
-        : "Other board work is paused until the blocker is resolved.";
+        : "Other board work is paused until the blocker is resolved.");
   const handleStartQueuedItem = async (
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
@@ -3839,10 +3845,21 @@ export function VibeBoardPage({
   const recentReleases = snapshot?.recentReleases ?? [];
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
+  const schedulerStall = snapshot?.schedulerStall;
+  // A running deploy is always among the recent releases, so they are enough to
+  // tell this board's deploy from another board's.
+  const stallBoard = useMemo(
+    () => ({
+      items: snapshot?.items ?? [],
+      releaseIds: new Set((snapshot?.recentReleases ?? []).map((release) => release.releaseId)),
+    }),
+    [snapshot?.items, snapshot?.recentReleases],
+  );
   const showQueueHoldBanner = Boolean(blocker || pendingInterrupts);
   const showAttentionBanner = Boolean(leadAttention?.attention);
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
-  const hasBoardAlerts = showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
+  const hasBoardAlerts =
+    schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -4291,7 +4308,7 @@ export function VibeBoardPage({
                         render={
                           <Button
                             type="button"
-                            size="icon-xs"
+                            size="xs"
                             variant="outline"
                             disabled={autoTaggingBoard || autoTagRunning}
                             aria-label={
@@ -4300,7 +4317,7 @@ export function VibeBoardPage({
                                 : "Auto-tag untagged items"
                             }
                             className={cn(
-                              "h-7 w-auto shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:w-auto sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:size-7 md:rounded-[10px] md:px-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                              "h-7 shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:gap-1.5 md:rounded-[10px] md:px-2.5 md:text-xs [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
                               TOOLBAR_CONTROL_OUTLINE_SURFACE,
                             )}
                             onClick={() => void handleAutoTagBoard()}
@@ -4311,7 +4328,7 @@ export function VibeBoardPage({
                           className="hidden size-3.5 @min-[440px]/header-actions:block md:block"
                           aria-hidden="true"
                         />
-                        <span className="md:hidden">Auto-tag</span>
+                        <span>Auto-tag</span>
                       </TooltipTrigger>
                       <TooltipPopup>
                         {autoTagRunning
@@ -5080,6 +5097,15 @@ export function VibeBoardPage({
               data-testid="vibe-board-alerts"
               className="flex shrink-0 flex-col"
             >
+              {/* Priority 0: the scheduler loop is stuck, so no board on this host advances */}
+              {schedulerStall ? (
+                <VibeSchedulerStallBanner
+                  stall={schedulerStall}
+                  board={stallBoard}
+                  timestampFormat={timestampFormat}
+                />
+              ) : null}
+
               {/* Priority 1: Queue hold / merge blocker banner */}
               {showQueueHoldBanner ? (
                 <div
@@ -6226,6 +6252,7 @@ export function VibeBoardPage({
               : undefined
           }
           activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
+          acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
           activeMergeCount={shippingItemsCount}
@@ -6827,6 +6854,7 @@ export function VibeBoardPage({
           fallbackReleaseSelection={effectiveReviewerSelection}
           deployQueuePolicy={board?.deployQueuePolicy}
           autoDeploySettleMinutes={board?.autoDeploySettleMinutes}
+          preInstallDrainMinutes={board?.preInstallDrainMinutes}
           deployMode={board?.deployMode ?? "manual"}
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
@@ -6886,10 +6914,7 @@ export function VibeBoardPage({
               activeDeployCount,
             });
             const needsCaution = outcome.willStopActiveTurn || outcome.willResetWorktree;
-            const dropAcceptHeld = isVibeItemAcceptHeld(
-              targetItem,
-              heldByBlocker(targetItem) ? queueHoldMessage : null,
-            );
+            const dropAcceptHeld = isVibeItemAcceptHeld(targetItem, acceptHoldMessage);
             return (
               <>
                 <DialogHeader>

@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Spawns and inspects real kernel processes.
+// @effect-diagnostics globalConsole:off globalConsoleInEffect:off - Prints one-line benchmark metrics to the test log.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -19,13 +21,22 @@ import {
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as LaunchGate from "./launchGate.ts";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
-import { makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import { decodeSnapshot, makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import * as Option from "effect/Option";
+import { windowsJobCommand } from "./windowsJobs.ts";
+
+const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const fromJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+
+class FixtureFailure extends Data.TaggedError("FixtureFailure")<{ readonly reason: string }> {}
 
 const job = { pid: 120, group: 120, session: 120, started: "100", executable: "runner" };
 const fixture = Effect.gen(function* () {
@@ -79,7 +90,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           inspect: async (owners) => {
             const result = new Map(owners.map(({ token }) => [token, live.get(token) ?? []]));
             calls.push(result.size);
-            bytes.push(Buffer.byteLength(JSON.stringify([...result.values()])));
+            bytes.push(Buffer.byteLength(toJson([...result.values()])));
             return result;
           },
           stop: async (owner) => {
@@ -94,7 +105,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.deepEqual(calls, []);
         console.info(
           "registry idle",
-          JSON.stringify({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
+          toJson({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
         );
         const a = yield* start("vibe-item:a", 110);
         const b = yield* start("vibe-item:b", 111);
@@ -114,7 +125,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.deepEqual([...live.keys()], [b]);
         console.info(
           "registry fake clock",
-          JSON.stringify({
+          toJson({
             ticks: 8,
             sessions: calls[0],
             scheduledScans: calls.length - 1,
@@ -250,7 +261,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         SELECT snapshot,interrupted FROM vibe_process_sessions WHERE token=${token}`;
       assert.equal(row?.snapshot, "[]");
       assert.isDefined(row);
-      assert.deepEqual(JSON.parse(row.interrupted), [job, other]);
+      assert.deepEqual(fromJson(row.interrupted), [job, other]);
       yield* resume.acknowledge;
       assert.isUndefined(yield* next.recovery("vibe-item:a"));
       yield* registry("fifth").sweep;
@@ -302,7 +313,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         const token = yield* start(reviewer, job.pid);
         live.delete(token);
         yield* registry("second").sweep;
-        const evidence = JSON.stringify([{ path: "partial.log", size: 3, tail: "YWJj" }]);
+        const evidence = toJson([{ path: "partial.log", size: 3, tail: "YWJj" }]);
         yield* sql`UPDATE vibe_process_sessions SET evidence=${evidence} WHERE token=${token}`;
         const settleBuilders = Effect.fnUntraced(function* (count: number) {
           for (let i = 0; i < count; i++) {
@@ -391,7 +402,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         const cwd = NodePath.resolve("fixture");
         const gate = vi
           .spyOn(LaunchGate, "openLaunchGate")
-          .mockRejectedValueOnce(new Error("unavailable"));
+          .mockRejectedValueOnce(new FixtureFailure({ reason: "unavailable" }));
         try {
           yield* first.start(thread, cwd).pipe(Effect.flip);
           assert.equal((yield* sql`SELECT token FROM vibe_process_sessions`).length, 0);
@@ -535,6 +546,12 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           const warning = yield* restarted.recovery(thread);
           assert.include(warning?.text, "Surviving processes");
           assert.include(warning?.text, String(pid));
+          // launchd adopted the orphan: the restart-impact list may name it.
+          const [saved] = yield* sql<{
+            snapshot: string;
+          }>`SELECT snapshot FROM vibe_process_sessions WHERE token=${token}`;
+          const members = Option.getOrThrow(decodeSnapshot(saved?.snapshot ?? ""));
+          assert.isTrue(members.find((member) => member.pid === pid)?.detached);
           yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
           yield* restarted.sweep;
           yield* Effect.promise(() => exited);
@@ -582,9 +599,9 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       const fresh = currentSession(thread);
       assert.isDefined(fresh);
       assert.notEqual(fresh, token);
-      yield* spawnTurnProcess(command, env, () => Effect.fail(new Error("spawn failed"))).pipe(
-        Effect.flip,
-      );
+      yield* spawnTurnProcess(command, env, () =>
+        Effect.fail(new FixtureFailure({ reason: "spawn failed" })),
+      ).pipe(Effect.flip);
       yield* spawnTurnProcess(command, env, retry);
       assert.equal(launches, 1);
       forgetProcessSession(thread, fresh);
@@ -702,6 +719,70 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       }
     }),
   );
+  it.effect(
+    "tracks active Vibe ownership across resumable needs-you kinds and promotes queued workers on explicit user resume",
+    () =>
+      Effect.gen(function* () {
+        const { sql, first } = yield* fixture;
+        assert.isTrue(yield* first.isActiveOwner("ordinary-thread"));
+        assert.isTrue(yield* first.isActiveOwner("vibe-item:a"));
+
+        for (const kind of [
+          "usage-limit",
+          "turn-failed",
+          "no-submit",
+          "dispatch-failed",
+          "stopped",
+          "owner-question",
+          "review-cap",
+          "scheduler-timeout",
+          "merge-blocked",
+        ]) {
+          yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind=${kind} WHERE item_id='a'`;
+          assert.isTrue(
+            yield* first.isActiveOwner("vibe-item:a"),
+            `expected needs-you (${kind}) worker to stay resumable`,
+          );
+        }
+
+        // Non-resumable attention kinds and queued/done items are inactive owners.
+        yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='reviewer-edited' WHERE item_id='a'`;
+        assert.isFalse(yield* first.isActiveOwner("vibe-item:a"));
+        yield* sql`UPDATE vibe_items SET status='queued', attention_kind=NULL WHERE item_id='a'`;
+        assert.isFalse(yield* first.isActiveOwner("vibe-item:a"));
+        assert.isFalse(yield* first.activateQueuedForUserResume("ordinary-thread"));
+
+        // Blocked while a pending interrupt exists on the board.
+        yield* sql`INSERT INTO vibe_pending_interrupts(project_id,thread_id,command_id,requested_at) VALUES('p','vibe-item:b','cmd-1','now')`;
+        assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        yield* sql`DELETE FROM vibe_pending_interrupts`;
+
+        // Blocked while another priority deploy-recovery item is active on the board.
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json='{"releaseId":"r1"}', merge_priority=1, status='working' WHERE item_id='b'`;
+        assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json=NULL, merge_priority=0 WHERE item_id='b'`;
+
+        // Unblocked queued worker promotes cleanly to working and becomes an active owner.
+        assert.isTrue(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        assert.isTrue(yield* first.isActiveOwner("vibe-item:a"));
+        const [promoted] = yield* sql<{ status: string }>`
+          SELECT status FROM vibe_items WHERE item_id='a'
+        `;
+        assert.equal(promoted?.status, "working");
+
+        // Waiting on an owner question must keep the live worker CLI alive instead of stopping it.
+        const { start, stopped } = yield* fixture;
+        const token = yield* start("vibe-item:a", 150);
+        yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='owner-question' WHERE item_id='a'`;
+        yield* first.sweep;
+        const [row] = yield* sql<{ stopping: number; settled: number }>`
+          SELECT stopping, settled FROM vibe_process_sessions WHERE token=${token}
+        `;
+        assert.equal(row?.stopping, 0);
+        assert.equal(row?.settled, 0);
+        assert.deepEqual(stopped, []);
+      }),
+  );
 });
 it("revalidates the exact process before signaling a detached POSIX group", () => {
   const sent: number[] = [];
@@ -749,10 +830,7 @@ it("streams exact Linux environment entries across reads, including late duplica
     assert.equal(metrics.bytes - before, 8 * 1024 * 1024 + 1);
     assert.equal(metrics.skipped, 1);
     assert.equal(await scan(large + jobEntry + thread), owner);
-    console.info(
-      "Linux environment stream",
-      JSON.stringify({ fixtureBytes: large.length, ...metrics }),
-    );
+    console.info("Linux environment stream", toJson({ fixtureBytes: large.length, ...metrics }));
   } finally {
     await NodeFSP.unlink(path);
     await NodeFSP.rmdir(dir);
@@ -775,13 +853,70 @@ it("strips stale launch credentials from an untracked chat", () => {
 
 it("parses only known Windows job members, never a command name", () => {
   const token = "a".repeat(32);
-  assert.throws(() => parseWindowsJobs(token + " 1 110 app", new Set([token])));
+  assert.throws(() => parseWindowsJobs(token + " 1 110 0 app", new Set([token])));
   const executable = String.raw`C:\Example Tools\runner.exe`;
+  // The detached flag is required, so an older listing cannot shift the path.
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])),
+  );
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 2 " + executable, new Set([token])),
+  );
   assert.deepEqual(
-    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])).get(token),
-    [{ pid: 420, started: "132123456789012345", executable, group: 0 }],
+    parseWindowsJobs(
+      [
+        token + " 420 132123456789012345 0 " + executable,
+        token + " 421 132123456789012346 1 " + String.raw`C:\Unity\1 Unity.exe`,
+      ].join("\r\n"),
+      new Set([token]),
+    ).get(token),
+    [
+      { pid: 420, started: "132123456789012345", executable, group: 0 },
+      {
+        pid: 421,
+        started: "132123456789012346",
+        executable: String.raw`C:\Unity\1 Unity.exe`,
+        group: 0,
+        detached: true,
+      },
+    ],
   );
   assert.throws(() => parseWindowsJobs("x".repeat(1024 * 1024 + 1), new Set([token])));
+});
+
+it("compiles the parent lookup inside the one Windows job helper and degrades on failure", ({
+  skip,
+}) => {
+  // Every wrapper launch and scan compiles exactly one C# type. The parent
+  // lookup lives in it, so a scan pays no second compile.
+  const launch = windowsJobCommand({ command: "runner.exe", args: [], shell: false }, {});
+  const encoded = launch.args[launch.args.indexOf("-EncodedCommand") + 1]!;
+  const program = Buffer.from(encoded, "base64").toString("utf16le");
+  assert.strictEqual(program.match(/Add-Type/gu)?.length, 1);
+  const source = /Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@/u.exec(program)?.[1];
+  assert.include(source, "public static long Parent(IntPtr process)");
+  const script = `Add-Type -TypeDefinition @'\n${source}\n'@\n[VibeJob]::Parent([Diagnostics.Process]::GetCurrentProcess().Handle)`;
+  for (const shell of ["powershell.exe", "pwsh"]) {
+    const result = NodeChildProcess.spawnSync(
+      shell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(script, "utf16le").toString("base64"),
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    if (result.error && "code" in result.error && result.error.code === "ENOENT") continue;
+    assert.strictEqual(result.status, 0, result.stderr);
+    const parent = Number(result.stdout.trim());
+    // Off Windows ntdll is missing: the lookup reads as unknown, never throws.
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- The helper targets the real kernel.
+    if (process.platform === "win32") assert.isAbove(parent, 0);
+    else assert.strictEqual(parent, -1);
+    return;
+  }
+  skip("PowerShell is unavailable");
 });
 
 it("retains bounded partial evidence without following links or changing originals", async () => {
@@ -883,7 +1018,7 @@ it.skipIf(windowsJobHost)(
     try {
       const idle = performance.now();
       await processHost.inspect([], undefined, metrics);
-      console.info("idle", JSON.stringify({ ...metrics, ms: performance.now() - idle }));
+      console.info("idle", toJson({ ...metrics, ms: performance.now() - idle }));
       assert.equal(metrics.scans, 0);
       const tag = jobMarker(a);
       children.push(start({ SOLLA_THREAD_ID: a.thread_id, SOLLA_JOB: tag }));
@@ -913,7 +1048,7 @@ it.skipIf(windowsJobHost)(
       const first = await processHost.inspect([a, b], pids, metrics);
       console.info(
         "two sessions, five fixture groups",
-        JSON.stringify({ ...metrics, ms: performance.now() - started }),
+        toJson({ ...metrics, ms: performance.now() - started }),
       );
       assert.equal(metrics.scans, 1);
       assert.isAbove(metrics.bytes, 1024 * 1024);
@@ -940,7 +1075,7 @@ it.skipIf(windowsJobHost)(
       assert.equal(metrics.scans, 2);
       console.info(
         "repeat scan",
-        JSON.stringify({
+        toJson({
           ...metrics,
           signals: signals.length,
           repeatMs: performance.now() - secondStart,

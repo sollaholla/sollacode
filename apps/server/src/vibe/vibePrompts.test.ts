@@ -72,7 +72,8 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     const prompt = vibeWorkerStartPrompt(sampleItem);
     expect(prompt).toContain("Pre-submit self-audit");
     expect(prompt).toContain("git diff main..HEAD");
-    expect(prompt).toContain("never submit an empty diff");
+    expect(prompt).toContain("never submit an unverified fix");
+    expect(prompt).toContain("already satisfied on `main`");
     expect(prompt).toContain("Stop any dev servers or background watchers");
   });
 

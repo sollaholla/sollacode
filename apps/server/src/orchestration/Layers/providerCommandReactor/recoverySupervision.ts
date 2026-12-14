@@ -316,11 +316,15 @@ export function makeRecoverySupervision(
     return undefined;
   });
 
+  const isNonRetryableVibeOwnershipFailure = (reason: string) =>
+    reason.includes("Cannot verify Vibe process ownership") ||
+    reason.includes("Cannot verify Vibe job recovery");
+
   const retryFailureWork = (
     reason: string,
     attempt: number,
   ): Effect.Effect<ThreadWorkExecutionOutcome> =>
-    isTerminalProviderRefusal(reason)
+    isTerminalProviderRefusal(reason) || isNonRetryableVibeOwnershipFailure(reason)
       ? Effect.succeed({ state: "cancelled" as const, reason })
       : attempt >= MAX_FAILURE_RETRY_ATTEMPTS
         ? Effect.succeed({
@@ -415,7 +419,7 @@ export function makeRecoverySupervision(
     // "Provider turn start failed" under a permanent "Auto-resuming thread…",
     // with nothing for the user to cancel. Retire the obligation instead: the
     // error stays visible and the next real message starts a turn normally.
-    if (isTerminalProviderRefusal(detail)) {
+    if (isTerminalProviderRefusal(detail) || isNonRetryableVibeOwnershipFailure(detail)) {
       return Effect.succeed({ state: "cancelled" as const, reason: detail });
     }
     if (isLocalProviderResumeTimeout(cause) || isProviderContextRecoveryRequired(cause)) {

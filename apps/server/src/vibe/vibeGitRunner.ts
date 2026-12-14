@@ -1,4 +1,5 @@
 import { SafeGitRefName } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -7,9 +8,11 @@ import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
 import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const WORKTREE_CREATE_TIMEOUT_MS = 600_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 const decodeRef = Schema.decodeUnknownEffect(SafeGitRefName);
+const isVibeGitError = Schema.is(VibeGitError);
 
 /** The Vibe loop's git access, through the host's own git driver. */
 export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunner {
@@ -44,21 +47,35 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
       Effect.gen(function* () {
         const refName = yield* decodeRef(baseBranch);
         const newRefName = yield* decodeRef(branch);
-        const created = yield* driver.createWorktree({
-          cwd,
-          refName: startCommit ? yield* decodeRef(startCommit) : refName,
-          newRefName,
-          baseRefName: refName,
-          path: null,
-        });
+        const created = yield* driver
+          .createWorktree({
+            cwd,
+            refName: startCommit ? yield* decodeRef(startCommit) : refName,
+            newRefName,
+            baseRefName: refName,
+            path: null,
+          })
+          .pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(WORKTREE_CREATE_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(
+                  new VibeGitError({
+                    operation: "creating the item's worktree",
+                    detail: `Timed out after ${Math.round(WORKTREE_CREATE_TIMEOUT_MS / 1000)}s.`,
+                  }),
+                ),
+            }),
+          );
         return created.worktree.path;
       }).pipe(
-        Effect.mapError(
-          (error) =>
-            new VibeGitError({
-              operation: "creating the item's worktree",
-              detail: error.message,
-            }),
+        Effect.mapError((error) =>
+          isVibeGitError(error)
+            ? error
+            : new VibeGitError({
+                operation: "creating the item's worktree",
+                detail: error.message,
+              }),
         ),
       ),
     openRefTransaction: ({ cwd, ref, oldCommit, newCommit }) =>

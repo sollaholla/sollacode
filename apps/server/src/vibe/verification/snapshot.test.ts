@@ -244,7 +244,65 @@ describe("snapshots", () => {
       /larger than its limit/u,
     );
     const plan = await planSnapshot(source(), small, undefined, limits);
-    NodeAssert.throws(() => checkDiskBudget(root, plan, Number.MAX_SAFE_INTEGER), SnapshotRefused);
+    NodeAssert.throws(
+      () => checkDiskBudget(root, plan, Number.MAX_SAFE_INTEGER),
+      /not enough free disk space \(need .* GiB, have .* GiB\)/u,
+    );
+  });
+
+  it("materializes intra-repo file symlinks, skips intra-repo directory/dangling links and ad-hoc submodules, and still refuses escaping symlinks", async () => {
+    write("AGENTS.md", "repo instructions\n");
+    write(".agents/skills/demo.md", "skill\n");
+    NodeFS.symlinkSync("AGENTS.md", NodePath.join(repo, "CLAUDE.md"));
+    NodeFS.mkdirSync(NodePath.join(repo, ".claude"), { recursive: true });
+    NodeFS.symlinkSync("../.agents/skills", NodePath.join(repo, ".claude", "skills"));
+    const clean = await resolveCommit(source(), commit());
+    const plan = await planSnapshot(source(), clean, undefined, limits);
+    NodeAssert.ok(plan.entries.some((entry) => entry.path === "CLAUDE.md"));
+    NodeAssert.ok(!plan.entries.some((entry) => entry.path === ".claude/skills"));
+    const out = NodePath.join(root, "materialized");
+    NodeFS.mkdirSync(out, { mode: 0o700 });
+    await writeSnapshot(source(), clean, plan, out);
+    NodeAssert.equal(NodeFS.lstatSync(NodePath.join(out, "CLAUDE.md")).isSymbolicLink(), false);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(out, "CLAUDE.md"), "utf8"),
+      "repo instructions\n",
+    );
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(out, ".claude", "skills")), false);
+
+    // A symlink with a relative escape outside the repository is still refused.
+    NodeFS.symlinkSync("../outside.txt", NodePath.join(repo, "escape.md"));
+    const escaping = await resolveCommit(source(), commit());
+    NodeAssert.match(
+      await refusal(planSnapshot(source(), escaping, undefined, limits)),
+      /symbolic link/u,
+    );
+    git("rm", "-q", "--cached", "escape.md");
+    NodeFS.rmSync(NodePath.join(repo, "escape.md"));
+
+    // A dangling intra-repo symlink (including a trailing newline in the target blob) is skipped.
+    const trailingNewlineLink = NodeChildProcess.execFileSync(
+      "git",
+      ["hash-object", "-w", "--stdin"],
+      { cwd: repo, input: "AGENTS.md\n" },
+    )
+      .toString("utf8")
+      .trim();
+    git("update-index", "--add", "--cacheinfo", `120000,${trailingNewlineLink},CLAUDE.md`);
+    git("update-index", "--add", "--cacheinfo", `160000,${git("rev-parse", "HEAD")},vendor/sub`);
+    const withSubmodule = await resolveCommit(source(), commit(false));
+    // Default strict mode still refuses submodules.
+    NodeAssert.match(
+      await refusal(planSnapshot(source(), withSubmodule, undefined, limits)),
+      /submodule/u,
+    );
+    // Ad-hoc mode skips submodules and dangling intra-repo links cleanly.
+    const adHocPlan = await planSnapshot(source(), withSubmodule, undefined, limits, undefined, {
+      skipSubmodules: true,
+    });
+    NodeAssert.ok(adHocPlan.entries.some((entry) => entry.path === "AGENTS.md"));
+    NodeAssert.ok(!adHocPlan.entries.some((entry) => entry.path === "CLAUDE.md"));
+    NodeAssert.ok(!adHocPlan.entries.some((entry) => entry.path === "vendor/sub"));
   });
 
   it("refuses unsafe paths a commit can carry", async () => {
@@ -838,6 +896,18 @@ describe("receipts", () => {
     NodeFS.writeFileSync(NodePath.join(store.receipts, "b".repeat(32) + ".json"), "{}");
     NodeAssert.equal(await readReceipt(store, "b".repeat(32)), undefined);
     NodeAssert.equal(await readReceipt(store, "../x"), undefined);
+  });
+
+  it("keeps an ad-hoc receipt's criterion IDs and refuses one with anything else", async () => {
+    const bound = { ...base(), receiptId: "6".repeat(32), adHoc: true, criteria: ["C1", "C12"] };
+    saveReceipt(store, bound);
+    NodeAssert.deepEqual(await readReceipt(store, bound.receiptId), bound);
+    for (const [index, criteria] of [[], ["lint"], ["C0"], ["C1", "C1"]].entries()) {
+      const receiptId = String(index).repeat(32).replace(/^./u, "e");
+      const file = NodePath.join(store.receipts, receiptId + ".json");
+      NodeFS.writeFileSync(file, JSON.stringify({ ...bound, receiptId, criteria }));
+      NodeAssert.equal(await readReceipt(store, receiptId), undefined);
+    }
   });
 });
 

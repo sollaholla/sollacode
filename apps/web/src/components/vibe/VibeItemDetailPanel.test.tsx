@@ -36,6 +36,7 @@ const fixture = vi.hoisted(() => ({
     readonly reviews: ReadonlyArray<VibeReview>;
   },
   narrow: false,
+  durableJobs: vi.fn(),
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
@@ -112,6 +113,7 @@ vi.mock("../../state/vibe", () => ({
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
     inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
+    durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -122,21 +124,23 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "decideReviewerEdit"
-      ? fixture.decideReviewerEdit
-      : command._tag === "inspectReviewerEdit"
-        ? fixture.inspectReviewerEdit
-        : command._tag === "retryItem"
-          ? fixture.retryItem
-          : command._tag === "requeueItem"
-            ? fixture.requeueItem
-            : command._tag === "moveItem"
-              ? fixture.moveItem
-              : command._tag === "startItem"
-                ? fixture.startItem
-                : command._tag === "acceptItem"
-                  ? fixture.acceptItem
-                  : fixture.noopCommand,
+    command._tag === "durableJobs"
+      ? fixture.durableJobs
+      : command._tag === "decideReviewerEdit"
+        ? fixture.decideReviewerEdit
+        : command._tag === "inspectReviewerEdit"
+          ? fixture.inspectReviewerEdit
+          : command._tag === "retryItem"
+            ? fixture.retryItem
+            : command._tag === "requeueItem"
+              ? fixture.requeueItem
+              : command._tag === "moveItem"
+                ? fixture.moveItem
+                : command._tag === "startItem"
+                  ? fixture.startItem
+                  : command._tag === "acceptItem"
+                    ? fixture.acceptItem
+                    : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -236,6 +240,7 @@ async function renderPanel({
   onOpenRelease,
   onOpenDeployHistory,
   activationHold,
+  acceptHold,
   releaseApproval,
   targetBranch,
   activeMergeCount,
@@ -256,6 +261,7 @@ async function renderPanel({
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
   readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
   readonly activationHold?: string | null;
+  readonly acceptHold?: string | null;
   readonly releaseApproval?: ComponentProps<typeof VibeItemDetailPanel>["releaseApproval"];
   readonly targetBranch?: string | null;
   readonly activeMergeCount?: number;
@@ -292,6 +298,7 @@ async function renderPanel({
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
             activationHold={activationHold ?? null}
+            {...(acceptHold !== undefined ? { acceptHold } : {})}
             releaseApproval={releaseApproval}
             targetBranch={targetBranch}
             activeMergeCount={activeMergeCount}
@@ -384,6 +391,72 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     if (!control) throw new Error(`Missing button "${label}".`);
     return control;
   }
+
+  it("loads jobs only on expansion and targets the displayed job", async () => {
+    const item = makeItem({ status: "working" });
+    fixture.durableJobs.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        enabled: true,
+        requests: [
+          { id: "asked", requested: "2026-12-10T10:00:00Z", command: '["/usr/bin/make","test"]' },
+        ],
+        jobs: [
+          {
+            id: "job-a",
+            status: "running",
+            exitCode: null,
+            pending: null,
+            command: "[]",
+            output: "",
+            started: "2026-12-10T10:05:00Z",
+          },
+        ],
+      },
+    });
+    const { container, unmount } = await renderPanel({ item });
+    try {
+      expect(fixture.durableJobs).not.toHaveBeenCalled();
+      const panel = [...container.querySelectorAll("details")].find(
+        (node) => node.querySelector("summary")?.textContent === "Durable verification jobs",
+      )!;
+      await act(async () => {
+        panel.open = true;
+        panel.dispatchEvent(new Event("toggle"));
+      });
+      expect(panel.textContent).toContain("On for this project");
+      await act(async () => button(container, "Pause").click());
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: { itemId: item.itemId, request: { action: "pause", jobId: "job-a" } },
+        }),
+      );
+      expect(panel.textContent).toContain('["/usr/bin/make","test"]');
+      await act(async () => button(container, "Approve and start").click());
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: {
+            itemId: item.itemId,
+            request: { action: "approve", jobId: "asked", command: '["/usr/bin/make","test"]' },
+          },
+        }),
+      );
+      // Cancelling a long job takes a second, in-app confirmation.
+      const calls = fixture.durableJobs.mock.calls.length;
+      await act(async () => button(container, "Cancel job…").click());
+      expect(fixture.durableJobs.mock.calls.length).toBe(calls);
+      await act(async () => button(container, "Keep running").click());
+      await act(async () => button(container, "Cancel job…").click());
+      await act(async () => button(container, "Cancel job").click());
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: { itemId: item.itemId, request: { action: "cancel", jobId: "job-a" } },
+        }),
+      );
+    } finally {
+      await unmount();
+    }
+  });
 
   it("resumes the exact review pause and disables both decisions while saving", async () => {
     type DecisionFailure = { _tag: "Failure"; cause: Cause.Cause<unknown> };
@@ -2420,8 +2493,13 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
       expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
 
-      // Auto-apply sparkle button stays available when legacy tags are present.
-      expect(container.querySelector('button[aria-label="Auto-apply tags"]')).not.toBeNull();
+      // Auto-tag button stays visible with its "Auto-tag" label when legacy tags are present.
+      const autoTagBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Auto-tag item"]',
+      );
+      expect(autoTagBtn).not.toBeNull();
+      expect(autoTagBtn?.textContent?.trim()).toBe("Auto-tag");
+      expect(autoTagBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
 
       // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
       const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');
@@ -2533,6 +2611,11 @@ describe("VibeItemDetailPanel review cards", () => {
     const { container, unmount } = await renderPanel({
       reviews: [
         makeReview({
+          reportedChecks: [
+            { criterion: "C1", kind: "execution", source: "attested-ci", status: "passed" },
+            { criterion: "C2", kind: "execution", source: "attested-ci", status: "unavailable" },
+            { criterion: "C3", kind: "inspection", source: "reviewer", status: "passed" },
+          ],
           ciReceipts: ["C1", "C256"].map((criterion) => ({
             criterion,
             keySha256: "1e2c7a79b340".repeat(6).slice(0, 64),
@@ -2542,6 +2625,11 @@ describe("VibeItemDetailPanel review cards", () => {
     });
     try {
       const list = container.querySelector('[aria-label="Attested CI receipts"]');
+      expect(container.textContent).toContain("C1 · Execution (attested) · attested-ci · passed");
+      expect(container.textContent).toContain(
+        "C2 · Execution (unverified) · attested-ci · unavailable",
+      );
+      expect(container.textContent).toContain("C3 · Inspection · reviewer · passed");
       expect(list?.textContent).toContain("Attested CI · C1");
       expect(list?.textContent).toContain("Ed25519 key 1e2c7a79b340");
       expect(list?.textContent).toContain("Attested CI · C256");
@@ -2559,6 +2647,51 @@ describe("VibeItemDetailPanel review cards", () => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
   });
+
+  it.each(["snapshot", "detail"])(
+    "labels %s checks without asserting execution or displaying arbitrary IDs",
+    async (surface) => {
+      const checks = [
+        { criterion: "C1", kind: "inspection", source: "reviewer", status: "passed" },
+        { criterion: "C2", kind: "execution", source: "reviewer", status: "passed" },
+        { criterion: "private text", source: "reviewer", status: "skipped" },
+      ] as const;
+      const review = makeReview({
+        status: "failed",
+        summary: null,
+        grades: [],
+        ...(surface === "snapshot"
+          ? { reportedChecks: checks }
+          : {
+              evidence: {
+                revision: "current",
+                checks: checks.map((check) => ({
+                  ...check,
+                  steps: "Read the diff",
+                  result: "Matched",
+                  artifact: "review.diff",
+                })),
+              },
+            }),
+      });
+      const { container, unmount } = await renderPanel({ reviews: [review] });
+      try {
+        const section = findReviewsSection(container);
+        const list = section.querySelector('ul[aria-label="Reported checks"]');
+        expect(Array.from(list!.children, (row) => row.textContent)).toEqual([
+          "C1 · Inspection · reviewer · passed",
+          "C2 · Execution (unverified) · reviewer · passed",
+          "Unknown check · Unspecified (legacy) · reviewer · skipped",
+        ]);
+        const toggle = section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        await act(async () => toggle.click());
+        expect(section.textContent).not.toContain("Execution");
+      } finally {
+        await unmount();
+      }
+    },
+  );
 
   it("renders empty running and whitespace-only review cards without a toggle button, chevron, or blank body", async () => {
     const runningReview = makeReview({
@@ -3336,6 +3469,39 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       );
     } finally {
       await heldPanel.unmount();
+    }
+
+    // When only another priority blocker holds activation (acceptHold=null, no pending interrupts),
+    // both top-level Accept and review-card Accept stay enabled while the activation hold message remains shown.
+    const blockerOnlyPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      }),
+      reviews: [gradedReview],
+      activationHold: "Other board work is paused until the blocker is resolved.",
+      acceptHold: null,
+    });
+    try {
+      const topAccept = Array.from(
+        blockerOnlyPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept Round 1"));
+      const reviewCardAccept = Array.from(
+        findReviewsSection(blockerOnlyPanel.container).querySelectorAll<HTMLButtonElement>(
+          "button",
+        ),
+      ).find((btn) => btn.textContent?.trim() === "Accept");
+      expect(topAccept?.disabled).toBe(false);
+      expect(reviewCardAccept?.disabled).toBe(false);
+      expect(blockerOnlyPanel.container.textContent).toContain(
+        "Other board work is paused until the blocker is resolved.",
+      );
+    } finally {
+      await blockerOnlyPanel.unmount();
     }
   });
 

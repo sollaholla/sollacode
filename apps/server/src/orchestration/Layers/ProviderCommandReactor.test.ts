@@ -15271,6 +15271,7 @@ describe("ProviderCommandReactor", () => {
         autoReleaseReview: true,
         deployQueuePolicy: "every" as const,
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
         deployMode: "manual",
         deployWorkflowFiles: [],
         deployPrompt: null,
@@ -15405,6 +15406,7 @@ describe("ProviderCommandReactor", () => {
         autoReleaseReview: true,
         deployQueuePolicy: "every" as const,
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
         deployMode: "manual",
         deployWorkflowFiles: [],
         deployPrompt: null,
@@ -17993,4 +17995,88 @@ describe("ProviderCommandReactor", () => {
       ),
     ).toBe(true);
   });
+
+  effectIt.effect(
+    "cancels autonomous continuation on a queued Vibe item without pausing, and activates it on user Resume",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("vibe-item:queued-builder:worker");
+        const harness = yield* Effect.promise(() => createHarness({ initialThreadId: threadId }));
+        const now = "2026-06-01T12:00:00.000Z";
+
+        yield* harness.vibeSql`
+          INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES('project-1','running',2,'A',4,${now},${now})
+        `;
+        yield* harness.vibeSql`
+          INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES('queued-builder','project-1','Queued work','','queued',1,${threadId},'/tmp/provider-project',4,${now},${now})
+        `;
+
+        // 1. An autonomous agent-continuation obligation on a queued Vibe worker cancels
+        //    cleanly instead of retrying 10x and stamping a paused error state.
+        const continuationId = "obligation:queued-vibe-continuation";
+        yield* harness.threadWorkObligations.insert({
+          obligationId: continuationId,
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          kind: "agent-continuation",
+          sourceTurnId: TurnId.make("turn-prior-1"),
+          state: "pending",
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          blockedReason: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        yield* harness.threadWorkScheduler.wake(ProviderInstanceId.make("codex"));
+        yield* Effect.promise(() =>
+          waitFor(async () => {
+            const row = await harness.obligationByKey({
+              threadId,
+              sourceTurnId: TurnId.make("turn-prior-1"),
+              kind: "agent-continuation",
+            });
+            return row?.state === "cancelled";
+          }),
+        );
+        const cancelledRow = yield* Effect.promise(() =>
+          harness.obligationByKey({
+            threadId,
+            sourceTurnId: TurnId.make("turn-prior-1"),
+            kind: "agent-continuation",
+          }),
+        );
+        expect(cancelledRow?.blockedReason).toBe("Vibe item is queued or inactive");
+        expect(harness.startSession).not.toHaveBeenCalled();
+
+        // 2. Clicking the Resume button (user-initiated RESUME_PROMPT) promotes the queued
+        //    Vibe worker to `working` before ProviderService.startSession verifies ownership.
+        const resumeMsgId = MessageId.make("user-resume-click-1");
+        yield* harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("automated-chat-turn:user-resume-click-1"),
+          threadId,
+          message: {
+            messageId: resumeMsgId,
+            role: "user",
+            text: RESUME_PROMPT,
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt: "2026-06-01T12:00:05.000Z",
+        });
+        yield* Effect.promise(() => harness.drain());
+        yield* Effect.promise(() => waitFor(() => harness.startSession.mock.calls.length > 0));
+
+        const [promoted] = yield* harness.vibeSql<{ status: string }>`
+          SELECT status FROM vibe_items WHERE item_id='queued-builder'
+        `;
+        expect(promoted?.status).toBe("working");
+        expect(harness.startSession).toHaveBeenCalledTimes(1);
+      }),
+  );
 });

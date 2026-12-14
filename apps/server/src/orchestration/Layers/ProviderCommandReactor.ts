@@ -615,6 +615,14 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           if (live) return yield* handler(obligation);
           const autonomousResume =
             obligation.kind === "agent-continuation" || obligation.kind === "startup-resume";
+          if (autonomousResume && ctx.vibeStore.processes) {
+            const activeVibeOwner = yield* ctx.vibeStore.processes
+              .isActiveOwner(obligation.threadId)
+              .pipe(Effect.orElseSucceed(() => true));
+            if (!activeVibeOwner) {
+              return { state: "cancelled" as const, reason: "Vibe item is queued or inactive" };
+            }
+          }
           if (thread && autonomousResume && agentLoopSignedOffSinceUserIntent(thread.messages)) {
             return { state: "cancelled" as const, reason: "agent already signed off" };
           }

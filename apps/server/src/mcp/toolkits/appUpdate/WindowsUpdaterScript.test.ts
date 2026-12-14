@@ -32,5 +32,9 @@ it("relaunches Windows independently of the updater console", async () => {
     "Assert-ProcessMatchesTarget -ProcessId $WaitBackendPid -TargetPath $Target",
   );
   expect(script).toContain("Remove-Item -LiteralPath $stageDir -Recurse -Force");
+  // A failed install reopens the version that is still installed.
+  expect(script).toMatch(
+    /if \(\$installer\.ExitCode -ne 0\) \{[\s\S]*?Start-DetachedProcess -Path \$Target -Arguments "--auto-resume"[\s\S]*?throw "The Solla Code installer exited/,
+  );
   expect(script.trimEnd().endsWith("exit 0")).toBe(true);
 });

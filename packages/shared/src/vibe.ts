@@ -23,6 +23,30 @@ import {
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
 
+/**
+ * Use only canonical IDs and schema labels in public review notes. Clients cannot
+ * verify runner receipts, so a runner check only says that it cites one; the
+ * server gate decides whether that receipt passed at the reviewed commit.
+ */
+export function vibeCheckLabel(
+  check: NonNullable<VibeReview["reportedChecks"]>[number],
+  receipts?: VibeReview["ciReceipts"],
+) {
+  const id = /^C[1-9]\d{0,2}$/u.test(check.criterion) ? check.criterion : "Unknown check";
+  const kind =
+    check.kind === "execution"
+      ? check.source === "attested-ci" &&
+        receipts?.some((receipt) => receipt.criterion === check.criterion)
+        ? "Execution (attested)"
+        : check.source === "runner"
+          ? "Execution (runner receipt cited)"
+          : "Execution (unverified)"
+      : check.kind === "inspection"
+        ? "Inspection"
+        : "Unspecified (legacy)";
+  return `${id} · ${kind} · ${check.source} · ${check.status}`;
+}
+
 /** Only the board can retry numbered builder prompts and restart pickups. */
 export function isVibeBuilderPickup(messageId: string): boolean {
   return (

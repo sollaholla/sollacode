@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Inspects owner paths on the host filesystem.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
@@ -90,13 +91,25 @@ const resolvesToFolder = (path: string) => {
 const refusal = (error: unknown) =>
   error instanceof SnapshotRefused ? error.reason : "the check could not complete";
 
-export function hostCheck(windows = isWindows): ConfigCheck {
-  return windows
-    ? ok("host", "This Windows host can contain every process a command starts.")
-    : problem(
-        "host",
-        "This host cannot run commands: only Windows hosts can contain every process a command starts, so every run here is reported unsupported.",
-      );
+export type HostPlatform = "windows" | "macos" | "other";
+
+export const currentHostPlatform = (): HostPlatform =>
+  isWindows ? "windows" : NodeOS.type() === "Darwin" ? "macos" : "other";
+
+const hostSupportsSandbox = (platform: HostPlatform) =>
+  platform === "windows" || platform === "macos";
+
+export function hostCheck(platform: HostPlatform = currentHostPlatform()): ConfigCheck {
+  if (platform === "windows") {
+    return ok("host", "This Windows host supports sandboxed verification runs (MXC sandbox).");
+  }
+  if (platform === "macos") {
+    return ok("host", "This macOS host supports sandboxed verification runs (Seatbelt sandbox).");
+  }
+  return problem(
+    "host",
+    "This host does not support sandboxed verification runs (requires Windows or macOS), so every run here is reported unsupported.",
+  );
 }
 
 /**
@@ -214,7 +227,7 @@ async function checkProject(
   project: VerificationProject,
   stateDir: string,
   runsDirectory: string,
-  windows: boolean,
+  platform: HostPlatform,
   signal?: AbortSignal,
 ): Promise<ProjectCheck> {
   const checks: ConfigCheck[] = [];
@@ -246,7 +259,7 @@ async function checkProject(
   const codex = await checkPinnedTool("codex", project.codex, trust, MAX_HASHED_TOOL_BYTES, signal);
   checks.push(...codex.checks);
   if (!codex.usable) checks.push(skipped("codex version", unusable("codex")));
-  else if (!windows)
+  else if (!hostSupportsSandbox(platform))
     // A run stops before starting Codex on such a host; so does the check.
     checks.push(skipped("codex version", "Not started: this host cannot run commands."));
   else {
@@ -300,14 +313,15 @@ export interface CheckOptions {
   readonly runsDirectory: string;
   readonly signal?: AbortSignal;
   /** Tests only: judge the host as this platform. */
-  readonly windows?: boolean;
+  readonly platform?: HostPlatform;
 }
 
 /** Checks the owner's runner settings. Only the owner's chats may call this. */
 export async function checkVerificationConfig(
   options: CheckOptions,
 ): Promise<VerificationConfigReport> {
-  const host = hostCheck(options.windows);
+  const platform = options.platform ?? currentHostPlatform();
+  const host = hostCheck(platform);
   const loaded = loadVerificationConfig(options.stateDir);
   if (loaded.status === "absent")
     return {
@@ -326,7 +340,7 @@ export async function checkVerificationConfig(
         project,
         options.stateDir,
         options.runsDirectory,
-        options.windows ?? isWindows,
+        platform,
         options.signal,
       ),
     );

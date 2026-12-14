@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Plain node --test harness that drives real kernel processes.
 // Run directly with node --test on each kernel, without providers or a build.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";

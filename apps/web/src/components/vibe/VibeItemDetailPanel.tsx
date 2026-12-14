@@ -30,6 +30,7 @@ import {
   latestAcceptableVibeReview,
   lowestVibeGrade,
   resolveVibeAllowedTags,
+  vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHasLegacyTags,
@@ -96,6 +97,7 @@ import {
 import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
+import { DurableJobs } from "./DurableJobs";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -442,7 +444,9 @@ function VibeReviewCard({
   const bodyId = useId();
   const hasSummary = (review.summary?.trim().length ?? 0) > 0;
   const hasGrades = review.grades.length > 0;
-  const hasBodyContent = hasSummary || hasGrades || Boolean(review.ciReceipts?.length);
+  const checks = review.evidence?.checks ?? review.reportedChecks;
+  const hasBodyContent =
+    hasSummary || hasGrades || Boolean(checks?.length || review.ciReceipts?.length);
   const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
@@ -554,6 +558,16 @@ function VibeReviewCard({
 
       {isExpanded ? (
         <div id={bodyId} className="flex flex-col gap-2.5 border-t border-border/60 p-3">
+          {checks?.length ? (
+            <ul
+              aria-label="Reported checks"
+              className="space-y-1 text-xs leading-relaxed text-foreground"
+            >
+              {checks.map((check) => (
+                <li key={check.criterion}>{vibeCheckLabel(check, review.ciReceipts)}</li>
+              ))}
+            </ul>
+          ) : null}
           {review.ciReceipts?.length ? (
             <ul aria-label="Attested CI receipts" className="min-w-0 space-y-1 text-xs">
               {review.ciReceipts.map(({ criterion, keySha256 }) => (
@@ -649,6 +663,7 @@ export function VibeItemDetailPanel({
   onKeepWorktreeChange,
   savingRetention,
   activationHold,
+  acceptHold,
   releaseApproval = "auto",
   targetBranch,
   activeMergeCount = 0,
@@ -676,6 +691,7 @@ export function VibeItemDetailPanel({
   readonly onKeepWorktreeChange?: ((keep: boolean) => void) | undefined;
   readonly savingRetention?: boolean;
   readonly activationHold?: string | null;
+  readonly acceptHold?: string | null;
   readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
   readonly targetBranch?: string | null | undefined;
   readonly activeMergeCount?: number | undefined;
@@ -1037,7 +1053,8 @@ export function VibeItemDetailPanel({
             : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
           : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
   const canAcceptAsIs = canAcceptVibeItem(item);
-  const acceptHeld = isVibeItemAcceptHeld(item, activationHold);
+  const effectiveAcceptHold = acceptHold !== undefined ? acceptHold : activationHold;
+  const acceptHeld = isVibeItemAcceptHeld(item, effectiveAcceptHold);
   const recoveryReason = item.deployRecovery?.reason;
   const displayBrief =
     recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
@@ -1772,7 +1789,11 @@ export function VibeItemDetailPanel({
                   )}
                   <VibeCollapsibleText
                     text={item.attention.message}
-                    expandLabel="Show full error"
+                    expandLabel={
+                      item.attention.kind === "owner-question"
+                        ? "Show full question"
+                        : "Show full error"
+                    }
                     className="min-w-0 flex-1"
                   />
                 </div>
@@ -1926,7 +1947,10 @@ export function VibeItemDetailPanel({
                     </p>
                   ) : null}
                 </>
-              ) : !item.deployRecovery?.capacityHold &&
+              ) : // An owner question clears itself once answered in its chat; a
+              // retry would only queue a prompt behind the open card.
+              item.attention.kind !== "owner-question" &&
+                !item.deployRecovery?.capacityHold &&
                 item.deployRecovery?.targetBranch !== null ? (
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -2070,8 +2094,8 @@ export function VibeItemDetailPanel({
                                 className="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-ring"
                                 tabIndex={acceptHeld ? 0 : undefined}
                                 aria-label={
-                                  acceptHeld && activationHold
-                                    ? `Accept unavailable: ${activationHold}`
+                                  acceptHeld && effectiveAcceptHold
+                                    ? `Accept unavailable: ${effectiveAcceptHold}`
                                     : undefined
                                 }
                               />
@@ -2092,7 +2116,7 @@ export function VibeItemDetailPanel({
                             </Button>
                           </TooltipTrigger>
                           <TooltipPopup>
-                            {acceptHeld ? activationHold : topAcceptOutcome.buttonTooltip}
+                            {acceptHeld ? effectiveAcceptHold : topAcceptOutcome.buttonTooltip}
                           </TooltipPopup>
                         </Tooltip>
                       ) : null}
@@ -2266,13 +2290,13 @@ export function VibeItemDetailPanel({
                     render={
                       <Button
                         type="button"
-                        size="icon-xs"
+                        size="xs"
                         variant="ghost"
                         disabled={autoTagging || Boolean(autoTagRunning)}
                         aria-label={
-                          autoTagRunning ? "Auto-apply is already running" : "Auto-apply tags"
+                          autoTagRunning ? "Auto-tag is already running" : "Auto-tag item"
                         }
-                        className="size-6 text-primary hover:bg-primary/10 hover:text-primary"
+                        className="h-6 gap-1 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary sm:h-6 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100"
                         onClick={async () => {
                           if (autoTagRunning) return;
                           setAutoTagging(true);
@@ -2299,14 +2323,15 @@ export function VibeItemDetailPanel({
                       />
                     }
                   >
-                    <SparklesIcon className="size-3.5" />
+                    <SparklesIcon className="size-3" aria-hidden="true" />
+                    Auto-tag
                   </TooltipTrigger>
                   <TooltipPopup>
                     {autoTagRunning
-                      ? "Auto-apply is already running…"
+                      ? "Auto-tag is already running…"
                       : hasLegacyTags && item.itemType && item.priority
                         ? "Normalize legacy tags with AI"
-                        : "Auto-apply"}
+                        : "Auto-tag type, priority, and tags with AI"}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -2740,9 +2765,13 @@ export function VibeItemDetailPanel({
                 Reviews from before or at a merge conflict or deploy error cannot be accepted.
               </p>
             ) : null}
-            {canAcceptAsIs && acceptHeld && activationHold && latestAcceptableReview !== null ? (
+            {canAcceptAsIs &&
+            acceptHeld &&
+            effectiveAcceptHold &&
+            latestAcceptableReview !== null ? (
               <p className="text-[11px] text-muted-foreground">
-                Accepting a review round is paused while the board hold is active: {activationHold}
+                Accepting a review round is paused while the board hold is active:{" "}
+                {effectiveAcceptHold}
               </p>
             ) : null}
             {orderedReviews.length === 0 ? (
@@ -2771,7 +2800,7 @@ export function VibeItemDetailPanel({
                       review={review}
                       defaultExpanded={index === 0}
                       canAccept={reviewAcceptable}
-                      acceptDisabledReason={acceptHeld ? activationHold : null}
+                      acceptDisabledReason={acceptHeld ? effectiveAcceptHold : null}
                       acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
                       onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                     />
@@ -2780,6 +2809,12 @@ export function VibeItemDetailPanel({
               </div>
             )}
           </section>
+
+          <DurableJobs
+            key={JSON.stringify([environmentId, item.itemId])}
+            environmentId={environmentId}
+            item={item}
+          />
 
           {/* Progress notes — bounded, paginated & keyboard-scrollable */}
           <section className="flex flex-col gap-2">

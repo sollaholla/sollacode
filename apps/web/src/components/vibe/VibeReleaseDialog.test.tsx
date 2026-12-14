@@ -172,6 +172,7 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     autoReleaseReview: true,
     deployQueuePolicy: "every" as const,
     autoDeploySettleMinutes: 0,
+    preInstallDrainMinutes: 0,
     deployMode: "manual",
     deployWorkflowFiles: [],
     deployPrompt: null,
@@ -645,6 +646,25 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                   deployStatus: "running",
                   deploySummary: null,
                   deployError: null,
+                  deployDrain: {
+                    state: "bound",
+                    minutes: 30,
+                    startedAt: "2026-12-10T08:30:00.000Z",
+                    until: "2026-12-10T09:00:00.000Z",
+                    notifiedThreadIds: ["vibe-item:build:a" as ThreadId],
+                    entries: [
+                      {
+                        threadId: "vibe-item:build:a" as ThreadId,
+                        role: "Builder",
+                        projectId: PROJECT_ID,
+                        itemId: "build" as VibeItemId,
+                        itemTitle: "Release build",
+                        kind: "background-task",
+                        label: "Unity batch build",
+                        startedAt: "2026-12-10T08:20:00.000Z",
+                      },
+                    ],
+                  },
                 },
               ]}
               failedDeployTotal={entry.deployFailureAcknowledgedAt ? 0 : 1}
@@ -676,6 +696,13 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(document.body.textContent).toContain("Timeout reaching staging");
       expect(document.body.textContent).toContain("Smoke check failed");
       expect(document.body.textContent).toContain("Deploy started");
+      // What the restart ended is shown beside the running deploy.
+      expect(document.body.textContent).toContain(
+        "Started after the 30-min wait ran out with 1 running Vibe job. They end if this deploy restarts Solla.",
+      );
+      expect(
+        document.body.querySelector("[aria-label='Running Vibe work']")?.textContent,
+      ).toContain("Builder · Release build · background task Unity batch build");
       expect(document.body.textContent).not.toContain("staging.acme.internal");
       expect(document.body.textContent).not.toContain("work@example.com");
       expect(deployTab?.textContent).toContain("In progress: 1");
@@ -730,6 +757,23 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           projectId: PROJECT_ID,
           expectedWorkspaceRoot: "/Users/me/acme",
           autoDeploySettleMinutes: 0,
+        },
+      });
+      const wait = tabPanel!.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
+      expect(wait.value).toBe("0");
+      expect(wait.max).toBe("120");
+      expect(wait.getAttribute("aria-describedby")).toBeTruthy();
+      expect(tabPanel?.textContent).toContain("Off: deploys install at once.");
+      await act(async () => {
+        wait.value = "30";
+        wait.form!.requestSubmit();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
+          preInstallDrainMinutes: 30,
         },
       });
       await act(async () => {
@@ -813,6 +857,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           expectedWorkspaceRoot: "/Users/me/acme",
           deployQueuePolicy: "every" as const,
           autoDeploySettleMinutes: 0,
+          preInstallDrainMinutes: 0,
           deployMode: "manual",
           deployWorkflowFiles: [],
           deployPrompt: null,
@@ -1982,6 +2027,22 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           supersededByDeploy: false,
           blockedByNewerDeploy: true,
         };
+        const retiredQueued: VibeReleaseHistoryEntry = {
+          ...FAILED_RELEASE,
+          releaseId: "rel-retired-queued" as VibeReleaseId,
+          releaseVersion: "v1.6.0",
+          itemTitles: ["Queued release covered by a newer deploy"],
+          createdAt: "2026-12-10T09:00:00.000Z",
+          shippedAt: "2026-12-10T09:05:00.000Z",
+          deployStatus: null,
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          carriedBy: "v1.9.0",
+          deploySupersededBy: "v1.9.0",
+          supersededByDeploy: true,
+          blockedByNewerDeploy: false,
+        };
         root.render(
           <RegistryContext.Provider value={registry}>
             <TooltipProvider>
@@ -1997,6 +2058,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                   blockedOlder,
                   blockedFailed,
                   blockedSucceeded,
+                  retiredQueued,
                 ]}
                 onOpenChange={() => {}}
                 environmentId={ENV_ID}
@@ -2061,6 +2123,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           (button) => button.textContent?.trim() ?? "",
         ),
       ).not.toContain("Redeploy");
+
+      const retiredRow = Array.from(
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      ).find((row) => row.textContent?.includes("v1.6.0"));
+      expect(retiredRow).toBeDefined();
+      const retiredStatus = retiredRow!.querySelector<HTMLElement>(
+        "[role='status'][aria-live='polite']",
+      );
+      expect(retiredStatus?.textContent).toBe("Superseded by v1.9.0");
+      expect(retiredRow!.textContent).not.toContain("Deploy queued");
+      expect(retiredRow!.textContent).not.toContain("Awaiting deploy");
+      // The badge already names the release, so the carrier line is not repeated.
+      expect(retiredRow!.textContent).not.toContain("Carried by");
+      expect(
+        Array.from(retiredRow!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Deploy");
     } finally {
       await act(async () => {
         root.unmount();
@@ -2356,6 +2436,109 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  defineTest(
+    "shows a held deploy's pre-install wait and the wait setting at every width",
+    async () => {
+      if (inBrowser) await import("../../index.css");
+      const drainEntry = (label: string, kind: "process" | "background-task") => ({
+        threadId: "vibe-item:build:a" as ThreadId,
+        role: "Builder" as const,
+        projectId: PROJECT_ID,
+        itemId: "build" as VibeItemId,
+        itemTitle: "Release-blocking Unity build for the Windows player",
+        kind,
+        label,
+        ...(kind === "process" ? { pid: 48_213 } : {}),
+        startedAt: "2026-12-14T02:10:00.000Z",
+      });
+      const waiting: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "held" as VibeReleaseId,
+        releaseVersion: "v2.1.0",
+        deployStatus: "queued",
+        deployError: null,
+        deploySummary: null,
+        deployDrain: {
+          state: "waiting",
+          minutes: 30,
+          startedAt: "2026-12-14T02:27:00.000Z",
+          until: "2026-12-14T02:57:00.000Z",
+          notifiedThreadIds: ["vibe-item:build:a" as ThreadId],
+          entries: [
+            drainEntry("Unity batch build of the Windows player", "background-task"),
+            drainEntry("Unity.exe (48213)", "process"),
+          ],
+        },
+      };
+      fixture.previewResult = AsyncResult.success({
+        ...makePreview(""),
+        recentReleases: [waiting],
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+                deployQueuePolicy="newest"
+                preInstallDrainMinutes={30}
+                deployPrompt="Run deploy verification."
+                recentReleases={[waiting]}
+                activeDeployTotal={1}
+              />
+            </TooltipProvider>,
+          ),
+        );
+        const drain = () => document.querySelector<HTMLElement>("[aria-label='Running Vibe work']");
+        expect(document.body.textContent).toContain(
+          "Waiting for 2 running Vibe jobs before installing (up to 30 min)",
+        );
+        expect(drain()?.textContent).toContain("detached process Unity.exe (48213)");
+        const wait = document.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
+        expect(wait.value).toBe("30");
+        expect(
+          document.getElementById(wait.getAttribute("aria-describedby")!)?.textContent,
+        ).toContain("wait up to 30 min");
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          for (const dark of [false, true]) {
+            document.documentElement.classList.toggle("dark", dark);
+            for (const width of [320, 390, 768, 1280]) {
+              await act(async () => page.viewport(width, 900));
+              const block = drain()!.parentElement!;
+              expect(block.scrollWidth).toBeLessThanOrEqual(block.clientWidth);
+              const form = wait.form!;
+              expect(form.scrollWidth).toBeLessThanOrEqual(form.clientWidth);
+              // The shared Input sizes both minute fields alike, 44px on phones.
+              const delay = document.querySelector<HTMLInputElement>(
+                'input[id$="-settle-minutes"]',
+              )!;
+              expect(wait.getBoundingClientRect().height).toBe(
+                delay.getBoundingClientRect().height,
+              );
+            }
+          }
+          document.documentElement.classList.remove("dark");
+        }
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    },
+  );
 
   defineTest(
     "pins older retries once above failures and five completed rows as live status changes",

@@ -30,4 +30,4 @@ Use public aliases matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,95}`, 1–16 tools and 
 
 ## Reviewing
 
-List with `vibe_ci_receipts`, inspect with `{"criterion":"C1"}`. For matching suites submit `attested-ci`, `passed`, steps, counts and the envelope digest as `artifact`. Graphics require reviewer captures. The 64 KiB review includes envelopes. Item detail retains full evidence behind each **Attested CI** key fingerprint.
+List with `vibe_ci_receipts`, inspect with `{"criterion":"C1"}`. For matching suites submit source `attested-ci`, kind `execution`, status `passed`, steps, counts and the envelope digest as `artifact`. Graphics require reviewer captures. The 64 KiB review includes envelopes. Item detail retains full evidence behind each **Attested CI** key fingerprint.

@@ -29,7 +29,9 @@ import {
 } from "./receipts.ts";
 import {
   type RunLayout,
+  createRunTempDirectory,
   expandArgv,
+  hostVerificationEnv,
   prepareRunDirectories,
   runLayout,
   sandboxArgs,
@@ -127,6 +129,9 @@ export interface RunRequest {
   readonly store: ReceiptStore;
   /** Where run directories are created; private to this user. */
   readonly runsDirectory: string;
+  /** Optional Solla stateDir/baseDir to keep per-run temp folders strictly outside them. */
+  readonly stateDir?: string;
+  readonly baseDir?: string;
   readonly project: VerificationProject;
   readonly command: VerificationCommand;
   readonly commit: string;
@@ -134,11 +139,144 @@ export interface RunRequest {
   readonly receiptId?: string;
   readonly now: () => string;
   readonly signal?: AbortSignal;
+  readonly adHoc?: boolean;
   /**
-   * Tests only: run on macOS, whose sandbox cannot stop a process that
-   * detaches itself with setsid. The service never sets this.
+   * `sandbox` (default) copies a commit snapshot and runs inside `codex sandbox`.
+   * `host-worktree` (Full-Access ad-hoc runs only) checks out the exact commit
+   * into a disposable detached git worktree and runs the resolved native tool
+   * directly on the host with a sanitized environment, process-tree limits, and
+   * Builder worktree integrity checks.
+   */
+  readonly executionMode?: "sandbox" | "host-worktree";
+  /** Optional Builder worktree path checked for unintended mutation during host-worktree runs. */
+  readonly builderWorktreePath?: string;
+  /** Ad-hoc mode: link repository node_modules read-only into the snapshot while rewriting workspace links to snapshot files. */
+  readonly linkNodeModules?: boolean;
+  /** Optional validated repo-relative subdirectory inside the snapshot. */
+  readonly cwdRelative?: string;
+  /** Optional trusted host binary directories appended to sandbox PATH for ad-hoc commands. */
+  readonly extraPath?: ReadonlyArray<string>;
+  /**
+   * Tests only: override host containment detection.
    */
   readonly allowUncontainedHostForTests?: boolean;
+}
+
+const WRITABLE_NODE_MODULES_SKIP = new Set([
+  ".vite-temp",
+  ".vite",
+  ".cache",
+  ".turbo",
+  ".tsbuildinfo",
+]);
+
+/**
+ * Projects installed `node_modules` from the main repository into the isolated
+ * Git snapshot as read-only symlinks, rewriting workspace package symlinks so
+ * workspace imports always resolve to the exact reviewed commit in `workDir`.
+ * Returns the source `node_modules` directories to mount read-only in the sandbox.
+ */
+export function linkReadOnlyNodeModules(repositoryRoot: string, workDir: string): string[] {
+  let realRepo: string;
+  try {
+    realRepo = NodeFS.realpathSync.native(repositoryRoot);
+  } catch {
+    return [];
+  }
+  const linkedRoots: string[] = [];
+  const repoPrefix = realRepo.endsWith(NodePath.sep) ? realRepo : realRepo + NodePath.sep;
+  const isWorkspaceTarget = (realTarget: string) =>
+    realTarget.startsWith(repoPrefix) &&
+    !realTarget.includes(`${NodePath.sep}node_modules${NodePath.sep}`) &&
+    !realTarget.endsWith(`${NodePath.sep}node_modules`);
+
+  const linkSingleEntry = (srcPath: string, dstPath: string) => {
+    try {
+      const real = NodeFS.realpathSync.native(srcPath);
+      const target = isWorkspaceTarget(real)
+        ? NodePath.join(workDir, NodePath.relative(realRepo, real))
+        : isWindows
+          ? real
+          : srcPath;
+      if (isWindows) {
+        if (!NodeFS.statSync(real).isDirectory()) return;
+        NodeFS.symlinkSync(target, dstPath, "junction");
+        return;
+      }
+      NodeFS.symlinkSync(target, dstPath);
+    } catch {
+      // Skip broken or unreadable entries without weakening snapshot integrity.
+    }
+  };
+
+  const linkDir = (relDir: string) => {
+    const srcNm = NodePath.join(realRepo, relDir, "node_modules");
+    const dstParent = NodePath.join(workDir, relDir);
+    const dstNm = NodePath.join(dstParent, "node_modules");
+    if (!NodeFS.existsSync(srcNm) || !NodeFS.existsSync(dstParent) || NodeFS.existsSync(dstNm)) {
+      return;
+    }
+    let stat: NodeFS.Stats;
+    try {
+      stat = NodeFS.lstatSync(srcNm);
+    } catch {
+      return;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+    NodeFS.mkdirSync(dstNm, { recursive: true, mode: 0o700 });
+    linkedRoots.push(srcNm);
+    for (const entry of NodeFS.readdirSync(srcNm, { withFileTypes: true })) {
+      if (WRITABLE_NODE_MODULES_SKIP.has(entry.name)) continue;
+      const srcPath = NodePath.join(srcNm, entry.name);
+      const dstPath = NodePath.join(dstNm, entry.name);
+      if (entry.name.startsWith("@") && entry.isDirectory() && !entry.isSymbolicLink()) {
+        NodeFS.mkdirSync(dstPath, { recursive: true, mode: 0o700 });
+        for (const sub of NodeFS.readdirSync(srcPath, { withFileTypes: true })) {
+          linkSingleEntry(NodePath.join(srcPath, sub.name), NodePath.join(dstPath, sub.name));
+        }
+      } else {
+        linkSingleEntry(srcPath, dstPath);
+      }
+    }
+  };
+
+  linkDir(".");
+  // Scan 1-level and 2-level workspace directories (e.g. scripts/, apps/*, packages/*).
+  let topEntries: NodeFS.Dirent[] = [];
+  try {
+    topEntries = NodeFS.readdirSync(realRepo, { withFileTypes: true });
+  } catch {
+    return linkedRoots;
+  }
+  for (const top of topEntries) {
+    if (
+      !top.isDirectory() ||
+      top.isSymbolicLink() ||
+      top.name === "node_modules" ||
+      top.name === ".git"
+    ) {
+      continue;
+    }
+    linkDir(top.name);
+    let subEntries: NodeFS.Dirent[] = [];
+    try {
+      subEntries = NodeFS.readdirSync(NodePath.join(realRepo, top.name), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const sub of subEntries) {
+      if (
+        !sub.isDirectory() ||
+        sub.isSymbolicLink() ||
+        sub.name === "node_modules" ||
+        sub.name === ".git"
+      ) {
+        continue;
+      }
+      linkDir(NodePath.join(top.name, sub.name));
+    }
+  }
+  return linkedRoots;
 }
 
 export function receiptKey(
@@ -151,6 +289,15 @@ export function receiptKey(
 
 /** A receipt that is not running yet, so it can be saved before any work starts. */
 export function startingReceipt(request: RunRequest): VerificationReceipt {
+  const platform = isWindows ? "windows" : NodeOS.type() === "Darwin" ? "macos" : "linux";
+  const hostWorktree = request.executionMode === "host-worktree";
+  const containment = hostWorktree
+    ? ("host-worktree" as const)
+    : platform === "windows"
+      ? ("windows-mxc" as const)
+      : platform === "macos"
+        ? ("macos-seatbelt" as const)
+        : undefined;
   return {
     version: 1,
     receiptId: request.receiptId ?? newReceiptId(),
@@ -164,11 +311,65 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
     adapter: {
       codexPath: request.project.codex.path,
       codexSha256: request.project.codex.sha256,
-      platform: isWindows ? "windows" : NodeOS.type() === "Darwin" ? "macos" : "linux",
-      windowsMxc: isWindows,
+      platform,
+      windowsMxc: !hostWorktree && isWindows,
+      ...(containment ? { containment } : {}),
     },
+    ...(request.adHoc ? { adHoc: true } : {}),
+    ...(request.adHoc && request.command.criteria
+      ? { criteria: [...request.command.criteria] }
+      : {}),
     artifacts: [],
     startedAt: request.now(),
+  };
+}
+
+function pathInsideDirectory(candidate: string, parent: string): boolean {
+  try {
+    const realCandidate = NodeFS.realpathSync.native(candidate);
+    const realParent = NodeFS.realpathSync.native(parent);
+    const a = isWindows ? realCandidate.toLowerCase() : realCandidate;
+    const b = isWindows ? realParent.toLowerCase() : realParent;
+    const prefix = b.endsWith(NodePath.sep) ? b : b + NodePath.sep;
+    return a === b || a.startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
+
+async function inspectWorktreeState(
+  gitPath: string,
+  worktreePath: string,
+  tmpDir: string,
+  signal?: AbortSignal,
+): Promise<{ readonly head: string; readonly trackedClean: boolean } | undefined> {
+  if (!NodeFS.existsSync(worktreePath)) return undefined;
+  const env = hostVerificationEnv({ tmpDir, windows: isWindows });
+  const head = await runProcess({
+    program: gitPath,
+    args: ["-C", worktreePath, "rev-parse", "HEAD"],
+    cwd: worktreePath,
+    env,
+    timeoutMs: 15_000,
+    maxOutputBytes: 4096,
+    ...(signal ? { signal } : {}),
+  });
+  if (head.exitCode !== 0) return undefined;
+  const headSha = head.stdout.toString("utf8").trim();
+  if (!/^[0-9a-f]{40,64}$/iu.test(headSha)) return undefined;
+  const status = await runProcess({
+    program: gitPath,
+    args: ["-C", worktreePath, "status", "--porcelain", "--untracked-files=no"],
+    cwd: worktreePath,
+    env,
+    timeoutMs: 15_000,
+    maxOutputBytes: 256 * 1024,
+    ...(signal ? { signal } : {}),
+  });
+  if (status.exitCode !== 0) return undefined;
+  return {
+    head: headSha,
+    trackedClean: status.stdout.toString("utf8").trim().length === 0,
   };
 }
 
@@ -207,14 +408,288 @@ export async function runVerification(request: RunRequest): Promise<Verification
   const interrupted = () => finish("interrupted", "the run was stopped");
   if (stopped()) return interrupted();
   if (command.unsupported) return finish("unsupported", command.unsupported);
-  // Only the Windows MXC sandbox is known to stop every process a command
-  // starts: detached children are killed and job breakaway is refused. On
-  // macOS a child that calls setsid outlives the sandbox, so a run there
-  // could pass while hostile code keeps running.
-  const contained =
-    isWindows || (request.allowUncontainedHostForTests === true && NodeOS.type() === "Darwin");
+
+  if (request.executionMode === "host-worktree") {
+    const limits = limitsFor(project);
+    const gitSha = await hashFile(project.git.path, MAX_HASHED_TOOL_BYTES, signal);
+    if (stopped()) return interrupted();
+    if (gitSha !== project.git.sha256)
+      return finish("unsupported", "git does not match the verified host binary hash");
+    const runsRoot = ensurePrivateDirectory(request.runsDirectory);
+    if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
+
+    const runRoot = NodePath.join(runsRoot, receipt.receiptId);
+    // Place TMPDIR under the host OS temp directory rather than inside Solla's
+    // stateDir/baseDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
+    // are not rejected by `isForbiddenWorkspaceRootPath`.
+    let hostTmp: string | null = null;
+    const layoutBase = runLayout(runRoot);
+    const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
+    let worktreeCreated = false;
+    try {
+      const identity = await resolveCommit(project, request.commit, signal);
+      if (stopped()) return interrupted();
+      const diskStats = NodeFS.statfsSync(runsRoot);
+      if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
+        return finish("unsupported", "free disk space is below the reserve");
+      }
+      NodeFS.mkdirSync(layoutBase.root, { mode: 0o700 });
+      hostTmp =
+        createRunTempDirectory(runsRoot, {
+          stateDir: request.stateDir,
+          baseDir: request.baseDir,
+        }) ?? null;
+      if (!hostTmp) {
+        return finish(
+          "unsupported",
+          "a private run temp directory outside stateDir could not be created",
+        );
+      }
+      const layout = runLayout(runRoot, hostTmp);
+      NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
+      receipt = { ...receipt, tree: identity.tree };
+      saveReceipt(request.store, receipt);
+
+      const gitEnv = hostVerificationEnv({ tmpDir: hostTmp, windows: isWindows });
+      const worktreeAdd = await runProcess({
+        program: project.git.path,
+        args: [
+          "-c",
+          `core.hooksPath=${emptyHooks}`,
+          ...(isWindows ? ["-c", "core.longpaths=true"] : []),
+          "-C",
+          project.repositoryRoot,
+          "worktree",
+          "add",
+          "--detach",
+          "--force",
+          layout.work,
+          identity.commit,
+        ],
+        cwd: runsRoot,
+        env: gitEnv,
+        timeoutMs: 180_000,
+        maxOutputBytes: 1024 * 1024,
+        ...(signal ? { signal } : {}),
+      });
+      if (stopped()) return interrupted();
+      if (worktreeAdd.exitCode !== 0) {
+        const detail = tail(worktreeAdd.stderr).trim().split(/\r?\n/u).slice(-3).join(" ").trim();
+        return finish(
+          "failed",
+          detail
+            ? `could not create verification worktree: ${detail}`
+            : "could not create verification worktree",
+        );
+      }
+      worktreeCreated = true;
+
+      const isolatedPath =
+        pathInsideDirectory(layout.work, runsRoot) &&
+        !pathInsideDirectory(layout.work, project.repositoryRoot) &&
+        (!request.builderWorktreePath ||
+          !NodeFS.existsSync(request.builderWorktreePath) ||
+          !pathInsideDirectory(layout.work, request.builderWorktreePath));
+      const headCheck = await runProcess({
+        program: project.git.path,
+        args: ["-C", layout.work, "rev-parse", "HEAD"],
+        cwd: layout.work,
+        env: gitEnv,
+        timeoutMs: 15_000,
+        maxOutputBytes: 4096,
+        ...(signal ? { signal } : {}),
+      });
+      const exactCommit =
+        headCheck.exitCode === 0 && headCheck.stdout.toString("utf8").trim() === identity.commit;
+      const isolationPassed = isolatedPath && exactCommit;
+      receipt = {
+        ...receipt,
+        selfTest: {
+          passed: isolationPassed,
+          checks: [
+            { name: "isolated-detached-worktree", passed: isolationPassed },
+            { name: "sanitized-host-env", passed: true },
+          ],
+        },
+      };
+      if (!isolationPassed) {
+        return finish(
+          "unsupported",
+          "verification worktree isolation or commit check did not pass",
+        );
+      }
+
+      const linkedNodeModules = request.linkNodeModules
+        ? linkReadOnlyNodeModules(project.repositoryRoot, layout.work)
+        : [];
+      const commandCwd = request.cwdRelative
+        ? NodePath.join(layout.work, request.cwdRelative)
+        : layout.work;
+      if (request.cwdRelative) {
+        const stat = NodeFS.statSync(commandCwd, { throwIfNoEntry: false });
+        if (!stat?.isDirectory() || !pathInsideDirectory(commandCwd, layout.work)) {
+          return finish(
+            "failed",
+            `cwd '${request.cwdRelative}' does not exist inside commit ${identity.commit.slice(0, 12)}`,
+          );
+        }
+      }
+
+      const program = command.argv[0]!;
+      const toolSha = await hashFile(program, MAX_HASHED_TOOL_BYTES, signal);
+      if (stopped()) return interrupted();
+      if (!toolSha) return finish("unsupported", "the command's program is missing or unreadable");
+      receipt = { ...receipt, tool: { path: program, sha256: toolSha } };
+
+      const worktreeBefore = request.builderWorktreePath
+        ? await inspectWorktreeState(project.git.path, request.builderWorktreePath, hostTmp, signal)
+        : undefined;
+      if (worktreeBefore) {
+        receipt = { ...receipt, worktreeBefore };
+      }
+
+      const extraPath = [
+        ...(linkedNodeModules.length > 0
+          ? [NodePath.join(layout.work, "node_modules", ".bin")]
+          : []),
+        ...(request.extraPath ?? []),
+      ];
+      const extraEnv: Record<string, string> = {
+        ...project.env,
+        npm_config_manage_package_manager_versions: "false",
+      };
+      const outcome = await runProcess({
+        program,
+        args: command.argv.slice(1),
+        cwd: commandCwd,
+        env: hostVerificationEnv({
+          tmpDir: hostTmp,
+          owner: extraEnv,
+          windows: isWindows,
+          extraPath,
+        }),
+        timeoutMs: command.timeoutSeconds * 1000,
+        maxOutputBytes: limits.maxOutputBytes,
+        ...(signal ? { signal } : {}),
+        guard: () => {
+          const stats = NodeFS.statfsSync(layout.root);
+          if (stats.bavail * stats.bsize < limits.diskReserveBytes)
+            return "free disk space fell below the reserve";
+          if (limits.memoryReserveBytes > 0 && NodeOS.freemem() < limits.memoryReserveBytes)
+            return "free memory fell below the reserve";
+          return undefined;
+        },
+      });
+
+      const worktreeAfter =
+        worktreeBefore && request.builderWorktreePath
+          ? await inspectWorktreeState(
+              project.git.path,
+              request.builderWorktreePath,
+              hostTmp,
+              signal,
+            )
+          : undefined;
+      if (worktreeAfter) {
+        receipt = { ...receipt, worktreeAfter };
+      }
+
+      const unittest = command.summary ? parseUnittestSummary(outcome.stderr) : undefined;
+      receipt = {
+        ...receipt,
+        process: {
+          exitCode: outcome.exitCode,
+          signal: outcome.signal,
+          timedOut: outcome.timedOut,
+          outputLimit: outcome.outputLimit,
+          survivors: outcome.survivors,
+          durationMs: outcome.durationMs,
+        },
+        ...(unittest ? { unittest } : {}),
+        stdoutTail: tail(outcome.stdout),
+        stderrTail: tail(outcome.stderr),
+      };
+      if (stopped()) return interrupted();
+
+      const keep = (name: string, data: Uint8Array) => {
+        const artifact: ReceiptArtifact = storeArtifact(
+          request.store,
+          receipt.receiptId,
+          name,
+          data,
+        );
+        receipt = { ...receipt, artifacts: [...receipt.artifacts, artifact] };
+      };
+      if (command.captureStdout) {
+        keep("stdout.txt", outcome.stdout);
+        keep("stderr.txt", outcome.stderr);
+      }
+
+      if (outcome.stoppedBy) return finish("failed", outcome.stoppedBy);
+      if (outcome.timedOut) return finish("failed", "timed out");
+      if (outcome.outputLimit) return finish("failed", "output exceeded its limit");
+      if (outcome.survivors) return finish("failed", "processes outlived the command");
+      if (
+        worktreeBefore &&
+        worktreeAfter &&
+        (worktreeBefore.head !== worktreeAfter.head ||
+          (worktreeBefore.trackedClean && !worktreeAfter.trackedClean))
+      ) {
+        return finish("failed", "the Builder's worktree changed during verification");
+      }
+      if (outcome.exitCode !== 0)
+        return finish("failed", `exited with ${outcome.exitCode ?? outcome.signal ?? "no status"}`);
+      if (command.summary && !unittest)
+        return finish("failed", "no unittest summary in the output");
+      if (unittest && (!unittest.ok || unittest.failures > 0 || unittest.errors > 0))
+        return finish("failed", "unit tests failed");
+      if (unittest && unittest.ran === 0) return finish("failed", "no tests ran");
+      return finish("passed");
+    } catch (error) {
+      if (stopped()) return interrupted();
+      return finish(
+        error instanceof SnapshotRefused ? "unsupported" : "failed",
+        error instanceof SnapshotRefused
+          ? `snapshot refused: ${error.reason}`
+          : "the run could not complete",
+      );
+    } finally {
+      if (worktreeCreated) {
+        await runProcess({
+          program: project.git.path,
+          args: [
+            "-C",
+            project.repositoryRoot,
+            "worktree",
+            "remove",
+            "--force",
+            "--force",
+            "--",
+            layoutBase.work,
+          ],
+          cwd: runsRoot,
+          env: hostVerificationEnv({ tmpDir: hostTmp ?? NodeOS.tmpdir(), windows: isWindows }),
+          timeoutMs: 30_000,
+          maxOutputBytes: 64 * 1024,
+        }).catch(() => undefined);
+      }
+      if (hostTmp) {
+        await removeRunFolder(hostTmp);
+      }
+      await removeRunFolder(layoutBase.root);
+    }
+  }
+
+  // Windows uses the unelevated MXC sandbox; macOS uses Codex's Seatbelt
+  // profile plus process-group cleanup and survivor detection. Both require
+  // runSelfTest to prove filesystem and network isolation before every run.
+  const isMacOs = NodeOS.type() === "Darwin";
+  const contained = isWindows || (isMacOs && request.allowUncontainedHostForTests !== false);
   if (!contained)
-    return finish("unsupported", "only Windows hosts can contain every process a command starts");
+    return finish(
+      "unsupported",
+      "this host does not support sandboxed verification runs (requires Windows or macOS)",
+    );
   const limits = limitsFor(project);
 
   const codexSha = await hashFile(project.codex.path, MAX_HASHED_TOOL_BYTES, signal);
@@ -229,12 +704,32 @@ export async function runVerification(request: RunRequest): Promise<Verification
     return finish("unsupported", "the sandbox executable did not report its version");
   receipt = { ...receipt, adapter: { ...receipt.adapter, codexVersion } };
 
-  const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
+  const runRoot = NodePath.join(runsRoot, receipt.receiptId);
+  let runTmp: string | null = null;
   try {
     const identity = await resolveCommit(project, request.commit, signal);
-    const plan = await planSnapshot(project, identity, command.includeRoots, limits, signal);
-    NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-    checkDiskBudget(layout.root, plan, limits.diskReserveBytes);
+    const plan = await planSnapshot(
+      project,
+      identity,
+      command.includeRoots,
+      limits,
+      signal,
+      request.adHoc ? { skipSubmodules: true } : undefined,
+    );
+    NodeFS.mkdirSync(runRoot, { mode: 0o700 });
+    checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+    runTmp =
+      createRunTempDirectory(runsRoot, {
+        stateDir: request.stateDir,
+        baseDir: request.baseDir,
+      }) ?? null;
+    if (!runTmp) {
+      return finish(
+        "unsupported",
+        "a private run temp directory outside stateDir could not be created",
+      );
+    }
+    const layout = runLayout(runRoot, runTmp);
     NodeFS.mkdirSync(layout.work, { mode: 0o700 });
     receipt = {
       ...receipt,
@@ -251,7 +746,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
     await writeSnapshot(project, identity, plan, layout.work, signal);
     prepareRunDirectories(layout);
 
-    const spec = { codex: project.codex.path, readRoots: project.readRoots ?? [], layout };
+    const linkedNodeModules = request.linkNodeModules
+      ? linkReadOnlyNodeModules(project.repositoryRoot, layout.work)
+      : [];
+    const readRoots = [...new Set([...(project.readRoots ?? []), ...linkedNodeModules])];
+    const spec = { codex: project.codex.path, readRoots, layout };
     if (stopped()) return interrupted();
     const selfTest = await runSelfTest(spec, signal);
     if (stopped()) return interrupted();
@@ -265,11 +764,28 @@ export async function runVerification(request: RunRequest): Promise<Verification
     if (!toolSha) return finish("unsupported", "the command's program is missing or unreadable");
     receipt = { ...receipt, tool: { path: program, sha256: toolSha } };
 
+    const commandCwd = request.cwdRelative
+      ? NodePath.join(layout.work, request.cwdRelative)
+      : layout.work;
+    const extraPath = [
+      ...(linkedNodeModules.length > 0 ? [NodePath.join(layout.work, "node_modules", ".bin")] : []),
+      ...(request.extraPath ?? []),
+    ];
+    const extraEnv: Record<string, string> = {
+      ...project.env,
+      ...(request.adHoc ? { npm_config_manage_package_manager_versions: "false" } : {}),
+    };
     const outcome = await runProcess({
       program: project.codex.path,
-      args: sandboxArgs(spec, sandboxProfile(), expandArgv(command.argv, layout)),
+      args: sandboxArgs(
+        spec,
+        sandboxProfile(),
+        expandArgv(command.argv, layout),
+        isWindows,
+        commandCwd,
+      ),
       cwd: layout.root,
-      env: sandboxEnv(layout, project.env ?? {}),
+      env: sandboxEnv(layout, extraEnv, isWindows, extraPath),
       timeoutMs: command.timeoutSeconds * 1000,
       maxOutputBytes: limits.maxOutputBytes,
       ...(signal ? { signal } : {}),
@@ -312,7 +828,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       keep("stdout.txt", outcome.stdout);
       keep("stderr.txt", outcome.stderr);
     }
-    const results = await collectResults(layout, command.resultFiles, limits.maxResultBytes);
+    const results = await collectResults(layout, command.resultFiles ?? [], limits.maxResultBytes);
     const missing = results.missing;
     for (const [name, data] of results.files) keep(name, data);
 
@@ -340,6 +856,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
     );
   } finally {
     // Off the event loop: the command decides how much there is to delete.
-    await removeRunFolder(layout.root);
+    if (runTmp) {
+      await removeRunFolder(runTmp);
+    }
+    await removeRunFolder(runRoot);
   }
 }

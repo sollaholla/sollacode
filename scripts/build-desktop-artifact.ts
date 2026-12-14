@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 // @effect-diagnostics nodeBuiltinImport:off - Standalone electron-builder orchestration; runs under plain node, not an Effect runtime.
+import * as NodeCrypto from "node:crypto";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
@@ -20,11 +22,18 @@ import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
 import { desktopBuildLock, desktopBuildLockDir } from "./lib/desktop-build-lock.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import {
+  formatWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_FILES,
+  windowsUnpackedDirName,
+} from "./lib/windows-payload-manifest.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -144,6 +153,8 @@ interface BuildCliInput {
   readonly verbose: Option.Option<boolean>;
   readonly wslPrebuild: Option.Option<string>;
   readonly resourceMonitorPrebuild: Option.Option<string>;
+  readonly payloadManifestOut: Option.Option<string>;
+  readonly builderTimeoutMinutes: Option.Option<number>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -186,6 +197,29 @@ export class UnsupportedDesktopBuildArchitectureError extends Schema.TaggedError
   }
 }
 
+export class PayloadManifestUnsupportedPlatformError extends Schema.TaggedErrorClass<PayloadManifestUnsupportedPlatformError>()(
+  "PayloadManifestUnsupportedPlatformError",
+  {
+    platform: BuildPlatform,
+  },
+) {
+  override get message(): string {
+    return `--payload-manifest-out is only supported for Windows builds, not ${this.platform}.`;
+  }
+}
+
+export class WindowsPayloadFileMissingError extends Schema.TaggedErrorClass<WindowsPayloadFileMissingError>()(
+  "WindowsPayloadFileMissingError",
+  {
+    payloadPath: Schema.String,
+    filePath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `The Windows build has no ${this.payloadPath} to fingerprint (looked for ${this.filePath}).`;
+  }
+}
+
 export class BuildCommandFailedError extends Schema.TaggedErrorClass<BuildCommandFailedError>()(
   "BuildCommandFailedError",
   {
@@ -203,6 +237,38 @@ export class BuildCommandFailedError extends Schema.TaggedErrorClass<BuildComman
     ].filter((section): section is string => section !== undefined);
     const outputSuffix = outputSections.length > 0 ? `\n\n${outputSections.join("\n\n")}` : "";
     return `Command exited with non-zero exit code (${this.exitCode})${outputSuffix}`;
+  }
+}
+
+export class BuildCommandTimedOutError extends Schema.TaggedErrorClass<BuildCommandTimedOutError>()(
+  "BuildCommandTimedOutError",
+  {
+    command: Schema.String,
+    timeoutMinutes: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `Command did not finish within ${this.timeoutMinutes} minutes and was stopped: ${this.command}. If it legitimately needs longer, raise --builder-timeout-minutes (env: T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES).`;
+  }
+}
+
+export class NsisTemplatePathTooLongError extends Schema.TaggedErrorClass<NsisTemplatePathTooLongError>()(
+  "NsisTemplatePathTooLongError",
+  {
+    path: Schema.String,
+    length: Schema.Int,
+    limit: Schema.Int,
+  },
+) {
+  override get message(): string {
+    return [
+      `electron-builder's NSIS template path is ${this.length} characters, over the ${this.limit}-character Windows MAX_PATH limit:`,
+      `  ${this.path}`,
+      "The makensis that electron-builder runs on macOS and Linux crashes or hangs on such paths. A long checkout path (Vibe worktrees, for example) plus pnpm's long virtual-store directory names push it over.",
+      "Reinstall with shorter virtual-store names, then build again:",
+      "  pnpm install --frozen-lockfile --config.virtual-store-dir-max-length=40",
+      "or build from a checkout with a shorter path.",
+    ].join("\n");
   }
 }
 
@@ -531,6 +597,8 @@ interface ResolvedBuildOptions {
   readonly verbose: boolean;
   readonly wslPrebuild: string | undefined;
   readonly resourceMonitorPrebuild: string | undefined;
+  readonly payloadManifestOut: string | undefined;
+  readonly builderTimeoutMinutes: number;
 }
 
 interface StagePackageJson {
@@ -634,6 +702,8 @@ export function resolveDesktopFileExclusions(
 // The Windows primary backend reads the same files through the asar redirect,
 // so nothing is duplicated.
 export const WINDOWS_ASAR_UNPACK = ["apps/server/dist/**", "**/node_modules/**"] as const;
+// NSIS script customizations in apps/desktop/resources (see that file).
+const WINDOWS_NSIS_INCLUDE = "installer.nsh";
 export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/resource-monitor",
@@ -759,6 +829,12 @@ const AzureTrustedSigningOptionsConfig = Config.all({
   ),
 });
 
+// Bounds the electron-builder step so a wedged packager (makensis has hung in an
+// unkillable state) fails the build instead of blocking it forever. Signed mac
+// builds notarize inside this step, so the default leaves plenty of room.
+export const DEFAULT_BUILDER_TIMEOUT_MINUTES = 90;
+const BuilderTimeoutMinutes = Schema.Finite.check(Schema.isGreaterThan(0));
+
 const BuildEnvConfig = Config.all({
   platform: Config.schema(BuildPlatform, "T3CODE_DESKTOP_PLATFORM").pipe(Config.option),
   target: Config.string("T3CODE_DESKTOP_TARGET").pipe(Config.option),
@@ -780,6 +856,10 @@ const BuildEnvConfig = Config.all({
   resourceMonitorPrebuild: Config.string("T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD").pipe(
     Config.option,
   ),
+  builderTimeoutMinutes: Config.schema(
+    BuilderTimeoutMinutes,
+    "T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES",
+  ).pipe(Config.option),
 });
 
 const resolveBooleanFlag = (flag: Option.Option<boolean>, envValue: boolean) =>
@@ -829,6 +909,16 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const resourceMonitorPrebuild =
     Option.getOrUndefined(input.resourceMonitorPrebuild) ??
     Option.getOrUndefined(env.resourceMonitorPrebuild);
+  // Flag only: the release reuses its build environment for the Mac build.
+  const payloadManifestOut = Option.getOrUndefined(input.payloadManifestOut);
+  if (payloadManifestOut !== undefined && platform !== "win") {
+    return yield* new PayloadManifestUnsupportedPlatformError({ platform });
+  }
+  const builderTimeoutMinutes = mergeOptions(
+    input.builderTimeoutMinutes,
+    env.builderTimeoutMinutes,
+    DEFAULT_BUILDER_TIMEOUT_MINUTES,
+  );
 
   return {
     platform,
@@ -842,6 +932,9 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     verbose,
     wslPrebuild,
     resourceMonitorPrebuild,
+    payloadManifestOut:
+      payloadManifestOut === undefined ? undefined : path.resolve(repoRoot, payloadManifestOut),
+    builderTimeoutMinutes,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -853,7 +946,7 @@ export function localVpCommand(repoRoot: string, args: ReadonlyArray<string>) {
   } as const;
 }
 
-const runCommand = Effect.fn("runCommand")(function* (
+const runCommandUnbounded = Effect.fn("runCommand")(function* (
   command: ChildProcess.Command,
   options: {
     readonly label: string;
@@ -880,6 +973,45 @@ const runCommand = Effect.fn("runCommand")(function* (
     });
   }
 });
+
+// How long stopping a timed-out command may take. Longer than the command's own
+// `forceKillAfter`, so a killable process is always reaped before we give up.
+const COMMAND_STOP_GRACE = Duration.seconds(30);
+
+/**
+ * Runs a build command. With `timeoutMinutes`, the command is stopped and the
+ * build fails with BuildCommandTimedOutError once that time passes. Give such a
+ * command `forceKillAfter` so SIGTERM escalates to SIGKILL.
+ *
+ * The command runs on a detached fiber in its own scope. Stopping it waits for
+ * the process to exit, and a process wedged in the kernel (as makensis has been)
+ * never does, so that wait is bounded and the failure is reported regardless.
+ */
+export const runCommand = (
+  command: ChildProcess.Command,
+  options: {
+    readonly label: string;
+    readonly verbose: boolean;
+    readonly timeoutMinutes?: number;
+  },
+) => {
+  const run = Effect.scoped(runCommandUnbounded(command, options));
+  const timeoutMinutes = options.timeoutMinutes;
+  if (timeoutMinutes === undefined) return run;
+  return Effect.gen(function* () {
+    const fiber = yield* Effect.forkDetach(run);
+    const stop = Fiber.interrupt(fiber).pipe(Effect.timeout(COMMAND_STOP_GRACE), Effect.ignore);
+    // Decide the timeout before stopping anything: stopping makes the joined
+    // fiber end as interrupted, which must not be what the build reports.
+    const finished = yield* Fiber.join(fiber).pipe(
+      Effect.timeoutOption(Duration.minutes(timeoutMinutes)),
+      Effect.onInterrupt(() => stop),
+    );
+    if (Option.isSome(finished)) return finished.value;
+    yield* stop;
+    return yield* new BuildCommandTimedOutError({ command: options.label, timeoutMinutes });
+  });
+};
 
 export function resolveMacSpeechTranscriberTargets(
   arch: typeof BuildArch.Type,
@@ -1450,6 +1582,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
       differentialPackage: false,
+      // Resolved inside buildResources; a missing file fails the build.
+      include: WINDOWS_NSIS_INCLUDE,
     };
     const winConfig: Record<string, unknown> = {
       target: [target],
@@ -1466,6 +1600,68 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   }
 
   return buildConfig;
+});
+
+// Windows MAX_PATH is 260 characters including the terminating NUL.
+export const NSIS_TEMPLATE_PATH_LIMIT = 259;
+
+/**
+ * The real directory of the electron-builder NSIS templates this checkout
+ * builds with, resolved the way electron-builder itself loads them (through
+ * pnpm's symlinks to the virtual store). Undefined when it cannot be resolved,
+ * in which case electron-builder reports the missing install itself.
+ */
+const resolveNsisTemplatesDir = Effect.fn("resolveNsisTemplatesDir")(function* (repoRoot: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const appBuilderLibManifest = Option.getOrUndefined(
+    yield* Effect.option(
+      Effect.try(() => {
+        const requireFromDesktop = NodeModule.createRequire(
+          path.join(repoRoot, "apps/desktop/package.json"),
+        );
+        const electronBuilderManifest = requireFromDesktop.resolve("electron-builder/package.json");
+        return NodeModule.createRequire(electronBuilderManifest).resolve(
+          "app-builder-lib/package.json",
+        );
+      }),
+    ),
+  );
+  if (appBuilderLibManifest === undefined) return undefined;
+  const appBuilderLibDir = yield* fs.realPath(path.dirname(appBuilderLibManifest));
+  return path.join(appBuilderLibDir, "templates", "nsis");
+});
+
+/** The longest path among the files and folders below `templatesDir`. */
+export const findLongestNsisTemplatePath = Effect.fn("findLongestNsisTemplatePath")(function* (
+  templatesDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entries = yield* fs.readDirectory(templatesDir, { recursive: true });
+  let longest = templatesDir;
+  for (const entry of entries) {
+    const entryPath = path.join(templatesDir, entry);
+    if (entryPath.length > longest.length) longest = entryPath;
+  }
+  return longest;
+});
+
+/**
+ * electron-builder's makensis for macOS and Linux crashes or hangs on include
+ * paths past MAX_PATH, so refuse up front rather than after the whole build.
+ */
+export const assertNsisTemplatePathsFit = Effect.fn("assertNsisTemplatePathsFit")(function* (
+  templatesDir: string,
+) {
+  const longest = yield* findLongestNsisTemplatePath(templatesDir);
+  if (longest.length > NSIS_TEMPLATE_PATH_LIMIT) {
+    return yield* new NsisTemplatePathTooLongError({
+      path: longest,
+      length: longest.length,
+      limit: NSIS_TEMPLATE_PATH_LIMIT,
+    });
+  }
 });
 
 const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(function* (
@@ -1559,6 +1755,37 @@ const stageWslNodePtyPrebuild = Effect.fn("stageWslNodePtyPrebuild")(function* (
   );
 });
 
+const sha256File = Effect.fn("sha256File")(function* (filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const hash = NodeCrypto.createHash("sha256");
+  // Streamed, so file size never decides memory use.
+  yield* fs
+    .stream(filePath)
+    .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
+  return hash.digest("hex");
+});
+
+export const writeWindowsPayloadManifest = Effect.fn("writeWindowsPayloadManifest")(
+  function* (input: { readonly unpackedDir: string; readonly outputPath: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const files: Array<{ readonly path: string; readonly sha256: string }> = [];
+    for (const payloadPath of WINDOWS_PAYLOAD_FILES) {
+      const filePath = path.join(input.unpackedDir, ...payloadPath.split("/"));
+      const stat = yield* fs.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (!stat || stat.type !== "File") {
+        return yield* new WindowsPayloadFileMissingError({ payloadPath, filePath });
+      }
+      files.push({ path: payloadPath, sha256: yield* sha256File(filePath) });
+    }
+    yield* fs.makeDirectory(path.dirname(input.outputPath), { recursive: true });
+    yield* fs.writeFileString(input.outputPath, formatWindowsPayloadManifest(files));
+    yield* Effect.log(
+      `[desktop-artifact] Wrote Windows payload manifest to ${input.outputPath} (app.asar ${files[0]?.sha256.slice(0, 12) ?? "?"}).`,
+    );
+  },
+);
+
 const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   options: ResolvedBuildOptions,
 ) {
@@ -1577,6 +1804,13 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     return yield* new UnsupportedDesktopBuildPlatformError({
       platform: options.platform,
     });
+  }
+
+  if (options.platform === "win" && hostPlatform !== "win32") {
+    const nsisTemplatesDir = yield* resolveNsisTemplatesDir(repoRoot);
+    if (nsisTemplatesDir !== undefined) {
+      yield* assertNsisTemplatePathsFit(nsisTemplatesDir);
+    }
   }
 
   const electronVersion = desktopPackageJson.dependencies.electron;
@@ -1918,10 +2152,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       cwd: repoRoot,
       env: buildEnv,
       shell: builderCommand.shell,
+      // A packager stuck in exit ignores SIGTERM; escalate so stopping it
+      // after a timeout cannot itself wait forever.
+      forceKillAfter: "10 seconds",
     }),
     {
       label: `vp exec --filter @t3tools/desktop -- electron-builder --projectDir ${stageAppDir} ${platformConfig.cliFlag} --${options.arch} --publish never`,
       verbose: options.verbose,
+      timeoutMinutes: options.builderTimeoutMinutes,
     },
   );
 
@@ -1931,6 +2169,19 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       distPath: stageDistDir,
       platform: options.platform,
       arch: options.arch,
+    });
+  }
+
+  // The unpacked app lives in the scoped stage, so fingerprint it before the
+  // stage goes away. The guarded Windows installer compares these hashes with
+  // the installed files.
+  if (options.payloadManifestOut !== undefined && options.platform === "win") {
+    yield* writeWindowsPayloadManifest({
+      unpackedDir: path.join(
+        stageDistDir,
+        windowsUnpackedDirName(options.arch === "arm64" ? "arm64" : "x64"),
+      ),
+      outputPath: options.payloadManifestOut,
     });
   }
 
@@ -2010,9 +2261,22 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     ),
     Flag.optional,
   ),
+  payloadManifestOut: Flag.string("payload-manifest-out").pipe(
+    Flag.withDescription(
+      "Windows only: write SHA-256 hashes of the built payload here, for the guarded installer to verify.",
+    ),
+    Flag.optional,
+  ),
   resourceMonitorPrebuild: Flag.string("resource-monitor-prebuild").pipe(
     Flag.withDescription(
       "Path to a prebuilt target-native resource monitor (env: T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD).",
+    ),
+    Flag.optional,
+  ),
+  builderTimeoutMinutes: Flag.float("builder-timeout-minutes").pipe(
+    Flag.withSchema(BuilderTimeoutMinutes),
+    Flag.withDescription(
+      `Stop electron-builder and fail if it runs longer than this, default ${DEFAULT_BUILDER_TIMEOUT_MINUTES} (env: T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES).`,
     ),
     Flag.optional,
   ),

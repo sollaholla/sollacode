@@ -9,17 +9,24 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, describe } from "vite-plus/test";
 
+import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import { isWindows } from "./files.ts";
 import { VERIFICATION_CONFIG_FILE, commandHash, type VerificationProject } from "./config.ts";
 import { openReceiptStore, saveReceipt } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
+import { createRunTempDirectory } from "./sandbox.ts";
 import {
   MAX_QUEUED_RUNS,
   VibeVerification,
   VibeVerificationLive,
+  isBroadWindowsReadRoot,
+  isWindowsAppAliasStub,
   makeWith,
+  windowsNpmCliCandidates,
+  windowsNpmCodexCandidates,
+  windowsPnpmCandidates,
 } from "./VibeVerification.ts";
 
 let stateDir: string;
@@ -323,7 +330,29 @@ describe("VibeVerification gate", () => {
       saveReceipt(store, receipt);
       const passed = yield* gate({ repositoryRoot: repo, commit });
       NodeAssert.deepEqual(passed.blockers, []);
-      NodeAssert.deepEqual([...passed.provenReceipts], [receipt.receiptId]);
+      // An unbound command's receipt is proven but may be cited for no criterion.
+      NodeAssert.deepEqual(
+        [...passed.provenReceipts],
+        [[receipt.receiptId, { commandId: "unit-tests", adHoc: false, criteria: [] }]],
+      );
+      // The owner binds it to criteria; the binding is read at gate time, so the
+      // receipt stays valid and now proves exactly what the owner declared.
+      writeConfig({
+        version: 1,
+        projects: [
+          {
+            ...configured,
+            commands: [{ ...command, criteria: ["C1", "C3"] }, configured.commands[1]!],
+          },
+        ],
+      });
+      const bound = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(bound.blockers, []);
+      NodeAssert.deepEqual(bound.provenReceipts.get(receipt.receiptId), {
+        commandId: "unit-tests",
+        adHoc: false,
+        criteria: ["C1", "C3"],
+      });
       // Changing the command definition retires its old receipts.
       writeConfig({
         version: 1,
@@ -448,4 +477,277 @@ describe("VibeVerification runs", () => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect(
+    "runs ad-hoc reviewer checks without vibe-verification.json or codex when the worker has full-access, uses host-worktree mode, and satisfies gate()",
+    () =>
+      Effect.gen(function* () {
+        const review = {
+          reviewId: "r-adhoc",
+          itemId: "i-adhoc",
+          status: "running",
+          reviewedCommit: commit,
+        };
+        const item = {
+          itemId: "i-adhoc",
+          activeReviewId: "r-adhoc",
+          repositoryRoot: repo,
+          workerThreadId: "vibe-item:i-adhoc:builder",
+        };
+        let runtimeMode: "full-access" | "approval-required" = "full-access";
+        let capturedMode: string | undefined;
+        const layer = Layer.effect(
+          VibeVerification,
+          makeWith({
+            runner: async (request) => {
+              capturedMode = request.executionMode;
+              const finished = {
+                ...startingReceipt(request),
+                status: "passed" as const,
+                selfTest: { passed: true, checks: [] },
+                process: {
+                  exitCode: 0,
+                  signal: null,
+                  timedOut: false,
+                  outputLimit: false,
+                  survivors: false,
+                  durationMs: 12,
+                },
+                stdoutTail: "ok 1 passed",
+                finishedAt: request.now(),
+              };
+              saveReceipt(request.store, finished);
+              return finished;
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(
+              VibeStore,
+              VibeStore.of({
+                getReviewByThread: () => Effect.succeed(Option.some(review)),
+                getItem: () => Effect.succeed(Option.some(item)),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionSnapshotQuery,
+              ProjectionSnapshotQuery.of({
+                getThreadShellById: () => Effect.succeed(Option.some({ runtimeMode } as never)),
+              } as never),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          const listed = yield* verification.list("vibe-review:i-adhoc" as never);
+          NodeAssert.equal(listed.enabled, true);
+          NodeAssert.equal(listed.adHocSupported, true);
+          NodeAssert.match(listed.hint ?? "", /criteria=\['C1', …\]/u);
+
+          // Shells are still banned in ad-hoc mode.
+          const shellErr = yield* Effect.flip(
+            verification.runAdHoc("vibe-review:i-adhoc" as never, {
+              argv: ["/bin/sh", "-c", "true"],
+              criteria: ["C1"],
+            }),
+          );
+          NodeAssert.match(shellErr.detail, /shell/iu);
+
+          // Approved direct command runs in host-worktree mode, waits for settlement, and proves the commit in gate().
+          // A run must say which criteria it proves, as valid criterion IDs.
+          for (const criteria of [[], ["lint"], ["C0"]]) {
+            const unbound = yield* Effect.flip(
+              verification.runAdHoc("vibe-review:i-adhoc" as never, {
+                argv: [process.execPath, "--version"],
+                criteria,
+              }),
+            );
+            NodeAssert.match(unbound.detail, /criteria must list the criterion IDs/u);
+          }
+
+          const outcome = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C1", "C1"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(capturedMode, "host-worktree");
+          NodeAssert.equal(outcome.reused, false);
+          NodeAssert.equal(outcome.receipt.status, "passed");
+          NodeAssert.equal(outcome.receipt.provesCommit, true);
+          NodeAssert.equal(outcome.receipt.stdoutTail, "ok 1 passed");
+          NodeAssert.deepEqual(outcome.receipt.criteria, ["C1"]);
+
+          // The same receipt is reused for the same criteria, but never handed out for
+          // other criteria: those get a run of their own, bound to them.
+          const again = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C1"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(again.reused, true);
+          NodeAssert.equal(again.receipt.receiptId, outcome.receipt.receiptId);
+          const other = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C2"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(other.reused, false);
+          NodeAssert.notEqual(other.receipt.receiptId, outcome.receipt.receiptId);
+
+          const gateResult = yield* verification.gate({ repositoryRoot: repo, commit });
+          NodeAssert.equal(gateResult.available, true);
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(outcome.receipt.receiptId), {
+            commandId: outcome.receipt.commandId,
+            adHoc: true,
+            criteria: ["C1"],
+          });
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(other.receipt.receiptId)?.criteria, [
+            "C2",
+          ]);
+          const listed2 = yield* verification.list("vibe-review:i-adhoc" as never);
+          NodeAssert.deepEqual(
+            listed2.adHocReceipts?.map((receipt) => receipt.criteria).toSorted(),
+            [["C1"], ["C2"]],
+          );
+
+          // Without full-access, ad-hoc execution is refused.
+          runtimeMode = "approval-required";
+          const denied = yield* Effect.flip(
+            verification.runAdHoc("vibe-review:i-adhoc" as never, {
+              argv: [process.execPath, "--version"],
+              criteria: ["C1"],
+            }),
+          );
+          NodeAssert.match(denied.detail, /Full access/iu);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "sweeps stale run temp folders for its stateDir at startup without touching other servers",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = NodePath.join(stateDir, "home", ".solla-code");
+        const realisticStateDir = NodePath.join(baseDir, "userdata");
+        const otherStateDir = NodePath.join(stateDir, "other-userdata");
+        NodeFS.mkdirSync(realisticStateDir, { recursive: true, mode: 0o700 });
+        NodeFS.mkdirSync(otherStateDir, { recursive: true, mode: 0o700 });
+
+        const ownRunsDir = NodePath.join(realisticStateDir, "vibe-verification", "runs");
+        const otherRunsDir = NodePath.join(otherStateDir, "vibe-verification", "runs");
+        // Ensure parent dirs exist before creating run temp dirs so scope hashes match startup.
+        NodeAssert.ok(openReceiptStore(realisticStateDir));
+        NodeAssert.ok(openReceiptStore(otherStateDir));
+
+        const staleOwnTmp = createRunTempDirectory(ownRunsDir, {
+          stateDir: realisticStateDir,
+          baseDir,
+        });
+        const activeOtherTmp = createRunTempDirectory(otherRunsDir, {
+          stateDir: otherStateDir,
+        });
+        NodeAssert.ok(staleOwnTmp, "expected stale own run temp dir");
+        NodeAssert.ok(activeOtherTmp, "expected active other run temp dir");
+        try {
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), true);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+
+          const layer = VibeVerificationLive.pipe(
+            Layer.provide(
+              Layer.succeed(
+                ServerConfig,
+                ServerConfig.of({ stateDir: realisticStateDir, baseDir } as never),
+              ),
+            ),
+            Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+          );
+          yield* Effect.flatMap(VibeVerification, (verification) =>
+            verification.gate({ repositoryRoot: repo, commit }),
+          ).pipe(Effect.provide(layer));
+
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), false);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+        } finally {
+          NodeFS.rmSync(staleOwnTmp, { recursive: true, force: true });
+          NodeFS.rmSync(activeOtherTmp, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it("discovers native Windows Codex/pnpm locations, filters WindowsApps stubs, and avoids broad Windows read roots", () => {
+    NodeAssert.equal(
+      isWindowsAppAliasStub("C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe"),
+      true,
+    );
+    NodeAssert.equal(isWindowsAppAliasStub("C:\\Python312\\python.exe"), false);
+
+    const codexCandidates = windowsNpmCodexCandidates(
+      {
+        APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local",
+      },
+      "C:\\Users\\me",
+    );
+    NodeAssert.equal(
+      codexCandidates.some((entry) =>
+        entry.endsWith(
+          "\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe",
+        ),
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      codexCandidates.some((entry) =>
+        entry.endsWith(
+          "\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe",
+        ),
+      ),
+      true,
+    );
+
+    const pnpmCandidates = windowsPnpmCandidates(
+      "C:\\Program Files\\nodejs\\node.exe",
+      {
+        APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+        LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local",
+      },
+      "C:\\Users\\me",
+    );
+    NodeAssert.equal(
+      pnpmCandidates.includes("C:\\Users\\me\\AppData\\Local\\pnpm\\pnpm.exe"),
+      true,
+    );
+    NodeAssert.equal(
+      pnpmCandidates.includes(
+        "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs",
+      ),
+      true,
+    );
+
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npm").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npx").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js",
+      ),
+      true,
+    );
+
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files", "C:\\Users\\me"), true);
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\ProgramData", "C:\\Users\\me"), true);
+    NodeAssert.equal(
+      isBroadWindowsReadRoot("C:\\Users\\me\\AppData\\Roaming", "C:\\Users\\me"),
+      true,
+    );
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files\\nodejs", "C:\\Users\\me"), false);
+    NodeAssert.equal(isBroadWindowsReadRoot("C:\\ProgramData\\miniconda3", "C:\\Users\\me"), false);
+  });
 });

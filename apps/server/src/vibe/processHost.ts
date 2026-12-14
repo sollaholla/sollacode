@@ -20,6 +20,12 @@ export interface JobProcess {
   group: number;
   session?: number;
   darwinId?: string;
+  /**
+   * The process outlived its parent (orphaned, or started detached by a
+   * shell that has exited). Display and waiting only: it changes when a
+   * parent exits, so it is never part of a process identity check.
+   */
+  detached?: boolean;
 }
 
 export const validToken = (value: string) => /^[a-f0-9]{32}$/u.test(value);
@@ -78,7 +84,7 @@ export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessE
       : command;
 }
 
-export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>) {
+export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>, includeSelf = false) {
   const found = new Map<string, JobProcess[]>();
   if (raw.length > 32 * 1024 * 1024) throw Error("Process listing exceeds limit");
   const lines = raw.split(/\r?\n/u, 32769);
@@ -86,25 +92,31 @@ export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>) {
   for (const line of lines) {
     if (!line) continue;
     if (line.length > 1024 * 1024) throw Error("Process listing exceeds limit");
-    const match = /^([a-f0-9]{32}) (\d+) (\d+) (.+)$/u.exec(line);
+    const match = /^([a-f0-9]{32}) (\d+) (\d+) ([01]) (.+)$/u.exec(line);
     if (!match) throw Error("Invalid job listing");
     const token = match[1];
     if (!token || !tokens.has(token)) continue;
     const pid = Number(match[2]);
     const started = match[3],
-      executable = match[4];
+      executable = match[5];
     if (
       !Number.isSafeInteger(pid) ||
       pid <= 1 ||
       pid > 2147483647 ||
-      pid === process.pid ||
+      (!includeSelf && pid === process.pid) ||
       !started ||
       !executable ||
       executable.length > 2048
     )
       throw Error("Invalid job identity");
     const list = found.get(token) ?? [];
-    list.push({ pid, group: 0, started, executable });
+    list.push({
+      pid,
+      group: 0,
+      started,
+      executable,
+      ...(match[4] === "1" ? { detached: true } : {}),
+    });
     found.set(token, list);
   }
   return found;
@@ -161,7 +173,7 @@ async function inspect(
     metrics.scans++;
     metrics.bytes += Buffer.byteLength(listing);
   }
-  return parseWindowsJobs(listing, new Set(tokens));
+  return parseWindowsJobs(listing, new Set(tokens), onlyPids?.includes(process.pid));
 }
 
 function signalProcess(pid: number) {

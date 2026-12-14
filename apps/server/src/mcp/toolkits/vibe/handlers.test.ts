@@ -17,7 +17,10 @@ import * as Schema from "effect/Schema";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
-import { VibeVerification } from "../../../vibe/verification/VibeVerification.ts";
+import {
+  type AdHocRunInput,
+  VibeVerification,
+} from "../../../vibe/verification/VibeVerification.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
@@ -25,6 +28,7 @@ import {
   handleVibeSubmitReleaseDecision,
   handleVibeSubmitReview,
   handleVibeSubmitWork,
+  handleVibeVerification,
 } from "./handlers.ts";
 import { VibeSubmitReleaseDecisionInput } from "./types.ts";
 
@@ -253,11 +257,12 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
 );
 
 it.effect(
-  "vibe_board restricts Vibe worker threads to read + create_item and blocks workflow management",
+  "vibe_board allows the assigned worker to control durable verification jobs while blocking board workflow management",
   () =>
     Effect.gen(function* () {
       const projectId = ProjectId.make("project-acme");
       const workerThreadId = ThreadId.make("vibe-item:item-1:abcd");
+      const received: unknown[] = [];
       const baseLayer = Layer.mergeAll(
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("env-test"),
@@ -276,6 +281,11 @@ it.effect(
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
+          workerDurableJobs: (thread, request) => {
+            assert.strictEqual(thread, workerThreadId);
+            received.push(request);
+            return Effect.succeed({ enabled: true, requests: [], jobs: [] });
+          },
           createItem: (input) =>
             Effect.succeed({
               itemId: VibeItemId.make("item-bug"),
@@ -307,6 +317,22 @@ it.effect(
             }),
         }),
       );
+
+      const controlled = yield* handleVibeBoard({
+        action: "durable_jobs",
+        itemId: VibeItemId.make("unrelated"),
+        durableJobs: { action: "pause", jobId: "test" },
+      }).pipe(Effect.provide(baseLayer));
+      assert.strictEqual(controlled.durableJobs?.enabled, true);
+      // The builder may ask a person to launch an exact command, never launch it.
+      yield* handleVibeBoard({
+        action: "durable_jobs",
+        durableJobs: { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      }).pipe(Effect.provide(baseLayer));
+      assert.deepStrictEqual(received, [
+        { action: "pause", jobId: "test" },
+        { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      ]);
 
       // Filing a separate follow-up bug is allowed.
       const created = yield* handleVibeBoard({
@@ -451,6 +477,7 @@ it.effect(
                 autoReleaseReview: true,
                 deployQueuePolicy: "every" as const,
                 autoDeploySettleMinutes: 0,
+                preInstallDrainMinutes: 0,
                 deployMode: "manual" as const,
                 deployWorkflowFiles: [],
                 deployPrompt: null,
@@ -485,6 +512,7 @@ it.effect(
               autoReleaseReview: true,
               deployQueuePolicy: "every" as const,
               autoDeploySettleMinutes: 0,
+              preInstallDrainMinutes: 0,
               deployMode: "manual",
               deployWorkflowFiles: [],
               deployPrompt: null,
@@ -515,6 +543,7 @@ it.effect(
                   autoReleaseReview: input.autoReleaseReview ?? true,
                   deployQueuePolicy: input.deployQueuePolicy ?? "every",
                   autoDeploySettleMinutes: input.autoDeploySettleMinutes ?? 0,
+                  preInstallDrainMinutes: input.preInstallDrainMinutes ?? 0,
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
                   deployPrompt: input.deployPrompt ?? null,
@@ -637,6 +666,7 @@ it.effect(
         deployMode: "auto",
         deployQueuePolicy: "newest",
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 45,
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
         builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
@@ -650,6 +680,8 @@ it.effect(
       assert.strictEqual(updated.board?.board.deployQueuePolicy, "newest");
       assert.strictEqual(updated.board?.board.autoDeploySettleMinutes, 0);
       assert.include(updated.detail, "deployQueuePolicy=newest");
+      assert.strictEqual(updated.board?.board.preInstallDrainMinutes, 45);
+      assert.include(updated.detail, "preInstallDrainMinutes=45");
       assert.include(updates[1] as object, { gitRepoPath: "./app" });
       const cleared = yield* handleVibeBoard({
         action: "update_board",
@@ -799,6 +831,7 @@ it.effect(
         autoReleaseReview: true,
         deployQueuePolicy: "every" as const,
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
         deployMode: "manual" as const,
         deployWorkflowFiles: [],
         deployPrompt: null,
@@ -1216,5 +1249,66 @@ it.effect(
           releaseVersion: undefined,
         },
       ]);
+    }),
+);
+
+it.effect(
+  "vibe_verification passes an argv run's criteria through and refuses a run without them",
+  () =>
+    Effect.gen(function* () {
+      const started: Array<AdHocRunInput> = [];
+      const verification = Layer.mock(VibeVerification)({
+        runAdHoc: (_threadId, input) =>
+          Effect.sync(() => {
+            started.push(input);
+            return {
+              receipt: {
+                receiptId: "0".repeat(32),
+                status: "running" as const,
+                criteria: input.criteria,
+                provesCommit: false,
+                startedAt: "2026-12-14T00:00:00.000Z",
+              },
+              reused: false,
+            };
+          }),
+      });
+      const asReviewer = <A, E>(
+        effect: Effect.Effect<A, E, McpInvocationContext.McpInvocationContext | VibeVerification>,
+      ) =>
+        effect.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-test"),
+                threadId: ThreadId.make("vibe-review:item-1"),
+                providerSessionId: "session-test",
+                providerInstanceId: ProviderInstanceId.make("mock-provider"),
+                capabilities: new Set<McpInvocationContext.McpCapability>(),
+                issuedAt: 1_700_000_000_000,
+              }),
+              verification,
+            ),
+          ),
+        );
+      const argv = ["/usr/bin/node", "--test", "draft.test.js"];
+      const refused = yield* Effect.flip(
+        asReviewer(handleVibeVerification({ action: "run", argv })),
+      );
+      assert.match(refused.detail, /criteria is required for an argv run/u);
+      assert.lengthOf(started, 0);
+
+      const result = yield* asReviewer(
+        handleVibeVerification({ action: "run", argv, criteria: ["C2"] }),
+      );
+      assert.deepStrictEqual(
+        started.map((input) => input.criteria),
+        [["C2"]],
+      );
+      assert.deepStrictEqual(
+        (result.result as { readonly receipt: { readonly criteria: ReadonlyArray<string> } })
+          .receipt.criteria,
+        ["C2"],
+      );
     }),
 );

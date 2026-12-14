@@ -1,4 +1,5 @@
 import { makeProcessRegistry } from "../../vibe/processRegistry.ts";
+import { collectRestartImpact } from "../../vibe/restartImpact.ts";
 import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
@@ -12,10 +13,13 @@ import {
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
   VibeBoardStatus,
   VibeDeployAttempt,
   VibeDeployAttemptsInput,
+  VibeDeployDrain,
   VibeDeployMode,
   VibeDeployQueuePolicy,
   VibeAutoDeploySettleMinutes,
@@ -135,6 +139,8 @@ type BoardDbRow = typeof BoardDbRow.Type;
 
 const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   ...row,
+  // Deploy settings scoped to a workspace carry the drain. Board columns predate it.
+  preInstallDrainMinutes: 0,
   scopedSettings: row.scopedSettings !== 0,
   targetBranch: nonEmptyOrNull(row.targetBranch) as VibeStoredBoard["targetBranch"],
   autoReleaseReview: row.autoReleaseReview !== 0,
@@ -150,13 +156,25 @@ const decodeAttachmentsJson = Schema.decodeUnknownOption(AttachmentsJson);
 const ItemIdsJson = Schema.fromJsonString(Schema.Array(VibeItemId));
 const StringsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 
+/**
+ * A stored drain record is display data. A row that fails to decode reads as
+ * absent instead of failing every release listing it belongs to.
+ */
+const decodeDeployDrain = Schema.decodeUnknownOption(Schema.fromJsonString(VibeDeployDrain));
+const deployDrainOrNull = (json: string | null) =>
+  json === null ? null : Option.getOrNull(decodeDeployDrain(json));
+const encodeDeployDrain = (drain: VibeDeployDrain | null | undefined) =>
+  drain ? JSON.stringify(drain) : null;
+
 const ReleaseDbRow = Schema.Struct({
+  deployDrain: NullableString,
   workspaceRoot: NullableString,
   workspaceIdentity: NullableString,
   deployedCommit: Schema.NullOr(VibeDeployedCommit),
   deployNotBefore: Schema.NullOr(IsoDateTime),
   duplicateOf: Schema.NullOr(VibeReleaseId),
   carriedBy: NullableString,
+  deploySupersededBy: NullableString,
   deployExecution: Schema.NullOr(Schema.fromJsonString(VibeDeployExecution)),
   releaseId: VibeReleaseId,
   projectId: ProjectId,
@@ -190,8 +208,10 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   workspaceRoot: row.workspaceRoot,
   deployedCommit: row.deployedCommit,
   deployNotBefore: row.deployNotBefore,
+  deployDrain: deployDrainOrNull(row.deployDrain),
   ...(row.duplicateOf ? { duplicateOf: row.duplicateOf } : {}),
   carriedBy: row.carriedBy,
+  deploySupersededBy: row.deploySupersededBy,
   deployExecution: row.deployExecution,
   workspaceIdentity: row.workspaceIdentity,
   projectId: row.projectId,
@@ -518,6 +538,8 @@ const RELEASE_COLUMNS = `
   duplicate_of AS "duplicateOf",
   workspace_root AS "workspaceRoot",
   deployed_commit AS "deployedCommit", deploy_not_before AS "deployNotBefore", carried_by AS "carriedBy",
+  deploy_drain_json AS "deployDrain",
+  deploy_superseded_by AS "deploySupersededBy",
   deploy_execution_json AS "deployExecution",
   workspace_identity AS "workspaceIdentity",
   release_id AS "releaseId",
@@ -609,6 +631,15 @@ const makeVibeStore = Effect.gen(function* () {
   const isPastAdvisor = sql`t.side_chat_parent_thread_id = i.worker_thread_id AND t.is_side_chat = 1
       AND t.project_id = i.project_id AND t.worktree_path = i.worktree_path
       AND instr(t.thread_id || ':', ${VIBE_ADVISOR_THREAD_ID_PREFIX} || i.item_id || ':') = 1`;
+
+  // Landing clears release_thread_id (and worker rotation replaces worker_thread_id).
+  // Recover settled per-item release and rotated worker chats scoped to the same item checkout
+  // so they never pin a shipped or deleted worktree on disk for days.
+  const isPastItemLifecycleChat = sql`t.project_id = i.project_id AND t.worktree_path = i.worktree_path
+      AND (
+        instr(t.thread_id || ':', ${VIBE_RELEASE_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+        OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+      )`;
 
   // Allocate in the same SQLite write as the queue transition. Repeated saves,
   // worker starts, late completions and acknowledgments must retain this order.
@@ -1028,11 +1059,11 @@ const makeVibeStore = Effect.gen(function* () {
     Result: Schema.Struct({ attemptId: NonNegativeInt }),
     execute: (releaseId) => sql`
       INSERT INTO vibe_deploy_attempts (
-        release_id, deployed_commit, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+        release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
+        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
       )
-      SELECT release_id, deployed_commit, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+      SELECT release_id, deployed_commit, deploy_drain_json, deploy_status, deploy_thread_id, deploy_summary,
+        deploy_error, deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
       FROM vibe_releases
       WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
       RETURNING attempt_id AS "attemptId"
@@ -1124,13 +1155,13 @@ const makeVibeStore = Effect.gen(function* () {
 
   const listDeployAttemptRows = SqlSchema.findAll({
     Request: Schema.Struct({ ...VibeDeployAttemptsInput.fields, limit: NonNegativeInt }),
-    Result: VibeDeployAttempt,
+    Result: Schema.Struct({ ...VibeDeployAttempt.fields, deployDrain: NullableString }),
     execute: ({ projectId, releaseId, beforeAttemptId, limit }) => sql`
       SELECT attempt_id AS "attemptId", attempts.deploy_status AS "deployStatus",
         attempts.deploy_thread_id AS "deployThreadId", attempts.deploy_summary AS "deploySummary",
         attempts.deploy_error AS "deployError", attempts.deploy_started_at AS "deployStartedAt",
         attempts.deploy_completed_at AS "deployCompletedAt",
-        attempts.deployed_commit AS "deployedCommit",
+        attempts.deployed_commit AS "deployedCommit", attempts.deploy_drain_json AS "deployDrain",
         attempts.deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt"
       FROM vibe_deploy_attempts AS attempts
       JOIN vibe_releases AS release ON release.release_id = attempts.release_id
@@ -1900,6 +1931,23 @@ const makeVibeStore = Effect.gen(function* () {
         .map(({ rowOrder: _rowOrder, ...rest }) => rest);
     }).pipe(Effect.mapError(mapStoreError("VibeStore.listThreadImages")));
 
+  const readDeployDrain = (projectId: ProjectId) =>
+    sql<{
+      readonly startedAt: string;
+      readonly releaseId: VibeReleaseId | null;
+      readonly drain: string | null;
+    }>`SELECT started_at AS "startedAt", release_id AS "releaseId", drain_json AS "drain"
+      FROM vibe_deploy_drains WHERE project_id = ${projectId}`.pipe(
+      Effect.map((rows) =>
+        rows.map((row) => ({
+          projectId,
+          startedAt: row.startedAt,
+          releaseId: row.releaseId,
+          drain: deployDrainOrNull(row.drain),
+        })),
+      ),
+    );
+
   const store: VibeStoreShape = {
     listRecentProjectRoots: (excludingProjectId) =>
       sql<{ workspaceRoot: string }>`
@@ -2259,6 +2307,7 @@ const makeVibeStore = Effect.gen(function* () {
         SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId}, keep_worktree,
           json_array(worker_thread_id, advisor_thread_id, release_thread_id,
             json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastAdvisor})),
+            json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastItemLifecycleChat})),
             json((SELECT json_group_array(reviewer_thread_id) FROM vibe_reviews
              WHERE item_id = ${record.itemId} AND status != 'running')))
         FROM vibe_items i WHERE item_id = ${record.itemId}`.pipe(
@@ -2366,6 +2415,7 @@ const makeVibeStore = Effect.gen(function* () {
           SELECT advisor_thread_id FROM finished UNION ALL
           SELECT release_thread_id FROM finished UNION ALL
           SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
           SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
           WHERE r.status != 'running'
         )
@@ -2884,6 +2934,23 @@ const makeVibeStore = Effect.gen(function* () {
       UPDATE vibe_releases SET carried_by = ${label}
       WHERE project_id = ${projectId} AND release_id = ${releaseId} AND ever_deployed = 0 AND carried_by IS NULL
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordCarrier"))),
+    supersedeQueuedDeploy: (releaseId, label) =>
+      sql<{ releaseId: string }>`
+      UPDATE vibe_releases SET deploy_superseded_by = ${label.slice(0, 160)},
+        deploy_status = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
+        deploy_drain_json = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_drain_json END,
+        deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
+        deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
+        deploy_started_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_started_at END,
+        deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
+        deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
+        deploy_prompt_attempts = 0, deploy_nudged_at = NULL
+      WHERE release_id = ${releaseId} AND status = 'shipped' AND deploy_status = 'queued'
+      RETURNING release_id AS "releaseId"
+    `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.supersedeQueuedDeploy")),
+      ),
     listProjectActiveDeploys: (projectId) =>
       listProjectActiveDeployRows(projectId).pipe(
         Effect.map((rows) =>
@@ -2940,6 +3007,9 @@ const makeVibeStore = Effect.gen(function* () {
       ),
     listDeployAttempts: (input, limit) =>
       listDeployAttemptRows({ ...input, limit }).pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({ ...row, deployDrain: deployDrainOrNull(row.deployDrain) })),
+        ),
         Effect.mapError(mapStoreError("VibeStore.listDeployAttempts")),
       ),
     queueDeploy: (next) =>
@@ -2961,7 +3031,7 @@ const makeVibeStore = Effect.gen(function* () {
     insertRelease: (release) =>
       sql`
         INSERT INTO vibe_releases (
-          deploy_not_before, deployed_commit, workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
+          deploy_not_before, deployed_commit, deploy_drain_json, workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
           release_id, project_id, base_branch, release_version, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
@@ -2970,6 +3040,7 @@ const makeVibeStore = Effect.gen(function* () {
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
           ${release.deployNotBefore ?? null}, ${release.deployedCommit ?? null},
+          ${encodeDeployDrain(release.deployDrain)},
           ${release.workspaceRoot ?? null}, ${release.workspaceIdentity ?? null}, ${release.deployExecution ? JSON.stringify(release.deployExecution) : null},
           ${initialAttemptOrder(release)},
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
@@ -2991,6 +3062,7 @@ const makeVibeStore = Effect.gen(function* () {
         UPDATE vibe_releases SET
           workspace_root = ${release.workspaceRoot ?? null},
           deploy_not_before = ${release.deployNotBefore ?? null}, deployed_commit = ${release.deployedCommit ?? null},
+          deploy_drain_json = ${encodeDeployDrain(release.deployDrain)},
           workspace_identity = ${release.workspaceIdentity ?? null},
           deploy_execution_json = CASE
             WHEN deploy_thread_id IS NOT NULL AND deploy_thread_id = ${release.deployThreadId ?? null}
@@ -3092,6 +3164,48 @@ const makeVibeStore = Effect.gen(function* () {
         `;
         return rows.length;
       }).pipe(Effect.mapError(mapStoreError("VibeStore.pruneDeployAttempts"))),
+    openDeployDrain: (projectId, startedAt) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT OR IGNORE INTO vibe_deploy_drains (project_id, started_at)
+          VALUES (${projectId}, ${startedAt})`;
+        const [row] = yield* readDeployDrain(projectId);
+        if (!row) return yield* Effect.die("The pre-install drain was not saved.");
+        return row;
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.openDeployDrain"))),
+    getDeployDrain: (projectId) =>
+      readDeployDrain(projectId).pipe(
+        Effect.map((rows) => Option.fromNullishOr(rows[0])),
+        Effect.mapError(mapStoreError("VibeStore.getDeployDrain")),
+      ),
+    updateDeployDrain: (projectId, releaseId, drain) =>
+      sql`UPDATE vibe_deploy_drains SET release_id = ${releaseId}, drain_json = ${encodeDeployDrain(drain)}
+        WHERE project_id = ${projectId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.updateDeployDrain")),
+      ),
+    restartImpact: (nowMs, liveTaskThreadIds) =>
+      collectRestartImpact(sql, nowMs, liveTaskThreadIds).pipe(
+        Effect.mapError(mapStoreError("VibeStore.restartImpact")),
+      ),
+    otherWaitingDeployDrain: (projectId, now) =>
+      sql<{ readonly drain: string }>`SELECT drain_json AS drain FROM vibe_deploy_drains
+        WHERE project_id <> ${projectId} AND json_valid(drain_json)
+          AND json_extract(drain_json, '$.state') = 'waiting'
+          AND json_extract(drain_json, '$.until') > ${now}
+        ORDER BY json_extract(drain_json, '$.until') DESC LIMIT 1`.pipe(
+        Effect.map((rows) => Option.fromNullishOr(deployDrainOrNull(rows[0]?.drain ?? null))),
+        Effect.mapError(mapStoreError("VibeStore.otherWaitingDeployDrain")),
+      ),
+    clearDeployDrain: (projectId) =>
+      sql`DELETE FROM vibe_deploy_drains WHERE project_id = ${projectId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.clearDeployDrain")),
+      ),
+    pruneDeployDrains: () =>
+      sql`DELETE FROM vibe_deploy_drains WHERE NOT EXISTS (
+          SELECT 1 FROM vibe_releases AS release
+          WHERE release.project_id = vibe_deploy_drains.project_id AND release.deploy_status = 'queued'
+        )`.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.pruneDeployDrains"))),
   };
   return store;
 });

@@ -142,6 +142,54 @@ export type VibeDeployQueuePolicy = typeof VibeDeployQueuePolicy.Type;
 export const VibeAutoDeploySettleMinutes = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 240 }),
 );
+/**
+ * Minutes a deploy waits for running Vibe work on this host before it starts
+ * the Deploy Agent. `0` (the default) installs at once.
+ */
+export const VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES = 120;
+export const VibePreInstallDrainMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES }),
+);
+/** Most entries a restart-impact list or drain record carries. */
+export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
+
+/**
+ * Running Vibe work a Solla restart would end: a background task the provider
+ * reported, or a process left running in a worker's job after its parent exited.
+ */
+export const VibeRestartImpactEntry = Schema.Struct({
+  threadId: ThreadId,
+  role: Schema.Literals(["Builder", "Advisor", "Reviewer"]),
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  itemTitle: Schema.String.check(Schema.isMaxLength(160)),
+  kind: Schema.Literals(["background-task", "process"]),
+  label: Schema.String.check(Schema.isMaxLength(120)),
+  pid: Schema.optionalKey(Schema.Int),
+  startedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
+
+/**
+ * The pre-install drain of one deploy. `waiting` is live (the deploy is held);
+ * the rest record how it started: `off` (setting off, installed at once),
+ * `cleared` (nothing left running), `bound` (the wait ran out) or
+ * `unavailable` (running work could not be read, so it installed at once).
+ * `entries` is what was still running then, which a restart of Solla ends.
+ */
+export const VibeDeployDrain = Schema.Struct({
+  state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),
+  minutes: VibePreInstallDrainMinutes,
+  startedAt: IsoDateTime,
+  until: Schema.NullOr(IsoDateTime),
+  entries: Schema.Array(VibeRestartImpactEntry).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+  notifiedThreadIds: Schema.Array(ThreadId).check(
+    Schema.isMaxLength(VIBE_MAX_RESTART_IMPACT_ENTRIES),
+  ),
+});
+export type VibeDeployDrain = typeof VibeDeployDrain.Type;
 export const VibeDeployedCommit = Schema.String.check(
   Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i),
 );
@@ -202,8 +250,12 @@ export const VibeAttentionKind = Schema.Literals([
   "review-commit-blocked",
   /** The acknowledged release checkout could not be committed. */
   "release-commit-blocked",
-  /** Legacy: every allowed review round failed (review rounds are now unlimited). */
+  /** Every allowed review round failed, or review stalled on unattestable/unchanged verification criteria. */
   "review-cap",
+  /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
+  "owner-question",
+  /** A Vibe scheduler step exceeded its execution timeout. */
+  "scheduler-timeout",
   /** The passed work could not land on its base branch. */
   "merge-blocked",
   /** The item's chat was deleted. */
@@ -282,6 +334,10 @@ export const VibeBoard = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
   autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */
@@ -429,14 +485,20 @@ const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128)
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
+const ReportedCheck = Schema.Struct({
+  criterion: EvidenceLabel,
+  // Legacy checks carry no kind. Neither value is an execution receipt.
+  kind: Schema.optionalKey(Schema.Literals(["inspection", "execution"])),
+  // `runner` checks name a verification runner receipt that Solla itself checks.
+  source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
+  status: EvidenceStatus,
+});
+
 export const VibeReviewSubmission = Schema.Struct({
   revision: EvidenceLabel,
   checks: Schema.Array(
     Schema.Struct({
-      criterion: EvidenceLabel,
-      // `runner` checks name a verification runner receipt that Solla itself checks.
-      source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
-      status: EvidenceStatus,
+      ...ReportedCheck.fields,
       steps: EvidenceText,
       result: EvidenceText,
       artifact: EvidenceText,
@@ -492,6 +554,10 @@ export const VibeReviewEvidence = Schema.Struct({
 export type VibeReviewEvidence = typeof VibeReviewEvidence.Type;
 
 export const VibeReview = Schema.Struct({
+  /** Active board snapshots omit the full evidence payload. */
+  reportedChecks: Schema.optionalKey(
+    Schema.Array(ReportedCheck).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  ),
   ciReceipts: Schema.optionalKey(Schema.Array(CiReceipt).check(Schema.isMaxLength(32))),
   evidence: Schema.optionalKey(Schema.NullOr(VibeReviewEvidence)),
   reviewId: VibeReviewId,
@@ -523,7 +589,16 @@ export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Pre-install drain of the current or last deploy attempt. */
+  deployDrain: Schema.optionalKey(Schema.NullOr(VibeDeployDrain)),
   carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+  /**
+   * Label of the newer release whose started or successful deploy already contains this
+   * release's commits. Set when a queued deploy was retired as superseded and never ran.
+   */
+  deploySupersededBy: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  ),
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
   deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
   deployConfigured: Schema.optionalKey(Schema.Boolean),
@@ -600,6 +675,7 @@ export const VibeDeployAttempt = Schema.Struct({
   attemptId: NonNegativeInt,
   deployStatus: Schema.Literals(["succeeded", "failed"]),
   deployedCommit: VibeReleaseHistoryEntry.fields.deployedCommit,
+  deployDrain: VibeReleaseHistoryEntry.fields.deployDrain,
   deployThreadId: VibeReleaseHistoryEntry.fields.deployThreadId,
   deploySummary: VibeReleaseHistoryEntry.fields.deploySummary,
   deployError: VibeReleaseHistoryEntry.fields.deployError,
@@ -622,10 +698,37 @@ export const VibeDeployAttemptsPage = Schema.Struct({
 });
 export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
 
+/** The part of a scheduler pass that is running. */
+export const VibeSchedulerPhase = Schema.Literals([
+  "load",
+  "deploy",
+  "needs-you",
+  "item",
+  "claim",
+  "settle",
+]);
+export type VibeSchedulerPhase = typeof VibeSchedulerPhase.Type;
+
+/**
+ * Host-wide: one scheduler pass steps every board in turn, so a step that
+ * never finishes stops all of them. `itemId` or `releaseId` names what the
+ * stuck step was working on; it may belong to another project's board.
+ */
+export const VibeSchedulerStall = Schema.Struct({
+  since: IsoDateTime,
+  phase: VibeSchedulerPhase,
+  itemId: Schema.optionalKey(VibeItemId),
+  itemStatus: Schema.optionalKey(VibeItemStatus),
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
   items: Schema.Array(VibeItem),
+  /** Present while a scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
   unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -714,6 +817,8 @@ export type VibeBoardSummary = typeof VibeBoardSummary.Type;
 
 export const VibeOverview = Schema.Struct({
   boards: Schema.Array(VibeBoardSummary),
+  /** Present while this computer's scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
 });
 export type VibeOverview = typeof VibeOverview.Type;
 
@@ -740,6 +845,63 @@ const VibeItemDescription = Schema.String.check(
 
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
+
+const DurableJobId = Schema.String.check(Schema.isMaxLength(64));
+const DurableJobArgv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+  Schema.isMaxLength(64),
+);
+/** What the item's builder may do: inspect and control its jobs, or ask a person to launch one. */
+export const DurableJobControl = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["list", "cancel", "pause", "resume"]),
+    jobId: Schema.optionalKey(DurableJobId),
+  }),
+  Schema.Struct({ action: Schema.Literal("request"), jobId: DurableJobId, argv: DurableJobArgv }),
+]);
+export type DurableJobControl = typeof DurableJobControl.Type;
+export const DurableJobInput = Schema.Struct({
+  itemId: VibeItemId,
+  request: Schema.Union([
+    DurableJobControl,
+    Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
+    Schema.Struct({ action: Schema.Literal("dismiss"), jobId: DurableJobId }),
+    /** Approves the waiting request only if its command is still exactly the one shown. */
+    Schema.Struct({
+      action: Schema.Literal("approve"),
+      jobId: DurableJobId,
+      command: Schema.String.check(Schema.isMaxLength(8192)),
+    }),
+    Schema.Struct({ action: Schema.Literal("launch"), jobId: DurableJobId, argv: DurableJobArgv }),
+  ]),
+});
+export type DurableJobInput = typeof DurableJobInput.Type;
+export const DurableJobSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** Launches the builder asked for, waiting for a person to approve the exact command. */
+  requests: Schema.Array(
+    Schema.Struct({ id: Schema.String, requested: Schema.String, command: Schema.String }),
+  ),
+  jobs: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      started: Schema.String,
+      command: Schema.String,
+      status: Schema.Literals([
+        "starting",
+        "running",
+        "paused",
+        "cancelled",
+        "lost",
+        "failed",
+        "passed",
+      ]),
+      pending: Schema.NullOr(Schema.String),
+      exitCode: Schema.NullOr(Schema.Int),
+      output: Schema.String,
+    }),
+  ),
+});
+export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
@@ -829,6 +991,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   autoReleaseReview: Schema.optional(Schema.Boolean),
   deployQueuePolicy: Schema.optional(VibeDeployQueuePolicy),
   autoDeploySettleMinutes: Schema.optional(VibeAutoDeploySettleMinutes),
+  preInstallDrainMinutes: Schema.optional(VibePreInstallDrainMinutes),
   deployMode: Schema.optional(VibeDeployMode),
   deployWorkflowFiles: Schema.optional(
     Schema.Array(VibeDeployWorkflowFile).check(Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES)),
@@ -1157,6 +1320,10 @@ export const VibeReleasePreviewResult = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("every" as const)),
   ),
   autoDeploySettleMinutes: VibeAutoDeploySettleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(0)),
+  ),
+  /** Pre-install drain bound in minutes; `0` (default) deploys without waiting. */
+  preInstallDrainMinutes: VibePreInstallDrainMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(0)),
   ),
   /** Whether a shipped release deploys only on manual trigger (default) or automatically. */

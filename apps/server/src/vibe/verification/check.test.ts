@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, it } from "vite-plus/test";
 
-import { type ConfigCheck, checkVerificationConfig } from "./check.ts";
+import { type ConfigCheck, type HostPlatform, checkVerificationConfig } from "./check.ts";
 import { VERIFICATION_CONFIG_FILE, commandHash, loadVerificationConfig } from "./config.ts";
 import { isWindows, sha256Hex } from "./files.ts";
 
@@ -194,8 +194,8 @@ const find = (checks: ReadonlyArray<ConfigCheck>, name: string) => {
   return found;
 };
 
-const run = (windows = true) =>
-  checkVerificationConfig({ stateDir, runsDirectory: NodePath.join(stateDir, "runs"), windows });
+const run = (platform: HostPlatform = "windows") =>
+  checkVerificationConfig({ stateDir, runsDirectory: NodePath.join(stateDir, "runs"), platform });
 
 // The fake Codex is a POSIX script; Windows hosts cover these paths in their own runs.
 describe.skipIf(isWindows)("owner settings check", () => {
@@ -229,7 +229,7 @@ describe.skipIf(isWindows)("owner settings check", () => {
         },
       ],
     });
-    const report = await run(true);
+    const report = await run("windows");
     NodeAssert.equal(report.file, "ok");
     NodeAssert.equal(report.host.status, "ok");
     const checks = report.projects[0]!.checks;
@@ -244,12 +244,23 @@ describe.skipIf(isWindows)("owner settings check", () => {
     );
     NodeAssert.ok(!JSON.stringify(report).includes("do-not-print-me"));
 
-    const posix = await run(false);
+    // macOS hosts also support sandboxed verification runs (Seatbelt) and check Codex version.
+    const macos = await run("macos");
+    NodeAssert.equal(macos.host.status, "ok");
+    NodeAssert.match(macos.host.detail, /Seatbelt/u);
+    NodeAssert.equal(find(macos.projects[0]!.checks, "codex version").status, "ok");
+    NodeAssert.equal(
+      find(macos.projects[0]!.checks, "codex version").detail,
+      "codex-cli 0.0.1-test",
+    );
+    NodeAssert.equal(macos.problems, 0);
+
+    const unsupportedHost = await run("other");
     // Like a run, nothing starts Codex on a host that cannot run commands.
-    NodeAssert.equal(find(posix.projects[0]!.checks, "codex version").status, "skipped");
-    NodeAssert.equal(posix.host.status, "problem");
-    NodeAssert.match(posix.host.detail, /only Windows hosts can contain every process/u);
-    NodeAssert.equal(posix.problems, 1);
+    NodeAssert.equal(find(unsupportedHost.projects[0]!.checks, "codex version").status, "skipped");
+    NodeAssert.equal(unsupportedHost.host.status, "problem");
+    NodeAssert.match(unsupportedHost.host.detail, /requires Windows or macOS/u);
+    NodeAssert.equal(unsupportedHost.problems, 1);
   });
 
   it("reports a hash mismatch, a missing program, a missing include root and a state overlap", async () => {
@@ -305,7 +316,7 @@ describe.skipIf(isWindows)("owner settings check", () => {
     const overlap = await checkVerificationConfig({
       stateDir: inner,
       runsDirectory: NodePath.join(root, "runs"),
-      windows: true,
+      platform: "windows",
     });
     const overlapChecks = overlap.projects[0]!.checks;
     const state = find(overlapChecks, "state folder");

@@ -20,6 +20,8 @@ import {
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  DurableJobInput,
+  DurableJobSnapshot,
   VibeItemDetailResult,
   VibeReviewerEditDecisionInput,
   VibeReviewerEditDiff,
@@ -143,6 +145,12 @@ export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
 export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   payload: VibeItemImagesInput,
   success: VibeItemImagesResult,
+  error: VibeRpcError,
+});
+
+export const WsVibeDurableJobsRpc = Rpc.make(WS_METHODS.vibeDurableJobs, {
+  payload: DurableJobInput,
+  success: DurableJobSnapshot,
   error: VibeRpcError,
 });
 

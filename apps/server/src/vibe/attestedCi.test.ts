@@ -68,6 +68,7 @@ const sha = (text: string) => NodeCrypto.hash("sha256", text);
 const check = {
   criterion: "C1",
   source: "attested-ci" as const,
+  kind: "execution" as const,
   status: "passed" as const,
   steps: "Smoke suite",
   result: "6 passed",
@@ -75,6 +76,7 @@ const check = {
 };
 const submission = { revision, checks: [check] };
 // Model the system directory in memory. Never read or create a real trust file.
+let bundleRevision = revision;
 let trust: string | null;
 let bundle: string;
 let linked = false;
@@ -101,7 +103,7 @@ vi.mock("node:fs", async (importOriginal) => {
     openSync: (path: string) => {
       const prefix = sha(item.projectId);
       if (path === `/etc/solla-vibe-ci/${prefix}.json` && trust !== null) return 1;
-      if (path === `/etc/solla-vibe-ci/${prefix}-${revision}.json`) return 2;
+      if (path === `/etc/solla-vibe-ci/${prefix}-${bundleRevision}.json`) return 2;
       throw new Error("missing");
     },
     fstatSync: (fd: number) => ({ ...file, ino: redirected ? 2 : 1, size: bytes(fd).length }),
@@ -118,6 +120,7 @@ function blockers() {
 
 describe("attested CI", () => {
   beforeEach(() => {
+    bundleRevision = revision;
     trust = JSON.stringify(config);
     bundle = JSON.stringify([receipt]);
     platform = "linux";
@@ -175,6 +178,128 @@ describe("attested CI", () => {
     expect(releaseBlockers(item, review).join()).toContain("digest mismatch");
     trust = null;
     expect(releaseBlockers(item, review).join()).toContain("unsupported");
+  });
+  it.each([
+    "Update the README and verify a saved draft survives a power cycle",
+    "Verify a saved draft survives a power cycle and update the README",
+  ])("requires signed execution at submission and release for %s", (criterion) => {
+    const brief = { ...item, title: "Setup", description: "## Acceptance\n- " + criterion };
+    bundleRevision = reviewRevision(brief, round);
+    const envelope = signed({ revision: bundleRevision, suite: "draft-recovery" });
+    bundle = JSON.stringify([envelope]);
+    const execution = {
+      ...check,
+      steps: "Draft recovery suite",
+      artifact: sha(JSON.stringify(envelope)),
+    };
+    const evidence = attachCi(brief, round, { revision: bundleRevision, checks: [execution] });
+    const review = { ...round, status: "passed" as const, evidence };
+    const report = {
+      criterion: "C1",
+      source: "reviewer" as const,
+      status: "passed" as const,
+      steps: "Compared blob IDs against the supplied results",
+      result: "Metadata matches the reviewed diff",
+      artifact: "reports/draft.log",
+    };
+    for (const validate of [reviewBlockers, releaseBlockers]) {
+      expect(validate(brief, review)).toEqual([]);
+      for (const claim of [
+        report,
+        { ...report, kind: "inspection" as const },
+        { ...report, kind: "execution" as const },
+      ]) {
+        expect(
+          validate(brief, {
+            ...review,
+            evidence: { revision: bundleRevision, checks: [claim] },
+          }).join(),
+        ).toContain("C1 requires Solla-attested execution");
+      }
+    }
+  });
+  it.each(["C1", "C2"])(
+    "requires a signed receipt only for draft recovery at %s under a docs title",
+    (runtime) => {
+      const lines = ["Verify a saved draft survives a power cycle", "Update the README"];
+      const brief = {
+        ...item,
+        title: "Docs only: Glossary",
+        description:
+          "## Acceptance\n- " + (runtime === "C1" ? lines : lines.toReversed()).join("\n- "),
+      };
+      bundleRevision = reviewRevision(brief, round);
+      const envelope = signed({
+        revision: bundleRevision,
+        criterion: runtime,
+        suite: "draft-recovery",
+      });
+      bundle = JSON.stringify([envelope]);
+      const doc = {
+        criterion: runtime === "C1" ? "C2" : "C1",
+        kind: "inspection" as const,
+        source: "reviewer" as const,
+        status: "passed" as const,
+        steps: "Read the README diff",
+        result: "Glossary updated",
+        artifact: "README.md",
+      };
+      const execution = {
+        ...check,
+        criterion: runtime,
+        steps: "Draft recovery suite",
+        artifact: sha(JSON.stringify(envelope)),
+      };
+      for (const validate of [reviewBlockers, releaseBlockers]) {
+        for (const reverse of [false, true]) {
+          const checks = reverse ? [execution, doc] : [doc, execution];
+          const evidence = attachCi(brief, round, { revision: bundleRevision, checks });
+          const review = { ...round, status: "passed" as const, evidence };
+          expect(validate(brief, review)).toEqual([]);
+          const report = {
+            criterion: runtime,
+            source: "reviewer" as const,
+            status: "passed" as const,
+            steps: "Compare blob IDs with supplied results",
+            result: "All identifiers match",
+            artifact: "draft.log",
+          };
+          for (const claim of [
+            report,
+            { ...report, kind: "inspection" as const },
+            { ...report, kind: "execution" as const },
+          ]) {
+            const issues = validate(brief, {
+              ...review,
+              evidence: {
+                revision: bundleRevision,
+                checks: reverse ? [claim, doc] : [doc, claim],
+              },
+            });
+            expect(issues).toHaveLength(1);
+            expect(issues[0]).toContain(runtime + " requires Solla-attested execution");
+          }
+        }
+      }
+    },
+  );
+  it("requires execution kind and the matching CI source even with a genuine signed receipt", () => {
+    const evidence = attachCi(item, round, submission);
+    const { kind: _kind, ...legacy } = check;
+    for (const validate of [reviewBlockers, releaseBlockers]) {
+      for (const reported of [
+        legacy,
+        { ...check, kind: "inspection" as const },
+        { ...check, source: "reviewer" as const },
+      ]) {
+        const issues = validate(item, {
+          ...round,
+          status: "passed",
+          evidence: { ...evidence, checks: [reported] },
+        });
+        expect(issues.join()).toContain("execution");
+      }
+    }
   });
   it("strips supplied envelopes and never treats checkout paths as receipts", () => {
     const forged = attachCi(item, round, submission);

@@ -1,5 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - Run directories and receipts live on the host filesystem.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Run directories, receipts and settlement timeouts live on the host.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -7,18 +9,24 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { ThreadId } from "@t3tools/contracts";
 
 import { ServerConfig } from "../../config.ts";
+import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
+  CommandCriteria,
+  type VerificationCommand,
   type VerificationProject,
   commandHash,
   loadVerificationConfig,
   insideCheckout,
+  programProblem,
   projectFor,
   stateOverlaps,
 } from "./config.ts";
+import { hashFile, isWindows, sha256Hex } from "./files.ts";
 import {
   type ReceiptStore,
   type VerificationReceipt,
@@ -33,9 +41,12 @@ import {
 } from "./receipts.ts";
 import { type VerificationConfigReport, checkVerificationConfig, hostCheck } from "./check.ts";
 import { removeRunFolder } from "./removal.ts";
+import { repoPathProblem } from "./repoPaths.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
+import { sweepRunTempDirectories } from "./sandbox.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
+import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
 
 export class VibeVerificationError extends Data.TaggedError("VibeVerificationError")<{
   readonly detail: string;
@@ -50,6 +61,8 @@ export interface VerificationCommandView {
   readonly unsupported?: string;
   readonly snapshot: { readonly kind: "full" | "partial"; readonly roots: ReadonlyArray<string> };
   readonly commandHash: string;
+  /** The criteria a passed receipt of this command proves; empty proves none. */
+  readonly criteria: ReadonlyArray<string>;
   /** The newest receipt for this commit under the current definition. */
   readonly receipt?: ReceiptSummary;
   /** Changes since the newest commit this command passed at, when that is not this one. */
@@ -64,26 +77,58 @@ export interface VerificationCommandView {
 export interface ReceiptSummary {
   readonly receiptId: string;
   readonly status: VerificationReceipt["status"];
+  readonly commandId?: string;
+  /** The criteria this receipt may be cited for; empty means none. */
+  readonly criteria: ReadonlyArray<string>;
   readonly reason?: string;
   readonly provesCommit: boolean;
+  readonly exitCode?: number | null;
+  readonly stdoutTail?: string;
+  readonly stderrTail?: string;
   readonly startedAt: string;
   readonly finishedAt?: string;
 }
 
 export interface VerificationListing {
   readonly enabled: boolean;
+  readonly adHocSupported?: boolean;
+  readonly hint?: string;
   readonly reason?: string;
   readonly commit?: string;
   /** The reviewed commit's root tree, read from its verified commit object. */
   readonly tree?: string;
   readonly commands: ReadonlyArray<VerificationCommandView>;
+  readonly adHocReceipts?: ReadonlyArray<ReceiptSummary>;
+}
+
+/** A receipt that proves its command passed at the reviewed commit, and what it may prove. */
+export interface ProvenReceipt {
+  readonly commandId: string;
+  readonly adHoc: boolean;
+  /**
+   * Criteria IDs the receipt may be cited for: the owner's current binding
+   * for a configured command, or the criteria an ad-hoc run was started for.
+   */
+  readonly criteria: ReadonlyArray<string>;
 }
 
 export interface RunnerGate {
-  /** Receipt ids that prove their command passed at the reviewed commit. */
-  readonly provenReceipts: ReadonlySet<string>;
+  /** Receipts, by id, that prove their command passed at the reviewed commit. */
+  readonly provenReceipts: ReadonlyMap<string, ProvenReceipt>;
   /** Required commands without such a receipt. */
   readonly blockers: ReadonlyArray<string>;
+  /** True when this host can produce runner receipts for this repository. */
+  readonly available?: boolean;
+}
+
+export interface AdHocRunInput {
+  readonly argv: ReadonlyArray<string>;
+  /** Criteria IDs the run is meant to prove; its receipt counts for these only. */
+  readonly criteria: ReadonlyArray<string>;
+  readonly includeRoots?: ReadonlyArray<string>;
+  readonly cwd?: string;
+  readonly timeoutSeconds?: number;
+  readonly waitSeconds?: number;
 }
 
 export interface VibeVerificationShape {
@@ -106,6 +151,13 @@ export interface VibeVerificationShape {
     { readonly receipt: ReceiptSummary; readonly reused: boolean },
     VibeVerificationError
   >;
+  readonly runAdHoc: (
+    threadId: ThreadId,
+    input: AdHocRunInput,
+  ) => Effect.Effect<
+    { readonly receipt: ReceiptSummary; readonly reused: boolean },
+    VibeVerificationError
+  >;
   /** The owner's check of their runner settings. Callers must be owner chats. */
   readonly check: Effect.Effect<VerificationConfigReport>;
   readonly gate: (input: {
@@ -121,6 +173,7 @@ export class VibeVerification extends Context.Service<VibeVerification, VibeVeri
 ) {}
 
 const fail = (detail: string) => new VibeVerificationError({ detail });
+const isCommandCriteria = Schema.is(CommandCriteria);
 
 /** Whether a receipt proves its own commit under the command's current definition. */
 const provesOwnCommit = async (
@@ -141,15 +194,669 @@ const provesOwnCommit = async (
 const summary = async (
   store: ReceiptStore,
   receipt: VerificationReceipt,
-  project: VerificationProject,
+  project?: VerificationProject,
+  includeOutput = false,
 ): Promise<ReceiptSummary> => ({
   receiptId: receipt.receiptId,
   status: receipt.status,
+  commandId: receipt.commandId,
+  criteria: project
+    ? (project.commands.find((entry) => entry.id === receipt.commandId)?.criteria ?? [])
+    : (receipt.criteria ?? []),
   ...(receipt.reason ? { reason: receipt.reason } : {}),
-  provesCommit: await provesOwnCommit(store, receipt, project),
+  provesCommit: project
+    ? await provesOwnCommit(store, receipt, project)
+    : receipt.adHoc === true &&
+      (await receiptProves(store, receipt, {
+        commit: receipt.commit,
+        commandHash: receipt.commandHash,
+      })),
+  ...(includeOutput && receipt.process ? { exitCode: receipt.process.exitCode } : {}),
+  ...(includeOutput && receipt.stdoutTail ? { stdoutTail: receipt.stdoutTail.slice(-4000) } : {}),
+  ...(includeOutput && receipt.stderrTail ? { stderrTail: receipt.stderrTail.slice(-4000) } : {}),
   startedAt: receipt.startedAt,
   ...(receipt.finishedAt ? { finishedAt: receipt.finishedAt } : {}),
 });
+
+/** An ad-hoc receipt proves only the criteria its run was started for. */
+const adHocProof = (receipt: VerificationReceipt): ProvenReceipt => ({
+  commandId: receipt.commandId,
+  adHoc: true,
+  criteria: receipt.criteria ?? [],
+});
+
+const hostSupportsSandbox = () => isWindows || NodeOS.type() === "Darwin";
+
+const realPathSafe = (target: string): string | undefined => {
+  try {
+    return NodeFS.realpathSync.native(target);
+  } catch {
+    return undefined;
+  }
+};
+
+const outsideCheckouts = (
+  candidatePath: string,
+  checkouts: ReadonlyArray<string | null | undefined>,
+): boolean => {
+  for (const checkout of checkouts) {
+    if (checkout && NodeFS.existsSync(checkout) && insideCheckout(candidatePath, checkout)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const isRegularFile = (target: string): boolean => {
+  try {
+    return NodeFS.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+};
+
+export const isWindowsAppAliasStub = (candidatePath: string): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").toLowerCase();
+  return normalized.includes("\\microsoft\\windowsapps\\");
+};
+
+export const windowsNpmCodexCandidates = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const npmRoots = [
+    NodePath.win32.join(appData, "npm", "node_modules"),
+    NodePath.win32.join(localAppData, "pnpm", "global", "5", "node_modules"),
+    NodePath.win32.join(home, ".npm-global", "node_modules"),
+  ];
+  const archSubpaths = [
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+  ];
+  const results: string[] = [
+    NodePath.win32.join(home, ".local", "bin", "codex.exe"),
+    NodePath.win32.join(localAppData, "Programs", "codex", "codex.exe"),
+  ];
+  for (const root of npmRoots) {
+    for (const sub of archSubpaths) {
+      results.push(NodePath.win32.join(root, sub));
+    }
+  }
+  return results;
+};
+
+export const windowsPnpmCandidates = (
+  nodeBin: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  return [
+    NodePath.win32.join(localAppData, "pnpm", "pnpm.exe"),
+    NodePath.win32.join(home, ".local", "share", "pnpm", "pnpm.exe"),
+    NodePath.win32.join(appData, "npm", "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(NodePath.win32.dirname(nodeBin), "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(
+      NodePath.win32.dirname(nodeBin),
+      "node_modules",
+      "corepack",
+      "dist",
+      "pnpm.js",
+    ),
+  ];
+};
+
+export const windowsNpmCliCandidates = (nodeBin: string, cli: "npm" | "npx"): string[] => {
+  const file = cli === "npm" ? "npm-cli.js" : "npx-cli.js";
+  return [
+    NodePath.win32.join(NodePath.win32.dirname(nodeBin), "node_modules", "npm", "bin", file),
+    NodePath.win32.join("C:\\Program Files\\nodejs", "node_modules", "npm", "bin", file),
+  ];
+};
+
+export const isBroadWindowsReadRoot = (
+  candidatePath: string,
+  home: string = NodeOS.homedir(),
+): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const normHome = home.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const broad = new Set([
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\programdata",
+    "c:\\windows",
+    "c:\\users",
+    normHome,
+    `${normHome}\\appdata`,
+    `${normHome}\\appdata\\local`,
+    `${normHome}\\appdata\\roaming`,
+    `${normHome}\\appdata\\local\\programs`,
+  ]);
+  return broad.has(normalized);
+};
+
+const trustedHostSearchDirs = (checkouts: ReadonlyArray<string | null | undefined>): string[] => {
+  const home = NodeOS.homedir();
+  const localAppData = process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const candidates = isWindows
+    ? [
+        ...(process.env.PATH ?? "").split(";"),
+        "C:\\Program Files\\nodejs",
+        "C:\\Program Files\\Git\\cmd",
+        "C:\\Program Files\\Git\\mingw64\\bin",
+        "C:\\Program Files\\Git\\usr\\bin",
+        "C:\\ProgramData\\miniconda3",
+        "C:\\ProgramData\\miniconda3\\Scripts",
+        NodePath.win32.join(home, "miniconda3"),
+        NodePath.win32.join(home, "miniconda3", "Scripts"),
+        NodePath.win32.join(localAppData, "pnpm"),
+        NodePath.win32.join(home, ".local", "bin"),
+        NodePath.win32.join(home, ".cargo", "bin"),
+        "C:\\Program Files\\Go\\bin",
+        "C:\\Program Files\\dotnet",
+      ]
+    : [
+        ...(process.env.PATH ?? "").split(":"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        ...(process.env.FLUTTER_ROOT ? [NodePath.join(process.env.FLUTTER_ROOT, "bin")] : []),
+        NodePath.join(home, "flutter", "bin"),
+        NodePath.join(home, "fvm", "default", "bin"),
+        "/opt/homebrew/share/flutter/bin",
+        NodePath.join(home, ".local", "bin"),
+        NodePath.join(home, ".pyenv", "shims"),
+        NodePath.join(home, ".bun", "bin"),
+        NodePath.join(home, ".cargo", "bin"),
+        "/usr/local/go/bin",
+        NodePath.join(home, "go", "bin"),
+      ];
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  for (const raw of candidates) {
+    const dir = raw.trim();
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    if (!NodeFS.existsSync(dir)) continue;
+    if (!outsideCheckouts(dir, checkouts)) continue;
+    dirs.push(dir);
+  }
+  return dirs;
+};
+
+const findHostBinary = (
+  names: ReadonlyArray<string>,
+  explicitCandidates: ReadonlyArray<string | undefined>,
+  checkouts: ReadonlyArray<string | null | undefined>,
+): string | undefined => {
+  const tryPath = (candidate: string | undefined): string | undefined => {
+    if (!candidate) return undefined;
+    if (isWindows && isWindowsAppAliasStub(candidate)) return undefined;
+    if (!isRegularFile(candidate)) return undefined;
+    const real = realPathSafe(candidate);
+    if (!real || !isRegularFile(real)) return undefined;
+    if (isWindows && isWindowsAppAliasStub(real)) return undefined;
+    if (!outsideCheckouts(real, checkouts)) return undefined;
+    return real;
+  };
+  for (const candidate of explicitCandidates) {
+    const found = tryPath(candidate);
+    if (found) return found;
+  }
+  for (const dir of trustedHostSearchDirs(checkouts)) {
+    for (const name of names) {
+      const found = tryPath(NodePath.join(dir, name));
+      if (found) return found;
+    }
+  }
+  return undefined;
+};
+
+const discoverHostGit = (
+  checkouts: ReadonlyArray<string | null | undefined>,
+  configuredPaths: ReadonlyArray<string> = [],
+): string | undefined => {
+  const explicit: Array<string | undefined> = [...configuredPaths];
+  if (isWindows) {
+    explicit.push(
+      "C:\\Program Files\\Git\\cmd\\git.exe",
+      "C:\\Program Files\\Git\\mingw64\\bin\\git.exe",
+      "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
+      "C:\\Program Files (x86)\\Git\\mingw64\\bin\\git.exe",
+    );
+  } else {
+    try {
+      const execPath = NodeChildProcess.execFileSync("git", ["--exec-path"], {
+        timeout: 5_000,
+        encoding: "utf8",
+      }).trim();
+      if (execPath) explicit.push(NodePath.join(execPath, "git"));
+    } catch {
+      // Fall through to standard paths.
+    }
+    explicit.push("/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git");
+  }
+  return findHostBinary(isWindows ? ["git.exe"] : ["git"], explicit, checkouts);
+};
+
+const discoverWindowsDartSdk = (
+  checkouts: ReadonlyArray<string | null | undefined>,
+):
+  | { readonly dartExe: string; readonly flutterRoot?: string; readonly flutterSnapshot?: string }
+  | undefined => {
+  const home = NodeOS.homedir();
+  const localAppData = process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const extraFlutterBins = [
+    process.env.FLUTTER_ROOT ? NodePath.win32.join(process.env.FLUTTER_ROOT, "bin") : undefined,
+    "C:\\flutter\\bin",
+    "C:\\src\\flutter\\bin",
+    "C:\\tools\\flutter\\bin",
+    "C:\\dev\\flutter\\bin",
+    "D:\\flutter\\bin",
+    NodePath.win32.join(home, "flutter", "bin"),
+    NodePath.win32.join(localAppData, "flutter", "bin"),
+  ].filter((entry): entry is string => Boolean(entry));
+  const searchDirs = [...new Set([...trustedHostSearchDirs(checkouts), ...extraFlutterBins])];
+  for (const dir of searchDirs) {
+    const candidate = NodePath.join(dir, "cache", "dart-sdk", "bin", "dart.exe");
+    const real = isRegularFile(candidate) ? realPathSafe(candidate) : undefined;
+    if (real && outsideCheckouts(real, checkouts)) {
+      const flutterRoot = realPathSafe(NodePath.dirname(dir));
+      const snapshot = NodePath.join(dir, "cache", "flutter_tools.snapshot");
+      const realSnapshot = isRegularFile(snapshot) ? realPathSafe(snapshot) : undefined;
+      return {
+        dartExe: real,
+        ...(flutterRoot && outsideCheckouts(flutterRoot, checkouts) ? { flutterRoot } : {}),
+        ...(realSnapshot && outsideCheckouts(realSnapshot, checkouts)
+          ? { flutterSnapshot: realSnapshot }
+          : {}),
+      };
+    }
+  }
+  return undefined;
+};
+
+const discoverHostNode = (
+  checkouts: ReadonlyArray<string | null | undefined>,
+): string | undefined => {
+  const execBase = NodePath.basename(process.execPath).toLowerCase();
+  const explicit = [
+    execBase === "node" || execBase === "node.exe" ? process.execPath : undefined,
+    ...(isWindows
+      ? ["C:\\Program Files\\nodejs\\node.exe"]
+      : ["/opt/homebrew/bin/node", "/usr/local/bin/node"]),
+  ];
+  return findHostBinary(isWindows ? ["node.exe"] : ["node"], explicit, checkouts);
+};
+
+const safeToolchainReadRoot = (
+  binaryPath: string,
+  checkouts: ReadonlyArray<string | null | undefined>,
+): string | undefined => {
+  const real = realPathSafe(binaryPath);
+  if (!real) return undefined;
+  const home = realPathSafe(NodeOS.homedir());
+  // Prefer well-known toolchain prefixes (Homebrew, /usr/local, nvm/fnm/volta/bun/cargo).
+  for (const prefix of ["/opt/homebrew", "/usr/local", "/Library/Developer/CommandLineTools"]) {
+    const realPrefix = realPathSafe(prefix);
+    if (
+      realPrefix &&
+      (real === realPrefix || real.startsWith(realPrefix + NodePath.sep)) &&
+      outsideCheckouts(realPrefix, checkouts)
+    ) {
+      return realPrefix;
+    }
+  }
+  const parent = NodePath.dirname(NodePath.dirname(real));
+  if (
+    parent &&
+    parent !== NodePath.parse(parent).root &&
+    parent !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(parent, home ?? NodeOS.homedir())) &&
+    outsideCheckouts(parent, checkouts)
+  ) {
+    return parent;
+  }
+  const dir = NodePath.dirname(real);
+  if (
+    dir &&
+    dir !== NodePath.parse(dir).root &&
+    dir !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(dir, home ?? NodeOS.homedir())) &&
+    outsideCheckouts(dir, checkouts)
+  ) {
+    return dir;
+  }
+  return undefined;
+};
+
+const LOCAL_JS_TOOLS = new Set(["vitest", "tsgo", "tsc", "oxlint", "oxfmt", "eslint", "prettier"]);
+// eslint-disable-next-line no-control-regex
+const ADHOC_ARG_BREAK = /[\u0000\r\n]/u;
+
+const resolveAdHocInvocation = (input: {
+  readonly rawArgv: ReadonlyArray<string>;
+  readonly repositoryRoot: string;
+  readonly checkouts: ReadonlyArray<string | null | undefined>;
+}):
+  | {
+      readonly ok: true;
+      readonly argv: ReadonlyArray<string>;
+      readonly readRoots: ReadonlyArray<string>;
+      readonly extraPath: ReadonlyArray<string>;
+      readonly extraEnv?: Readonly<Record<string, string>>;
+      readonly linkNodeModules: boolean;
+    }
+  | { readonly ok: false; readonly reason: string } => {
+  const { rawArgv, repositoryRoot, checkouts } = input;
+  if (rawArgv.length === 0 || rawArgv.length > 64) {
+    return { ok: false, reason: "argv must have between 1 and 64 arguments." };
+  }
+  for (const arg of rawArgv) {
+    if (typeof arg !== "string" || arg.length > 4096 || ADHOC_ARG_BREAK.test(arg)) {
+      return { ok: false, reason: "argv entries must be strings without NUL or line breaks." };
+    }
+  }
+  const first = rawArgv[0]!.trim();
+  const rest = rawArgv.slice(1);
+  if (!first) return { ok: false, reason: "argv[0] must be non-empty." };
+
+  const readRoots = new Set<string>();
+  const extraPath = new Set<string>();
+  const addBinaryRoots = (bin: string) => {
+    const root = safeToolchainReadRoot(bin, checkouts);
+    if (root) readRoots.add(root);
+    const dir = NodePath.dirname(bin);
+    if (outsideCheckouts(dir, checkouts)) extraPath.add(dir);
+  };
+  const hasRepoNodeModules = NodeFS.existsSync(NodePath.join(repositoryRoot, "node_modules"));
+
+  const isBareName = !first.includes("/") && !first.includes("\\");
+  const lower = first.toLowerCase();
+
+  if (isBareName && lower === "vp") {
+    const nodeBin = discoverHostNode(checkouts);
+    if (!nodeBin)
+      return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
+    const vpEntry = NodePath.join(repositoryRoot, "node_modules", "vite-plus", "bin", "vp");
+    if (!NodeFS.existsSync(vpEntry)) {
+      return {
+        ok: false,
+        reason: "vite-plus (vp) is not installed in the repository's node_modules.",
+      };
+    }
+    addBinaryRoots(nodeBin);
+    return {
+      ok: true,
+      argv: [nodeBin, "node_modules/vite-plus/bin/vp", ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      linkNodeModules: true,
+    };
+  }
+
+  if (isBareName && (lower === "pnpm" || LOCAL_JS_TOOLS.has(lower))) {
+    const nodeBin = discoverHostNode(checkouts);
+    if (!nodeBin)
+      return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
+    addBinaryRoots(nodeBin);
+    const pnpmCandidate = findHostBinary(
+      isWindows ? ["pnpm.exe", "pnpm.cjs"] : ["pnpm"],
+      isWindows
+        ? windowsPnpmCandidates(nodeBin)
+        : ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
+      checkouts,
+    );
+    if (!pnpmCandidate) {
+      return { ok: false, reason: "Could not locate host pnpm outside the checkout." };
+    }
+    addBinaryRoots(pnpmCandidate);
+    const pnpmArgs = lower === "pnpm" ? rest : ["exec", first, ...rest];
+    const argv =
+      pnpmCandidate.endsWith(".cjs") ||
+      pnpmCandidate.endsWith(".mjs") ||
+      pnpmCandidate.endsWith(".js")
+        ? [nodeBin, pnpmCandidate, ...pnpmArgs]
+        : [pnpmCandidate, ...pnpmArgs];
+    if (programProblem(argv[0]!) !== undefined) {
+      return {
+        ok: false,
+        reason: `Program '${first}' is not permitted in the verification sandbox.`,
+      };
+    }
+    return {
+      ok: true,
+      argv,
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      linkNodeModules: hasRepoNodeModules,
+    };
+  }
+
+  if (isWindows && isBareName && (lower === "npm" || lower === "npx")) {
+    const nodeBin = discoverHostNode(checkouts);
+    if (!nodeBin)
+      return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
+    addBinaryRoots(nodeBin);
+    const cli = findHostBinary([], windowsNpmCliCandidates(nodeBin, lower), checkouts);
+    if (!cli) {
+      return {
+        ok: false,
+        reason: `Could not locate host ${lower} CLI script outside the checkout.`,
+      };
+    }
+    return {
+      ok: true,
+      argv: [nodeBin, cli, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      linkNodeModules: hasRepoNodeModules,
+    };
+  }
+
+  const resolvePubCache = () => {
+    const home = NodeOS.homedir();
+    const candidates = [
+      process.env.PUB_CACHE,
+      ...(isWindows
+        ? [
+            NodePath.win32.join(
+              process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local"),
+              "Pub",
+              "Cache",
+            ),
+          ]
+        : [NodePath.join(home, ".pub-cache")]),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const real = realPathSafe(candidate);
+      if (real && NodeFS.existsSync(real) && outsideCheckouts(real, checkouts)) {
+        return real;
+      }
+    }
+    return undefined;
+  };
+
+  if (isWindows && isBareName && (lower === "dart" || lower === "dart.exe")) {
+    const dartExe =
+      findHostBinary(["dart.exe"], [], checkouts) ?? discoverWindowsDartSdk(checkouts)?.dartExe;
+    if (!dartExe) {
+      return { ok: false, reason: "Could not locate host dart.exe outside the checkout." };
+    }
+    addBinaryRoots(dartExe);
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (sdk?.flutterRoot) readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [dartExe, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      ...(pubCache ? { extraEnv: { PUB_CACHE: pubCache } } : {}),
+      linkNodeModules: false,
+    };
+  }
+
+  if (isWindows && isBareName && (lower === "flutter" || lower === "flutter.bat")) {
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (!sdk?.flutterSnapshot || !sdk.flutterRoot) {
+      return {
+        ok: false,
+        reason:
+          "Could not locate Flutter SDK's native dart.exe and flutter_tools.snapshot outside the checkout.",
+      };
+    }
+    addBinaryRoots(sdk.dartExe);
+    readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [sdk.dartExe, "--disable-dart-dev", sdk.flutterSnapshot, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      extraEnv: {
+        FLUTTER_ROOT: sdk.flutterRoot,
+        ...(pubCache ? { PUB_CACHE: pubCache } : {}),
+      },
+      linkNodeModules: false,
+    };
+  }
+
+  let resolvedProgram: string | undefined;
+  if (isBareName) {
+    const names = isWindows
+      ? lower === "python3"
+        ? ["python3.exe", "python.exe"]
+        : lower.endsWith(".exe")
+          ? [first]
+          : [`${first}.exe`]
+      : [first];
+    resolvedProgram =
+      lower === "node" || lower === "node.exe"
+        ? discoverHostNode(checkouts)
+        : lower === "git" || lower === "git.exe"
+          ? discoverHostGit(checkouts)
+          : findHostBinary(names, [], checkouts);
+    if (!resolvedProgram) {
+      return {
+        ok: false,
+        reason: `Could not locate host program '${first}' outside the checkout.`,
+      };
+    }
+  } else {
+    if (!isRegularFile(first)) {
+      return { ok: false, reason: `Program '${first}' does not exist.` };
+    }
+    const real = realPathSafe(first);
+    if (!real || !outsideCheckouts(real, checkouts)) {
+      return {
+        ok: false,
+        reason: "Verification programs must live outside the repository and worktree.",
+      };
+    }
+    resolvedProgram = real;
+  }
+
+  const problem = programProblem(resolvedProgram);
+  if (problem !== undefined) {
+    return {
+      ok: false,
+      reason: `Program '${first}' cannot be executed directly (${problem}); pass an interpreter or native test executable instead of a shell or script.`,
+    };
+  }
+  addBinaryRoots(resolvedProgram);
+  // Also expose host node if node_modules are linked so child scripts find node.
+  const hostNode = discoverHostNode(checkouts);
+  if (hostNode && hasRepoNodeModules) addBinaryRoots(hostNode);
+  return {
+    ok: true,
+    argv: [resolvedProgram, ...rest],
+    readRoots: [...readRoots],
+    extraPath: [...extraPath],
+    linkNodeModules: hasRepoNodeModules,
+  };
+};
 
 /** The first element that satisfies an async predicate, checked in order. */
 const findAsync = async <A>(items: ReadonlyArray<A>, test: (item: A) => Promise<boolean>) => {
@@ -170,7 +877,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
   Effect.gen(function* () {
     const runner = options.runner ?? runVerification;
     const vibeStore = yield* VibeStore;
-    const { stateDir } = yield* ServerConfig;
+    const projections = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+    const { stateDir, baseDir } = yield* ServerConfig;
     const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());
 
@@ -182,13 +890,45 @@ export const makeWith = (options: VerificationOptions = {}) =>
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
         await pruneReceipts(receipts).catch(() => undefined);
         await removeRunFolder(runsDirectory);
+        await sweepRunTempDirectories(runsDirectory, { stateDir, baseDir }).catch(() => undefined);
       });
     }
     // One reservation per command and commit, held from the moment a run is
     // accepted until it has finished and cleaned up. Only its own run releases it.
     const inFlight = new Map<string, string>();
+    const settledWaiters = new Map<string, Array<() => void>>();
+    const waitForSettled = (receiptId: string, timeoutMs: number): Promise<void> => {
+      if (timeoutMs <= 0) return Promise.resolve();
+      const stillRunning = [...inFlight.values()].includes(receiptId);
+      if (!stillRunning) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve();
+        }, timeoutMs);
+        const done = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const cleanup = () => {
+          const list = settledWaiters.get(receiptId);
+          if (!list) return;
+          const next = list.filter((fn) => fn !== done);
+          if (next.length === 0) settledWaiters.delete(receiptId);
+          else settledWaiters.set(receiptId, next);
+        };
+        const list = settledWaiters.get(receiptId) ?? [];
+        list.push(done);
+        settledWaiters.set(receiptId, list);
+      });
+    };
     const release = (key: string, receiptId: string) => {
       if (inFlight.get(key) === receiptId) inFlight.delete(key);
+      const waiters = settledWaiters.get(receiptId);
+      if (waiters) {
+        settledWaiters.delete(receiptId);
+        for (const resolve of waiters) resolve();
+      }
     };
 
     // Runs go one at a time through a promise chain that settles only when a
@@ -303,13 +1043,66 @@ export const makeWith = (options: VerificationOptions = {}) =>
         : { reason: "No runner commands are configured for this repository.", broken: false };
     };
 
+    const hasFullAccessForItem = (item: { readonly workerThreadId?: ThreadId | null }) =>
+      Effect.gen(function* () {
+        if (Option.isNone(projections) || !item.workerThreadId) return true;
+        const shell = yield* projections.value
+          .getThreadShellById(item.workerThreadId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(shell)) return true;
+        return shell.value.runtimeMode === "full-access";
+      });
+
+    const adHocHostReady = (
+      repositoryRoot: string | null | undefined,
+      worktreePath?: string | null,
+    ) => {
+      if (!store || !repositoryRoot) return null;
+      const realRepo = realPathSafe(repositoryRoot);
+      if (!realRepo) return null;
+      const checkouts = [repositoryRoot, worktreePath];
+      const loaded = loadVerificationConfig(stateDir);
+      const configuredGit =
+        loaded.status === "ok" ? loaded.config.projects.map((p) => p.git.path) : [];
+      const gitPath = discoverHostGit(checkouts, configuredGit);
+      if (!gitPath) return null;
+      return { repositoryRoot: realRepo, gitPath, store };
+    };
+
     const list: VibeVerificationShape["list"] = (threadId) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
         const setup = configured(item.repositoryRoot, item.worktreePath);
-        if (!("project" in setup)) return { enabled: false, reason: setup.reason, commands: [] };
-        const { project } = setup;
+        const fullAccess = yield* hasFullAccessForItem(item);
+        const adHoc =
+          !("project" in setup) && setup.broken
+            ? null
+            : fullAccess
+              ? adHocHostReady(item.repositoryRoot, item.worktreePath)
+              : null;
         const commit = review.reviewedCommit;
+
+        if (!("project" in setup)) {
+          if (!adHoc) return { enabled: false, reason: setup.reason, commands: [] };
+          const allReceipts = (yield* io(() => listReceipts(adHoc.store))).filter(
+            (r) =>
+              r.adHoc === true && r.repositoryRoot === adHoc.repositoryRoot && r.commit === commit,
+          );
+          const adHocReceipts: ReceiptSummary[] = [];
+          for (const receipt of allReceipts) {
+            adHocReceipts.push(yield* io(() => summary(adHoc.store, receipt, undefined, true)));
+          }
+          return {
+            enabled: true,
+            adHocSupported: true,
+            ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
+            hint: "Ad-hoc isolated worktree verification is active on this Full Access board (no vibe-verification.json needed). Call vibe_verification with action='run' and argv=[...] (e.g. ['flutter','test','<test>'], ['pytest','<test>'], ['python','-m','unittest','<test>'], ['pnpm','exec','vp','test','run','<test>'], or ['node','--test','<file>']) and criteria=['C1', …] naming the criteria the command proves, to run commands against a clean temporary checkout of this exact commit with your host toolchains and obtain a Solla-proven receipt. The receipt can be cited only for those criteria.",
+            commands: [],
+            adHocReceipts,
+          };
+        }
+
+        const { project } = setup;
         // The tree comes from the verified commit object; runs never read a working tree.
         const tree = commit
           ? yield* Effect.promise(() =>
@@ -345,6 +1138,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
               ? { kind: "partial", roots: command.includeRoots }
               : { kind: "full", roots: [] },
             commandHash: hash,
+            criteria: command.criteria ?? [],
             ...(current
               ? { receipt: yield* io(() => summary(setup.store, current, project)) }
               : {}),
@@ -359,11 +1153,22 @@ export const makeWith = (options: VerificationOptions = {}) =>
               : {}),
           });
         }
+        const adHocReceipts: ReceiptSummary[] = [];
+        if (adHoc && commit) {
+          for (const r of receipts.filter(
+            (entry) => entry.adHoc === true && entry.commit === commit,
+          )) {
+            adHocReceipts.push(yield* io(() => summary(setup.store, r, undefined, true)));
+          }
+        }
         return {
           enabled: true,
+          hint: `Cite a receipt only for a criterion its command lists in criteria (ad-hoc runs: the criteria given with argv). A command with no criteria proves none until the owner binds it in vibe-verification.json${adHoc ? "; use an ad-hoc run with criteria instead" : ""}.`,
+          ...(adHoc ? { adHocSupported: true } : {}),
           ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
           ...(tree ? { tree } : {}),
           commands,
+          ...(adHocReceipts.length > 0 ? { adHocReceipts } : {}),
         };
       });
 
@@ -371,17 +1176,37 @@ export const makeWith = (options: VerificationOptions = {}) =>
       Effect.gen(function* () {
         const { item } = yield* scopeFor(threadId);
         const setup = configured(item.repositoryRoot, item.worktreePath);
-        if (!("project" in setup)) return yield* fail(setup.reason);
-        const receipt = yield* io(() => readReceipt(setup.store, receiptId));
-        if (!receipt || receipt.repositoryRoot !== setup.project.repositoryRoot)
+        const receiptStore = "project" in setup ? setup.store : !setup.broken ? store : undefined;
+        if (!receiptStore) {
+          return yield* fail(
+            "project" in setup ? "The receipt store is unavailable." : setup.reason,
+          );
+        }
+        const receipt = yield* io(() => readReceipt(receiptStore, receiptId));
+        const realRepo = item.repositoryRoot ? realPathSafe(item.repositoryRoot) : undefined;
+        const allowedRoots = new Set(
+          [
+            "project" in setup ? setup.project.repositoryRoot : undefined,
+            realRepo,
+            item.repositoryRoot ?? undefined,
+          ].filter((v): v is string => Boolean(v)),
+        );
+        if (!receipt || !allowedRoots.has(receipt.repositoryRoot))
           return yield* fail("No such receipt for this repository.");
         return yield* io(async () => ({
           receipt,
-          provesCommit: await provesOwnCommit(setup.store, receipt, setup.project),
+          provesCommit:
+            "project" in setup && !receipt.adHoc
+              ? await provesOwnCommit(receiptStore, receipt, setup.project)
+              : receipt.adHoc === true &&
+                (await receiptProves(receiptStore, receipt, {
+                  commit: receipt.commit,
+                  commandHash: receipt.commandHash,
+                })),
           artifacts: await Promise.all(
             receipt.artifacts.map(async (artifact) => {
               const data = await readArtifact(
-                setup.store,
+                receiptStore,
                 receipt,
                 artifact.name,
                 MAX_ARTIFACT_TEXT,
@@ -397,7 +1222,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const run: VibeVerificationShape["run"] = (threadId, commandId) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
-        if (review.status !== "running" || item.activeReviewId !== review.reviewId)
+        if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");
@@ -438,6 +1263,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const request = {
             store: setup.store,
             runsDirectory,
+            stateDir,
+            ...(baseDir ? { baseDir } : {}),
             project,
             command,
             commit,
@@ -462,11 +1289,162 @@ export const makeWith = (options: VerificationOptions = {}) =>
         );
       });
 
+    const runAdHoc: VibeVerificationShape["runAdHoc"] = (threadId, input) =>
+      Effect.gen(function* () {
+        const { review, item } = yield* scopeFor(threadId);
+        if (!isReviewOpenToReviewer(item, review))
+          return yield* fail("Only the open review can start a run.");
+        const commit = review.reviewedCommit;
+        if (!commit) return yield* fail("This review has no exact commit to verify.");
+        const setup = configured(item.repositoryRoot, item.worktreePath);
+        if (!("project" in setup) && setup.broken) return yield* fail(setup.reason);
+        if (!(yield* hasFullAccessForItem(item))) {
+          return yield* fail(
+            "Ad-hoc verification runs require Full access on this Vibe board or a configured command in vibe-verification.json.",
+          );
+        }
+        const host = adHocHostReady(item.repositoryRoot, item.worktreePath);
+        if (!host) {
+          return yield* fail(
+            "Ad-hoc verification requires Git installed outside the repository and a private receipt store.",
+          );
+        }
+        // The run is bound to these criteria for good: they are part of its identity,
+        // so a receipt started for C1 is never reused for C2.
+        const criteria = [...new Set(input.criteria)].toSorted(
+          (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
+        );
+        if (!isCommandCriteria(criteria))
+          return yield* fail(
+            "criteria must list the criterion IDs (such as C1) this run proves; its receipt counts for those only.",
+          );
+        if (input.cwd !== undefined) {
+          const cwdProblem = repoPathProblem(input.cwd);
+          if (cwdProblem) return yield* fail(`Invalid cwd: ${cwdProblem}.`);
+        }
+        if (input.includeRoots !== undefined) {
+          if (input.includeRoots.length === 0 || input.includeRoots.length > 64) {
+            return yield* fail("includeRoots must contain between 1 and 64 repository paths.");
+          }
+          for (const rootPath of input.includeRoots) {
+            const rootProblem = repoPathProblem(rootPath);
+            if (rootProblem)
+              return yield* fail(`Invalid includeRoots entry '${rootPath}': ${rootProblem}.`);
+          }
+        }
+        const resolved = resolveAdHocInvocation({
+          rawArgv: input.argv,
+          repositoryRoot: host.repositoryRoot,
+          checkouts: [item.repositoryRoot, item.worktreePath],
+        });
+        if (!resolved.ok) return yield* fail(resolved.reason);
+
+        const gitSha = yield* io(() => hashFile(host.gitPath, 2 * 1024 * 1024 * 1024));
+        if (!gitSha) {
+          return yield* fail("Could not verify host Git binary.");
+        }
+        const timeoutSeconds = Math.min(1800, Math.max(5, Math.floor(input.timeoutSeconds ?? 300)));
+        const waitSeconds = Math.min(300, Math.max(0, Math.floor(input.waitSeconds ?? 120)));
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? [], criteria])).slice(0, 16)}`;
+        const command: VerificationCommand = {
+          id: commandId,
+          argv: [...resolved.argv],
+          criteria,
+          ...(input.includeRoots ? { includeRoots: [...input.includeRoots] } : {}),
+          timeoutSeconds,
+          resultFiles: [],
+          captureStdout: true,
+        };
+        const project: VerificationProject = {
+          repositoryRoot: host.repositoryRoot,
+          codex: { path: "host-worktree", sha256: "0".repeat(64) },
+          git: { path: host.gitPath, sha256: gitSha },
+          ...(resolved.readRoots.length > 0 ? { readRoots: [...resolved.readRoots] } : {}),
+          ...(resolved.extraEnv ? { env: resolved.extraEnv } : {}),
+          commands: [command],
+        };
+        const hash = commandHash(project, command);
+        const key = receiptKey(project, command, commit);
+        const reserved = inFlight.get(key);
+        if (reserved) {
+          if (waitSeconds > 0) yield* io(() => waitForSettled(reserved, waitSeconds * 1000));
+          const current = yield* io(() => readReceipt(host.store, reserved));
+          if (!current) return yield* fail("A run of this command is starting; try again shortly.");
+          return {
+            receipt: yield* io(() => summary(host.store, current, undefined, true)),
+            reused: true,
+          };
+        }
+        if (inFlight.size >= MAX_QUEUED_RUNS)
+          return yield* fail("The runner already has a full queue; try again when a run finishes.");
+        const receiptId = newReceiptId();
+        inFlight.set(key, receiptId);
+        let accepted = false;
+        const launched = yield* Effect.gen(function* () {
+          const existing = yield* io(async () =>
+            findAsync(
+              (await listReceipts(host.store)).filter(
+                (receipt) => receipt.adHoc === true && receipt.key === key,
+              ),
+              (receipt) => receiptProves(host.store, receipt, { commit, commandHash: hash }),
+            ),
+          );
+          if (existing) {
+            return {
+              receipt: yield* io(() => summary(host.store, existing, undefined, true)),
+              reused: true,
+              waited: true as const,
+            };
+          }
+          const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
+            store: host.store,
+            runsDirectory,
+            stateDir,
+            ...(baseDir ? { baseDir } : {}),
+            project,
+            command,
+            commit,
+            key,
+            receiptId,
+            now,
+            adHoc: true,
+            executionMode: "host-worktree",
+            ...(item.worktreePath ? { builderWorktreePath: item.worktreePath } : {}),
+            linkNodeModules: resolved.linkNodeModules,
+            ...(input.cwd ? { cwdRelative: input.cwd } : {}),
+            ...(resolved.extraPath.length > 0 ? { extraPath: resolved.extraPath } : {}),
+          };
+          const first = startingReceipt(request);
+          yield* Effect.try({
+            try: () => saveReceipt(host.store, first),
+            catch: () => fail("The runner's receipts could not be read or written."),
+          });
+          enqueue(request);
+          accepted = true;
+          return { receiptId, reused: false, waited: false as const };
+        }).pipe(Effect.ensuring(Effect.sync(() => accepted || release(key, receiptId))));
+
+        if (launched.waited) {
+          return { receipt: launched.receipt, reused: true };
+        }
+        if (waitSeconds > 0) {
+          yield* io(() => waitForSettled(launched.receiptId, waitSeconds * 1000));
+        }
+        const latest = yield* io(() => readReceipt(host.store, launched.receiptId));
+        if (!latest) return yield* fail("The verification receipt could not be read.");
+        return {
+          receipt: yield* io(() => summary(host.store, latest, undefined, true)),
+          reused: false,
+        };
+      });
+
     const gate: VibeVerificationShape["gate"] = (input) =>
       Effect.promise(() =>
         evaluateGate(input).catch(() => ({
-          provenReceipts: new Set<string>(),
+          provenReceipts: new Map<string, ProvenReceipt>(),
           blockers: ["The runner's receipts could not be read; approvals wait until they can"],
+          available: false,
         })),
       );
 
@@ -476,22 +1454,52 @@ export const makeWith = (options: VerificationOptions = {}) =>
       commit,
     }: Parameters<VibeVerificationShape["gate"]>[0]): Promise<RunnerGate> => {
       const setup = configured(repositoryRoot, worktreePath);
-      if (!("project" in setup))
+      if (!("project" in setup)) {
+        if (setup.broken) {
+          return {
+            provenReceipts: new Map<string, ProvenReceipt>(),
+            blockers: [`${setup.reason} Approvals wait until this is fixed`],
+            available: false,
+          };
+        }
+        const adHoc = adHocHostReady(repositoryRoot, worktreePath);
+        const proven = new Map<string, ProvenReceipt>();
+        if (adHoc && commit) {
+          const receipts = (await listReceipts(adHoc.store)).filter(
+            (receipt) =>
+              receipt.adHoc === true &&
+              receipt.repositoryRoot === adHoc.repositoryRoot &&
+              receipt.commit === commit,
+          );
+          for (const receipt of receipts) {
+            if (
+              await receiptProves(adHoc.store, receipt, {
+                commit,
+                commandHash: receipt.commandHash,
+              })
+            ) {
+              proven.set(receipt.receiptId, adHocProof(receipt));
+            }
+          }
+        }
         return {
-          provenReceipts: new Set<string>(),
-          blockers: setup.broken ? [`${setup.reason} Approvals wait until this is fixed`] : [],
+          provenReceipts: proven,
+          blockers: [],
+          available: adHoc !== null,
         };
+      }
       const required = setup.project.commands.filter((command) => command.required);
       if (!commit)
         return {
-          provenReceipts: new Set<string>(),
+          provenReceipts: new Map<string, ProvenReceipt>(),
           blockers: required.map(
             (command) =>
               `Required runner check ${command.id} needs an exact commit; this review has none`,
           ),
+          available: hostSupportsSandbox(),
         };
       const { project } = setup;
-      const proven = new Set<string>();
+      const proven = new Map<string, ProvenReceipt>();
       const blockers: string[] = [];
       const receipts = (await listReceipts(setup.store)).filter(
         (receipt) => receipt.repositoryRoot === project.repositoryRoot && receipt.commit === commit,
@@ -501,14 +1509,21 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const passed: VerificationReceipt[] = [];
         for (const receipt of receipts)
           if (
+            !receipt.adHoc &&
             receipt.commandId === command.id &&
             (await receiptProves(setup.store, receipt, { commit, commandHash: hash }))
           )
             passed.push(receipt);
-        for (const receipt of passed) proven.add(receipt.receiptId);
+        for (const receipt of passed)
+          proven.set(receipt.receiptId, {
+            commandId: command.id,
+            adHoc: false,
+            criteria: command.criteria ?? [],
+          });
         if (command.required && passed.length === 0) {
           const latest = receipts.find(
-            (receipt) => receipt.commandId === command.id && receipt.commandHash === hash,
+            (receipt) =>
+              !receipt.adHoc && receipt.commandId === command.id && receipt.commandHash === hash,
           );
           blockers.push(
             `Required runner check ${command.id} has no passed receipt for ${commit.slice(0, 12)}` +
@@ -518,7 +1533,23 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
         }
       }
-      return { provenReceipts: proven, blockers };
+      // Also include any Solla-proven ad-hoc receipts recorded for this exact commit.
+      for (const receipt of receipts) {
+        if (
+          receipt.adHoc === true &&
+          (await receiptProves(setup.store, receipt, {
+            commit,
+            commandHash: receipt.commandHash,
+          }))
+        ) {
+          proven.set(receipt.receiptId, adHocProof(receipt));
+        }
+      }
+      return {
+        provenReceipts: proven,
+        blockers,
+        available: hostSupportsSandbox() || adHocHostReady(repositoryRoot, worktreePath) !== null,
+      };
     };
 
     const check: VibeVerificationShape["check"] = Effect.promise((signal) =>
@@ -533,7 +1564,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
       ),
     );
 
-    return VibeVerification.of({ list, get, run, check, gate });
+    return VibeVerification.of({ list, get, run, runAdHoc, check, gate });
   });
 
 export const make = makeWith();
@@ -541,7 +1572,11 @@ export const make = makeWith();
 export const VibeVerificationLive = Layer.effect(VibeVerification, make);
 
 /** The gate when the service is not provided, as in tests: no runner, nothing proven. */
-export const noRunnerGate: RunnerGate = { provenReceipts: new Set(), blockers: [] };
+export const noRunnerGate: RunnerGate = {
+  provenReceipts: new Map(),
+  blockers: [],
+  available: false,
+};
 
 export const runnerGateFor = (input: Parameters<VibeVerificationShape["gate"]>[0]) =>
   Effect.serviceOption(VibeVerification).pipe(
