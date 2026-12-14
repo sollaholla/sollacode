@@ -1,0 +1,191 @@
+// @effect-diagnostics nodeBuiltinImport:off - Shared host-tool and diagnostic helpers for real-sandbox integration tests.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { isWindows } from "./files.ts";
+import type { VerificationReceipt } from "./receipts.ts";
+import { runLayout, sandboxArgs, sandboxEnv } from "./sandbox.ts";
+
+export function expectedSandboxContainment(): "windows-mxc" | "macos-seatbelt" | "linux-codex" {
+  if (isWindows) return "windows-mxc";
+  if (NodeOS.type() === "Darwin") return "macos-seatbelt";
+  return "linux-codex";
+}
+
+export function runGit(cwd: string, ...args: string[]): string {
+  return NodeChildProcess.execFileSync("git", args, {
+    cwd,
+    env: {
+      PATH: process.env.PATH ?? "",
+      ...(isWindows
+        ? {
+            SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
+            SystemDrive: (process.env.SystemRoot ?? "C:\\Windows").slice(0, 2),
+            USERPROFILE: process.env.USERPROFILE ?? NodeOS.homedir(),
+            TEMP: process.env.TEMP ?? NodeOS.tmpdir(),
+            TMP: process.env.TMP ?? NodeOS.tmpdir(),
+          }
+        : {}),
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: NodeOS.devNull,
+      GIT_AUTHOR_NAME: "Example",
+      GIT_AUTHOR_EMAIL: "dev@example.com",
+      GIT_COMMITTER_NAME: "Example",
+      GIT_COMMITTER_EMAIL: "dev@example.com",
+    },
+  })
+    .toString("utf8")
+    .trim();
+}
+
+export function resolveGitBinary(repo: string): string {
+  const execPath = runGit(repo, "--exec-path");
+  const candidate = NodePath.join(execPath, isWindows ? "git.exe" : "git");
+  if (NodeFS.existsSync(candidate)) {
+    return NodeFS.realpathSync.native(candidate);
+  }
+  const located = NodeChildProcess.execFileSync(isWindows ? "where" : "which", ["git"], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split(/\r?\n/u)[0];
+  NodeAssert.ok(located, "could not locate git binary");
+  return NodeFS.realpathSync.native(located);
+}
+
+function pathWithin(candidate: string, parent: string): boolean {
+  const a = isWindows ? candidate.toLowerCase() : candidate;
+  const b = isWindows ? parent.toLowerCase() : parent;
+  const prefix = b.endsWith(NodePath.sep) ? b : b + NodePath.sep;
+  return a === b || a.startsWith(prefix);
+}
+
+/**
+ * Minimal read roots needed to execute `process.execPath` inside Codex's
+ * `:minimal` sandbox profile without exposing the test root or canaries.
+ */
+export function nodeReadRoots(nodeBinary: string, excludedRoot: string): string[] {
+  const realNode = NodeFS.realpathSync.native(nodeBinary);
+  const realExcluded = NodeFS.realpathSync.native(excludedRoot);
+  const candidates = new Set<string>();
+  const add = (dir: string) => {
+    try {
+      const resolved = NodeFS.realpathSync.native(dir);
+      // Never grant the test root or a parent of it (such as the user home dir).
+      if (pathWithin(realExcluded, resolved) || pathWithin(resolved, realExcluded)) {
+        return;
+      }
+      candidates.add(resolved);
+    } catch {
+      // Ignore nonexistent optional directories.
+    }
+  };
+  if (isWindows) {
+    add(NodePath.dirname(realNode));
+    add(NodePath.dirname(nodeBinary));
+  } else {
+    const binDir = NodePath.dirname(realNode);
+    add(binDir);
+    const prefixDir = NodePath.dirname(binDir);
+    if (prefixDir !== "/" && prefixDir !== "/usr" && prefixDir !== "/usr/local") {
+      add(prefixDir);
+    }
+    if (realNode.startsWith("/opt/homebrew/")) {
+      add("/opt/homebrew");
+    } else if (realNode.startsWith("/usr/local/Cellar/")) {
+      add("/usr/local");
+    }
+    add(NodePath.dirname(nodeBinary));
+  }
+  return [...candidates];
+}
+
+function readSysctlText(filePath: string): string {
+  try {
+    return NodeFS.readFileSync(filePath, "utf8").trim();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "ERR";
+    return `<${code}>`;
+  }
+}
+
+/**
+ * Collects Linux kernel/userns/AppArmor diagnostics and one direct sandbox
+ * probe stderr when `runSelfTest` fails on a Linux runner so CI logs record
+ * the concrete failure reason rather than skipping silently.
+ */
+export function diagnoseLinuxSelfTestFailure(
+  receipt: VerificationReceipt,
+  codexBinary: string,
+  scratchParent: string,
+): string {
+  const failedChecks = (receipt.selfTest?.checks ?? [])
+    .filter((entry) => !entry.passed)
+    .map((entry) => entry.name);
+  const probeRoot = NodeFS.mkdtempSync(NodePath.join(scratchParent, "linux-diag-"));
+  let probeOutput = "";
+  try {
+    const layout = runLayout(probeRoot);
+    for (const dir of [
+      layout.work,
+      layout.output,
+      layout.tmp,
+      layout.home,
+      layout.codexHome,
+      layout.localAppData,
+      layout.canary,
+    ]) {
+      NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    const probe = NodeChildProcess.spawnSync(
+      codexBinary,
+      sandboxArgs({ readRoots: [], layout }, "solla_linux_diag", ["/usr/bin/true"], false),
+      {
+        cwd: layout.root,
+        env: sandboxEnv(layout, {}, false),
+        encoding: "utf8",
+        timeout: 15_000,
+      },
+    );
+    const stderr = (probe.stderr ?? "").trim().replace(/\s+/gu, " ").slice(0, 600);
+    const stdout = (probe.stdout ?? "").trim().replace(/\s+/gu, " ").slice(0, 300);
+    probeOutput = `exit=${String(probe.status)} signal=${String(probe.signal)} stderr=${JSON.stringify(stderr)} stdout=${JSON.stringify(stdout)}`;
+  } catch (error) {
+    probeOutput = `probe-error=${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    NodeFS.rmSync(probeRoot, { recursive: true, force: true });
+  }
+
+  const summary = [
+    `reason=${receipt.reason ?? "unknown"}`,
+    `failedChecks=[${failedChecks.join(", ")}]`,
+    `codexVersion=${receipt.adapter.codexVersion ?? "unknown"}`,
+    `kernel=${NodeOS.release()}/${NodeOS.machine()}`,
+    `lsm=${readSysctlText("/sys/kernel/security/lsm")}`,
+    `unprivileged_userns_clone=${readSysctlText("/proc/sys/kernel/unprivileged_userns_clone")}`,
+    `apparmor_restrict_unprivileged_userns=${readSysctlText("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")}`,
+    `probe=(${probeOutput})`,
+  ].join("; ");
+
+  process.stderr.write(`LINUX_SANDBOX_SELF_TEST_REASON: ${summary}\n`);
+  return summary;
+}
+
+export function assertSandboxPassedOrDiagnose(
+  receipt: VerificationReceipt,
+  codexBinary: string,
+  scratchParent: string,
+): void {
+  if (
+    receipt.status === "unsupported" &&
+    receipt.selfTest?.passed === false &&
+    NodeOS.type() === "Linux"
+  ) {
+    const detail = diagnoseLinuxSelfTestFailure(receipt, codexBinary, scratchParent);
+    NodeAssert.fail(`Linux sandbox self-test failed on this host: ${detail}`);
+  }
+  NodeAssert.equal(receipt.status, "passed", receipt.reason);
+}

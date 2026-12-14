@@ -261,7 +261,9 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
       ? ("windows-mxc" as const)
       : platform === "macos"
         ? ("macos-seatbelt" as const)
-        : undefined;
+        : platform === "linux"
+          ? ("linux-codex" as const)
+          : undefined;
   return {
     version: 1,
     receiptId: request.receiptId ?? newReceiptId(),
@@ -637,14 +639,16 @@ export async function runVerification(request: RunRequest): Promise<Verification
   }
 
   // Windows uses the unelevated MXC sandbox; macOS uses Codex's Seatbelt
-  // profile plus process-group cleanup and survivor detection. Both require
+  // profile; Linux uses Codex's Landlock/bwrap sandbox. All require
   // runSelfTest to prove filesystem and network isolation before every run.
   const isMacOs = NodeOS.type() === "Darwin";
-  const contained = isWindows || (isMacOs && request.allowUncontainedHostForTests !== false);
+  const isLinux = NodeOS.type() === "Linux";
+  const supportedHost = isWindows || isMacOs || isLinux;
+  const contained = supportedHost && request.allowUncontainedHostForTests !== false;
   if (!contained)
     return finish(
       "unsupported",
-      "this host does not support sandboxed verification runs (requires Windows or macOS)",
+      "this host does not support sandboxed verification runs (requires Windows, macOS, or Linux)",
     );
   const limits = limitsFor(project);
 
@@ -716,8 +720,16 @@ export async function runVerification(request: RunRequest): Promise<Verification
     const selfTest = await runSelfTest(spec, signal);
     if (stopped()) return interrupted();
     receipt = { ...receipt, selfTest: { passed: selfTest.passed, checks: [...selfTest.checks] } };
-    if (!selfTest.passed)
-      return finish("unsupported", "the sandbox self-test did not prove isolation on this host");
+    if (!selfTest.passed) {
+      const failedChecks = selfTest.checks
+        .filter((entry) => !entry.passed)
+        .map((entry) => entry.name);
+      const detail = failedChecks.length > 0 ? `: ${failedChecks.join(", ")}` : "";
+      return finish(
+        "unsupported",
+        `the sandbox self-test did not prove isolation on this host${detail}`,
+      );
+    }
 
     const program = command.argv[0]!;
     const toolSha = await hashFile(program, MAX_HASHED_TOOL_BYTES, signal);

@@ -69,7 +69,7 @@ export const VerificationReceipt = Schema.Struct({
     platform: Text(32),
     windowsMxc: Schema.Boolean,
     containment: Schema.optionalKey(
-      Schema.Literals(["windows-mxc", "macos-seatbelt", "host-worktree"]),
+      Schema.Literals(["windows-mxc", "macos-seatbelt", "linux-codex", "host-worktree"]),
     ),
   }),
   adHoc: Schema.optionalKey(Schema.Boolean),

@@ -191,7 +191,8 @@ const summary = async (
   ...(receipt.finishedAt ? { finishedAt: receipt.finishedAt } : {}),
 });
 
-const hostSupportsSandbox = () => isWindows || NodeOS.type() === "Darwin";
+const hostSupportsSandbox = () =>
+  isWindows || NodeOS.type() === "Darwin" || NodeOS.type() === "Linux";
 
 const realPathSafe = (target: string): string | undefined => {
   try {
