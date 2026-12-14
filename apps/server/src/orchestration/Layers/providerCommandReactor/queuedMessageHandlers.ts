@@ -39,6 +39,7 @@ export function makeQueuedMessageHandlers(
     orchestrationEngine,
     projectionSnapshotQuery,
     providerService,
+    vibeStore,
     threadWorkObligations,
     threadWorkScheduler,
     serverCommandId,
@@ -186,6 +187,12 @@ export function makeQueuedMessageHandlers(
           );
           if (delivered.has(String(messageId))) return;
         }
+      }
+
+      if (vibeStore.processes) {
+        yield* vibeStore.processes
+          .activateQueuedForUserResume(threadId)
+          .pipe(Effect.ignoreCause({ log: true }));
       }
 
       // Use durable event order, not handler execution time: a second press

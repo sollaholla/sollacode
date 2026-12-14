@@ -1,4 +1,6 @@
 import {
+  DurableJobControl,
+  DurableJobSnapshot,
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
@@ -189,11 +191,43 @@ export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Typ
 export const VibeVerificationInput = Schema.Struct({
   action: Schema.Literals(["list", "get", "run"]).annotate({
     description:
-      "list: owner-approved commands, this review's commit and receipts. get: one receipt with its result files. run: start a command on this review's exact commit, or reuse a passed receipt.",
+      "list: available commands, ad-hoc support, this review's commit and receipts. get: one receipt with its result files. run: start a listed command by commandId OR execute an ad-hoc command via argv on this review's exact commit inside Solla's isolated sandbox.",
   }),
   commandId: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(64)).annotate({
       description: "For run: a command id from list.",
+    }),
+  ),
+  argv: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(4096)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(64))
+      .annotate({
+        description:
+          "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']). Shells like sh/bash/cmd are refused.",
+      }),
+  ),
+  includeRoots: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(512)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(64))
+      .annotate({
+        description: "Optional repo-relative paths for a partial snapshot during an ad-hoc run.",
+      }),
+  ),
+  cwd: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(512)).annotate({
+      description:
+        "Optional repo-relative working subdirectory inside the snapshot for an ad-hoc run.",
+    }),
+  ),
+  timeoutSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 1800 })).annotate({
+      description: "Optional command timeout in seconds for an ad-hoc run (default 300).",
+    }),
+  ),
+  waitSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 300 })).annotate({
+      description:
+        "Optional seconds to wait for an ad-hoc run to complete before returning (default 120).",
     }),
   ),
   receiptId: Schema.optionalKey(
@@ -241,6 +275,7 @@ export type VibeBoardRoleModelInput = typeof VibeBoardRoleModelInput.Type;
 export const VibeBoardToolAction = Schema.Literals([
   "get_board",
   "get_item_detail",
+  "durable_jobs",
   "list_boards",
   "provider_usage",
   "create_item",
@@ -266,9 +301,10 @@ export const VibeBoardToolAction = Schema.Literals([
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 
 export const VibeBoardToolInput = Schema.Struct({
+  durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -405,7 +441,7 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: `For update_board: review rounds per item before pausing in Needs you (1-${VIBE_MAX_REVIEW_ROUNDS_LIMIT}). Applies to items created afterwards and to each Retry from the limit.`,
+    description: "Legacy optional field; review rounds are unlimited.",
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
@@ -512,6 +548,7 @@ export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
 
 export const VibeBoardToolResult = Schema.Struct({
   action: VibeBoardToolAction,
+  durableJobs: Schema.optionalKey(DurableJobSnapshot),
   detail: Schema.String,
   board: Schema.optional(VibeBoardSnapshot),
   overview: Schema.optional(VibeOverview),

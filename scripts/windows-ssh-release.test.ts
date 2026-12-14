@@ -169,7 +169,7 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("--auto-resume");
     expect(installer).toContain("ResponseHeadersRead");
     expect(installer).toContain("Start-Sleep -Seconds 10");
-    expect(installer).toContain("$stableDeadline = (Get-Date).AddSeconds(30)");
+    expect(installer).toContain("$stableDeadline = (Get-Date).AddSeconds(60)");
     // A failed stop or install relaunches what is installed instead of
     // leaving the machine with nothing running.
     expect(installer).toMatch(/\} catch \{\s+Restore-InstalledApp\s+throw\s+\}/);
@@ -179,7 +179,32 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("$taskDefinition.Principal.LogonType = 3");
     expect(installer).toContain("-EncodedCommand $encodedLaunchScript");
     expect(installer).toContain("$taskFolder.DeleteTask($taskName, 0)");
-    expect(installer).toContain("$explorerSessionIds -contains $rootSessionId");
+    expect(installer).toContain("$explorerSessionIds -notcontains $rootSessionId");
     expect(installer).not.toContain("New-Object -ComObject Shell.Application");
+    // The installer wait is bounded and scoped to the installer itself: an
+    // unbounded Start-Process -Wait hung a release on an invisible dialog.
+    expect(installer).not.toMatch(/Start-Process[^\n]*-Wait/);
+    expect(installer).toContain("$installer.WaitForExit($TimeoutSeconds * 1000)");
+    // The app quits gracefully first, so it shuts down its WSL backend.
+    expect(installer).toMatch(
+      /Get-AppWslProcesses\)\s+Request-AppQuit\s+Stop-ExactAppProcesses[\s\S]*?Stop-CapturedProcesses \$wslProcesses\s+Invoke-SilentInstaller/,
+    );
+    expect(installer).toContain("Start-InteractiveAppTask -Arguments '--solla-quit'");
+  });
+
+  it("gives the NSIS uninstall-failure dialog a silent default", () => {
+    const include = NodeFS.readFileSync(
+      new URL("../apps/desktop/resources/installer.nsh", import.meta.url),
+      "utf8",
+    );
+    // electron-builder calls these in place of its handler, whose MessageBox
+    // has no /SD and so blocks a silent update forever.
+    expect(include).toContain("!macro customUnInstallCheck\n");
+    expect(include).toContain("!macro customUnInstallCheckCurrentUser\n");
+    const messageBoxes = include.match(/^\s*MessageBox\b.*$/gm) ?? [];
+    expect(messageBoxes.length).toBeGreaterThan(0);
+    for (const line of messageBoxes) expect(line).toMatch(/\/SD ID\w+$/);
+    expect(include).toContain("SetErrorLevel 2");
+    expect(include).toContain("IfErrors 0 +3");
   });
 });

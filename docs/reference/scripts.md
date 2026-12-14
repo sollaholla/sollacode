@@ -61,6 +61,17 @@ failure, continues with a full macOS build and relaunch, then exits unsuccessful
 problem remains visible. If no Windows SSH target is reachable, the action reports the skip and
 continues with macOS.
 
+The Windows install is bounded so it cannot hang the release. The guarded script first asks the
+running app to quit with `--solla-quit` in the signed-in session, so it shuts down its WSL backend,
+which can otherwise keep installed files open. Then it force-stops what is left. It gives the silent
+installer 10 minutes. If it runs longer, the script stops only the installer's own process tree.
+When the installer fails or times out, the error names the processes holding the installed files
+open. The SSH step has a 30-minute backstop on top of that. A failure before or during the install
+reopens the version that was already installed. An installer built with
+`apps/desktop/resources/installer.nsh` never shows the "failed to uninstall old application files"
+dialog when run silently. It exits with code 2 instead, because a dialog in the SSH session has no
+one to answer it.
+
 For a machine that is not discoverable through Tailscale, set
 `T3CODE_WINDOWS_SSH_TARGET=user@host`. Multiple comma-separated targets are tried in order;
 `T3CODE_WINDOWS_SSH_USER` supplies a username when targets omit one. Set the target to `off` to

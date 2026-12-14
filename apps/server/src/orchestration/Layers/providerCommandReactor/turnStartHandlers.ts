@@ -1,6 +1,7 @@
 import { CommandId, EventId, type TurnId } from "@t3tools/contracts";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
+import { isResumePrompt } from "@t3tools/shared/resumePrompt";
 import {
   isResponseApprovalResponseMessageId,
   RESPONSE_APPROVAL_QUESTION_ID,
@@ -44,6 +45,7 @@ export function makeTurnStartHandlers(
   const {
     orchestrationEngine,
     providerService,
+    vibeStore,
     threadWorkObligations,
     threadWorkScheduler,
     serverCommandId,
@@ -116,6 +118,24 @@ export function makeTurnStartHandlers(
         thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
       );
       return;
+    }
+
+    const isExplicitUserResume =
+      message.role === "user" &&
+      isResumePrompt(message.text) &&
+      message.inputOrigin !== "agent-loop" &&
+      !isAgentAutoResumeMessageId(String(message.id)) &&
+      startupResumeSourceTurnId({ threadId: thread.id, messageId: message.id }) === null;
+
+    if (
+      vibeStore.processes &&
+      ((isPersonIntentMessage(message) &&
+        !isResponseApprovalResponseMessageId(String(message.id))) ||
+        isExplicitUserResume)
+    ) {
+      yield* vibeStore.processes
+        .activateQueuedForUserResume(event.payload.threadId)
+        .pipe(Effect.ignoreCause({ log: true }));
     }
 
     // A real chat reply supersedes any open auto-captured waiting-for-approval

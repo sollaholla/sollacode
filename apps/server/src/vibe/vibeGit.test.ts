@@ -26,6 +26,7 @@ import {
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
   isCleanZeroDriftReviewedWorktree,
+  isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   landVibeItem,
   normalizeWorktreePathKey,
@@ -1854,6 +1855,167 @@ describe("inspectVibeItemChanges", () => {
         expect(git(repo, "stash", "show", "--include-untracked", "--name-only")).toContain(
           "new-file.txt",
         );
+      }),
+  );
+
+  it.effect(
+    "auto-cleans shipped worktrees containing ignored node_modules, tsbuildinfo, FETCH_HEAD, and finished REBASE_HEAD while preserving secrets and active rebases",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        NodeFS.mkdirSync(NodePath.join(repo, "apps/web"), { recursive: true });
+        NodeFS.mkdirSync(NodePath.join(repo, "apps/server"), { recursive: true });
+        write(repo, "apps/web/package.json", '{"name":"web"}\n');
+        write(repo, "apps/server/package.json", '{"name":"server"}\n');
+        write(repo, ".gitignore", "node_modules/\n*.tsbuildinfo\n.env\n");
+        git(repo, "add", ".gitignore", "apps/web/package.json", "apps/server/package.json");
+        git(repo, "commit", "--message", "add gitignore and workspace packages");
+
+        const wt1 = addWorktree({ cwd: repo, baseBranch: "main", branch: "vibe/shipped-caches" });
+        write(wt1, "feature.txt", "shipped\n");
+        git(wt1, "add", "feature.txt");
+        git(wt1, "commit", "--message", "feature");
+        const shipped = yield* landVibeItem(runner, {
+          root: repo,
+          worktree: wt1,
+          baseBranch: "main",
+          title: "F",
+        });
+        expect(shipped.kind).toBe("landed");
+        const shippedCommit = shipped.kind === "landed" ? shipped.commit : "";
+
+        // Populate root + nested workspace node_modules, valid tsgo tsbuildinfo, and harmless git admin files.
+        NodeFS.mkdirSync(NodePath.join(wt1, "node_modules/pkg"), { recursive: true });
+        NodeFS.mkdirSync(NodePath.join(wt1, "apps/web/node_modules/pkg"), { recursive: true });
+        NodeFS.mkdirSync(NodePath.join(wt1, "apps/server"), { recursive: true });
+        write(wt1, "node_modules/pkg/index.js", "module.exports = 1;\n");
+        write(wt1, "apps/web/node_modules/pkg/index.js", "module.exports = 2;\n");
+        write(
+          wt1,
+          "apps/server/tsconfig.tsbuildinfo",
+          yield* encodeUnknownJson({
+            version: "7.0.0-dev+effect-tsgo.0.13.2",
+            fileNames: [
+              "./src/routes/settings.$.tsx",
+              "../../node_modules/.pnpm/pkg@1.0.0_patch_hash=abcd/node_modules/pkg/index.d.ts",
+            ],
+            fileInfos: [
+              { version: "a".repeat(32), affectsGlobalScope: true, impliedNodeFormat: 1 },
+              { version: "b".repeat(32) },
+            ],
+            root: [1],
+            affectedFilesPendingEmit: [[1, 17]],
+            options: { strict: true, verbatimModuleSyntax: true, module: 199 },
+          }),
+        );
+        const wt1GitDir = git(wt1, "rev-parse", "--git-dir");
+        const resolvedGitDir = NodePath.isAbsolute(wt1GitDir)
+          ? wt1GitDir
+          : NodePath.resolve(wt1, wt1GitDir);
+        NodeFS.writeFileSync(NodePath.join(resolvedGitDir, "FETCH_HEAD"), "0".repeat(40) + "\n");
+        NodeFS.writeFileSync(NodePath.join(resolvedGitDir, "REBASE_HEAD"), "0".repeat(40) + "\n");
+
+        const cleaned = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: wt1,
+          branch: "vibe/shipped-caches",
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(cleaned.notes).toEqual([]);
+        expect(cleaned.worktreeRemoved).toBe(true);
+        expect(NodeFS.existsSync(wt1)).toBe(false);
+
+        // Worktree with an ignored secret (.env) MUST still be preserved even when shipped.
+        const wtSecret = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/shipped-secret",
+        });
+        write(wtSecret, ".env", "API_KEY=keep-me\n");
+        const keptSecret = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: wtSecret,
+          branch: "vibe/shipped-secret",
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(keptSecret.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(wtSecret, ".env"))).toBe(true);
+
+        // Worktree with an active rebase-merge directory MUST still be preserved.
+        const wtRebase = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/shipped-active-rebase",
+        });
+        const wtRebaseGitDir = git(wtRebase, "rev-parse", "--git-dir");
+        const resolvedRebaseGitDir = NodePath.isAbsolute(wtRebaseGitDir)
+          ? wtRebaseGitDir
+          : NodePath.resolve(wtRebase, wtRebaseGitDir);
+        NodeFS.mkdirSync(NodePath.join(resolvedRebaseGitDir, "rebase-merge"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(resolvedRebaseGitDir, "REBASE_HEAD"),
+          "0".repeat(40) + "\n",
+        );
+        const keptRebase = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: wtRebase,
+          branch: "vibe/shipped-active-rebase",
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(keptRebase.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(wtRebase)).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "detects no-op branches against targetBranch (same HEAD, ancestor, or identical tree) and reports noChanges on fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const mainHead = git(repo, "rev-parse", "main");
+        const wtSame = makeItemWorktree();
+        expect(
+          yield* isVibeNoOpAgainstTarget(runner, {
+            root: repo,
+            worktree: wtSame,
+            targetBranch: "main",
+          }),
+        ).toBe(mainHead);
+
+        const ffSame = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree: wtSame,
+          targetBranch: "main",
+        });
+        expect(ffSame).toEqual({ kind: "landed", commit: mainHead, note: null, noChanges: true });
+
+        // Empty commit with identical tree is also detected as no-op.
+        git(wtSame, "commit", "--allow-empty", "--message", "empty redundant");
+        expect(
+          yield* isVibeNoOpAgainstTarget(runner, {
+            root: repo,
+            worktree: wtSame,
+            targetBranch: "main",
+          }),
+        ).toBe(mainHead);
+
+        // Real file change is NOT a no-op.
+        write(wtSame, "real.txt", "real change\n");
+        git(wtSame, "add", "real.txt");
+        git(wtSame, "commit", "--message", "real");
+        expect(
+          yield* isVibeNoOpAgainstTarget(runner, {
+            root: repo,
+            worktree: wtSame,
+            targetBranch: "main",
+          }),
+        ).toBeNull();
       }),
   );
 });

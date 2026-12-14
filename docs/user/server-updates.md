@@ -45,7 +45,7 @@ When a newer release is out, Solla Code downloads the file for your platform in 
 
 macOS and Windows install this way. Linux and any build without an installer get a link to the release page instead, and nothing is downloaded.
 
-The X on the notice hides that version until a newer one is published. **Settings → General → About → App updates** always shows the current state and download progress, and has **Check for updates**, **Cancel**, **Download**, and **Restart to update**. A cancelled version is not downloaded again unless you ask. A failed background download retries at the next check, and a failed restart shows the reason with **Try again**. Either way the app keeps running on its current version.
+The X on the notice hides that version until a newer one is published. **Settings → General → About → App updates** always shows the current state and download progress, and has **Check for updates**, **Cancel**, **Download**, and **Restart to update**. A cancelled version is not downloaded again unless you ask. A failed background download retries at the next check, and a failed restart shows the reason with **Try again**. Either way the app keeps running on its current version. On Windows, if the installer cannot replace the current version (for example, because one of its files is still in use), Solla Code reopens the version you had.
 
 ## Updating the Desktop App Through an Agent
 

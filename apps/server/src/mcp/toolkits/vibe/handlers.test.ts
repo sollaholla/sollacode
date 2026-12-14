@@ -248,11 +248,12 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
 );
 
 it.effect(
-  "vibe_board restricts Vibe worker threads to read + create_item and blocks workflow management",
+  "vibe_board allows the assigned worker to control durable verification jobs while blocking board workflow management",
   () =>
     Effect.gen(function* () {
       const projectId = ProjectId.make("project-acme");
       const workerThreadId = ThreadId.make("vibe-item:item-1:abcd");
+      const received: unknown[] = [];
       const baseLayer = Layer.mergeAll(
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("env-test"),
@@ -271,6 +272,11 @@ it.effect(
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
+          workerDurableJobs: (thread, request) => {
+            assert.strictEqual(thread, workerThreadId);
+            received.push(request);
+            return Effect.succeed({ enabled: true, requests: [], jobs: [] });
+          },
           createItem: (input) =>
             Effect.succeed({
               itemId: VibeItemId.make("item-bug"),
@@ -302,6 +308,22 @@ it.effect(
             }),
         }),
       );
+
+      const controlled = yield* handleVibeBoard({
+        action: "durable_jobs",
+        itemId: VibeItemId.make("unrelated"),
+        durableJobs: { action: "pause", jobId: "test" },
+      }).pipe(Effect.provide(baseLayer));
+      assert.strictEqual(controlled.durableJobs?.enabled, true);
+      // The builder may ask a person to launch an exact command, never launch it.
+      yield* handleVibeBoard({
+        action: "durable_jobs",
+        durableJobs: { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      }).pipe(Effect.provide(baseLayer));
+      assert.deepStrictEqual(received, [
+        { action: "pause", jobId: "test" },
+        { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      ]);
 
       // Filing a separate follow-up bug is allowed.
       const created = yield* handleVibeBoard({

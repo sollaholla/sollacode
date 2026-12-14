@@ -388,7 +388,8 @@ async function linux(
     const env = Buffer.allocUnsafe(64 * 1024);
     const stat = Buffer.allocUnsafe(4096);
     for (let pid = candidates.pop(); pid !== undefined; pid = candidates.pop()) {
-      if (pid <= 1 || pid === process.pid) continue;
+      // Only an explicit PID list may name this process (a supervisor's self-check).
+      if (pid <= 1 || (!pids && pid === process.pid)) continue;
       const root = "/proc/" + pid;
       const identity = async () => {
         const raw = (await read(root + "/stat", stat)).toString("utf8");
@@ -455,7 +456,7 @@ export async function posixJobs(
         (id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0 && id <= 2147483647,
       ) ||
       p.pid <= 1 ||
-      p.pid === process.pid ||
+      (!pids && p.pid === process.pid) ||
       !p.executable ||
       p.executable.length > 2048
     )

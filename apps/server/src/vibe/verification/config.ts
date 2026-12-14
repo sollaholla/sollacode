@@ -2,6 +2,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { isWindows, readBoundedFile, sha256Hex } from "./files.ts";
 import { repoPathProblem } from "./repoPaths.ts";
@@ -69,7 +71,19 @@ const Argument = Schema.String.check(
     expected: "an argument without NUL or line breaks",
   }),
 );
-const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+const Sha256 = Schema.String.check(
+  Schema.isPattern(/^[0-9a-fA-F]{64}$/u, {
+    expected: "a 64-character hex sha256 digest",
+  }),
+).pipe(
+  Schema.decodeTo(
+    Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+    SchemaTransformation.transform({
+      decode: (value) => value.toLowerCase(),
+      encode: (value) => value,
+    }),
+  ),
+);
 const unique = <T>(values: ReadonlyArray<T>) => new Set(values).size === values.length;
 
 // Shells and script hosts would turn one argument into a program. Interpreters
@@ -147,21 +161,23 @@ export const VerificationCommand = Schema.Struct({
     ),
   ),
   timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 3600 })),
-  resultFiles: Schema.Array(
-    Schema.String.check(
-      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
-      Schema.makeFilter((name) => repoPathProblem(name) === undefined, {
-        expected: "a file name that is safe on every host",
-      }),
-      Schema.makeFilter((name) => !RESERVED_RESULTS.has(name.toLowerCase()), {
-        expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
+  resultFiles: Schema.optionalKey(
+    Schema.Array(
+      Schema.String.check(
+        Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
+        Schema.makeFilter((name) => repoPathProblem(name) === undefined, {
+          expected: "a file name that is safe on every host",
+        }),
+        Schema.makeFilter((name) => !RESERVED_RESULTS.has(name.toLowerCase()), {
+          expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
+        }),
+      ),
+    ).check(
+      Schema.isMaxLength(16),
+      Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
+        expected: "result file names that differ by more than letter case",
       }),
     ),
-  ).check(
-    Schema.isMaxLength(16),
-    Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
-      expected: "result file names that differ by more than letter case",
-    }),
   ),
   /** Keep standard output as an artifact; a bounded tail is always kept. */
   captureStdout: Schema.optionalKey(Schema.Boolean),
@@ -250,6 +266,60 @@ export type LoadedVerificationConfig =
   | { readonly status: "invalid"; readonly reason: string }
   | { readonly status: "ok"; readonly config: VerificationConfig };
 
+const MAX_SCHEMA_ERROR_CHARS = 300;
+
+/** Formats the first failing field path and expectation without leaking file contents or env values. */
+export function formatVerificationSchemaError(issue: SchemaIssue.Issue): string {
+  const path: PropertyKey[] = [];
+  let current: SchemaIssue.Issue = issue;
+  while (
+    current._tag === "Composite" ||
+    current._tag === "Pointer" ||
+    current._tag === "Encoding"
+  ) {
+    if (current._tag === "Pointer") path.push(...current.path);
+    current = current._tag === "Composite" ? current.issues[0] : current.issue;
+  }
+  const location = path
+    .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
+    .join("")
+    .replace(/^\./u, "");
+  let detail: string | undefined;
+  switch (current._tag) {
+    case "MissingKey":
+      detail = "missing required field";
+      break;
+    case "UnexpectedKey":
+      detail = "unexpected property";
+      break;
+    case "Filter":
+      detail = current.filter.annotations?.expected
+        ? `expected ${current.filter.annotations.expected}`
+        : "invalid value";
+      break;
+    case "InvalidType": {
+      const tag = current.ast._tag;
+      detail =
+        tag === "Objects"
+          ? "expected object"
+          : tag === "Arrays"
+            ? "expected array"
+            : tag === "Literal"
+              ? `expected ${JSON.stringify(current.ast.literal)}`
+              : `expected ${tag.toLowerCase()}`;
+      break;
+    }
+    case "InvalidValue":
+      detail = current.annotations?.message ?? "invalid value";
+      break;
+    default:
+      detail = "does not match the verification schema";
+      break;
+  }
+  const message = location ? `${location}: ${detail}` : detail;
+  return message.slice(0, MAX_SCHEMA_ERROR_CHARS);
+}
+
 /** Reads the owner file. Unknown keys, oversized files and links are refused. */
 export function loadVerificationConfig(stateDir: string): LoadedVerificationConfig {
   const path = NodePath.join(stateDir, VERIFICATION_CONFIG_FILE);
@@ -257,9 +327,18 @@ export function loadVerificationConfig(stateDir: string): LoadedVerificationConf
   const data = readBoundedFile(path, MAX_CONFIG_BYTES);
   if (!data) return { status: "invalid", reason: "unreadable or larger than 256 KiB" };
   const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error" });
-  return decoded._tag === "Success"
-    ? { status: "ok", config: decoded.value }
-    : { status: "invalid", reason: "does not match the verification schema" };
+  if (decoded._tag === "Success") {
+    return { status: "ok", config: decoded.value };
+  }
+  const err = decoded.cause.reasons.find((r) => r._tag === "Fail");
+  const issue =
+    err && err._tag === "Fail" && err.error && typeof err.error === "object" && "issue" in err.error
+      ? (err.error as { readonly issue: SchemaIssue.Issue }).issue
+      : undefined;
+  return {
+    status: "invalid",
+    reason: issue ? formatVerificationSchemaError(issue) : "does not match the verification schema",
+  };
 }
 
 const comparePath = (path: string) => (isWindows ? path.toLowerCase() : path);
@@ -319,6 +398,9 @@ export function projectFor(
 
 export const limitsFor = (project: VerificationProject) => ({
   ...DEFAULT_LIMITS,
+  // macOS counts reclaimable file cache as used memory in os.freemem(), so the
+  // free-memory guard defaults to off on non-Windows hosts unless explicitly set.
+  memoryReserveBytes: isWindows ? DEFAULT_LIMITS.memoryReserveBytes : 0,
   ...project.limits,
 });
 
@@ -339,10 +421,14 @@ function canonical(value: unknown): unknown {
  * sandbox. A receipt only counts for the hash it was produced under.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
+  const normalizedCommand = {
+    ...command,
+    resultFiles: command.resultFiles ?? [],
+  };
   return sha256Hex(
     JSON.stringify(
       canonical({
-        command,
+        command: normalizedCommand,
         codex: project.codex.sha256,
         git: project.git.sha256,
         readRoots: project.readRoots ?? [],

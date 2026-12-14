@@ -102,8 +102,26 @@ export function reviewCriteria(item: Brief) {
   let acceptanceDepth = 0;
   // An empty section or leaf cannot safely be replaced by the title or a sibling.
   let awaitingContent = false;
+  let fence: { char: "`" | "~"; length: number } | null = null;
   for (const raw of item.description.split(/\r?\n/u)) {
     const line = raw.trim();
+    if (fence) {
+      const close = /^(`{3,}|~{3,})\s*$/u.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+        fence = null;
+      }
+      continue;
+    }
+    const open = /^(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (open) {
+      const marker = open[1]!;
+      const char = marker[0] as "`" | "~";
+      // Backtick info strings cannot contain backticks (CommonMark fenced code block).
+      if (char === "~" || !open[2]!.includes("`")) {
+        fence = { char, length: marker.length };
+        continue;
+      }
+    }
     if (!line) continue;
     const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
     const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
@@ -218,7 +236,7 @@ export function evidencePrompt(item: Brief, review: Round) {
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
     ...reviewCriteria(item).map(({ id, text, required }) => `${id} [requires ${required}] ${text}`),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla runs commands in an isolated snapshot of the exact reviewed commit without touching the worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
   ].join("\n");
 }
@@ -226,58 +244,6 @@ export function evidencePrompt(item: Brief, review: Round) {
 /** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
 const receiptIdOf = (artifact: string) =>
   /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
-
-/**
- * What kind of problem a gate issue is. `evidence` is a verification gap the
- * code cannot fix (no receipt, unavailable check, missing attestation);
- * `finding` is a defect in the work; `grade` is a below-target grade, which
- * the other issues explain; `other` is anything else, such as stale evidence.
- */
-export type ReviewIssueKind = "evidence" | "finding" | "grade" | "other";
-
-export interface ReviewIssue {
-  readonly text: string;
-  readonly kind: ReviewIssueKind;
-  /** Set when the gap is a runtime criterion that lacks Solla-attested execution. */
-  readonly runtimeCriterion?: string;
-  /** Set when the gap is a runner check required by the owner. */
-  readonly runnerCheck?: true;
-  /** Set when the issue is a grade's blocker or major findings about verification. */
-  readonly fromFindings?: true;
-}
-
-const taggedLine = /\[(?:blocker|major)\]/iu;
-// Wording that says proof is missing, not that the work is wrong. Naming a
-// subsystem (runner, CI, receipts) is not enough: that can describe a defect.
-const missingProof =
-  /\b(?:unavailable|unverified|unattested|not (?:been )?(?:run|tested|verified|executed|attested)|could ?n[o']t (?:be )?(?:run|tested|verified|executed)|cannot (?:be )?(?:run|tested|verified|executed)|no (?:(?:passed|passing|runner|ci|attested(?:-ci)?) )*(?:receipts?|attestation|runtime proof|runner(?: or attested ci)?(?: path)?|attested ci)\b|missing (?:(?:runtime|runner|ci|solla-attested) )*(?:evidence|proof|receipts?|attestation|execution)|lacks? (?:solla-)?attested|requires solla-attested)/iu;
-
-/**
- * A grade's findings split into entries: each starts at a severity tag and
- * keeps its continuation lines (such as retest steps). Text before the first
- * tag is an untagged entry.
- */
-const findingEntries = (findings: string) => {
-  const entries: { tag: string | null; text: string }[] = [];
-  for (const line of findings.split(/\r?\n/u)) {
-    const tag = /\[(blocker|major|nit)\]/iu.exec(line)?.[1]?.toLowerCase() ?? null;
-    const last = entries.at(-1);
-    if (tag !== null || !last) entries.push({ tag, text: line });
-    else last.text += "\n" + line;
-  }
-  return entries.filter((entry) => entry.text.trim());
-};
-
-/**
- * Whether every blocker or major finding says only that proof is missing.
- * Untagged findings never qualify: the rubric requires a severity tag.
- */
-const onlyMissingProof = (findings: string) => {
-  const blocking = findingEntries(findings).filter(
-    (entry) => entry.tag === "blocker" || entry.tag === "major",
-  );
-  return blocking.length > 0 && blocking.every((entry) => missingProof.test(entry.text));
-};
 
 /**
  * Why a review cannot approve its item yet. `runner` holds the receipts Solla
@@ -289,39 +255,20 @@ export function reviewBlockers(
   review: Submission,
   runner: RunnerGate = noRunnerGate,
 ): string[] {
-  return reviewIssues(item, review, runner).map((issue) => issue.text);
-}
-
-/** `reviewBlockers` with each issue classified. The texts are identical. */
-export function reviewIssues(
-  item: Brief,
-  review: Submission,
-  runner: RunnerGate = noRunnerGate,
-): ReviewIssue[] {
   const evidence = review.evidence;
   const criteria = reviewCriteria(item);
   if (!criteria.length)
     return [
-      {
-        text: `Clarify empty or unparsed acceptance criteria and limit the brief to ${VIBE_MAX_REVIEW_CHECKS} checks before review`,
-        kind: "other",
-      },
+      `Clarify empty or unparsed acceptance criteria and limit the brief to ${VIBE_MAX_REVIEW_CHECKS} checks before review`,
     ];
   if (!evidence || evidence.revision !== reviewRevision(item, review)) {
     return [
-      {
-        text: `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
-        kind: "other",
-      },
+      `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
     ];
   }
-  const issues: ReviewIssue[] = runner.blockers.map((text) => ({
-    text,
-    kind: "evidence",
-    runnerCheck: true,
-  }));
+  const issues: string[] = [...runner.blockers];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
-    issues.push({ text: "Discipline grades are missing or below target", kind: "grade" });
+    issues.push("Discipline grades are missing or below target");
   const pending = new Map(criteria.map((c) => [c.id, c]));
   const ci = evidence.checks.some((c) => c.source === "attested-ci")
     ? inspectCi(item, review)
@@ -329,34 +276,23 @@ export function reviewIssues(
   for (const check of evidence.checks) {
     const criterion = pending.get(check.criterion);
     if (!criterion) {
-      issues.push({ text: "Unknown or duplicate criterion", kind: "other" });
+      issues.push("Unknown or duplicate criterion");
       continue;
     }
     pending.delete(check.criterion);
-    // A check the reviewer ran and saw fail is a defect in the work.
-    const gap = (text: string, runtime = false): ReviewIssue =>
-      check.status === "failed"
-        ? { text, kind: "finding" }
-        : runtime
-          ? { text, kind: "evidence", runtimeCriterion: criterion.id }
-          : { text, kind: "evidence" };
     // A receipt Solla proved for this commit is the other attested form of execution.
     if (check.source === "runner") {
       const receiptId = receiptIdOf(check.artifact);
       if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
         issues.push(
-          gap(
-            `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
-            criterion.required === "execution",
-          ),
+          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
         );
       else if (check.kind !== "execution")
-        issues.push(gap(`${check.criterion} requires kind execution for a runner receipt`));
+        issues.push(`${check.criterion} requires kind execution for a runner receipt`);
       continue;
     }
     if (check.source === "attested-ci" && ci) {
-      const block = (reason: string) =>
-        issues.push(gap(check.criterion + " " + reason, criterion.required === "execution"));
+      const block = (reason: string) => issues.push(check.criterion + " " + reason);
       if ("error" in ci) {
         block(ci.error);
         continue;
@@ -390,14 +326,11 @@ export function reviewIssues(
           ? "reviewer-reported execution is unverified"
           : "inspection alone is insufficient";
       issues.push(
-        gap(
-          `${criterion.id} requires Solla-attested execution for runtime proof (${reported})`,
-          true,
-        ),
+        `${criterion.id} requires Solla-attested execution for runtime proof (${reported})`,
       );
     } else if (check.kind === "execution") {
       issues.push(
-        gap(`${criterion.id} reports unverified execution. Provide an independent inspection`),
+        `${criterion.id} reports unverified execution. Provide an independent inspection`,
       );
     }
     if (
@@ -408,34 +341,25 @@ export function reviewIssues(
       missing(check.artifact)
     )
       issues.push(
-        gap(
-          `${check.criterion} needs an independent passing check with steps, result and artifact (${check.source}, ${check.status})`,
-          criterion.required === "execution",
-        ),
+        `${check.criterion} needs an independent passing check with steps, result and artifact (${check.source}, ${check.status})`,
       );
   }
   for (const [id, { text }] of pending)
-    issues.push({ text: `${id} has no result for ${text.slice(0, 100)}`, kind: "other" });
+    issues.push(`${id} has no result for ${text.slice(0, 100)}`);
   for (const grade of review.grades)
-    if (taggedLine.test(grade.findings))
-      issues.push({
-        text: `${grade.discipline} has unresolved findings`,
-        ...(onlyMissingProof(grade.findings)
-          ? { kind: "evidence" as const, fromFindings: true as const }
-          : { kind: "finding" as const }),
-      });
+    if (/\[(?:blocker|major)\]/iu.test(grade.findings))
+      issues.push(`${grade.discipline} has unresolved findings`);
   const scope = [item.title, item.description, ...review.grades.map((g) => g.discipline)].join(
     "\n",
   );
   const graphics = evidence.graphics;
   if (!graphics) {
-    if (graphicsScope.test(scope))
-      issues.push({ text: "Inventory and independently capture all graphics", kind: "other" });
+    if (graphicsScope.test(scope)) issues.push("Inventory and independently capture all graphics");
     return issues;
   }
   const expected = new Set(graphics.inventory.map(key));
   if (missing(graphics.run) || !expected.size || expected.size !== graphics.inventory.length)
-    issues.push({ text: "Provide run steps and a unique asset inventory", kind: "other" });
+    issues.push("Provide run steps and a unique asset inventory");
   const listed = /^#{1,6}\s+(?:in-scope )?assets?\s*\n((?:[ \t]*[-*+] .+(?:\n|$))+)/imu.exec(
     item.description,
   )?.[1];
@@ -445,12 +369,11 @@ export function reviewIssues(
       new RegExp(`\\b${kind}\\b`, "iu").test(scope) &&
       !graphics.pieces.some((p) => p.kind === kind)
     )
-      issues.push({ text: `Missing ${kind} coverage`, kind: "other" });
+      issues.push(`Missing ${kind} coverage`);
   }
   const compare = graphics.improvement || improvement.test(scope);
   for (const piece of graphics.pieces) {
-    const problem = (reason: string) =>
-      issues.push({ text: `${piece.asset} needs ${reason}`, kind: "other" });
+    const problem = (reason: string) => issues.push(`${piece.asset} needs ${reason}`);
     if (!expected.delete(key(piece.asset))) problem("one unique inventory entry");
     if (
       piece.status !== "passed" ||
@@ -501,59 +424,166 @@ export function reviewIssues(
           }
     }
   }
-  for (const asset of expected) issues.push({ text: `${asset} is unreviewed`, kind: "other" });
-  // Repeated texts collapse to their first occurrence.
-  const seen = new Set<string>();
-  return issues.filter((issue) => !seen.has(issue.text) && Boolean(seen.add(issue.text)));
+  for (const asset of expected) issues.push(`${asset} is unreviewed`);
+  return [...new Set(issues)];
 }
 
-/** Whether attested CI could ever produce a receipt for this review on this server. */
-export function attestedCiAvailable(item: Brief, review: Round) {
+export interface VerificationOnlyStop {
+  readonly kind: "unattestable-host" | "unchanged-commit";
+  readonly criteriaIds: ReadonlyArray<string>;
+  readonly message: string;
+}
+
+const sameReviewedRevision = (
+  current: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+  previous: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+) => {
+  if (current.reviewedCommit !== null && previous.reviewedCommit !== null) {
+    return (
+      current.reviewedCommit === previous.reviewedCommit &&
+      (current.workspaceFingerprint === null ||
+        previous.workspaceFingerprint === null ||
+        current.workspaceFingerprint === previous.workspaceFingerprint)
+    );
+  }
+  return (
+    current.workspaceFingerprint !== null &&
+    current.workspaceFingerprint === previous.workspaceFingerprint
+  );
+};
+
+const verificationOnlyTagPattern =
+  /\[(?:blocker|major)[^\]]*(?:verification|evidence|runner|unavailable|attested|untested|runtime proof)[^\]]*\]/iu;
+// Wording that says proof is missing, not that the work is wrong. Naming a
+// subsystem (runner, CI, receipts) is not enough: that can describe a defect.
+const missingProof =
+  /\b(?:unavailable|unverified|unattested|not (?:been )?(?:run|tested|verified|executed|attested)|could ?n[o']t (?:be )?(?:run|tested|verified|executed)|cannot (?:be )?(?:run|tested|verified|executed)|no (?:(?:passed|passing|runner|ci|attested(?:-ci)?) )*(?:receipts?|attestation|runtime proof|runner(?: or attested ci)?(?: path)?|attested ci)\b|missing (?:(?:runtime|runner|ci|solla-attested) )*(?:evidence|proof|receipts?|attestation|execution)|lacks? (?:solla-)?attested|requires solla-attested)/iu;
+
+/**
+ * A grade's findings split into entries: each starts at a severity tag and
+ * keeps its continuation lines (such as retest steps). Text before the first
+ * tag is an untagged entry.
+ */
+const findingEntries = (findings: string) => {
+  const entries: { blocking: boolean | null; text: string }[] = [];
+  for (const line of findings.split(/\r?\n/u)) {
+    const tag = /\[(blocker|major|nit)\b/iu.exec(line)?.[1]?.toLowerCase();
+    const last = entries.at(-1);
+    if (tag !== undefined || !last)
+      entries.push({ blocking: tag ? tag !== "nit" : null, text: line });
+    else last.text += "\n" + line;
+  }
+  return entries.filter((entry) => entry.text.trim());
+};
+
+/**
+ * Whether a below-target grade reports something other than missing proof.
+ * A blocker or major entry counts as verification when its tag says so
+ * (`[Blocker - verification only]`) or its text says proof is missing. A
+ * below-target grade with no blocker or major entry is unexplained, so it
+ * counts as a defect: the rubric requires a severity tag.
+ */
+const hasCodeDefectFinding = (
+  grades: VibeReview["grades"],
+  targetGrade: VibeReview["targetGrade"],
+) =>
+  grades.some((entry) => {
+    if (vibeGradeMeetsTarget(entry.grade, targetGrade)) return false;
+    const blocking = findingEntries(entry.findings).filter((finding) => finding.blocking);
+    return (
+      blocking.length === 0 ||
+      blocking.some(
+        (finding) =>
+          !verificationOnlyTagPattern.test(finding.text) && !missingProof.test(finding.text),
+      )
+    );
+  });
+
+/**
+ * Whether attested CI could ever produce a receipt for this review on this
+ * server. A missing or failed bundle on a configured server is still a path.
+ */
+export function attestedCiAvailableFor(item: Brief, review: Round): boolean {
   const report = inspectCi(item, review);
   return !("error" in report) || !report.error.startsWith("unsupported");
 }
 
-export interface VerificationGaps {
-  /** Runtime criteria still lacking Solla-attested execution, e.g. `C2`. */
-  readonly runtimeCriteria: ReadonlyArray<string>;
-  /** Every gate issue, for the owner. */
-  readonly issues: ReadonlyArray<string>;
-  /** No runner or attested-CI path can close the remaining gaps on this host. */
-  readonly unattestable: boolean;
-}
+const OWNER_OPTIONS =
+  "Accept the work manually, supply owner-side evidence, or review it on a host with a verification runner or attested CI. Retry starts another round.";
 
 /**
- * The remaining verification gaps when nothing else blocks the review: no
- * failed check, no code finding, no below-target grade for another reason and
- * nothing stale or missing. Null when any
- * blocker is something the Builder or the Reviewer could act on.
+ * Detects failed reviews that cannot be fixed by another Builder/Reviewer loop:
+ * 1) Unchanged reviewed commit/fingerprint with zero failed checks (only
+ *    unavailable/unverified execution evidence or verification-only findings).
+ * 2) Unattestable host: execution criteria marked unavailable while neither
+ *    the verification runner nor attested CI is available, and no code defects remain.
  */
-export function verificationOnlyGaps(
-  issues: ReadonlyArray<ReviewIssue>,
-  review: Pick<Submission, "grades" | "targetGrade">,
-  paths: { readonly runner: boolean; readonly ci: boolean },
-): VerificationGaps | null {
-  if (issues.some((issue) => issue.kind === "finding" || issue.kind === "other")) return null;
-  // A below-target grade must be explained by verification alone, not by any other finding.
-  if (
-    review.grades.some(
-      (grade) =>
-        !vibeGradeMeetsTarget(grade.grade, review.targetGrade) && !onlyMissingProof(grade.findings),
+export function classifyVerificationOnlyFailure(input: {
+  readonly item: Brief;
+  readonly review: Submission;
+  readonly previousFailed: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint"> | null;
+  readonly attestationAvailable: boolean;
+}): VerificationOnlyStop | null {
+  const { item, review, previousFailed, attestationAvailable } = input;
+  const criteria = reviewCriteria(item);
+  const executionIds = new Set(
+    criteria.filter((criterion) => criterion.required === "execution").map((c) => c.id),
+  );
+  const checks = review.evidence?.checks ?? [];
+  if (checks.some((check) => check.status === "failed")) return null;
+
+  const unavailableExecutionIds = checks
+    .filter(
+      (check) =>
+        executionIds.has(check.criterion) &&
+        (check.status === "unavailable" ||
+          check.status === "skipped" ||
+          (check.source === "reviewer" && check.kind === "execution")),
     )
-  )
-    return null;
-  const gaps = issues.filter((issue) => issue.kind === "evidence");
-  if (!gaps.length) return null;
-  const runtimeCriteria = [
-    ...new Set(gaps.flatMap((issue) => (issue.runtimeCriterion ? [issue.runtimeCriterion] : []))),
+    .map((check) => check.criterion);
+  const missingExecutionIds = criteria
+    .filter(
+      (criterion) =>
+        criterion.required === "execution" &&
+        !checks.some((check) => check.criterion === criterion.id && check.status === "passed"),
+    )
+    .map((criterion) => criterion.id);
+  const unresolvedIds = [
+    ...new Set(unavailableExecutionIds.length ? unavailableExecutionIds : missingExecutionIds),
   ];
-  return {
-    runtimeCriteria,
-    issues: issues.map((issue) => issue.text),
-    unattestable:
-      !paths.runner &&
-      !paths.ci &&
-      runtimeCriteria.length + gaps.filter((issue) => issue.runnerCheck).length > 0 &&
-      gaps.every((issue) => issue.runtimeCriterion || issue.runnerCheck || issue.fromFindings),
-  };
+
+  const unchanged = previousFailed !== null && sameReviewedRevision(review, previousFailed);
+  const codeDefects = hasCodeDefectFinding(review.grades, review.targetGrade);
+  const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
+
+  if (
+    !attestationAvailable &&
+    executionIds.size > 0 &&
+    unavailableExecutionIds.length > 0 &&
+    !codeDefects
+  ) {
+    return {
+      kind: "unattestable-host",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: ${criteriaLabel} require execution proof, but neither the verification runner nor attested CI is available on this host. ` +
+        OWNER_OPTIONS,
+    };
+  }
+
+  if (
+    unchanged &&
+    !codeDefects &&
+    (unavailableExecutionIds.length > 0 || checks.some((c) => c.status === "unavailable"))
+  ) {
+    return {
+      kind: "unchanged-commit",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: commit is unchanged since the previous round and only verification findings remain (${criteriaLabel}). ` +
+        OWNER_OPTIONS,
+    };
+  }
+
+  return null;
 }

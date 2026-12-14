@@ -78,6 +78,7 @@ export function sandboxArgs(
   profile: string,
   argv: ReadonlyArray<string>,
   windows: boolean = isWindows,
+  cwdOverride?: string,
 ): string[] {
   const reads = spec.readRoots.map((root) => `,'${root}'='read'`).join("");
   // Codex's write mode also opens the shared /tmp; commands get their own temp instead.
@@ -89,7 +90,7 @@ export function sandboxArgs(
     // have the snapshot as its current directory, which Windows searches for
     // DLLs. The command runs in the snapshot.
     "-C",
-    spec.layout.work,
+    cwdOverride ?? spec.layout.work,
     "-P",
     profile,
     "-c",
@@ -112,6 +113,7 @@ export function sandboxEnv(
   layout: RunLayout,
   owner: Readonly<Record<string, string>>,
   windows = isWindows,
+  extraPath?: ReadonlyArray<string>,
 ): Record<string, string> {
   const system = windows
     ? {
@@ -125,9 +127,11 @@ export function sandboxEnv(
   const ownerOnly = Object.fromEntries(
     Object.entries(owner).filter(([name]) => !RUNNER_ENV.has(name.toUpperCase())),
   );
+  const pathSep = windows ? ";" : ":";
+  const pathEntries = [...(extraPath ?? []).filter((entry) => entry.length > 0), DEFAULT_PATH];
   return {
     ...ownerOnly,
-    PATH: DEFAULT_PATH,
+    PATH: pathEntries.join(pathSep),
     ...system,
     HOME: layout.home,
     USERPROFILE: layout.home,

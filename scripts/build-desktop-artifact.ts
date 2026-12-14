@@ -634,6 +634,8 @@ export function resolveDesktopFileExclusions(
 // The Windows primary backend reads the same files through the asar redirect,
 // so nothing is duplicated.
 export const WINDOWS_ASAR_UNPACK = ["apps/server/dist/**", "**/node_modules/**"] as const;
+// NSIS script customizations in apps/desktop/resources (see that file).
+const WINDOWS_NSIS_INCLUDE = "installer.nsh";
 export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/resource-monitor",
@@ -1450,6 +1452,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
       differentialPackage: false,
+      // Resolved inside buildResources; a missing file fails the build.
+      include: WINDOWS_NSIS_INCLUDE,
     };
     const winConfig: Record<string, unknown> = {
       target: [target],

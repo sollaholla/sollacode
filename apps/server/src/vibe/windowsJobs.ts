@@ -7,7 +7,12 @@ import type { JobProcess } from "./processHost.ts";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";
 
 const system = NodePath.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
-const powershell = NodePath.win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+export const powershell = NodePath.win32.join(
+  system,
+  "WindowsPowerShell",
+  "v1.0",
+  "powershell.exe",
+);
 
 // The wrapper joins the job before starting the provider. Detached descendants
 // remain members even if the wrapper exits. Deliberately no KILL_ON_JOB_CLOSE:
@@ -65,6 +70,46 @@ public static class VibeJob {
       return ids;
     } finally { Marshal.FreeHGlobal(buffer); }
   }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
+  [DllImport("ntdll.dll")]
+  static extern int NtSuspendProcess(IntPtr process);
+  [DllImport("ntdll.dll")]
+  static extern int NtResumeProcess(IntPtr process);
+  // Durable jobs pause every member. Re-read the member list until a pass
+  // finds none new, so a child started mid-pause is held too. Membership is
+  // checked on the opened handle, never trusted from a PID. Suspension is
+  // counted, so a failure undoes this call's changes before it is retried.
+  public static void Hold(IntPtr job, bool pause) {
+    var seen = new System.Collections.Generic.HashSet<int>();
+    var done = new System.Collections.Generic.List<int>();
+    try {
+      for (int pass = 0; pass < 8; pass++) {
+        bool changed = false;
+        foreach (int id in Members(job)) {
+          if (!seen.Add(id)) continue;
+          changed = true;
+          if (Change(job, id, pause)) done.Add(id);
+        }
+        if (!changed) return;
+      }
+      throw new InvalidOperationException("Job membership kept changing");
+    } catch {
+      foreach (int id in done) { try { Change(job, id, !pause); } catch {} }
+      throw;
+    }
+  }
+  static bool Change(IntPtr job, int id, bool pause) {
+    IntPtr p = OpenProcess(0x1800u, false, id);
+    if (p == IntPtr.Zero) return false;
+    try {
+      bool member;
+      if (!IsProcessInJob(p, job, out member) || !member) return false;
+      if ((pause ? NtSuspendProcess(p) : NtResumeProcess(p)) < 0)
+        throw new InvalidOperationException("Cannot change job state");
+      return true;
+    } finally { CloseHandle(p); }
+  }
 }
 '@
 `;
@@ -94,12 +139,16 @@ function Request-Admission([string]$phase) {
 }
 Request-Admission pending
 `;
+// First line of every wrapper: otherwise PowerShell writes a CLIXML progress
+// record ("Preparing modules for first use") to the command's stderr on exit,
+// after the command's own output.
+const quiet = "$ProgressPreference = 'SilentlyContinue'\n";
 function args(script: string, before = "") {
   return [
     "-NoProfile",
     "-NonInteractive",
     "-EncodedCommand",
-    Buffer.from(before + prelude + script, "utf16le").toString("base64"),
+    Buffer.from(quiet + before + prelude + script, "utf16le").toString("base64"),
   ];
 }
 
@@ -143,6 +192,8 @@ export async function windowsJobs(
   tokens: readonly string[],
   witness?: JobProcess,
   owners: readonly JobOwner[] = [],
+  // Pause and resume apply only to a verified witness (durable jobs).
+  action: "cancel" | "pause" | "resume" = "cancel",
 ) {
   if (witness && tokens.length !== 1) throw Error("Expected a single job to stop");
   const pending = owners.flatMap(({ token, launcher }) => {
@@ -188,7 +239,10 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
           $start = $p.StartTime.ToFileTimeUtc()
           if ($stop) {
             if ([string]$start -ceq $env:SOLLA_STARTED -and [string]::Equals($name,$env:SOLLA_EXE,[StringComparison]::Ordinal)) {
-              if (![VibeJob]::TerminateJobObject($job,1)) { throw 'Cannot stop job' }
+              if ($env:SOLLA_ACTION -ne 'cancel') {
+                [VibeJob]::Hold($job, ($env:SOLLA_ACTION -eq 'pause'))
+                [Console]::WriteLine('applied')
+              } elseif (![VibeJob]::TerminateJobObject($job,1)) { throw 'Cannot stop job' }
             }
             break
           }
@@ -211,6 +265,7 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
         SOLLA_JOBS: tokens.join(","),
         SOLLA_WAITING: pending.join(","),
         SOLLA_STOP: witness ? "yes" : "no",
+        SOLLA_ACTION: action,
         SOLLA_PID: String(witness?.pid ?? ""),
         SOLLA_STARTED: witness?.started ?? "",
         SOLLA_EXE: witness?.executable ?? "",

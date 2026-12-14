@@ -97,6 +97,7 @@ import {
 import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
+import { DurableJobs } from "./DurableJobs";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -2793,6 +2794,12 @@ export function VibeItemDetailPanel({
               </div>
             )}
           </section>
+
+          <DurableJobs
+            key={JSON.stringify([environmentId, item.itemId])}
+            environmentId={environmentId}
+            item={item}
+          />
 
           {/* Progress notes — bounded, paginated & keyboard-scrollable */}
           <section className="flex flex-col gap-2">

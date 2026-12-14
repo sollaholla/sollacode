@@ -1,15 +1,16 @@
 import { VibeReviewId, VibeReviewSubmission, type VibeReviewEvidence } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+import * as attestedCi from "./attestedCi.ts";
 import {
+  attestedCiAvailableFor,
+  classifyVerificationOnlyFailure,
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
-  reviewIssues,
   reviewRevision,
   reviewCriteria,
-  verificationOnlyGaps,
 } from "./reviewEvidence.ts";
 
 const item = {
@@ -535,22 +536,135 @@ describe("runtime evidence", () => {
         ?.required,
     ).toBe("execution");
   });
+
+  it("ignores fenced code blocks so embedded metadata never becomes acceptance criteria", () => {
+    const criteria = reviewCriteria({
+      title: "Resolve failed deploy for v1.2.3",
+      description: [
+        "The release build failed.",
+        "Deployment metadata for the latest failure",
+        "```json",
+        "{",
+        '  "releaseId": "rel-1",',
+        '  "status": "failed"',
+        "}",
+        "```",
+        "~~~bash",
+        "echo ignored",
+        "~~~",
+      ].join("\n"),
+    });
+    const texts = criteria.map((entry) => entry.text).join("\n");
+    expect(texts).not.toContain("releaseId");
+    expect(texts).not.toContain("echo ignored");
+    expect(texts).not.toContain("```");
+  });
+
+  it("classifies verification-only failures on unattestable hosts or unchanged commits while preserving real defects", () => {
+    const brief = {
+      title: "Fix widget",
+      description: "## Acceptance\n- [execution] Widget test passes",
+    };
+    const baseReview = {
+      ...round,
+      round: 1,
+      status: "failed" as const,
+      reviewedCommit: "1".repeat(40),
+      grades: [
+        {
+          discipline: "Testing",
+          grade: "B" as const,
+          findings:
+            "[Blocker - verification only] C1 requires Solla-attested execution; no runner available on this host.",
+        },
+      ],
+      evidence: {
+        revision: reviewRevision(brief, { ...round, reviewedCommit: "1".repeat(40) }),
+        checks: [
+          {
+            criterion: "C1",
+            source: "reviewer" as const,
+            kind: "execution" as const,
+            status: "unavailable" as const,
+            steps: "vibe_verification",
+            result: "Runner unavailable",
+            artifact: "n/a",
+          },
+        ],
+      },
+    };
+    const hostStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: null,
+      attestationAvailable: false,
+    });
+    expect(hostStop?.kind).toBe("unattestable-host");
+
+    const unchangedStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: baseReview,
+      attestationAvailable: true,
+    });
+    expect(unchangedStop?.kind).toBe("unchanged-commit");
+
+    // Real code defect must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          grades: [
+            {
+              discipline: "Programming",
+              grade: "B" as const,
+              findings: "[Major] Missing null check in widget handler.",
+            },
+          ],
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+
+    // A genuinely failing test check must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          evidence: {
+            ...baseReview.evidence,
+            checks: [{ ...baseReview.evidence.checks[0]!, status: "failed" as const }],
+          },
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+  });
 });
 
-describe("verification-only classification", () => {
+describe("verification-only findings as reviewers write them", () => {
   const brief = {
     title: "Typed settings",
     description: "## Acceptance\n- [execution] Targeted typecheck and lint pass",
   };
-  const review = (
-    check: Partial<VibeReviewEvidence["checks"][number]>,
-    findings = "[blocker] C1 unavailable: no runner receipt for this commit",
-  ) => ({
+  const graded = (findings: string) => ({
     ...round,
     targetGrade: "A" as const,
-    grades: [{ discipline: "Programming", grade: "A-" as const, findings }],
+    reviewedCommit: "2".repeat(40),
+    grades: [
+      { discipline: "Programming", grade: "A" as const, findings: "" },
+      { discipline: "Verification", grade: "A-" as const, findings },
+    ],
     evidence: {
-      revision: reviewRevision(brief, { ...round, targetGrade: "A" }),
+      revision: reviewRevision(brief, {
+        ...round,
+        targetGrade: "A",
+        reviewedCommit: "2".repeat(40),
+      }),
       checks: [
         {
           criterion: "C1",
@@ -560,68 +674,64 @@ describe("verification-only classification", () => {
           steps: "Listed runner commands",
           result: "No runner on this host",
           artifact: "vibe_verification listing",
-          ...check,
         },
       ],
     },
   });
-  const none = { runner: false, ci: false };
-  const classify = (submission: ReturnType<typeof review>, paths = none) =>
-    verificationOnlyGaps(reviewIssues(brief, submission), submission, paths);
-
-  it("keeps every gate text unchanged", () => {
-    const submission = review({});
-    expect(reviewIssues(brief, submission).map((issue) => issue.text)).toEqual(
-      reviewBlockers(brief, submission),
-    );
-  });
-
-  it("names unattestable runtime criteria when no runner or CI path exists", () => {
-    expect(classify(review({}))).toMatchObject({ runtimeCriteria: ["C1"], unattestable: true });
-    // An inspection the reviewer reported passing still cannot prove runtime behaviour.
-    expect(classify(review({ kind: "inspection", status: "passed" }), none)).toMatchObject({
-      unattestable: true,
+  const stop = (findings: string) =>
+    classifyVerificationOnlyFailure({
+      item: brief,
+      review: graded(findings),
+      previousFailed: null,
+      attestationAvailable: false,
     });
+
+  it("stops on plain [Blocker] tags that say proof is missing, retest steps included", () => {
+    for (const findings of [
+      "[Blocker] C1 unavailable: no runner receipt or attested CI for this commit.",
+      [
+        "[Blocker] C1 (typecheck and lint) could not be verified on this host.",
+        "Retest:",
+        "1. Open a Windows host with the verification runner.",
+        "2. Run the typecheck command and cite its receipt.",
+        "[Nit] Rename the helper for clarity.",
+      ].join("\n"),
+      "[Major] No passing runner receipt for C1 at this commit.",
+    ])
+      expect(stop(findings)?.kind).toBe("unattestable-host");
   });
 
-  it("is attestable when a runner or attested CI path is available", () => {
-    expect(classify(review({}), { runner: true, ci: false })?.unattestable).toBe(false);
-    expect(classify(review({}), { runner: false, ci: true })?.unattestable).toBe(false);
-  });
-
-  it("treats failed checks and code findings as code, never as verification", () => {
-    expect(classify(review({ status: "failed" }))).toBeNull();
-    expect(classify(review({}, "[blocker] The save handler drops the last field."))).toBeNull();
-    expect(classify(review({}, "The save button has no label."))).toBeNull();
-    expect(classify(review({}, ""))).toBeNull();
-  });
-
-  it("reads multi-line verification findings with retest steps as missing proof", () => {
-    const findings = [
-      "[Blocker] C1 (typecheck and lint) could not be verified on this host.",
-      "Retest:",
-      "1. Open a Windows host with the verification runner.",
-      "2. Run the typecheck command and cite its receipt.",
-      "[Nit] Rename the helper for clarity.",
-    ].join("\n");
-    expect(classify(review({}, findings))).toMatchObject({ unattestable: true });
-    expect(
-      classify(review({}, "[Major] No passing runner receipt for C1 at this commit.")),
-    ).not.toBeNull();
-  });
-
-  it("keeps defects that name the runner, CI or receipts as code findings", () => {
+  it("keeps defects that merely name the runner, CI or receipts in the loop", () => {
     for (const findings of [
       "[Blocker] The runner receipt parser accepts a truncated CI receipt, so evidence from another commit passes.",
       "[Major] Execution of the attested CI step crashes when the receipt is missing.",
       "[Blocker] C1 could not be verified on this host.\n[Major] The save handler drops the last field.",
-      "C1 unavailable: no runner receipt (untagged).",
+      "The save button has no label (untagged).",
+      "",
     ])
-      expect(classify(review({}, findings))).toBeNull();
+      expect(stop(findings)).toBeNull();
   });
 
-  it("treats stale evidence as something another round can fix", () => {
-    const stale = review({});
-    expect(classify({ ...stale, evidence: { ...stale.evidence, revision: "stale" } })).toBeNull();
+  it("names all three owner options", () => {
+    const message = stop("[Blocker] C1 unavailable: no runner receipt.")?.message ?? "";
+    for (const option of [
+      "Accept the work manually",
+      "supply owner-side evidence",
+      "host with a verification runner or attested CI",
+    ])
+      expect(message).toContain(option);
+  });
+
+  it("treats a configured CI server without a receipt yet as an available path", () => {
+    const review = graded("");
+    const read = vi.spyOn(attestedCi, "readCi");
+    try {
+      read.mockReturnValue({ error: "missing or unreadable CI receipt bundle (check UTF-8)" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(true);
+      read.mockReturnValue({ error: "unsupported: attested CI requires a Linux server" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
   });
 });

@@ -78,7 +78,7 @@ export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessE
       : command;
 }
 
-export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>) {
+export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>, includeSelf = false) {
   const found = new Map<string, JobProcess[]>();
   if (raw.length > 32 * 1024 * 1024) throw Error("Process listing exceeds limit");
   const lines = raw.split(/\r?\n/u, 32769);
@@ -97,7 +97,7 @@ export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>) {
       !Number.isSafeInteger(pid) ||
       pid <= 1 ||
       pid > 2147483647 ||
-      pid === process.pid ||
+      (!includeSelf && pid === process.pid) ||
       !started ||
       !executable ||
       executable.length > 2048
@@ -161,7 +161,7 @@ async function inspect(
     metrics.scans++;
     metrics.bytes += Buffer.byteLength(listing);
   }
-  return parseWindowsJobs(listing, new Set(tokens));
+  return parseWindowsJobs(listing, new Set(tokens), onlyPids?.includes(process.pid));
 }
 
 function signalProcess(pid: number) {

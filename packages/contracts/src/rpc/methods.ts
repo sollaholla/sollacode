@@ -273,6 +273,7 @@ export const WS_METHODS = {
   vibeItemAccept: "vibe.item.accept",
   vibeItemStart: "vibe.item.start",
   vibeItemImages: "vibe.item.images",
+  vibeDurableJobs: "vibe.durableJobs",
   vibeItemDetail: "vibe.item.detail",
   vibeClearDone: "vibe.board.clearDone",
   vibeSetWorktreeRetention: "vibe.storage.setRetention",

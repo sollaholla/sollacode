@@ -202,11 +202,12 @@ export const VibeAttentionKind = Schema.Literals([
   "review-commit-blocked",
   /** The acknowledged release checkout could not be committed. */
   "release-commit-blocked",
-  /**
-   * Automatic review rounds stopped: the item used its review round limit, or
-   * only verification gaps remain that another round cannot close.
-   */
+  /** Every allowed review round failed, or review stalled on unattestable/unchanged verification criteria. */
   "review-cap",
+  /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
+  "owner-question",
+  /** A Vibe scheduler step exceeded its execution timeout. */
+  "scheduler-timeout",
   /** The passed work could not land on its base branch. */
   "merge-blocked",
   /** The item's chat was deleted. */
@@ -252,7 +253,7 @@ export const VibeBoard = Schema.Struct({
   status: VibeBoardStatus,
   maxConcurrentAgents: NonNegativeInt,
   targetGrade: VibeGrade,
-  /** Review rounds each item gets before pausing in Needs you (`review-cap`). */
+  /** Legacy persisted field; review rounds are unlimited. */
   maxReviewRounds: NonNegativeInt,
   /** Builder model for new item chats; `null` uses the project's default model. */
   modelSelection: Schema.NullOr(ModelSelection),
@@ -357,7 +358,7 @@ export const VibeItem = Schema.Struct({
   baseBranch: Schema.NullOr(TrimmedNonEmptyString),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   reviewRound: NonNegativeInt,
-  /** The round after which no review starts automatically; `0` is unlimited (legacy rows). */
+  /** Legacy persisted field; review rounds are unlimited. */
   reviewRoundLimit: NonNegativeInt,
   /** Highest review round invalidated by a merge conflict or deploy failure; rounds <= this cannot be accepted. */
   reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
@@ -635,10 +636,37 @@ export const VibeDeployAttemptsPage = Schema.Struct({
 });
 export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
 
+/** The part of a scheduler pass that is running. */
+export const VibeSchedulerPhase = Schema.Literals([
+  "load",
+  "deploy",
+  "needs-you",
+  "item",
+  "claim",
+  "settle",
+]);
+export type VibeSchedulerPhase = typeof VibeSchedulerPhase.Type;
+
+/**
+ * Host-wide: one scheduler pass steps every board in turn, so a step that
+ * never finishes stops all of them. `itemId` or `releaseId` names what the
+ * stuck step was working on; it may belong to another project's board.
+ */
+export const VibeSchedulerStall = Schema.Struct({
+  since: IsoDateTime,
+  phase: VibeSchedulerPhase,
+  itemId: Schema.optionalKey(VibeItemId),
+  itemStatus: Schema.optionalKey(VibeItemStatus),
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
   items: Schema.Array(VibeItem),
+  /** Present while a scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
   unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -727,6 +755,8 @@ export type VibeBoardSummary = typeof VibeBoardSummary.Type;
 
 export const VibeOverview = Schema.Struct({
   boards: Schema.Array(VibeBoardSummary),
+  /** Present while this computer's scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
 });
 export type VibeOverview = typeof VibeOverview.Type;
 
@@ -753,6 +783,63 @@ const VibeItemDescription = Schema.String.check(
 
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
+
+const DurableJobId = Schema.String.check(Schema.isMaxLength(64));
+const DurableJobArgv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+  Schema.isMaxLength(64),
+);
+/** What the item's builder may do: inspect and control its jobs, or ask a person to launch one. */
+export const DurableJobControl = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["list", "cancel", "pause", "resume"]),
+    jobId: Schema.optionalKey(DurableJobId),
+  }),
+  Schema.Struct({ action: Schema.Literal("request"), jobId: DurableJobId, argv: DurableJobArgv }),
+]);
+export type DurableJobControl = typeof DurableJobControl.Type;
+export const DurableJobInput = Schema.Struct({
+  itemId: VibeItemId,
+  request: Schema.Union([
+    DurableJobControl,
+    Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
+    Schema.Struct({ action: Schema.Literal("dismiss"), jobId: DurableJobId }),
+    /** Approves the waiting request only if its command is still exactly the one shown. */
+    Schema.Struct({
+      action: Schema.Literal("approve"),
+      jobId: DurableJobId,
+      command: Schema.String.check(Schema.isMaxLength(8192)),
+    }),
+    Schema.Struct({ action: Schema.Literal("launch"), jobId: DurableJobId, argv: DurableJobArgv }),
+  ]),
+});
+export type DurableJobInput = typeof DurableJobInput.Type;
+export const DurableJobSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** Launches the builder asked for, waiting for a person to approve the exact command. */
+  requests: Schema.Array(
+    Schema.Struct({ id: Schema.String, requested: Schema.String, command: Schema.String }),
+  ),
+  jobs: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      started: Schema.String,
+      command: Schema.String,
+      status: Schema.Literals([
+        "starting",
+        "running",
+        "paused",
+        "cancelled",
+        "lost",
+        "failed",
+        "passed",
+      ]),
+      pending: Schema.NullOr(Schema.String),
+      exitCode: Schema.NullOr(Schema.Int),
+      output: Schema.String,
+    }),
+  ),
+});
+export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;

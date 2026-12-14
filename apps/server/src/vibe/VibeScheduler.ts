@@ -30,14 +30,13 @@ import {
 } from "@t3tools/contracts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import {
-  attestedCiAvailable,
+  attestedCiAvailableFor,
+  classifyVerificationOnlyFailure,
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
-  reviewIssues,
-  verificationOnlyGaps,
 } from "./reviewEvidence.ts";
-import { type RunnerGate, runnerGateFor } from "./verification/VibeVerification.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -51,6 +50,7 @@ import {
   isPausedFailedSession,
   isUsageLockedError,
 } from "@t3tools/shared/threadPause";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
   lowestVibeGrade,
   sameVibeWorkspacePath,
@@ -76,10 +76,12 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import { recoverDurableJobs } from "./durableJobs.ts";
 import {
   storagePolicy,
   minWorktreeFreeDiskBytes,
@@ -115,6 +117,7 @@ import {
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
   type VibeProjectContext,
+  type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
   cleanUpVibeItemDetailed,
@@ -129,6 +132,7 @@ import {
   headCommit,
   localBranchHead,
   isCleanZeroDriftReviewedWorktree,
+  isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
   isValidVibeBranchName,
@@ -160,6 +164,9 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
+/** How often the stall watchdog looks, and how often it repeats its warning while stuck. */
+export const VIBE_SCHEDULER_STALL_CHECK_MS = 15_000;
+export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
 export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
@@ -205,6 +212,10 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
   );
 };
 
+/** Bound leaf provider/runner/dispatch waits so a hung dependency cannot wedge the drain loop. */
+const VIBE_PROVIDER_BUSY_TIMEOUT_MS = 15_000;
+const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
+const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
@@ -259,6 +270,8 @@ export interface VibeSchedulerShape {
   readonly drain: Effect.Effect<void>;
   /** Runs one storage maintenance pass (worktree retries and old thread archival). */
   readonly runStorageMaintenance: Effect.Effect<void>;
+  /** One stall watchdog check: pushes every board when a stall starts or clears. */
+  readonly checkStall: Effect.Effect<void>;
 }
 
 export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
@@ -275,7 +288,11 @@ type MissedStart = {
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | MissedStart
-  | { readonly kind: "busy"; readonly authenticationRequired?: boolean }
+  | {
+      readonly kind: "busy";
+      readonly authenticationRequired?: boolean;
+      readonly waitingOnUserInput?: boolean;
+    }
   | {
       readonly kind: "settled";
       readonly prompt: VibePromptTurn;
@@ -391,7 +408,34 @@ const isCommit = Schema.is(VibeDeployedCommit);
 
 export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
-  const engine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const rawEngine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const engine: Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch"> = {
+    dispatch: (command) =>
+      rawEngine.dispatch(command).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(VIBE_ENGINE_DISPATCH_TIMEOUT_MS),
+          orElse: () =>
+            Effect.fail(
+              new OrchestrationCommandInvariantError({
+                commandType: command.type,
+                detail: `Orchestration dispatch timed out after ${Math.round(VIBE_ENGINE_DISPATCH_TIMEOUT_MS / 1000)}s.`,
+              }),
+            ),
+        }),
+      ),
+  };
+  const boundedRunnerGate = (input: Parameters<typeof runnerGateFor>[0]) =>
+    runnerGateFor(input).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
+        orElse: () =>
+          Effect.succeed({
+            provenReceipts: new Set<string>(),
+            blockers: ["Verification runner check timed out; approvals wait until it responds"],
+            available: false,
+          }),
+      }),
+    );
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const providers = yield* Effect.serviceOption(ProviderService);
@@ -887,6 +931,9 @@ export const make = Effect.gen(function* () {
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
 
+  const roundLimitMessage = (limit: number) =>
+    `Review round limit (${limit}) reached. Choose Retry for more rounds or Accept as-is.`;
+
   const needsYou = (
     item: VibeItemRecord,
     kind: VibeAttentionKind,
@@ -911,124 +958,6 @@ export const make = Effect.gen(function* () {
       );
       if (saved) yield* note(saved, `Needs you: ${message}`);
     });
-
-  /** The item has used every review round it was given. `0` is a legacy unlimited limit. */
-  const reviewRoundCapReached = (item: VibeItemRecord) =>
-    item.reviewRoundLimit > 0 && item.reviewRound >= item.reviewRoundLimit;
-
-  const roundCapMessage = (item: VibeItemRecord, board: VibeBoard, detail: string) => {
-    const budget = Math.max(1, board.maxReviewRounds);
-    return `Reached the ${item.reviewRoundLimit}-round review limit${detail}. Accept a reviewed snapshot, adjust the item or Builder model, or retry for another ${budget} ${budget === 1 ? "round" : "rounds"}.`;
-  };
-
-  /**
-   * Why no further review round should start automatically after this graded
-   * review, or null to continue the loop. Never approves anything: the gate
-   * still decides what passes.
-   */
-  const reviewLoopStop = Effect.fn("VibeScheduler.reviewLoopStop")(function* (
-    item: VibeItemRecord,
-    review: VibeReviewRecord,
-    board: VibeBoard,
-    runner: RunnerGate,
-  ) {
-    const lowest = lowestVibeGrade(review.grades) ?? "no grade";
-    if (reviewRoundCapReached(item))
-      return roundCapMessage(
-        item,
-        board,
-        ` (lowest grade ${lowest}, target ${review.targetGrade})`,
-      );
-    // An acknowledged reviewer edit has its own resume path.
-    if (item.reviewAcknowledgment) return null;
-    const gaps = verificationOnlyGaps(reviewIssues(item, review, runner), review, {
-      runner: runner.available === true,
-      ci: attestedCiAvailable(item, review),
-    });
-    if (gaps === null) return null;
-    const missing = gaps.runtimeCriteria.length
-      ? `Criteria still lacking Solla-attested execution: ${gaps.runtimeCriteria.join(", ")}.`
-      : "";
-    const options =
-      "Accept the work manually, supply owner-side evidence, or review it on a host with a verification runner or attested CI.";
-    const detail = (lead: string) =>
-      [lead, missing, options, `Remaining: ${gaps.issues.join(". ")}`]
-        .filter(Boolean)
-        .join(" ")
-        .slice(0, 1500);
-    if (gaps.unattestable)
-      return detail(
-        `Review round ${review.round} (lowest grade ${lowest}) is blocked only by runtime evidence that no verification runner or attested CI on this host can provide.`,
-      );
-    const previous = yield* store.listReviews(item.projectId).pipe(
-      Effect.map((reviews) =>
-        reviews
-          .filter(
-            (entry) =>
-              entry.itemId === item.itemId &&
-              entry.round < review.round &&
-              entry.round > (item.reviewInvalidatedThroughRound ?? 0) &&
-              entry.grades.length > 0 &&
-              entry.status !== "running" &&
-              entry.status !== "paused",
-          )
-          .toSorted((left, right) => left.round - right.round)
-          .at(-1),
-      ),
-      Effect.orElseSucceed(() => undefined),
-    );
-    const unchanged =
-      previous !== undefined &&
-      (item.workspaceKind === "worktree"
-        ? review.reviewedCommit !== null && previous.reviewedCommit === review.reviewedCommit
-        : review.workspaceFingerprint !== null &&
-          previous.workspaceFingerprint === review.workspaceFingerprint);
-    if (!unchanged) return null;
-    return detail(
-      `Rounds ${previous.round} and ${review.round} graded the same revision and only verification findings remain, so another round cannot change the result.`,
-    );
-  });
-
-  /** Ends the automatic loop on a graded review: the round is kept as failed so it can be accepted. */
-  const stopReviewLoop = Effect.fn("VibeScheduler.stopReviewLoop")(function* (
-    item: VibeItemRecord,
-    review: VibeReviewRecord,
-    message: string,
-  ) {
-    const saved = yield* boards
-      .withLock(
-        store.withTransaction(
-          Effect.gen(function* () {
-            const current = Option.getOrNull(yield* store.getItem(item.itemId));
-            if (current?.status !== "reviewing" || current.activeReviewId !== review.reviewId)
-              return null;
-            const now = yield* nowIso;
-            const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
-            if (latest !== null && (latest.status === "running" || latest.status === "paused"))
-              yield* store.saveReview({
-                ...latest,
-                status: "failed",
-                completedAt: latest.completedAt ?? now,
-              });
-            const next: VibeItemRecord = {
-              ...current,
-              status: "needs-you",
-              activeReviewId: null,
-              reviewAcknowledgment: null,
-              attention: { kind: "review-cap", message, at: now },
-              updatedAt: now,
-            };
-            yield* store.saveItem(next);
-            return next;
-          }),
-        ),
-      )
-      .pipe(Effect.mapError(storeFailure("stopping the review loop")));
-    if (saved) {
-      yield* boards.changed(item.projectId);
-      yield* note(saved, `Needs you: ${message}`);
-    }
-  });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
     item: VibeItemRecord,
@@ -1142,7 +1071,10 @@ export const make = Effect.gen(function* () {
 
   const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
     if (Option.isNone(providers)) return false;
-    const sessions = yield* providers.value.listSessions({ includeStale: true });
+    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+      Effect.map((opt) => Option.getOrElse(opt, () => [])),
+    );
     return sessions.some(
       (s) =>
         s.threadId === threadId &&
@@ -1152,6 +1084,19 @@ export const make = Effect.gen(function* () {
           (s.activeBackgroundTaskCount ?? 0) > 0),
     );
   });
+
+  const providerHasLiveBackgroundTasks = Effect.fn("VibeScheduler.providerHasLiveBackgroundTasks")(
+    function* (threadId: ThreadId) {
+      if (Option.isNone(providers)) return false;
+      const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+        Effect.map((opt) => Option.getOrElse(opt, () => [])),
+      );
+      return sessions.some(
+        (s) => s.threadId === threadId && (s.activeBackgroundTaskCount ?? 0) > 0,
+      );
+    },
+  );
 
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
@@ -1280,14 +1225,32 @@ export const make = Effect.gen(function* () {
           reason: turn?.blockedReason ?? null,
         };
       }
+      if (chat.hasPendingUserInput && input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)) {
+        const key = "pending-user-input";
+        const seen = settleSeen.get(input.threadId);
+        if (!seen || seen.key !== key) {
+          settleSeen.set(input.threadId, { key, since: now });
+          return { kind: "busy" };
+        }
+        if (now - seen.since >= VIBE_SETTLE_STABLE_MS) {
+          return { kind: "busy", waitingOnUserInput: true };
+        }
+        return { kind: "busy" };
+      }
+      const shellHasLiveBackgroundTasks = (shellChat: OrchestrationThreadShell, nowMs: number) =>
+        shellChat.session?.status !== "error" &&
+        shellChat.session?.status !== "interrupted" &&
+        liveBackgroundTasks(shellChat, nowMs) !== null;
       const waiting =
         latest === null ||
         !TERMINAL_TURN_STATES.has(latest.state) ||
         // A completed steer uses the host turn, which can predate the prompt.
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
+        shellHasLiveBackgroundTasks(chat, now) ||
         chat.hasPendingUserInput ||
-        chat.hasPendingApprovals;
+        chat.hasPendingApprovals ||
+        (yield* providerHasLiveBackgroundTasks(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -2040,11 +2003,11 @@ export const make = Effect.gen(function* () {
 
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
-      if (reviewRoundCapReached(item)) {
-        yield* needsYou(item, "review-cap", roundCapMessage(item, board, ""));
+      const round = item.reviewRound + 1;
+      if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
+        yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit));
         return;
       }
-      const round = item.reviewRound + 1;
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
@@ -2124,12 +2087,24 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const latest = yield* store.getItem(item.itemId);
             if (Option.isNone(latest) || latest.value.status !== "working") return null;
-            // Every start path re-checks the limit on the current row.
-            if (
-              latest.value.reviewRound !== item.reviewRound ||
-              reviewRoundCapReached(latest.value)
-            )
-              return null;
+            const current = latest.value;
+            if (current.reviewRound !== item.reviewRound) return null;
+            // The limit may have been reached since this tick read the item.
+            if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
+              const capped: VibeItemRecord = {
+                ...current,
+                status: "needs-you",
+                reviewAcknowledgment: null,
+                attention: {
+                  kind: "review-cap",
+                  message: roundLimitMessage(current.reviewRoundLimit),
+                  at: now,
+                },
+                updatedAt: now,
+              };
+              yield* store.saveItem(capped);
+              return capped;
+            }
             yield* store.insertReview(review);
             const next: VibeItemRecord = {
               ...latest.value,
@@ -2146,6 +2121,10 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
       yield* boards.changed(item.projectId);
+      if (saved.status === "needs-you") {
+        yield* note(saved, `Needs you: ${saved.attention?.message ?? ""}`);
+        return;
+      }
       yield* note(
         saved,
         reusingWarmReviewer
@@ -3051,6 +3030,13 @@ export const make = Effect.gen(function* () {
               "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
               { builderAttempt: true },
             );
+          } else if (observed.waitingOnUserInput) {
+            yield* needsYou(
+              item,
+              "owner-question",
+              "Waiting for your answer to a question in the Builder chat.",
+              { builderAttempt: true },
+            );
           }
           return;
         case "not-started": {
@@ -3294,18 +3280,13 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const runner = yield* runnerGateFor({
+        const runner = yield* boundedRunnerGate({
           repositoryRoot: item.repositoryRoot,
           worktreePath: item.worktreePath,
           commit: review.reviewedCommit,
         });
         const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
-          const stop = yield* reviewLoopStop(item, review, board, runner);
-          if (stop !== null) {
-            yield* stopReviewLoop(item, review, stop);
-            return;
-          }
           yield* invalidateVerdict(
             item,
             review,
@@ -3579,20 +3560,6 @@ export const make = Effect.gen(function* () {
           )
           .pipe(Effect.orElseSucceed(() => null));
 
-      const stop = yield* reviewLoopStop(
-        item,
-        review,
-        board,
-        yield* runnerGateFor({
-          repositoryRoot: item.repositoryRoot,
-          worktreePath: item.worktreePath,
-          commit: review.reviewedCommit,
-        }),
-      );
-      if (stop !== null) {
-        yield* stopReviewLoop(item, review, stop);
-        return;
-      }
       const latestLowest = lowestVibeGrade(review.grades);
       const allItemReviews = yield* store.listReviews(item.projectId).pipe(
         Effect.map((reviews) =>
@@ -3614,6 +3581,56 @@ export const make = Effect.gen(function* () {
         previousLowest !== null &&
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
+
+      const runnerForFailure = yield* boundedRunnerGate({
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: item.worktreePath,
+        commit: review.reviewedCommit,
+      });
+      const attestationAvailable =
+        runnerForFailure.available === true || attestedCiAvailableFor(item, review);
+      const verificationStop = classifyVerificationOnlyFailure({
+        item,
+        review,
+        previousFailed,
+        attestationAvailable,
+      });
+      if (verificationStop !== null) {
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: verificationStop.message, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${verificationStop.message}`);
+        }
+        return;
+      }
+
+      if (item.reviewRoundLimit > 0 && review.round >= item.reviewRoundLimit) {
+        const capMessage = `Review round limit (${item.reviewRoundLimit}) reached (lowest grade ${lowest}, target ${review.targetGrade}). Choose Retry for more rounds or Accept as-is.`;
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: capMessage, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${capMessage}`);
+        }
+        return;
+      }
 
       if (gradeStalled && !item.reviewAcknowledgment && board.advisorModelSelection !== null) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
@@ -4415,7 +4432,7 @@ export const make = Effect.gen(function* () {
           const blockers = releaseBlockers(
             item,
             latest,
-            yield* runnerGateFor({
+            yield* boundedRunnerGate({
               repositoryRoot: item.repositoryRoot,
               worktreePath: item.worktreePath,
               commit: latest?.reviewedCommit,
@@ -4439,8 +4456,9 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      const finalizeLanded = (commit: string) =>
+      const finalizeLanded = (commit: string, options?: { readonly noChanges?: boolean }) =>
         Effect.gen(function* () {
+          const noChanges = options?.noChanges === true;
           const legacyScope = yield* boards.releaseLegacyScope(board, context);
           const saved = yield* boards
             .withLock(
@@ -4467,7 +4485,9 @@ export const make = Effect.gen(function* () {
                   yield* store.deleteDeployHoldsForItem(done.itemId);
                   const recorded = yield* boards.recordReleaseMember(
                     done,
-                    { itemId: item.itemId, status: "landed", commit },
+                    noChanges
+                      ? { itemId: item.itemId, status: "cancelled" }
+                      : { itemId: item.itemId, status: "landed", commit },
                     now,
                     legacyScope,
                   );
@@ -4486,7 +4506,9 @@ export const make = Effect.gen(function* () {
           }
           yield* note(
             item,
-            `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
+            noChanges
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked Done and skipped deployment.`
+              : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
@@ -4513,7 +4535,6 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   activeReviewId: null,
-                  reviewRoundLimit: Math.max(latest.reviewRoundLimit, latest.reviewRound + 2),
                   reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
                   releaseDecision: null,
                   releaseThreadId: null,
@@ -4561,7 +4582,7 @@ export const make = Effect.gen(function* () {
         const result = landed.success;
         switch (result.kind) {
           case "landed":
-            return yield* finalizeLanded(result.commit);
+            return yield* finalizeLanded(result.commit, { noChanges: result.noChanges === true });
           case "conflict": {
             yield* routeMergeConflictToBuilder(
               item,
@@ -4738,7 +4759,9 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (landed.success.kind === "landed") {
-          return yield* finalizeLanded(landed.success.commit);
+          return yield* finalizeLanded(landed.success.commit, {
+            noChanges: landed.success.noChanges === true,
+          });
         }
         yield* needsYou(
           activeItem,
@@ -4753,62 +4776,86 @@ export const make = Effect.gen(function* () {
 
       // Phase 2: Reuse the project's Release Agent thread (when reuseChats is on) or spawn a fresh one.
       if (item.releaseThreadId === null) {
-        // Fast-path clean zero-drift auto-releases: when auto-approval is active,
-        // the item targets the same base branch the reviewer audited, its latest
-        // non-invalid review passed, and `targetBranch` has not moved since that
-        // exact reviewed commit, fast-forward directly without another LLM pass.
-        // If `targetBranch` or `HEAD` moves concurrently, fall through to the audit.
+        // Redundant/already-landed work: if the item's worktree is clean and already
+        // contained in targetBranch (or has an identical tree), mark Done and skip
+        // both the Release Agent audit and any unnecessary deployment.
+        if (item.releaseAudit == null) {
+          const noOpCommit = yield* isVibeNoOpAgainstTarget(boards.git, {
+            root: repositoryRoot,
+            worktree: worktreePath,
+            targetBranch,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (noOpCommit !== null) {
+            return yield* finalizeLanded(noOpCommit, { noChanges: true });
+          }
+        }
+        // Fast-path clean zero-drift releases: when auto-approval is active (with a
+        // passed review matching HEAD) or the owner explicitly accepted the item as-is,
+        // and `targetBranch` has not moved since the worktree commit, fast-forward
+        // directly to deploy without another LLM pass. If `targetBranch` or `HEAD`
+        // moves concurrently, fall through to the Release Agent audit.
         if (
           board.releaseApproval === "auto" &&
-          !item.mergePriority &&
-          !item.deployRecovery &&
           item.releaseAudit == null &&
           item.releaseVersion === null &&
           item.baseBranch !== null &&
           item.baseBranch === targetBranch
         ) {
-          const allReviewsForFastPath = yield* store
-            .listReviews(item.projectId)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-          const latestGradedReview =
-            allReviewsForFastPath
-              .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
-              .toSorted((left, right) => left.round - right.round)
-              .at(-1) ?? null;
-          // The fast path rechecks the runner gate like every other release path.
-          const fastRunner = latestGradedReview
-            ? yield* runnerGateFor({
-                repositoryRoot: item.repositoryRoot,
-                worktreePath: item.worktreePath,
-                commit: latestGradedReview.reviewedCommit,
-              })
-            : undefined;
-          const reviewedCommit =
-            latestGradedReview?.status === "passed" &&
-            !reviewBlockers(item, latestGradedReview, fastRunner).length
-              ? (latestGradedReview.reviewedCommit ?? null)
-              : null;
-          if (reviewedCommit !== null) {
+          let fastPathCommit: string | null = null;
+          let fastPathNote: string | null = null;
+          if (item.acceptedReleaseId != null) {
+            fastPathCommit = yield* headCommit(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (owner-accepted commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          } else {
+            const allReviewsForFastPath = yield* store
+              .listReviews(item.projectId)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+            const latestGradedReview =
+              allReviewsForFastPath
+                .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+                .toSorted((left, right) => left.round - right.round)
+                .at(-1) ?? null;
+            // The fast path rechecks the runner gate like every other release path.
+            const fastRunner = latestGradedReview
+              ? yield* boundedRunnerGate({
+                  repositoryRoot: item.repositoryRoot,
+                  worktreePath: item.worktreePath,
+                  commit: latestGradedReview.reviewedCommit,
+                })
+              : undefined;
+            fastPathCommit =
+              latestGradedReview?.status === "passed" &&
+              !reviewBlockers(item, latestGradedReview, fastRunner).length
+                ? (latestGradedReview.reviewedCommit ?? null)
+                : null;
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          }
+          if (fastPathCommit !== null) {
             const zeroDrift = yield* isCleanZeroDriftReviewedWorktree(boards.git, {
               root: repositoryRoot,
               worktree: worktreePath,
               targetBranch,
-              reviewedCommit,
+              reviewedCommit: fastPathCommit,
             }).pipe(Effect.orElseSucceed(() => false));
             if (zeroDrift) {
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
                 root: repositoryRoot,
                 worktree: worktreePath,
                 targetBranch,
-                expectedHead: reviewedCommit,
+                expectedHead: fastPathCommit,
               }).pipe(Effect.result);
               if (fastLanded._tag === "Success") {
                 if (fastLanded.success.kind === "landed") {
-                  yield* note(
-                    item,
-                    `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${reviewedCommit.slice(0, 10)}); skipped redundant Release Agent audit.`,
-                  );
-                  return yield* finalizeLanded(fastLanded.success.commit);
+                  if (fastPathNote) yield* note(item, fastPathNote);
+                  return yield* finalizeLanded(fastLanded.success.commit, {
+                    noChanges: fastLanded.success.noChanges === true,
+                  });
                 }
                 if (fastLanded.success.kind === "blocked") {
                   yield* needsYou(item, "merge-blocked", fastLanded.success.detail);
@@ -5523,6 +5570,13 @@ export const make = Effect.gen(function* () {
           return;
       }
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepItem", {
+        attributes: {
+          itemId: record.itemId,
+          projectId: record.projectId,
+          status: record.status,
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logError("vibe.scheduler.item-step-failed", { itemId: record.itemId, cause }),
       ),
@@ -5717,10 +5771,21 @@ export const make = Effect.gen(function* () {
         if (Option.isNone(shell)) continue;
 
         const builderDispatch = item.attention?.kind === "dispatch-failed";
-        const active = vibeThreadHasActiveTurn(shell.value);
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        if (ownerQuestion && shell.value.hasPendingUserInput) continue;
+        const nowMs = yield* Clock.currentTimeMillis;
+        const active =
+          vibeThreadHasActiveTurn(shell.value) ||
+          (shell.value.session?.status !== "error" &&
+            shell.value.session?.status !== "interrupted" &&
+            liveBackgroundTasks(shell.value, nowMs) !== null) ||
+          (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
-          : active;
+          : ownerQuestion
+            ? active ||
+              (item.attention?.at !== undefined && shell.value.updatedAt > item.attention.at)
+            : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&
@@ -5731,14 +5796,6 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
-                  // Resuming from the round limit grants another set of rounds.
-                  reviewRoundLimit:
-                    latest.attention?.kind === "review-cap"
-                      ? Math.max(
-                          latest.reviewRoundLimit,
-                          latest.reviewRound + Math.max(1, board.maxReviewRounds),
-                        )
-                      : latest.reviewRoundLimit,
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
                   updatedAt: now,
                 }
@@ -6360,6 +6417,13 @@ export const make = Effect.gen(function* () {
         "Deploy Agent finished without submitting a deploy result, even after a reminder.",
       );
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepDeploy", {
+        attributes: {
+          releaseId: release.releaseId,
+          projectId: release.projectId,
+          deployStatus: release.deployStatus ?? "none",
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logWarning("vibe.scheduler.step-deploy-failed", {
           releaseId: release.releaseId,
@@ -6368,27 +6432,49 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Runs one part of a pass as the scheduler's current step. A pass steps every
+   * board on this host, so the boards report a step that outlives the stall
+   * bound. A stuck step never ends its span, so this record is what names it.
+   */
+  const inStep = <A, E, R>(
+    step: Omit<VibeSchedulerStep, "startedAtMs">,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((startedAtMs) => boards.setSchedulerStep({ ...step, startedAtMs })),
+      Effect.andThen(effect),
+      Effect.ensuring(boards.setSchedulerStep(null)),
+    );
+  const stepItemNow = (item: VibeItemRecord) =>
+    inStep({ phase: "item", itemId: item.itemId, itemStatus: item.status }, stepItem(item));
+
   const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
-    const activeDeploys = yield* store.listActiveDeploys();
+    const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     const runningDeployProjects = new Set<string>(
       activeDeploys
         .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
         .map((entry) => entry.projectId),
     );
-    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
-    yield* reconcileNeedsYou;
-    const active = yield* store.listActiveItems();
-    for (const item of active) yield* stepItem(item);
-    yield* claim;
+    for (const release of activeDeploys) {
+      yield* inStep(
+        { phase: "deploy", releaseId: release.releaseId },
+        stepDeploy(release, runningDeployProjects),
+      );
+    }
+    yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
+    const active = yield* inStep({ phase: "load" }, store.listActiveItems());
+    for (const item of active) yield* stepItemNow(item);
+    yield* inStep({ phase: "claim" }, claim);
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
-    const claimed = yield* store.listActiveItems();
+    const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of claimed) {
       if (
         item.status === "working" &&
         (item.workerThreadId === null || item.promptMessageId === null || item.resumeNote !== null)
       ) {
-        yield* stepItem(item);
+        yield* stepItemNow(item);
       }
     }
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
@@ -6401,7 +6487,7 @@ export const make = Effect.gen(function* () {
       if (item.advisorThreadId) activeThreadIds.add(item.advisorThreadId);
       if (item.releaseThreadId) activeThreadIds.add(item.releaseThreadId);
     }
-    const remainingDeploys = yield* store.listActiveDeploys();
+    const remainingDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     for (const release of remainingDeploys) {
       if (release.deployThreadId) activeThreadIds.add(release.deployThreadId);
     }
@@ -6419,11 +6505,42 @@ export const make = Effect.gen(function* () {
     for (const itemId of releaseMissingThreadRecoveries.keys()) {
       if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
     }
-    yield* settleRemainingDoneThreads;
+    yield* inStep({ phase: "settle" }, settleRemainingDoneThreads);
   }).pipe(
     // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
     Semaphore.withPermits(drainLock, 1),
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
+    Effect.withSpan("VibeScheduler.drain"),
+  );
+
+  // Pushes every board when a step crosses the stall bound and when it clears,
+  // so open boards show the banner without other news. While stuck it logs
+  // again every 10 minutes: the stuck step's own span is never written.
+  const announced = yield* Ref.make({ stalled: false, loggedAtMs: 0 });
+  const announceStall = Effect.gen(function* () {
+    const stall = yield* boards.schedulerStall;
+    const now = yield* Clock.currentTimeMillis;
+    const previous = yield* Ref.get(announced);
+    if (
+      stall !== null &&
+      (!previous.stalled || now - previous.loggedAtMs >= VIBE_SCHEDULER_STALL_RELOG_MS)
+    ) {
+      yield* Effect.logWarning("vibe.scheduler.stalled", stall);
+      yield* Ref.update(announced, (state) => ({ ...state, loggedAtMs: now }));
+    }
+    const stalled = stall !== null;
+    if (stalled === previous.stalled) return;
+    // The store may be what hangs, and the watchdog must outlive it. A failed
+    // or late read leaves the flag unchanged, so the next check pushes again.
+    const allBoards = yield* store
+      .listBoards()
+      .pipe(Effect.timeout(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS)));
+    for (const board of allBoards) yield* boards.changed(board.projectId);
+    yield* Ref.update(announced, (state) => ({ ...state, stalled }));
+    if (!stalled) yield* Effect.logInfo("vibe.scheduler.stall-cleared");
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.stall-check-failed", { cause })),
+    Effect.withSpan("VibeScheduler.stallCheck"),
   );
 
   const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(
@@ -6471,6 +6588,14 @@ export const make = Effect.gen(function* () {
         yield* Effect.forkScoped(
           store.processes.sweep.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
         );
+      if (Option.isSome(serverConfig)) {
+        const root = serverConfig.value.stateDir;
+        yield* Effect.forkScoped(
+          Effect.tryPromise(() => recoverDurableJobs(root)).pipe(
+            Effect.catch(() => Effect.logWarning("vibe.durable-jobs.recovery-failed")),
+          ),
+        );
+      }
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
         const monitor = makeWorktreePressureCheck(
           serverConfig.value.worktreesDir,
@@ -6494,6 +6619,11 @@ export const make = Effect.gen(function* () {
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );
       yield* Effect.forkScoped(
+        announceStall.pipe(
+          Effect.repeat(Schedule.spaced(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS))),
+        ),
+      );
+      yield* Effect.forkScoped(
         Effect.sleep(Duration.seconds(15)).pipe(
           Effect.andThen(
             runStorageMaintenance.pipe(
@@ -6510,7 +6640,12 @@ export const make = Effect.gen(function* () {
     Effect.andThen(drainBoardWork),
     Effect.andThen(boards.reconcilePendingInterrupts),
   );
-  return { start, drain, runStorageMaintenance } satisfies VibeSchedulerShape;
+  return {
+    start,
+    drain,
+    runStorageMaintenance,
+    checkStall: announceStall,
+  } satisfies VibeSchedulerShape;
 });
 
 export const VibeSchedulerLive = Layer.effect(VibeScheduler, make);

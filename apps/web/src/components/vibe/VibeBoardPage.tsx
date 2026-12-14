@@ -143,7 +143,7 @@ import {
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
 import { cn } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
@@ -259,6 +259,7 @@ import {
   type VibeDragItemKind,
 } from "./vibeBoardDnd";
 import { buildVibeRolePresets } from "./vibePresets";
+import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
@@ -1721,6 +1722,7 @@ export function VibeBoardPage({
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = configs.get(environmentId);
   const environmentSettings = useEnvironmentSettings(environmentId);
+  const { timestampFormat } = useClientSettings();
   const recordProviderUsage = useProviderUsageStore((state) => state.record);
   const project = useMemo(
     () =>
@@ -3839,10 +3841,21 @@ export function VibeBoardPage({
   const recentReleases = snapshot?.recentReleases ?? [];
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
+  const schedulerStall = snapshot?.schedulerStall;
+  // A running deploy is always among the recent releases, so they are enough to
+  // tell this board's deploy from another board's.
+  const stallBoard = useMemo(
+    () => ({
+      items: snapshot?.items ?? [],
+      releaseIds: new Set((snapshot?.recentReleases ?? []).map((release) => release.releaseId)),
+    }),
+    [snapshot?.items, snapshot?.recentReleases],
+  );
   const showQueueHoldBanner = Boolean(blocker || pendingInterrupts);
   const showAttentionBanner = Boolean(leadAttention?.attention);
   const showReleaseBanner = Boolean(snapshot?.usesWorktrees && readyToReleaseItems.length > 0);
-  const hasBoardAlerts = showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
+  const hasBoardAlerts =
+    schedulerStall !== undefined || showQueueHoldBanner || showAttentionBanner || showReleaseBanner;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -5080,6 +5093,15 @@ export function VibeBoardPage({
               data-testid="vibe-board-alerts"
               className="flex shrink-0 flex-col"
             >
+              {/* Priority 0: the scheduler loop is stuck, so no board on this host advances */}
+              {schedulerStall ? (
+                <VibeSchedulerStallBanner
+                  stall={schedulerStall}
+                  board={stallBoard}
+                  timestampFormat={timestampFormat}
+                />
+              ) : null}
+
               {/* Priority 1: Queue hold / merge blocker banner */}
               {showQueueHoldBanner ? (
                 <div
