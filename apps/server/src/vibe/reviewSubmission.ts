@@ -9,6 +9,7 @@ export const reviewChoices = {
   grade: VibeDisciplineGrade.fields.grade.literals.join("|"),
   source: checks.source.literals.join("|"),
   status: checks.status.literals.join("|"),
+  checkKind: checks.kind.schema.literals.join("|"),
   kind: pieces.kind.literals.join("|"),
   scale: pieces.views.value.fields.scale.literals.join("|"),
 };

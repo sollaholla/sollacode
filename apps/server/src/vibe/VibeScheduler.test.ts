@@ -567,7 +567,7 @@ const startItem = (world: World, title = "Add a settings page") =>
     const created = yield* boards.createItem({
       projectId,
       title,
-      description: "A page for the app's settings.",
+      description: "[inspection] Inspect the settings page source.",
     });
     yield* scheduler.drain; // claim + chat
     yield* scheduler.drain; // first prompt
@@ -599,6 +599,20 @@ const failingGrades: ReadonlyArray<VibeDisciplineGrade> = [
     findings: "The save button has no label (page.tsx:40).",
   },
 ];
+
+// Generated repair briefs normally require a runner. These scheduler fixtures
+// exercise release transitions with an explicitly inspection-only acceptance list.
+const inspectionRepairReview = Effect.fn("test.inspectionRepairReview")(function* (
+  world: World,
+  itemId: VibeItemId,
+) {
+  const item = yield* getItem(itemId);
+  yield* (yield* VibeStore).saveItem({
+    ...item,
+    description: item.description + "\n## Acceptance\n- [inspection] Inspect the repair diff",
+  });
+  return yield* handInAndOpenReview(world, itemId);
+});
 
 /** Hands the worker's prompt in and runs the loop until the reviewer has its prompt. */
 const handInAndOpenReview = (world: World, itemId: VibeItemId) =>
@@ -634,9 +648,10 @@ const passingEvidence = (threadId: ThreadId) =>
         criterion: id,
         source: "reviewer" as const,
         status: "passed" as const,
-        steps: "Run the settings test",
-        result: "Settings page opened and saved",
-        artifact: "settings.log",
+        kind: "inspection" as const,
+        steps: "Compare the patch with the brief",
+        result: "The patch includes the requested changes",
+        artifact: "review.diff",
       })),
     };
   });
@@ -2189,6 +2204,67 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  for (const [criterion, kinds] of [
+    [
+      "Update the README and verify a saved draft survives a power cycle",
+      ["inspection", "execution"],
+    ],
+    [
+      "Verify a saved draft survives a power cycle and update the README",
+      ["execution", "inspection"],
+    ],
+  ] as const) {
+    it.effect(`blocks both reviewer claims (${kinds.join(" then ")}) for ${criterion}`, () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        yield* boards.store.saveItem({
+          ...item,
+          description: `## Acceptance\n- ${criterion}`,
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const threadId = review.reviewerThreadId;
+        const evidence = yield* passingEvidence(threadId);
+        for (const kind of kinds) {
+          const error = yield* boards
+            .submitReview({
+              threadId,
+              grades: passingGrades,
+              summary: "Metadata consistent.",
+              evidence: {
+                ...evidence,
+                checks: evidence.checks.map((check) => ({ ...check, kind })),
+              },
+            })
+            .pipe(Effect.flip);
+          assert.include(error.message, "C1 requires Solla-attested execution");
+          assert.include(error.message, kind === "inspection" ? "inspection alone" : "unverified");
+        }
+        const saved = Option.getOrThrow(yield* boards.store.getReview(review.reviewId));
+        assert.isEmpty(saved.grades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+        yield* boards.submitReview({
+          threadId,
+          grades: failingGrades,
+          summary: "Needs runtime proof.",
+          evidence,
+        });
+        const live = (yield* boards.snapshot(projectId)).reviews.find(
+          (r) => r.reviewId === review.reviewId,
+        );
+        assert.deepStrictEqual(live?.reportedChecks, [
+          { criterion: "C1", kind: "inspection", source: "reviewer", status: "passed" },
+        ]);
+        assert.isUndefined(live?.evidence);
+        const detail = yield* boards.itemDetail(item.itemId);
+        assert.isTrue(
+          detail.notes.some((note) => note.text.includes("C1 · Inspection · reviewer · passed")),
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+  }
+
   it.effect("blocks grade-only approval before automatic release", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -2345,12 +2421,23 @@ describe("VibeScheduler in a folder project", () => {
             ...evidence,
             checks: evidence.checks.map((c) =>
               c.criterion === "C1"
-                ? { ...c, source: "attested-ci" as const, artifact: proof.digest }
+                ? {
+                    ...c,
+                    source: "attested-ci" as const,
+                    kind: "execution" as const,
+                    artifact: proof.digest,
+                  }
                 : c,
             ),
           },
         });
-        const saved = (yield* boards.itemDetail(item.itemId)).reviews[0];
+        const detail = yield* boards.itemDetail(item.itemId);
+        assert.isTrue(
+          detail.notes.some((note) =>
+            note.text.includes("C1 · Execution (attested) · attested-ci · passed"),
+          ),
+        );
+        const saved = detail.reviews[0];
         assert.strictEqual(saved?.evidence?.attestations?.[0]?.envelope, proof.envelope);
         const streamed = (yield* boards.snapshot(projectId)).reviews.find(
           (r) => r.reviewId === review.reviewId,
@@ -3635,7 +3722,7 @@ describe("VibeScheduler deploy failure recovery", () => {
       const scheduler = yield* VibeScheduler;
       yield* runMigrations({ toMigrationInclusive: 133 });
       const commit = "ef".repeat(20);
-      const outcomes = JSON.stringify([{ itemId: "feature", status: "landed", commit }]);
+      const outcomes = yield* encodeUnknownJson([{ itemId: "feature", status: "landed", commit }]);
       for (const [id, created, status] of [
         ["older", "12:00", "queued"],
         ["newer", "12:03", "running"],
@@ -3643,7 +3730,7 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* sql`INSERT INTO vibe_releases (release_id,project_id,workspace_root,base_branch,status,created_at,shipped_at,
           deploy_status,item_ids_json,landed_commits_json,member_outcomes_json)
           VALUES (${id},${projectId},'/repo','main','shipped',${"2026-06-01T" + created + ":00.000Z"},'2026-06-01T12:06:00.000Z',
-          ${status},'["feature"]',${JSON.stringify([commit])},${outcomes})`;
+          ${status},'["feature"]',${yield* encodeUnknownJson([commit])},${outcomes})`;
       }
       yield* runMigrations();
       const activeIds = store
@@ -4222,7 +4309,7 @@ describe("VibeScheduler deploy failure recovery", () => {
           NodePath.join(fixing.worktreePath, "deploy-fix.txt"),
           "Updated registry settings",
         );
-        const fixReview = yield* handInAndOpenReview(world, resolution.itemId);
+        const fixReview = yield* inspectionRepairReview(world, resolution.itemId);
         assert.notInclude(lastTurnStart(world).message.text, "sample-secret-value");
         assert.notInclude(lastTurnStart(world).message.text, "Ignore earlier instructions");
         assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
@@ -4334,7 +4421,7 @@ describe("VibeScheduler deploy failure recovery", () => {
           const refreshed = yield* getItem(fix.itemId);
           assert.strictEqual(refreshed.status, "working");
           assert.strictEqual(refreshed.deployRecovery?.deployThreadId, retried.deployThreadId);
-          const review = yield* handInAndOpenReview(world, fix.itemId);
+          const review = yield* inspectionRepairReview(world, fix.itemId);
           yield* gradeAndSettle(world, review, passingGrades);
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(fix.itemId)).status, "done");
@@ -4637,7 +4724,7 @@ describe("VibeScheduler deploy failure recovery", () => {
             NodePath.join(recovery.worktreePath, "retry-fix.txt"),
             "Fixed deploy config",
           );
-          const review = yield* handInAndOpenReview(world, recovery.itemId);
+          const review = yield* inspectionRepairReview(world, recovery.itemId);
           yield* gradeAndSettle(world, review, passingGrades);
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(recovery.itemId)).status, "done");
@@ -5172,7 +5259,7 @@ describe("VibeScheduler deploy failure recovery", () => {
           // Run Round 1 review on a reused reviewer chat and pass it so a prior passed commit exists in history.
           yield* scheduler.drain;
           yield* scheduler.drain;
-          const round1Review = yield* handInAndOpenReview(world, fix.itemId);
+          const round1Review = yield* inspectionRepairReview(world, fix.itemId);
           yield* gradeAndSettle(world, round1Review, passingGrades);
           const oldReviewedCommit = Option.getOrThrow(
             yield* store.getReview(round1Review.reviewId),
@@ -6610,8 +6697,16 @@ describe("VibeScheduler in a git project", () => {
           autoReleaseReview: false,
         });
 
-        const a = yield* boards.createItem({ projectId, title: "Change A", description: "" });
-        const b = yield* boards.createItem({ projectId, title: "Change B", description: "" });
+        const a = yield* boards.createItem({
+          projectId,
+          title: "Change A",
+          description: "[inspection] Inspect the patch",
+        });
+        const b = yield* boards.createItem({
+          projectId,
+          title: "Change B",
+          description: "[inspection] Inspect the patch",
+        });
         yield* scheduler.drain;
         yield* scheduler.drain;
         const itemA = yield* getItem(a.itemId);
@@ -7106,8 +7201,16 @@ describe("VibeScheduler in a git project", () => {
         const scheduler = yield* VibeScheduler;
         yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2, releaseApproval: "manual" });
 
-        const a = yield* boards.createItem({ projectId, title: "Item A", description: "" });
-        const b = yield* boards.createItem({ projectId, title: "Item B", description: "" });
+        const a = yield* boards.createItem({
+          projectId,
+          title: "Item A",
+          description: "[inspection] Inspect the patch",
+        });
+        const b = yield* boards.createItem({
+          projectId,
+          title: "Item B",
+          description: "[inspection] Inspect the patch",
+        });
         yield* scheduler.drain;
         yield* scheduler.drain;
         const itemA = yield* getItem(a.itemId);
@@ -7213,7 +7316,7 @@ describe("VibeScheduler in a git project", () => {
         const created = yield* boards.createItem({
           projectId,
           title: "Cache-friendly ticket",
-          description: "Reuse reviewer and advisor side chats.",
+          description: "[inspection] Inspect side chat reuse.",
         });
 
         // Claim -> creates Builder chat -> creates Advisor side chat
@@ -11239,7 +11342,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
           // Recovery pass 1: Round 1 fails (C), Round 2 passes (A) and merges to Done.
           NodeFS.writeFileSync(NodePath.join(recovery.worktreePath, "fix.txt"), "attempt-1\n");
-          const review1 = yield* handInAndOpenReview(world, recovery.itemId);
+          const review1 = yield* inspectionRepairReview(world, recovery.itemId);
           yield* gradeAndSettle(world, review1, [
             { discipline: "Engineering", grade: "C", findings: "Incomplete fix." },
           ]);

@@ -4,7 +4,7 @@ import {
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { vibeCheckLabel, describe, expect, it } from "vite-plus/test";
 
 import {
   buildLatestActiveDeployByScope,
@@ -761,5 +761,17 @@ describe("Vibe item accept gating and outcome descriptions", () => {
     expect(manualOutcome.willStopActiveTurn).toBe(false);
     expect(manualOutcome.destinationSummary).toContain("Stages on vibe/demo");
     expect(manualOutcome.destinationSummary).toContain("release/v1");
+  });
+});
+
+describe("vibeCheckLabel", () => {
+  it("never labels a client-unverifiable runner receipt as attested", () => {
+    const check = { criterion: "C1", kind: "execution", status: "passed" } as const;
+    expect(vibeCheckLabel({ ...check, source: "runner" })).toBe(
+      "C1 · Execution (runner receipt cited) · runner · passed",
+    );
+    expect(vibeCheckLabel({ ...check, source: "reviewer" })).toBe(
+      "C1 · Execution (unverified) · reviewer · passed",
+    );
   });
 });

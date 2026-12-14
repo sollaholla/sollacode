@@ -100,7 +100,9 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
   let expected =
     field === "source" && path.includes("views")
       ? graphicsSources
-      : reviewFieldValues.get(String(field));
+      : field === "kind" && path.includes("checks")
+        ? reviewChoices.checkKind
+        : reviewFieldValues.get(String(field));
   if (issue._tag === "Filter") expected = issue.filter.annotations?.expected;
   if (!expected && issue._tag === "MissingKey") expected = "a required field";
   if (!expected && issue._tag === "InvalidType") {
@@ -119,7 +121,7 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. For licensed CI use vibe_ci_receipts and source attested-ci. Graphics require reviewer captures.",
+      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires a verified receipt from vibe_ci_receipts with source attested-ci and kind execution. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
