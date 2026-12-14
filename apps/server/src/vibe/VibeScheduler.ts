@@ -370,6 +370,8 @@ function reviewerStartProblem(reason: string | null): string | null {
     return "The reviewer hit a usage or credit limit. Check the account limits or switch accounts.";
   if (pause === "model-unavailable" || detail.startsWith("Provider switch failed"))
     return "The reviewer model is unavailable. Select another model or account.";
+  if (detail.includes("cannot enforce background-only Vibe reviews"))
+    return "This provider cannot enforce background-only Vibe reviews. Switch the Reviewer model.";
   if (detail.startsWith("Provider rejected the request as invalid"))
     return "The provider rejected the review request. Check the model and attachments.";
   if (isTerminalProviderRefusal(detail) || pause === "access-refused")

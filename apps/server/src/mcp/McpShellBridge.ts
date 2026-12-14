@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - This session-scoped helper runs in providers' shell tools.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { isVibeReviewThreadId } from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "./McpProviderSession.ts";
 
 /** A standard MCP client for runtimes whose native transport is missing or broken. */
@@ -51,6 +52,15 @@ async function request(method, params, notification = false) {
       ? `"${value.replaceAll('"', '""')}"`
       : `'${value.replaceAll("'", "'\\''")}'`;
   const command = `${platform === "win32" ? 'set "ELECTRON_RUN_AS_NODE=1" && ' : "ELECTRON_RUN_AS_NODE=1 "}${quote(process.execPath)} ${quote(file)}`;
+  if (isVibeReviewThreadId(config.threadId)) {
+    return `[Solla host tools]
+You have access to this review thread's MCP tools (vibe_submit_review, vibe_verification, vibe_report_progress, vibe_ci_receipts, thread_history_query, thread_artifact). Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
+${command} list
+${command} describe vibe_submit_review
+${command} call vibe_verification '{"action":"list"}'
+For other tools, describe the tool first, then call it with one JSON object argument. The client uses your existing thread credential; do not read, copy or print the helper's source.
+[/Solla host tools]`;
+  }
   return `[Solla host tools]
 You have access to this thread's MCP tools, including artifacts (thread_artifact), persisted history, workspace consultation (messaging other chats and custom agents), collaboration, terminal and preview tools. Prefer the native t3-code tools when present. If your provider does not expose them natively, use your shell tool to run this session-scoped MCP client:
 ${command} list
