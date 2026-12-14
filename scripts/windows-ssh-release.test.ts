@@ -185,7 +185,11 @@ describe("windows SSH desktop release", () => {
     // unbounded Start-Process -Wait hung a release on an invisible dialog.
     expect(installer).not.toMatch(/Start-Process[^\n]*-Wait/);
     expect(installer).toContain("$installer.WaitForExit($TimeoutSeconds * 1000)");
-    expect(installer).toMatch(/Stop-ExactAppProcesses\s+Invoke-SilentInstaller/);
+    // The app quits gracefully first, so it shuts down its WSL backend.
+    expect(installer).toMatch(
+      /Get-AppWslProcesses\)\s+Request-AppQuit\s+Stop-ExactAppProcesses[\s\S]*?Stop-CapturedProcesses \$wslProcesses\s+Invoke-SilentInstaller/,
+    );
+    expect(installer).toContain("Start-InteractiveAppTask -Arguments '--solla-quit'");
   });
 
   it("gives the NSIS uninstall-failure dialog a silent default", () => {

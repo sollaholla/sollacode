@@ -222,11 +222,82 @@ function Invoke-SilentInstaller([string]$Path, [int]$TimeoutSeconds) {
   # the process exited.
   $null = $installer.Handle
   if (-not $installer.WaitForExit($TimeoutSeconds * 1000)) {
-    $stopped = @(Stop-InstallerTree -RootProcessId ([int]$installer.Id)) -join '; '
+    try {
+      $stopped = @(Stop-InstallerTree -RootProcessId ([int]$installer.Id)) -join '; '
+    } catch {
+      $stopped = "unknown ($($_.Exception.Message))"
+    }
     throw "Windows installer did not finish within $TimeoutSeconds seconds, most likely waiting on a dialog nobody can see in this session. Stopped: $stopped. Install files held by: $(Get-InstallFileHolderSummary)"
   }
   if ($installer.ExitCode -ne 0) {
     throw "Windows installer exited with code $($installer.ExitCode). Install files held by: $(Get-InstallFileHolderSummary)"
+  }
+}
+
+# WSL backend processes the app started (`wsl.exe -- node` runs the server from
+# resources\app.asar.unpacked). A force-stopped app never shuts them down, and
+# the Linux side keeps install files open through the WSL file share, which
+# makes the old version's uninstall fail. Matched as descendants of app
+# processes, each started at or after its parent, so a recycled PID never
+# pulls in an unrelated process.
+function Get-AppWslProcesses {
+  $all = @(Get-CimInstance Win32_Process)
+  $tree = [System.Collections.Generic.List[object]]::new()
+  foreach ($processInfo in $all) {
+    if ($processInfo.ExecutablePath -eq $appExecutable) {
+      $tree.Add($processInfo)
+    }
+  }
+  for ($index = 0; $index -lt $tree.Count; $index++) {
+    $parent = $tree[$index]
+    foreach ($child in $all) {
+      if ([int]$child.ParentProcessId -eq [int]$parent.ProcessId -and
+          [int]$child.ProcessId -ne [int]$parent.ProcessId -and
+          $child.CreationDate -ge $parent.CreationDate -and
+          -not $tree.Contains($child)) {
+        $tree.Add($child)
+      }
+    }
+  }
+  @($tree | Where-Object { $_.Name -eq 'wsl.exe' })
+}
+
+function Stop-CapturedProcesses($Captured) {
+  foreach ($processInfo in @($Captured)) {
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
+    if ($null -ne $current -and $current.CreationDate -eq $processInfo.CreationDate) {
+      try {
+        Stop-Process -Id ([int]$current.ProcessId) -Force
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+      }
+    }
+  }
+}
+
+# Closing the window only sends Solla Code to the tray, and a force-stop skips
+# its shutdown (including stopping a WSL backend). A second launch with
+# --solla-quit asks the running copy to quit properly. It must start in the
+# signed-in session, where the running copy is.
+function Request-AppQuit {
+  if (@(Get-AppProcesses).Count -eq 0) {
+    return
+  }
+  $quitTask = $null
+  try {
+    $quitTask = Start-InteractiveAppTask -Arguments '--solla-quit'
+    $quitDeadline = (Get-Date).AddSeconds(45)
+    do {
+      Start-Sleep -Milliseconds 250
+      $remaining = @(Get-AppProcesses)
+    } while ($remaining.Count -gt 0 -and (Get-Date) -lt $quitDeadline)
+  } catch {
+    # Stop-ExactAppProcesses still stops the app; this only makes it graceful.
+    Write-Warning "Could not ask Solla Code to quit: $($_.Exception.Message)"
+  } finally {
+    if ($null -ne $quitTask) {
+      Remove-InteractiveAppTask -Task $quitTask
+    }
   }
 }
 
@@ -328,7 +399,7 @@ function Get-ReadyState {
   }
 }
 
-function Start-InteractiveAppTask {
+function Start-InteractiveAppTask([string]$Arguments = '--auto-resume') {
   $taskService = New-Object -ComObject 'Schedule.Service'
   $taskService.Connect()
   $taskFolder = $taskService.GetFolder('\')
@@ -348,7 +419,7 @@ function Start-InteractiveAppTask {
 
   $escapedExecutable = $appExecutable.Replace("'", "''")
   $escapedWorkingDirectory = (Split-Path -Parent $appExecutable).Replace("'", "''")
-  $launchScript = "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue; Start-Process -FilePath '$escapedExecutable' -ArgumentList '--auto-resume' -WorkingDirectory '$escapedWorkingDirectory'"
+  $launchScript = "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue; Start-Process -FilePath '$escapedExecutable' -ArgumentList '$Arguments' -WorkingDirectory '$escapedWorkingDirectory'"
   $encodedLaunchScript = [Convert]::ToBase64String(
     [Text.Encoding]::Unicode.GetBytes($launchScript)
   )
@@ -444,7 +515,11 @@ function Restore-InstalledApp {
 }
 
 try {
+  $wslProcesses = @(Get-AppWslProcesses)
+  Request-AppQuit
   Stop-ExactAppProcesses
+  # Normally gone with a graceful quit; stop what a forced stop left behind.
+  Stop-CapturedProcesses $wslProcesses
   Invoke-SilentInstaller -Path $InstallerPath -TimeoutSeconds $installerTimeoutSeconds
 } catch {
   Restore-InstalledApp

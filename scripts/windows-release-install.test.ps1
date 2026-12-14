@@ -146,3 +146,73 @@ $script:holders = @('Example Indexer (PID 9, session 0)', 'Example Scanner (PID 
 Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'exited with code 2\. Install files held by: Example Indexer \(PID 9, session 0\); Example Scanner'
 $script:holderError = $true
 Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'exited with code 2\. Install files held by: unknown \(rstrtmgr unavailable\)'
+
+# --- Graceful quit and the WSL backend ---
+# Only wsl.exe descendants of app processes are captured; a recycled PID
+# (started before its "parent") and unrelated wsl.exe processes are not.
+function New-AppProcess($Id, $ParentId, $StartSeconds, $Name, $Path) {
+  $info = New-ProcessInfo $Id $ParentId $StartSeconds $Name
+  $info | Add-Member NoteProperty ExecutablePath $Path
+  $info
+}
+$script:stopped = @()
+$script:processes = @(
+  New-AppProcess 300 1 10 'Solla Code.exe' $appExecutable
+  New-AppProcess 301 300 20 'wsl.exe' 'C:\WINDOWS\System32\wsl.exe'
+  New-AppProcess 302 300 21 'Solla Code.exe' $appExecutable
+  New-AppProcess 303 302 22 'wsl.exe' 'C:\WINDOWS\System32\wsl.exe'
+  New-AppProcess 304 300 5 'wsl.exe' 'C:\WINDOWS\System32\wsl.exe'
+  New-AppProcess 305 1 30 'wsl.exe' 'C:\WINDOWS\System32\wsl.exe'
+  New-AppProcess 306 300 25 'claude.exe' 'C:\Users\me\.local\bin\claude.exe'
+)
+$captured = @(Get-AppWslProcesses)
+if ((@($captured | ForEach-Object ProcessId) -join ',') -ne '301,303') {
+  throw "Expected the app's wsl.exe children 301,303, got [$(@($captured | ForEach-Object ProcessId) -join ',')]"
+}
+Stop-CapturedProcesses $captured
+if (($script:stopped -join ',') -ne '301,303') { throw "Expected to stop 301,303, stopped [$script:stopped]" }
+
+# Request-AppQuit launches --solla-quit in the signed-in session and waits
+# for the app to exit; failure to launch only warns.
+function Get-AppProcesses { @($script:processes | Where-Object { $_.ExecutablePath -eq $appExecutable -and $script:elapsed -lt $script:appExitAt }) }
+function Start-InteractiveAppTask($Arguments) {
+  if ($script:taskError) { throw 'task scheduler unavailable' }
+  $script:taskArguments = $Arguments
+  'quit-task'
+}
+function Remove-InteractiveAppTask($Task) { $script:removedTask = $Task }
+
+$script:taskError = $false
+$script:elapsed = 0
+$script:appExitAt = 3000
+$script:removedTask = $null
+Request-AppQuit
+if ($script:taskArguments -ne '--solla-quit' -or $script:removedTask -ne 'quit-task' -or $script:elapsed -ne 3000) {
+  throw "Graceful quit used [$script:taskArguments], removed [$script:removedTask], waited $script:elapsed ms"
+}
+
+$script:elapsed = 0
+$script:appExitAt = [double]::MaxValue
+Request-AppQuit
+if ($script:elapsed -lt 45000 -or $script:elapsed -gt 45500) { throw "Expected a 45 s quit wait, waited $script:elapsed ms" }
+
+$script:taskError = $true
+$script:elapsed = 0
+$script:removedTask = $null
+$WarningPreference = 'SilentlyContinue'
+Request-AppQuit
+if ($script:elapsed -ne 0 -or $null -ne $script:removedTask) { throw 'A failed quit request should fall through to the forced stop' }
+
+$script:taskError = $false
+$script:elapsed = 0
+$script:appExitAt = 0
+$script:taskArguments = $null
+Request-AppQuit
+if ($null -ne $script:taskArguments) { throw 'No quit request when the app is not running' }
+
+# A failed tree stop keeps the timeout message.
+function Stop-InstallerTree { throw 'CIM unavailable' }
+$script:installerFinishes = $false
+$script:holderError = $false
+$script:holders = @()
+Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'did not finish within 600 seconds.*Stopped: unknown \(CIM unavailable\)'
