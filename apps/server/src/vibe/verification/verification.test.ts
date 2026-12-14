@@ -243,6 +243,33 @@ describe("sandbox arguments", () => {
     );
   });
 
+  it("keeps the snapshot root writable when running with a subdirectory cwd", () => {
+    const subCwd = `${layout.work}/packages/server`;
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["/opt/example"], layout },
+        "solla_verify_p3",
+        ["/usr/bin/node", "-v"],
+        false,
+        subCwd,
+      ),
+      [
+        "sandbox",
+        "-C",
+        subCwd,
+        "-P",
+        "solla_verify_p3",
+        "-c",
+        `permissions.solla_verify_p3.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},'${layout.work}'='write',':slash_tmp'='none','/opt/example'='read'}`,
+        "-c",
+        "permissions.solla_verify_p3.network.enabled=false",
+        "--",
+        "/usr/bin/node",
+        "-v",
+      ],
+    );
+  });
+
   it("gives commands only the run directories and the owner's variables", () => {
     const env = sandboxEnv(layout, { EXAMPLE: "1", HOME: "/owner-home" });
     NodeAssert.equal(env.EXAMPLE, "1");
