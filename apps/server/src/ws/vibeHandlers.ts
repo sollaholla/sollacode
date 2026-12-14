@@ -191,6 +191,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
             "rpc.aggregate": "vibe-board",
           },
         ),
+      [WS_METHODS.vibeResourceLeaseRevoke]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeResourceLeaseRevoke,
+          thenWake(boards.revokeResourceLease(input)),
+          {
+            "rpc.aggregate": "vibe-board",
+          },
+        ),
     };
     return handlers;
   });

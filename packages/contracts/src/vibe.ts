@@ -38,6 +38,9 @@ export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
 export const VIBE_MAX_TAGS_PER_ITEM = 12;
 export const VIBE_TAG_MAX_LENGTH = 32;
 export const VIBE_MAX_ALLOWED_TAGS = 24;
+export const VIBE_HOST_RESOURCE_NAME_MAX_LENGTH = 64;
+export const VIBE_MAX_HOST_RESOURCES = 16;
+export const VIBE_MAX_HOST_RESOURCE_CAPACITY = 32;
 export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
 export const VIBE_MAX_DEPLOY_WORKFLOW_FILES = 16;
 export const VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH = 512;
@@ -124,6 +127,63 @@ export const VibeReleaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)
   Schema.brand("VibeReleaseId"),
 );
 export type VibeReleaseId = typeof VibeReleaseId.Type;
+
+export const VibeHostResourceName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH),
+);
+export type VibeHostResourceName = typeof VibeHostResourceName.Type;
+
+export const VibeResourceLeaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeResourceLeaseId"),
+);
+export type VibeResourceLeaseId = typeof VibeResourceLeaseId.Type;
+
+/** Owner-configured named heavy host resource for FIFO leasing. */
+export const VibeHostResourceConfig = Schema.Struct({
+  name: VibeHostResourceName,
+  capacity: NonNegativeInt.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(VIBE_MAX_HOST_RESOURCE_CAPACITY),
+  ),
+});
+export type VibeHostResourceConfig = typeof VibeHostResourceConfig.Type;
+
+export const VibeResourceLeaseState = Schema.Literals(["held", "granted", "waiting"]);
+export type VibeResourceLeaseState = typeof VibeResourceLeaseState.Type;
+
+export const VibeItemResourceWait = Schema.Struct({
+  resource: VibeHostResourceName,
+  /** 1-based FIFO queue position while waiting; 0 once granted and awaiting the next free slot. */
+  position: NonNegativeInt,
+  state: Schema.Literals(["waiting", "granted"]),
+  requestedAt: IsoDateTime,
+  grantedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItemResourceWait = typeof VibeItemResourceWait.Type;
+
+export const VibeResourceLeaseEntry = Schema.Struct({
+  leaseId: VibeResourceLeaseId,
+  resource: VibeHostResourceName,
+  state: VibeResourceLeaseState,
+  projectId: ProjectId,
+  itemId: VibeItemId,
+  itemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
+  threadId: ThreadId,
+  /** 1-based FIFO position for waiters; `null` for active holders/granted reservations. */
+  position: Schema.NullOr(NonNegativeInt),
+  requestedAt: IsoDateTime,
+  grantedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeResourceLeaseEntry = typeof VibeResourceLeaseEntry.Type;
+
+/** Host-wide holder and FIFO queue view for one configured host resource. */
+export const VibeHostResourceState = Schema.Struct({
+  name: VibeHostResourceName,
+  capacity: NonNegativeInt,
+  holders: Schema.Array(VibeResourceLeaseEntry),
+  queue: Schema.Array(VibeResourceLeaseEntry),
+});
+export type VibeHostResourceState = typeof VibeHostResourceState.Type;
 
 export const VibeBoardStatus = Schema.Literals(["running", "paused"]);
 export type VibeBoardStatus = typeof VibeBoardStatus.Type;
@@ -220,6 +280,7 @@ export type VibeDeployWorkflowFile = typeof VibeDeployWorkflowFile.Type;
 export const VibeItemStatus = Schema.Literals([
   "queued",
   "working",
+  "waiting-resource",
   "reviewing",
   "ready-to-release",
   "merging",
@@ -364,6 +425,8 @@ export const VibeBoard = Schema.Struct({
   tagStyles: Schema.optionalKey(VibeTagStylesMap),
   /** Board-level curated tag list enforced for agent tagging; `null` uses `VIBE_DEFAULT_TAGS`. */
   allowedTags: Schema.optionalKey(Schema.NullOr(Schema.Array(VibeTag))),
+  /** Opt-in named heavy host resources for host-wide FIFO leasing (default empty). */
+  hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceConfig)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -416,6 +479,8 @@ export const VibeItem = Schema.Struct({
   reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** What the worker said it did when it last handed the work in. */
   submittedSummary: Schema.NullOr(Schema.String),
+  /** Live wait/grant status while `status === "waiting-resource"`. */
+  resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
   /** Set once the user approves the item for release (or auto-release approves it). */
@@ -754,12 +819,15 @@ export const VibeBoardSnapshot = Schema.Struct({
   ),
   /** Done items on this board that still have a worktree path waiting on cleanup. */
   keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
+  /** Host-wide lease status for resources configured on this board (omitted when none configured). */
+  hostResources: Schema.optionalKey(Schema.Array(VibeHostResourceState)),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
 export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
   working: NonNegativeInt,
+  waitingResource: Schema.optionalKey(NonNegativeInt),
   reviewing: NonNegativeInt,
   /** Items in Done that still hold an agent slot. */
   merging: Schema.optionalKey(NonNegativeInt),
@@ -999,8 +1067,17 @@ export const VibeBoardUpdateInput = Schema.Struct({
   allowedTags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
   ),
+  hostResources: Schema.optional(
+    Schema.Array(VibeHostResourceConfig).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+  ),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
+
+export const VibeResourceLeaseRevokeInput = Schema.Struct({
+  projectId: ProjectId,
+  leaseId: VibeResourceLeaseId,
+});
+export type VibeResourceLeaseRevokeInput = typeof VibeResourceLeaseRevokeInput.Type;
 
 export const VibeItemCreateInput = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),

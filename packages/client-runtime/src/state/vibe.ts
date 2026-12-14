@@ -183,5 +183,10 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeClearInterruptHold,
       scheduler: mutationScheduler,
     }),
+    revokeResourceLease: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:resource-lease-revoke",
+      tag: WS_METHODS.vibeResourceLeaseRevoke,
+      scheduler: mutationScheduler,
+    }),
   };
 }

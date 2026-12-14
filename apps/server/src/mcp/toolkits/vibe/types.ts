@@ -9,11 +9,13 @@ import {
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VibeDeployFailureCategory,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
+  VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_HOST_RESOURCES,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
@@ -30,6 +32,8 @@ import {
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
+  VibeHostResourceConfig,
+  VibeHostResourceName,
   VibeItem,
   VibeItemDetailResult,
   VibeItemId,
@@ -43,6 +47,8 @@ import {
   VibeReleaseId,
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
+  VibeResourceLeaseId,
+  VibeResourceLeaseState,
   VibeReviewId,
   VibeReviewSubmission,
   VibeStorageCleanupResult,
@@ -243,6 +249,42 @@ export const VibeVerificationResult = Schema.Struct({
 });
 export type VibeVerificationResult = typeof VibeVerificationResult.Type;
 
+export const VibeResourceLeaseInput = Schema.Struct({
+  action: Schema.Literals(["request", "release", "status"]).annotate({
+    description:
+      "request: acquire a FIFO lease for an owner-configured host resource (or enter waiting-resource and free your concurrency slot if busy). release: release a held lease or cancel a pending wait. status: inspect configured host resources, your lease state, and holder/queue counts.",
+  }),
+  resource: Schema.optionalKey(
+    NonBlank(VIBE_HOST_RESOURCE_NAME_MAX_LENGTH).annotate({
+      description:
+        "Name of an owner-configured host resource (required for request; optional for release or status).",
+    }),
+  ),
+});
+export type VibeResourceLeaseInput = typeof VibeResourceLeaseInput.Type;
+
+export const VibeResourceLeaseResult = Schema.Struct({
+  action: Schema.Literals(["request", "release", "status"]),
+  status: Schema.Literals(["granted", "waiting", "released", "idle", "ok"]),
+  resource: Schema.optionalKey(VibeHostResourceName),
+  leaseId: Schema.optionalKey(VibeResourceLeaseId),
+  position: Schema.optionalKey(NonNegativeInt),
+  detail: Schema.String,
+  resources: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: VibeHostResourceName,
+        capacity: NonNegativeInt,
+        heldCount: NonNegativeInt,
+        queueLength: NonNegativeInt,
+        myState: Schema.NullOr(VibeResourceLeaseState),
+        myPosition: Schema.NullOr(NonNegativeInt),
+      }),
+    ),
+  ),
+});
+export type VibeResourceLeaseResult = typeof VibeResourceLeaseResult.Type;
+
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
   detail: Schema.String,
@@ -298,6 +340,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "release_history",
   "auto_tag",
   "rename_tag",
+  "revoke_resource_lease",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 
@@ -398,6 +441,16 @@ export const VibeBoardToolInput = Schema.Struct({
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
   ).annotate({
     description: `For update_board: set a board-specific curated list of allowed tags enforced for agent tagging (1-${VIBE_MAX_ALLOWED_TAGS} tags; cannot duplicate itemType or priority labels). Pass null to reset to the default canonical tags (${VIBE_DEFAULT_TAGS.join(", ")}).`,
+  }),
+  hostResources: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(VibeHostResourceConfig).check(Schema.isMaxLength(VIBE_MAX_HOST_RESOURCES)),
+    ),
+  ).annotate({
+    description: `For update_board: opt-in named heavy host resources for host-wide FIFO leasing (each { name, capacity } with capacity >= 1; up to ${VIBE_MAX_HOST_RESOURCES} resources). Pass [] to disable.`,
+  }),
+  leaseId: Schema.optional(Schema.NullOr(VibeResourceLeaseId)).annotate({
+    description: "For revoke_resource_lease: active or waiting host resource lease id to revoke.",
   }),
   attachmentIds: Schema.optional(
     Schema.NullOr(Schema.Array(NonBlank(128)).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS))),

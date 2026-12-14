@@ -97,9 +97,11 @@ import {
   type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
+  type VibeItemResourceWait,
   type VibeReleaseRejectInput,
   type VibeReleaseShipInput,
   type VibeReleaseShipResult,
+  type VibeResourceLeaseRevokeInput,
   type VibeReview,
   type VibeReviewerEditDecisionInput,
   type VibeStorageCleanupResult,
@@ -107,6 +109,17 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
 } from "@t3tools/contracts";
+import {
+  buildHostResourceView,
+  readWorkerHostResourceStatus,
+  reconcileHostResourceLeasesTx,
+  releaseHostResourceLeaseTx,
+  requestHostResourceLeaseTx,
+  revokeHostResourceLeaseTx,
+  type ReleaseResourceLeaseResult,
+  type RequestResourceLeaseResult,
+  type ResourceLeaseStatusResult,
+} from "./hostResources.ts";
 import { describeCi } from "./attestedCi.ts";
 import {
   attachCi,
@@ -132,6 +145,7 @@ import {
   vibeReviewPasses,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
+  normalizeVibeHostResources,
   normalizeVibeHumanTags,
   resolveVibeAllowedTags,
   resolveVibeReleaseLegacyFallbackScope,
@@ -583,6 +597,27 @@ export interface VibeBoardsShape {
     readonly error?: string | undefined;
     readonly failureCategory?: VibeDeployFailureCategory | undefined;
   }) => Effect.Effect<void, VibeError>;
+  /** Reconciles host-wide FIFO resource leases against item states and the process registry. */
+  readonly reconcileResourceLeases: () => Effect.Effect<void>;
+  /** MCP: active worker requests a configured host resource lease. */
+  readonly requestResourceLease: (input: {
+    readonly threadId: ThreadId;
+    readonly resource: string;
+  }) => Effect.Effect<RequestResourceLeaseResult, VibeError>;
+  /** MCP: active worker releases its held or waiting host resource lease(s). */
+  readonly releaseResourceLease: (input: {
+    readonly threadId: ThreadId;
+    readonly resource?: string;
+  }) => Effect.Effect<ReleaseResourceLeaseResult, VibeError>;
+  /** MCP: active worker inspects configured host resource counts and its own lease state. */
+  readonly resourceLeaseStatus: (input: {
+    readonly threadId: ThreadId;
+    readonly resource?: string;
+  }) => Effect.Effect<ResourceLeaseStatusResult, VibeError>;
+  /** Owner action: revokes a held or waiting host resource lease and promotes the next waiter. */
+  readonly revokeResourceLease: (
+    input: VibeResourceLeaseRevokeInput,
+  ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
 }
 
 export class VibeBoards extends Context.Service<VibeBoards, VibeBoardsShape>()(
@@ -617,7 +652,10 @@ export function nextInvalidatedReviewRound(
 }
 
 /** The client-facing item, without the loop's bookkeeping. */
-export function toVibeItem(record: VibeItemRecord): VibeItem {
+export function toVibeItem(
+  record: VibeItemRecord,
+  resourceWait?: VibeItemResourceWait | null,
+): VibeItem {
   const pause = reviewerEditPause(record);
   return {
     itemId: record.itemId,
@@ -638,6 +676,7 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     reviewRoundLimit: record.reviewRoundLimit,
     reviewInvalidatedThroughRound: record.reviewInvalidatedThroughRound ?? null,
     submittedSummary: record.submittedSummary,
+    ...(resourceWait ? { resourceWait } : {}),
     attention:
       record.attention && pause
         ? { ...record.attention, reviewerEditPause: pause }
@@ -1706,6 +1745,7 @@ export const make = Effect.gen(function* () {
         keepWorktreeDefault: null,
         tagStyles: {},
         allowedTags: null,
+        hostResources: [],
         createdAt: now,
         updatedAt: now,
       };
@@ -1991,6 +2031,133 @@ export const make = Effect.gen(function* () {
 
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
+
+  const addLeaseSystemNote = (item: VibeItemRecord, text: string) =>
+    writeNote({ item, kind: "system", text });
+
+  const notifyLeaseChanges = (changedProjects: ReadonlySet<ProjectId>, shouldWake: boolean) =>
+    Effect.gen(function* () {
+      for (const projectId of changedProjects) {
+        yield* changed(projectId);
+      }
+      if (shouldWake) {
+        yield* wake;
+      }
+    });
+
+  const sweepUninspectedRestartLeases = Effect.gen(function* () {
+    if (!store.processes) return;
+    const pending = yield* store
+      .hasUninspectedPreviousEpochLeaseSessions()
+      .pipe(Effect.orElseSucceed(() => false));
+    if (pending) {
+      yield* store.processes.sweep;
+    }
+  });
+
+  const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
+    Effect.gen(function* () {
+      yield* sweepUninspectedRestartLeases;
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store.withTransaction(
+            reconcileHostResourceLeasesTx({
+              store,
+              now,
+              addSystemNote: addLeaseSystemNote,
+            }),
+          );
+        }),
+      );
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.promotedAny);
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  const mapLeaseError =
+    (operation: string) =>
+    (error: VibeError | ProjectionRepositoryError): VibeError =>
+      error._tag === "PersistenceSqlError" || error._tag === "PersistenceDecodeError"
+        ? storeFailure(operation)(error)
+        : error;
+
+  const requestResourceLease: VibeBoardsShape["requestResourceLease"] = ({ threadId, resource }) =>
+    Effect.gen(function* () {
+      yield* sweepUninspectedRestartLeases;
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              requestHostResourceLeaseTx({
+                store,
+                threadId,
+                resource,
+                now,
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("requesting a host resource lease")));
+        }),
+      );
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
+      return outcome.result;
+    });
+
+  const releaseResourceLease: VibeBoardsShape["releaseResourceLease"] = ({ threadId, resource }) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              releaseHostResourceLeaseTx({
+                store,
+                threadId,
+                ...(resource !== undefined ? { resource } : {}),
+                now,
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("releasing a host resource lease")));
+        }),
+      );
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
+      return outcome.result;
+    });
+
+  const resourceLeaseStatus: VibeBoardsShape["resourceLeaseStatus"] = ({ threadId, resource }) =>
+    Effect.gen(function* () {
+      yield* reconcileResourceLeases();
+      return yield* readWorkerHostResourceStatus({
+        store,
+        threadId,
+        ...(resource !== undefined ? { resource } : {}),
+      }).pipe(Effect.mapError(mapLeaseError("reading host resource lease status")));
+    });
+
+  const revokeResourceLease: VibeBoardsShape["revokeResourceLease"] = ({ projectId, leaseId }) =>
+    Effect.gen(function* () {
+      yield* requireProject(projectId);
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              revokeHostResourceLeaseTx({
+                store,
+                leaseId,
+                now,
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("revoking a host resource lease")));
+        }),
+      );
+      const affected = new Set<ProjectId>(outcome.changedProjects);
+      affected.add(projectId);
+      yield* notifyLeaseChanges(affected, outcome.wake);
+      return yield* snapshot(projectId);
+    });
 
   const resolveLegacyDeployScope = Effect.fn("VibeBoards.resolveLegacyDeployScope")(function* (
     board: VibeStoredBoard,
@@ -2341,16 +2508,55 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.orElseSucceed(() => 0))
           : 0;
       const keptWorktreeCount = NonNegativeInt.make(trackedKeptDoneCount + orphanedWorktreeCount);
+      const allLeases = yield* store
+        .listResourceLeases()
+        .pipe(Effect.mapError(storeFailure("reading host resource leases")));
+      const needResourceView =
+        (board.hostResources?.length ?? 0) > 0 ||
+        allLeases.some((lease) => lease.projectId === projectId) ||
+        items.some((item) => item.status === "waiting-resource");
+      let itemWaits = new Map<VibeItemId, VibeItemResourceWait>();
+      let boardResources: VibeBoardSnapshot["hostResources"] = undefined;
+      if (needResourceView) {
+        const allBoards = yield* store
+          .listBoards()
+          .pipe(Effect.mapError(storeFailure("reading boards for host resources")));
+        const itemTitles = new Map<VibeItemId, string>(
+          items.map((item) => [item.itemId, item.title]),
+        );
+        for (const lease of allLeases) {
+          if (!itemTitles.has(lease.itemId)) {
+            const other = Option.getOrNull(
+              yield* store
+                .getItem(lease.itemId)
+                .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+            );
+            if (other) itemTitles.set(other.itemId, other.title);
+          }
+        }
+        const view = buildHostResourceView({
+          projectId,
+          boards: allBoards,
+          leases: allLeases,
+          itemTitles,
+        });
+        itemWaits = view.itemWaits;
+        if (view.boardResources.length > 0) {
+          boardResources = view.boardResources;
+        }
+      }
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
-        items: yield* Effect.forEach(items, (item) =>
-          Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
+        items: yield* Effect.forEach(items, (item) => {
+          const wait =
+            item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
+          return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
-                Effect.map((repositoryRoot) => toVibeItem({ ...item, repositoryRoot })),
+                Effect.map((repositoryRoot) => toVibeItem({ ...item, repositoryRoot }, wait)),
               )
-            : Effect.succeed(toVibeItem(item)),
-        ),
+            : Effect.succeed(toVibeItem(item, wait));
+        }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
         interruptStopUnconfirmed,
@@ -2385,6 +2591,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         availableBranches,
         keptWorktreeCount,
+        ...(boardResources ? { hostResources: boardResources } : {}),
       } satisfies VibeBoardSnapshot;
     });
 
@@ -2425,6 +2632,7 @@ export const make = Effect.gen(function* () {
         )
         .reduce((total, row) => total + row.count, 0);
       const readyToRelease = count("ready-to-release");
+      const waitingResource = count("waiting-resource");
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -2443,6 +2651,7 @@ export const make = Effect.gen(function* () {
         counts: {
           queued: count("queued"),
           working: count("working"),
+          ...(waitingResource > 0 ? { waitingResource } : {}),
           reviewing: count("reviewing"),
           merging: count("merging"),
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
@@ -2714,6 +2923,14 @@ export const make = Effect.gen(function* () {
             nextAllowedTags = normalizedAllowed.tags;
           }
         }
+        let nextHostResources: VibeBoard["hostResources"] | undefined;
+        if (input.hostResources !== undefined) {
+          const normalizedResources = normalizeVibeHostResources(input.hostResources);
+          if (!normalizedResources.ok) {
+            return yield* new VibeInvalidRequestError({ detail: normalizedResources.detail });
+          }
+          nextHostResources = normalizedResources.resources;
+        }
         const now = yield* nowIso;
         const next: VibeStoredBoard = {
           ...board,
@@ -2751,6 +2968,7 @@ export const make = Effect.gen(function* () {
             : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           ...(nextAllowedTags !== undefined ? { allowedTags: nextAllowedTags } : {}),
+          ...(nextHostResources !== undefined ? { hostResources: nextHostResources } : {}),
           updatedAt: now,
         };
         const settings = new Map<string, VibeWorkspaceSettings>();
@@ -3024,6 +3242,9 @@ export const make = Effect.gen(function* () {
         return next;
       }),
     ).pipe(
+      Effect.tap(() =>
+        input.hostResources !== undefined ? reconcileResourceLeases() : Effect.void,
+      ),
       Effect.tap(() => finishChange(input.projectId)),
       Effect.andThen(snapshot(input.projectId)),
     );
@@ -3265,6 +3486,7 @@ export const make = Effect.gen(function* () {
         return item;
       }),
     ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -3490,7 +3712,10 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        const returningToQueue = item.status === "working" || item.status === "reviewing";
+        const returningToQueue =
+          item.status === "working" ||
+          item.status === "reviewing" ||
+          item.status === "waiting-resource";
         if (item.status !== "queued" && !returningToQueue) {
           return yield* new VibeInvalidRequestError({
             detail: "Only queued, in-progress, or in-review items can be moved into the queue.",
@@ -3669,6 +3894,9 @@ export const make = Effect.gen(function* () {
         return { next, returningToQueue };
       }),
     ).pipe(
+      Effect.tap(({ returningToQueue }) =>
+        returningToQueue ? reconcileResourceLeases() : Effect.void,
+      ),
       Effect.tap(({ next, returningToQueue }) =>
         returningToQueue ? finishChange(next.projectId) : changed(next.projectId),
       ),
@@ -4378,7 +4606,7 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
-        if (ownerQuestion) {
+        if (ownerQuestion || item.status === "waiting-resource") {
           if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
           if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
           if (reviewerThreadId) yield* interruptThreadIfRunning(reviewerThreadId);
@@ -4388,6 +4616,7 @@ export const make = Effect.gen(function* () {
     ).pipe(
       Effect.tap(({ item, itemReviews, record }) =>
         Effect.gen(function* () {
+          yield* reconcileResourceLeases();
           yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
           yield* archiveDeletedItemThreads(item, itemReviews);
           if (record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(record));
@@ -4736,6 +4965,7 @@ export const make = Effect.gen(function* () {
         return next;
       }),
     ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -5064,6 +5294,7 @@ export const make = Effect.gen(function* () {
         return accepted;
       }),
     ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -5170,7 +5401,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       const context = yield* projectContext(item.projectId);
-      const [notes, reviews, repositoryRoot] = yield* Effect.all([
+      const [notes, reviews, repositoryRoot, resourceWait] = yield* Effect.all([
         store
           .listItemNotes(itemId, VIBE_MAX_NOTES_PER_ITEM)
           .pipe(Effect.mapError(storeFailure("reading item notes"))),
@@ -5178,9 +5409,24 @@ export const make = Effect.gen(function* () {
         Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
           ? itemRepositoryRoot(item, context.value)
           : Effect.succeed(item.repositoryRoot ?? null),
+        item.status === "waiting-resource"
+          ? Effect.gen(function* () {
+              const [boards, leases] = yield* Effect.all([
+                store.listBoards(),
+                store.listResourceLeases(),
+              ]);
+              const view = buildHostResourceView({
+                projectId: item.projectId,
+                boards,
+                leases,
+                itemTitles: new Map([[item.itemId, item.title]]),
+              });
+              return view.itemWaits.get(item.itemId) ?? null;
+            }).pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null),
       ]);
       return {
-        item: toVibeItem({ ...item, repositoryRoot }),
+        item: toVibeItem({ ...item, repositoryRoot }, resourceWait),
         notes,
         reviews: reviews.map((review) => ({
           ...toVibeReview(review),
@@ -6637,6 +6883,7 @@ export const make = Effect.gen(function* () {
         return next;
       }),
     ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -6740,6 +6987,16 @@ export const make = Effect.gen(function* () {
           updatedAt: now,
         };
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
+        const released = yield* store
+          .deleteItemResourceLeases(next.itemId)
+          .pipe(Effect.mapError(storeFailure("releasing host resource leases on hand-in")));
+        if (released.length > 0) {
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: `Released host resource lease on hand-in: ${released.map((entry) => entry.resourceName).join(", ")}.`,
+          });
+        }
         yield* addNote({
           item: next,
           kind: "system",
@@ -6749,7 +7006,10 @@ export const make = Effect.gen(function* () {
         });
         return next;
       }),
-    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+    ).pipe(
+      Effect.tap(() => reconcileResourceLeases()),
+      Effect.flatMap((item) => finishChange(item.projectId)),
+    );
 
   const ciReceipts: VibeBoardsShape["ciReceipts"] = Effect.fn("vibe.ciReceipts")(
     function* (threadId, criterion) {
@@ -8082,6 +8342,11 @@ export const make = Effect.gen(function* () {
     submitDeployResult,
     failDeploy,
     clearInterruptHold,
+    reconcileResourceLeases,
+    requestResourceLease,
+    releaseResourceLease,
+    resourceLeaseStatus,
+    revokeResourceLease,
   } satisfies VibeBoardsShape;
 });
 

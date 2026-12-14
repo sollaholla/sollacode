@@ -22,6 +22,9 @@ import {
   VibeReleaseDeployStatus,
   type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
+  type VibeResourceLeaseId,
+  type VibeResourceLeaseState,
+  type VibeHostResourceName,
   VibeReview,
   type VibeItemId,
   type VibeWorktreeRetentionInput,
@@ -282,14 +285,43 @@ export interface VibeReleaseVersionRow {
   readonly shippedAt: string | null;
 }
 
+export interface VibeResourceLeaseRow {
+  readonly seq: number;
+  readonly leaseId: VibeResourceLeaseId;
+  readonly resourceKey: string;
+  readonly resourceName: VibeHostResourceName;
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly threadId: ThreadId;
+  readonly state: VibeResourceLeaseState;
+  readonly processToken: string | null;
+  readonly holderEpoch: string | null;
+  readonly processObserved: boolean;
+  readonly requestedAt: IsoDateTime;
+  readonly grantedAt: IsoDateTime | null;
+}
+
+export interface VibeProcessSessionInfo {
+  readonly token: string;
+  readonly epoch: string;
+  readonly threadId: ThreadId;
+  readonly itemId: VibeItemId | null;
+  readonly snapshot: string;
+  readonly stopping: boolean;
+  readonly settled: boolean;
+  readonly notice: string | null;
+  readonly launcher: string | null;
+}
+
 export interface VibeStoreShape {
+  readonly runtimeEpoch: string;
   readonly processes?: ReturnType<typeof makeProcessRegistry>;
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
-  readonly withTransaction: <A, R>(
-    effect: Effect.Effect<A, ProjectionRepositoryError, R>,
-  ) => Effect.Effect<A, ProjectionRepositoryError, R>;
+  readonly withTransaction: <A, E = ProjectionRepositoryError, R = never>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | ProjectionRepositoryError, R>;
   readonly listShippingReleases: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
@@ -809,6 +841,67 @@ export interface VibeStoreShape {
     releaseId: VibeReleaseId,
     keepCount: number,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
+
+  // Host-wide FIFO resource leases
+  readonly listResourceLeases: (
+    resourceKey?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly listItemResourceLeases: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly getResourceLease: (
+    leaseId: VibeResourceLeaseId,
+  ) => Effect.Effect<Option.Option<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  readonly insertResourceLease: (input: {
+    readonly leaseId: VibeResourceLeaseId;
+    readonly resourceKey: string;
+    readonly resourceName: VibeHostResourceName;
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly threadId: ThreadId;
+    readonly state: VibeResourceLeaseState;
+    readonly processToken: string | null;
+    readonly holderEpoch: string | null;
+    readonly processObserved: boolean;
+    readonly requestedAt: IsoDateTime;
+    readonly grantedAt: IsoDateTime | null;
+  }) => Effect.Effect<VibeResourceLeaseRow, ProjectionRepositoryError>;
+  readonly updateResourceLease: (input: {
+    readonly leaseId: VibeResourceLeaseId;
+    readonly state: VibeResourceLeaseState;
+    readonly processToken: string | null;
+    readonly holderEpoch: string | null;
+    readonly processObserved: boolean;
+    readonly grantedAt: IsoDateTime | null;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteResourceLease: (
+    leaseId: VibeResourceLeaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItemResourceLeases: (
+    itemId: VibeItemId,
+    resourceKey?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeResourceLeaseRow>, ProjectionRepositoryError>;
+  /** Oldest granted resource waiter on this board ready to claim the next free concurrency slot. */
+  readonly nextGrantedResourceWaiter: (projectId: ProjectId) => Effect.Effect<
+    Option.Option<{
+      readonly itemId: VibeItemId;
+      readonly leaseId: VibeResourceLeaseId;
+      readonly resourceKey: string;
+      readonly resourceName: VibeHostResourceName;
+    }>,
+    ProjectionRepositoryError
+  >;
+  readonly findActiveProcessSession: (
+    threadId: ThreadId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeProcessSessionInfo>, ProjectionRepositoryError>;
+  readonly getProcessSessionByToken: (
+    token: string,
+  ) => Effect.Effect<Option.Option<VibeProcessSessionInfo>, ProjectionRepositoryError>;
+  readonly hasUninspectedPreviousEpochLeaseSessions: () => Effect.Effect<
+    boolean,
+    ProjectionRepositoryError
+  >;
 }
 
 /** A project's open pre-install drain. `drain` is null until the first observation is saved. */

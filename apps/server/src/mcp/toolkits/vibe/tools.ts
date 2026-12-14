@@ -11,6 +11,8 @@ import {
   VibeBoardToolInput,
   VibeBoardToolResult,
   VibeReportProgressInput,
+  VibeResourceLeaseInput,
+  VibeResourceLeaseResult,
   VibeSubmitDeployResultInput,
   VibeSubmitReleaseDecisionInput,
   VibeSubmitReviewInput,
@@ -125,9 +127,24 @@ export const VibeVerificationTool = Tool.make("vibe_verification", {
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+export const VibeResourceLeaseTool = Tool.make("vibe_resource_lease", {
+  description:
+    "Request, release, or check status of a host-wide FIFO lease for an owner-configured heavy host resource. Only resource names configured on this project's board are accepted; no shell access. When request returns waiting, end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes your chat once granted.",
+  parameters: VibeResourceLeaseInput,
+  success: VibeResourceLeaseResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Host resource lease")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
 export const VibeToolkit = Toolkit.make(
   CiReceiptsTool,
   VibeReportProgressTool,
+  VibeResourceLeaseTool,
   VibeSubmitWorkTool,
   VibeSubmitReviewTool,
   VibeSubmitReleaseDecisionTool,

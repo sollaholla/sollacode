@@ -45,6 +45,7 @@ import {
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
   VibeReleaseShipResult,
+  VibeResourceLeaseRevokeInput,
   VibeStorageCleanupResult,
   VibeTagRenameInput,
 } from "../vibe.ts";
@@ -264,3 +265,10 @@ export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
     error: VibeRpcError,
   },
 );
+
+/** Revokes a held or waiting host resource lease and promotes the next FIFO waiter. */
+export const WsVibeResourceLeaseRevokeRpc = Rpc.make(WS_METHODS.vibeResourceLeaseRevoke, {
+  payload: VibeResourceLeaseRevokeInput,
+  success: VibeBoardSnapshot,
+  error: VibeRpcError,
+});

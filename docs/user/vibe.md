@@ -278,3 +278,28 @@ Give an absolute executable path followed by individual arguments. Review the co
 **Results.** **Lost** means Solla could not verify the supervisor after a restart or crash, for example because the computer rebooted. Check the work before you start another job. A failed process scan is retried and never marks a job lost. **Passed** requires the supervisor itself to record exit code zero together with the output. The exit is recorded even if cleaning up leftover descendants fails, and the output then says so.
 
 **Storage.** Solla keeps the last 64 KiB of combined output for the newest 32 jobs per project, and the records of the newest 200 finished jobs per project, in its own state directory outside every checkout. Job IDs cannot be reused while their record is kept. Item details show up to 12 jobs and the last 2 KiB of each retained capture. Files the command writes itself follow that tool's settings.
+
+## Host resource leases
+
+When several Vibe items need an exclusive or bounded heavy resource on the same computer—such as a single game-engine editor slot that cannot run two instances at once—configure named **Host resources** for the project so waiting builders do not tie up board concurrency slots doing nothing.
+
+Host resources are **opt-in per project**. Boards that do not configure any host resources behave identically to before, with no extra UI strip, worker prompt text, or lease overhead.
+
+**Configuring resources.** Open **Models and board settings** on the board and add each resource under **Host resources** with a name (for example `game-engine`) and a capacity (`1` for exclusive access, or up to `32` simultaneous holders). Leases are enforced **host-wide** in strict FIFO request order across every board on that computer that opts into the same resource name (using the strictest configured capacity if two projects share a name). You can also update `hostResources` via `vibe_board` (`action: "update_board"`).
+
+**Worker MCP tool (`vibe_resource_lease`).** Builders on boards with configured host resources receive a narrow MCP tool—`vibe_resource_lease`—supporting only three actions: `request`, `release`, and `status`. It provides no shell access and rejects any resource name outside the board's owner-configured list.
+
+- **Immediate grant**: When capacity is available and nobody is waiting ahead in the queue, `request` grants the lease immediately and binds it to the worker's tracked process session.
+- **Waiting state (`Waiting on <resource> (position N)`)**: When the resource is busy, `request` places the item in the host-wide FIFO queue and transitions it to **Waiting on `<resource>` (position N)**. While waiting, the item **does not count against the board's concurrency limit**, so unrelated queued items (including blockers) can start immediately in the freed slot. The worker ends its turn with `AGENT_STOP` and waits quietly without triggering a `no-submit` pause.
+- **Priority pickup on grant**: When the lease is granted, the item takes the **next free concurrency slot ahead of queued items** and Vibe automatically resumes its worker chat with confirmation that it now holds the lease.
+
+**Board visibility & revocation.** Whenever a board configures host resources, a compact **Host resources** strip appears above the columns showing each resource's usage (`holders/capacity`), current holder(s), and FIFO queue (`#1`, `#2`, …). Select **Revoke** on any holder or waiter (or call `vibe_board` `action: "revoke_resource_lease"`) to release that lease immediately and promote the next waiter in line.
+
+**Automatic release & restart survival.** A lease is released automatically—with no idle-gap timer—whenever:
+
+- the worker calls `vibe_resource_lease` with `action: "release"` (or hands work in via `vibe_submit_work`),
+- the holder's tracked job exits,
+- the holder's item leaves active work (moves to review, queue, Done, Needs you, or is cancelled/deleted), or
+- the owner revokes it.
+
+Leases survive Solla restarts through the process registry (`vibe_process_sessions`). After a restart, Solla inspects each held lease's tracked process session: a live holder keeps its lease until its job exits or it releases the lease, while a dead or orphaned holder's lease is released immediately and granted to the next FIFO waiter.

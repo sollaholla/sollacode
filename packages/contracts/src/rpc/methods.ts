@@ -291,4 +291,5 @@ export const WS_METHODS = {
   vibeReleaseDeploy: "vibe.release.deploy",
   vibeReleaseAcknowledgeDeployFailure: "vibe.release.acknowledgeDeployFailure",
   vibeClearInterruptHold: "vibe.interrupts.clear",
+  vibeResourceLeaseRevoke: "vibe.resourceLease.revoke",
 } as const;

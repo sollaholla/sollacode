@@ -284,6 +284,7 @@ import {
   WsVibeRepositorySuggestionsRpc,
   WsVibeReleaseRejectRpc,
   WsVibeReleaseShipRpc,
+  WsVibeResourceLeaseRevokeRpc,
   WsVibeTagRenameRpc,
 } from "./rpc/vibe.ts";
 
@@ -572,4 +573,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeReleaseHistorySubscribeRpc,
   WsVibeReleaseDeployAttemptsRpc,
   WsVibeReleaseAcknowledgeDeployFailureRpc,
+  WsVibeResourceLeaseRevokeRpc,
 );

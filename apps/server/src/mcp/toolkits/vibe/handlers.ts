@@ -4,6 +4,7 @@ import {
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
+  NonNegativeInt,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   type ModelSelection,
   type ProjectId,
@@ -30,6 +31,7 @@ import {
   type VibeBoardToolAction,
   type VibeBoardToolInput,
   type VibeReportProgressInput,
+  type VibeResourceLeaseInput,
   type VibeSubmitDeployResultInput,
   type VibeSubmitReleaseDecisionInput,
   type VibeSubmitReviewInput,
@@ -235,6 +237,68 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
   }
 });
 
+export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(function* (
+  input: VibeResourceLeaseInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  if (!isVibeWorkerThreadId(threadId)) {
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only an active Vibe Builder worker can request or release host resource leases.",
+    });
+  }
+  const mapErr = toToolError(threadId);
+  switch (input.action) {
+    case "request": {
+      if (!input.resource || input.resource.trim().length === 0) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "resource is required for action='request'.",
+        });
+      }
+      const res = yield* boards
+        .requestResourceLease({ threadId, resource: input.resource })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "request" as const,
+        status: res.status,
+        resource: res.resource,
+        leaseId: res.leaseId,
+        ...(res.position !== undefined ? { position: NonNegativeInt.make(res.position) } : {}),
+        detail: res.detail,
+      };
+    }
+    case "release": {
+      const res = yield* boards
+        .releaseResourceLease({
+          threadId,
+          ...(input.resource !== undefined ? { resource: input.resource } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "release" as const,
+        status: res.released.length > 0 ? ("released" as const) : ("idle" as const),
+        ...(res.released[0] ? { resource: res.released[0] } : {}),
+        detail: res.detail,
+      };
+    }
+    case "status": {
+      const res = yield* boards
+        .resourceLeaseStatus({
+          threadId,
+          ...(input.resource !== undefined ? { resource: input.resource } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "status" as const,
+        status: "ok" as const,
+        detail: res.detail,
+        resources: res.resources,
+      };
+    }
+  }
+});
+
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_ci_receipts: Effect.fn("VibeToolkit.ciReceipts")(function* (input: CiLookup) {
     const { threadId, boards } = yield* invokingVibeChat;
@@ -245,6 +309,7 @@ export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
     };
   }),
   vibe_report_progress: handleVibeReportProgress,
+  vibe_resource_lease: handleVibeResourceLease,
   vibe_submit_work: handleVibeSubmitWork,
   vibe_submit_review: handleVibeSubmitReview,
   vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
@@ -685,6 +750,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
           ...(input.allowedTags !== undefined ? { allowedTags: input.allowedTags } : {}),
+          ...(input.hostResources !== undefined
+            ? { hostResources: input.hostResources ?? [] }
+            : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
@@ -854,6 +922,23 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail: `Updated tag "${fromTag}" -> "${canonicalToTag}".`,
+        board,
+      };
+    }
+    case "revoke_resource_lease": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      if (input.leaseId == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "leaseId is required for revoke_resource_lease.",
+        });
+      }
+      const board = yield* boards
+        .revokeResourceLease({ projectId, leaseId: input.leaseId })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Revoked host resource lease ${input.leaseId}.`,
         board,
       };
     }

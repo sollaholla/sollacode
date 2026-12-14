@@ -23,6 +23,7 @@ import {
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeResourceWaitLabel,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
   isVibeReviewAcceptable,
@@ -172,6 +173,11 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
       return {
         label: "In progress",
         className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+      };
+    case "waiting-resource":
+      return {
+        label: formatVibeResourceWaitLabel(item.resourceWait),
+        className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
       };
     case "reviewing":
       return {
@@ -926,7 +932,8 @@ export function VibeItemDetailPanel({
 
   const canEditBrief = item.status === "queued";
   const canStartNow = item.status === "queued";
-  const canReturnToQueue = item.status === "working" || item.status === "reviewing";
+  const canReturnToQueue =
+    item.status === "working" || item.status === "reviewing" || item.status === "waiting-resource";
   const awaitsReviewerEdit = vibeItemAwaitsReviewerEditDecision(item);
   const editPause =
     awaitsReviewerEdit && item.attention

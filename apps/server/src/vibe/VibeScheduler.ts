@@ -1476,6 +1476,7 @@ export const make = Effect.gen(function* () {
       baseBranch: item.baseBranch,
       folderReason: context.detection.kind === "folder" ? context.detection.reason : null,
     },
+    ...((board.hostResources?.length ?? 0) > 0 ? { hostResources: board.hostResources! } : {}),
   });
 
   const defaultWorkerPrompt = (
@@ -5815,12 +5816,12 @@ export const make = Effect.gen(function* () {
           reservedByProject.set(item.projectId, (reservedByProject.get(item.projectId) ?? 0) + 1);
         }
         const candidates = (yield* store.listBoards()).filter(
-          (board) =>
-            liveProjects.has(board.projectId) &&
-            board.status === "running" &&
-            board.autoDequeue !== false,
+          (board) => liveProjects.has(board.projectId) && board.status === "running",
         );
-        const started: Array<VibeItemRecord> = [];
+        const started: Array<{
+          readonly item: VibeItemRecord;
+          readonly noteText: string;
+        }> = [];
         let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
@@ -5836,6 +5837,66 @@ export const make = Effect.gen(function* () {
             if (gate.pendingInterrupts || (gate.blockerId !== null && !gate.blockerQueued)) {
               continue;
             }
+            // Items whose host resource lease was granted take the next free slot ahead of queued items.
+            const grantedWaiter =
+              gate.blockerId === null
+                ? Option.getOrNull(yield* store.nextGrantedResourceWaiter(board.projectId))
+                : null;
+            if (grantedWaiter !== null) {
+              const waiting = Option.getOrNull(yield* store.getItem(grantedWaiter.itemId));
+              if (waiting !== null && waiting.status === "waiting-resource") {
+                const now = yield* nowIso;
+                const lease = Option.getOrNull(
+                  yield* store.getResourceLease(grantedWaiter.leaseId),
+                );
+                if (lease !== null && lease.state === "granted") {
+                  const session =
+                    waiting.workerThreadId !== null
+                      ? Option.getOrNull(
+                          yield* store.findActiveProcessSession(
+                            waiting.workerThreadId,
+                            waiting.itemId,
+                          ),
+                        )
+                      : null;
+                  const resumed: VibeItemRecord = {
+                    ...waiting,
+                    status: "working",
+                    attention: null,
+                    promptMessageId: null,
+                    promptText: null,
+                    promptDispatchedAt: null,
+                    promptAttempts: 0,
+                    resumeNote: `Host resource lease granted for "${grantedWaiter.resourceName}". You now hold the lease. Proceed with the work that needed "${grantedWaiter.resourceName}" and call \`vibe_resource_lease\` with \`action: "release"\` as soon as you finish using it.`,
+                    updatedAt: now,
+                  };
+                  yield* store.withTransaction(
+                    Effect.gen(function* () {
+                      yield* store.saveItem(resumed);
+                      yield* store.updateResourceLease({
+                        leaseId: lease.leaseId,
+                        state: "held",
+                        processToken: session?.token ?? null,
+                        holderEpoch: store.runtimeEpoch,
+                        processObserved:
+                          session !== null &&
+                          session.snapshot.trim().length > 2 &&
+                          session.snapshot.trim() !== "[]",
+                        grantedAt: lease.grantedAt ?? now,
+                      });
+                    }),
+                  );
+                  started.push({
+                    item: resumed,
+                    noteText: `Host resource lease granted: ${grantedWaiter.resourceName}. Resuming work.`,
+                  });
+                  reservedByProject.set(board.projectId, occupied + 1);
+                  progressed = true;
+                  continue;
+                }
+              }
+            }
+            if (board.autoDequeue === false) continue;
             const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
@@ -5859,7 +5920,7 @@ export const make = Effect.gen(function* () {
             const now = yield* nowIso;
             const item = startQueuedItem(next.value, now);
             yield* store.saveItem(item);
-            started.push(item);
+            started.push({ item, noteText: "Picked up from the queue." });
             if (needsFreshWorktree) claimedNewWorktrees += 1;
             reservedByProject.set(board.projectId, occupied + 1);
             progressed = true;
@@ -5868,9 +5929,9 @@ export const make = Effect.gen(function* () {
         return started;
       }),
     );
-    for (const item of claimed) {
+    for (const { item, noteText } of claimed) {
       yield* boards.changed(item.projectId);
-      yield* note(item, "Picked up from the queue.");
+      yield* note(item, noteText);
     }
   });
 
@@ -7071,8 +7132,10 @@ export const make = Effect.gen(function* () {
     );
     yield* refreshRestartImpactFile;
     yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
+    yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
+    yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "claim" }, claim);
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
@@ -7193,7 +7256,10 @@ export const make = Effect.gen(function* () {
       yield* Effect.addFinalizer(() => Ref.set(started, false));
       if (store.processes)
         yield* Effect.forkScoped(
-          store.processes.sweep.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
+          store.processes.sweep.pipe(
+            Effect.andThen(boards.reconcileResourceLeases()),
+            Effect.repeat(Schedule.spaced(Duration.seconds(2))),
+          ),
         );
       if (Option.isSome(serverConfig)) {
         const root = serverConfig.value.stateDir;

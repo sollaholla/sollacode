@@ -1,11 +1,15 @@
 import {
+  NonNegativeInt,
   VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
+  VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_HOST_RESOURCES,
+  VIBE_MAX_HOST_RESOURCE_CAPACITY,
   VIBE_MAX_TAGS_PER_ITEM,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_TAG_MAX_LENGTH,
@@ -13,8 +17,11 @@ import {
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
+  type VibeHostResourceConfig,
+  type VibeHostResourceName,
   type VibeItem,
   type VibeItemId,
+  type VibeItemResourceWait,
   type VibeItemStatus,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
@@ -490,6 +497,7 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "queued":
       return "queue";
     case "working":
+    case "waiting-resource":
       return "in-progress";
     case "reviewing":
       return "in-review";
@@ -500,6 +508,83 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "needs-you":
       return "needs-you";
   }
+}
+
+/** Canonical case-insensitive lookup key for a host resource name. */
+export function vibeHostResourceKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/** Human-readable badge label for an item waiting on a host resource lease. */
+export function formatVibeResourceWaitLabel(
+  wait: Pick<VibeItemResourceWait, "resource" | "position" | "state"> | null | undefined,
+): string {
+  if (!wait) return "Waiting on host resource";
+  if (wait.state === "granted") {
+    return `${wait.resource} granted · next slot`;
+  }
+  return `Waiting on ${wait.resource} (position ${Math.max(1, wait.position)})`;
+}
+
+/** Validates and deduplicates owner-configured host resource definitions for a board. */
+export function normalizeVibeHostResources(
+  resources: ReadonlyArray<{ readonly name: string; readonly capacity?: number | undefined }>,
+):
+  | { readonly ok: true; readonly resources: ReadonlyArray<VibeHostResourceConfig> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeHostResourceConfig> = [];
+  for (const entry of resources) {
+    const trimmed = entry.name.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, detail: "Host resource names cannot be empty." };
+    }
+    if (containsControlChar(trimmed)) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" cannot contain control characters.`,
+      };
+    }
+    if (trimmed.length > VIBE_HOST_RESOURCE_NAME_MAX_LENGTH) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_HOST_RESOURCE_NAME_MAX_LENGTH}-character limit.`,
+      };
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/u.test(trimmed)) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" must start with a letter or digit and use only letters, digits, spaces, ".", "_" or "-".`,
+      };
+    }
+    const key = vibeHostResourceKey(trimmed);
+    if (seen.has(key)) {
+      return { ok: false, detail: `Duplicate host resource "${trimmed}".` };
+    }
+    seen.add(key);
+    const rawCapacity = entry.capacity ?? 1;
+    if (
+      !Number.isInteger(rawCapacity) ||
+      rawCapacity < 1 ||
+      rawCapacity > VIBE_MAX_HOST_RESOURCE_CAPACITY
+    ) {
+      return {
+        ok: false,
+        detail: `Host resource "${trimmed}" capacity must be an integer between 1 and ${VIBE_MAX_HOST_RESOURCE_CAPACITY}.`,
+      };
+    }
+    normalized.push({
+      name: trimmed as VibeHostResourceName,
+      capacity: NonNegativeInt.make(rawCapacity),
+    });
+    if (normalized.length > VIBE_MAX_HOST_RESOURCES) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_HOST_RESOURCES} host resources can be configured per board.`,
+      };
+    }
+  }
+  return { ok: true, resources: normalized };
 }
 
 /** Worktree items or items with a landed merge commit move to the shipped archive after landing. */

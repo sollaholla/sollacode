@@ -72,6 +72,7 @@ import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/proje
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeResourceWaitLabel,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
   isVibeItemAcceptHeld,
@@ -259,6 +260,7 @@ import {
   type VibeDragItemKind,
 } from "./vibeBoardDnd";
 import { buildVibeRolePresets } from "./vibePresets";
+import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -1091,6 +1093,13 @@ function VibeItemCard({
           <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
             Cancelled
           </span>
+        ) : item.status === "waiting-resource" ? (
+          <span
+            data-testid={`vibe-item-resource-wait-${item.itemId}`}
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
+          >
+            <span className="truncate">{formatVibeResourceWaitLabel(item.resourceWait)}</span>
+          </span>
         ) : item.mergePriority && item.status !== "done" ? (
           <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
             <AlertTriangleIcon className="size-2.5" />
@@ -1513,7 +1522,8 @@ function DraggableActiveCard({
   readonly stopTooltip?: string | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
-  const isActiveStatus = item.status === "working" || item.status === "reviewing";
+  const isActiveStatus =
+    item.status === "working" || item.status === "reviewing" || item.status === "waiting-resource";
   const canDrag = isActiveStatus || (item.status === "needs-you" && canAcceptToDone);
   const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -2484,7 +2494,9 @@ export function VibeBoardPage({
   );
   const draggingQueuedItem = draggingItem?.status === "queued";
   const draggingActiveItem =
-    draggingItem?.status === "working" || draggingItem?.status === "reviewing";
+    draggingItem?.status === "working" ||
+    draggingItem?.status === "reviewing" ||
+    draggingItem?.status === "waiting-resource";
   const draggingAcceptableItem = draggingItem !== null && canAcceptBoardItem(draggingItem);
 
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
@@ -3567,8 +3579,12 @@ export function VibeBoardPage({
       return;
     }
 
-    // Moving an active item (in-progress or in-review) back to the Queue
-    if (activeItem.status === "working" || activeItem.status === "reviewing") {
+    // Moving an active item (in-progress, waiting-resource, or in-review) back to the Queue
+    if (
+      activeItem.status === "working" ||
+      activeItem.status === "reviewing" ||
+      activeItem.status === "waiting-resource"
+    ) {
       if (overId === QUEUE_DROPPABLE_ID) {
         void handleStopActiveItem(activeItem, null);
         return;
@@ -5086,6 +5102,11 @@ export function VibeBoardPage({
                   </div>
                 }
               />
+              <VibeHostResourcesSettingsSection
+                environmentId={environmentId}
+                projectId={projectId}
+                hostResources={board.hostResources ?? []}
+              />
             </div>
           ) : null}
 
@@ -5331,6 +5352,15 @@ export function VibeBoardPage({
                 </div>
               ) : null}
             </section>
+          ) : null}
+
+          {snapshot?.hostResources && snapshot.hostResources.length > 0 ? (
+            <VibeHostResourcesStrip
+              environmentId={environmentId}
+              projectId={projectId}
+              resources={snapshot.hostResources}
+              onSelectItem={(itemId) => openItem(itemId)}
+            />
           ) : null}
 
           {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}

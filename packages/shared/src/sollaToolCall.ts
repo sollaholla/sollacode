@@ -59,6 +59,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "vibe_board",
   "vibe_ci_receipts",
   "vibe_report_progress",
+  "vibe_resource_lease",
   "vibe_submit_deploy_result",
   "vibe_submit_release_decision",
   "vibe_submit_review",
@@ -915,6 +916,8 @@ export function describeSollaToolCall(
           return described("rocket", "Triggered release deploy");
         case "acknowledge_deploy_failure":
           return described("task", "Acknowledged a release deploy failure");
+        case "revoke_resource_lease":
+          return described("task", "Revoked a host resource lease");
         default:
           return described("task", "Updated the Vibe board");
       }
@@ -923,6 +926,17 @@ export function describeSollaToolCall(
       return described("task", "Inspected attested CI receipts");
     case "vibe_report_progress":
       return described("task", "Noted progress on the board", text(args, "note"));
+    case "vibe_resource_lease": {
+      const leaseAction = text(args, "action");
+      const resource = text(args, "resource");
+      if (leaseAction === "request") {
+        return described("task", "Requested a host resource lease", resource);
+      }
+      if (leaseAction === "release") {
+        return described("task", "Released a host resource lease", resource);
+      }
+      return described("task", "Checked host resource leases", resource);
+    }
     case "vibe_submit_work":
       return described("send", "Handed the work in for review", text(args, "summary"));
     case "vibe_submit_review":

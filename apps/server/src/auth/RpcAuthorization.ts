@@ -311,6 +311,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeReleaseDeployAttempts]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleaseDeploy]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeClearInterruptHold]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeResourceLeaseRevoke]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([

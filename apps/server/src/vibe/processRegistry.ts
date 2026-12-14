@@ -200,7 +200,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     const sample = !target && now >= nextSample;
     const due = target
       ? sql`(item_id=${target.item_id} OR release_id=${target.release_id}) AND (stopping=1 OR epoch<>${epoch})`
-      : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1)`;
+      : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1 OR EXISTS (SELECT 1 FROM vibe_resource_leases l WHERE l.process_token=vibe_process_sessions.token AND l.state='held'))`;
     const rows = yield* sql<Session & { rowid: number }>`
       SELECT rowid, token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
         substr(roots,1,1400) AS roots, substr(launcher,1,40) AS launcher,
@@ -250,6 +250,9 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             : null;
         if (snapshot !== row.snapshot || roots !== row.roots || launcher !== row.launcher)
           yield* sql`UPDATE vibe_process_sessions SET snapshot=${snapshot}, roots=${roots},launcher=${launcher} WHERE token=${token}`;
+        if (live.length > 0) {
+          yield* sql`UPDATE vibe_resource_leases SET process_observed=1 WHERE process_token=${token} AND state='held' AND process_observed=0`;
+        }
         continue;
       }
       const evidence =
@@ -578,7 +581,10 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     },
   );
 
+  const isTokenPendingLaunch = (token: string) => launching.has(token) || spawning.has(token);
+
   return {
+    epoch,
     start,
     finishLaunch,
     stop,
@@ -586,6 +592,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     recovery,
     admit,
     isActiveOwner,
+    isTokenPendingLaunch,
     activateQueuedForUserResume,
   };
 }

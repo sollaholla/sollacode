@@ -1,6 +1,11 @@
 import { reviewChoices, reviewRetry, reviewShape } from "./reviewSubmission.ts";
 import { builderStorageGuidance } from "./worktreePressure.ts";
-import { isVibeWorkerThreadId, type VibeDisciplineGrade, type VibeGrade } from "@t3tools/contracts";
+import {
+  isVibeWorkerThreadId,
+  type VibeDisciplineGrade,
+  type VibeGrade,
+  type VibeHostResourceConfig,
+} from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
@@ -33,6 +38,7 @@ export interface VibeItemBrief {
   readonly description: string;
   readonly targetGrade: VibeGrade;
   readonly workspace: VibeWorkspaceBrief;
+  readonly hostResources?: ReadonlyArray<VibeHostResourceConfig>;
 }
 
 const TOOLS_FOR_WORKER = [
@@ -41,6 +47,20 @@ const TOOLS_FOR_WORKER = [
   "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
   "If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling `vibe_submit_work`. Only the owner answers it: after two minutes the board lists the item under Needs you with your question, and their answer resumes this chat.",
 ];
+
+const hostResourceLines = (
+  resources: ReadonlyArray<VibeHostResourceConfig> | undefined,
+): ReadonlyArray<string> => {
+  if (!resources || resources.length === 0) return [];
+  const names = resources
+    .map((entry) =>
+      entry.capacity > 1 ? `\`${entry.name}\` (capacity ${entry.capacity})` : `\`${entry.name}\``,
+    )
+    .join(", ");
+  return [
+    `Exclusive host resources configured on this board: ${names}. Before using any of them, call \`vibe_resource_lease\` with \`action: "request"\` and \`resource: "<name>"\`. Release it with \`action: "release"\` as soon as you finish using it. If \`request\` returns \`status: "waiting"\`, end your turn immediately with AGENT_STOP on its own line so Solla frees your concurrency slot while you wait and resumes this chat automatically once the lease is granted.`,
+  ];
+};
 
 /** Applied at dispatch so stored retries and provider handoffs get the current preference. */
 export function withVibeWorkerQuestionGuidance(
@@ -112,6 +132,7 @@ export function vibeWorkerStartPrompt(
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
     ...TOOLS_FOR_WORKER,
+    ...hostResourceLines(item.hostResources),
     "",
     "Work autonomously until the item is complete.",
   ].join("\n");
@@ -153,6 +174,7 @@ export function vibeWorkerRevisionPrompt(input: {
     "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
     "",
     ...TOOLS_FOR_WORKER,
+    ...hostResourceLines(input.item.hostResources),
   ].join("\n");
 }
 
@@ -198,6 +220,7 @@ export function vibeWorkerResumePrompt(input: {
       : [""]),
     ...advisorGuidanceBlock(input.advisorGuidance),
     ...TOOLS_FOR_WORKER,
+    ...hostResourceLines(input.item.hostResources),
   ].join("\n");
 }
 
