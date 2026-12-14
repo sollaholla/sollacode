@@ -2191,6 +2191,50 @@ describe("inspectVibeItemChanges", () => {
         ).toBeNull();
       }),
   );
+
+  it.effect(
+    "finishes cleaning up an interrupted shipped worktree removal that only has unstaged deletions and reproducible caches",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        const branch = git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD");
+        const shippedCommit = git(repo, "rev-parse", "main");
+        // Simulate an interrupted `git worktree remove` mid-delete: tracked file deleted on disk
+        // and an ignored build cache folder left behind, with zero edits or untracked files.
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nnode_modules/\n");
+        NodeFS.mkdirSync(NodePath.join(worktree, "node_modules/pkg"), { recursive: true });
+        write(worktree, "node_modules/pkg/index.js", "module.exports = 1;\n");
+        NodeFS.rmSync(NodePath.join(worktree, "app.txt"));
+
+        // If a real untracked file exists alongside the deletions, refuse automatic cleanup.
+        write(worktree, "unsaved.txt", "keep me\n");
+        const kept = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch,
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(kept.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(worktree)).toBe(true);
+        NodeFS.rmSync(NodePath.join(worktree, "unsaved.txt"));
+
+        // With only unstaged tracked deletions + reproducible caches on a shipped commit, finish removal.
+        const cleaned = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch,
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(cleaned.worktreeRemoved).toBe(true);
+        expect(cleaned.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(worktree)).toBe(false);
+      }),
+  );
 });
 
 describe("helpers", () => {

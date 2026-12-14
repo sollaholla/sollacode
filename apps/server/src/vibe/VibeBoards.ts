@@ -4661,12 +4661,19 @@ export const make = Effect.gen(function* () {
         const wasReleaseBlocked =
           item.attention.kind === "release-commit-blocked" ||
           item.attention.kind === "merge-blocked";
+        const isVerificationOnlyReviewCap =
+          item.attention.kind === "review-cap" &&
+          /only verification findings|verification runner|attested CI/iu.test(
+            item.attention.message,
+          );
         const resumeNote =
           item.attention.kind === "reviewer-edit-cancelled"
             ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
             : item.attention.kind === "review-not-submitted"
               ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
-              : `It stopped because: ${item.attention.message}`;
+              : isVerificationOnlyReviewCap
+                ? `The owner retried this item after a verification-only review stop (${item.attention.message}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
+                : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a

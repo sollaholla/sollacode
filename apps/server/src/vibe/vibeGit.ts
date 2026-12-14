@@ -2008,7 +2008,14 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
   if (!inspection.removableCleanly) return keep(inspection.detail);
   const remove = yield* guardedRemove(
     input,
-    () => git.run(input.root, ["worktree", "remove", "--", input.worktree]),
+    () =>
+      git.run(input.root, [
+        "worktree",
+        "remove",
+        ...(inspection.requiresForce ? ["--force"] : []),
+        "--",
+        input.worktree,
+      ]),
     inspection.confirm,
   );
   if (!remove)
@@ -2090,6 +2097,7 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
 // A removal plan stays on the server. Inventory never exposes its check.
 type PreparedCleanup = VibeWorktreeCleanupInspection & {
   readonly confirm?: Effect.Effect<boolean, VibeGitError>;
+  readonly requiresForce?: boolean;
 };
 const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeCleanupStatus")(
   function* (
@@ -2252,6 +2260,12 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       return yield* statusMatches;
     });
     const dirtyLines = status.stdout.split(/\r?\n/u).filter((line) => line.length > 0);
+    const ignoredLines = dirtyLines.filter((line) => line.startsWith("!! "));
+    const unstagedDeletionLines = dirtyLines.filter((line) => line.startsWith(" D "));
+    const onlyIgnoredAndShippedDeletions =
+      dirtyLines.length > 0 &&
+      ignoredLines.length + unstagedDeletionLines.length === dirtyLines.length &&
+      (unstagedDeletionLines.length === 0 || Boolean(input.shippedCommit));
     let cacheRefusal = "";
     if (
       checkout &&
@@ -2260,12 +2274,14 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       (input.shippedCommit || input.allowIgnoredCaches === true) &&
       input.requireMergedAncestor &&
       !unmerged &&
-      dirtyLines.length &&
-      dirtyLines.every((line) => line.startsWith("!! "))
+      onlyIgnoredAndShippedDeletions
     ) {
-      const review = yield* Effect.tryPromise(() =>
-        reviewWorktreeCaches(input.worktree, dirtyLines),
-      ).pipe(Effect.orElseSucceed(() => "Ignored paths could not be inspected safely."));
+      const review =
+        ignoredLines.length > 0
+          ? yield* Effect.tryPromise(() => reviewWorktreeCaches(input.worktree, ignoredLines)).pipe(
+              Effect.orElseSucceed(() => "Ignored paths could not be inspected safely."),
+            )
+          : () => Promise.resolve(true);
       if (typeof review === "string") cacheRefusal = review;
       else {
         const shipped = input.shippedCommit ?? null;
@@ -2297,10 +2313,13 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
               return false;
             return yield* confirm;
           }),
+          ...(unstagedDeletionLines.length > 0 ? { requiresForce: true } : {}),
           removableCleanly: true,
           reason: null,
           detail:
-            "Only verified caches or reproducible dependency/build folders remain. Cleanup removes this automatically.",
+            unstagedDeletionLines.length > 0
+              ? "Interrupted removal of a shipped checkout (no local edits or untracked files). Cleanup finishes removing this automatically."
+              : "Only verified caches or reproducible dependency/build folders remain. Cleanup removes this automatically.",
           dirtyFiles: [],
           dirtyFileCount: 0,
         };

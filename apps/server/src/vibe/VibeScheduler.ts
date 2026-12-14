@@ -191,7 +191,9 @@ export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.t
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 /** Periodic background maintenance interval for retrying worktree cleanup and archiving old settled Vibe threads. */
-const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1_000;
+const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1_000;
+/** Proactive worktree cleanup threshold (20 GiB) matching the pressure monitor. */
+const VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES = 20 * 1024 ** 3;
 /** Settled Vibe helper threads (`vibe-intake:`, `vibe-tag:`) auto-archive after 24 hours. */
 const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 /** Settled finished Vibe item/review/advisor/deploy/rotated-release threads auto-archive after 7 days. */
@@ -497,6 +499,13 @@ export const make = Effect.gen(function* () {
   const drainLock = yield* Semaphore.make(1);
 
   let nextPressureCleanup = 0;
+  const reclaimStorageUnderPressure = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (now < nextPressureCleanup) return false;
+    nextPressureCleanup = now + 60_000;
+    yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
+    return true;
+  });
   const budget = makeWorktreeBudget(boards.git);
   const checkSpace = (root: string, branch: string, project: string, polling = false) => {
     const policy = storagePolicy(project);
@@ -1914,7 +1923,7 @@ export const make = Effect.gen(function* () {
                 branch,
               })
             : null;
-          const setupResult = yield* boards
+          const attemptWorktreeSetup = boards
             .withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
@@ -1984,13 +1993,15 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(withWorktreeDisk);
+          let setupResult = yield* attemptWorktreeSetup;
+          if (setupResult.kind === "paused") {
+            const reclaimed = yield* reclaimStorageUnderPressure;
+            if (reclaimed) {
+              setupResult = yield* attemptWorktreeSetup;
+            }
+          }
           if (setupResult.kind === "paused") {
             yield* needsYou(current, "low-disk", setupResult.detail);
-            const now = yield* Clock.currentTimeMillis;
-            if (now >= nextPressureCleanup) {
-              nextPressureCleanup = now + 60_000;
-              yield* boards.retireDoneWorktrees();
-            }
             return;
           }
           if (setupResult.kind === "failed") {
@@ -2951,10 +2962,12 @@ export const make = Effect.gen(function* () {
         item.workspaceKind === "folder" ||
         context.detection.kind === "folder"
       ) {
-        const pause = yield* checkBuilderDisk(
-          workingDirectory(item, context),
-          item.promptDispatchedAt !== null,
-        );
+        const dir = workingDirectory(item, context);
+        const running = item.promptDispatchedAt !== null;
+        let pause = yield* checkBuilderDisk(dir, running);
+        if (pause && (yield* reclaimStorageUnderPressure)) {
+          pause = yield* checkBuilderDisk(dir, running);
+        }
         if (pause) {
           yield* boards.pauseBuilderForDisk(item, pause);
           return;
@@ -5736,12 +5749,62 @@ export const make = Effect.gen(function* () {
   /** Starts queued items while their boards, and the host, have room. Boards take turns. */
   const claim = Effect.gen(function* () {
     const allBoards = yield* store.listBoards();
-    const liveProjects = new Map(allBoards.map((board) => [board.projectId, false]));
+    const liveProjects = new Map<string, boolean>();
+    const liveContexts = new Map<string, VibeProjectContext>();
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
-      if (Option.isNone(context)) liveProjects.delete(board.projectId);
-      else liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
+      if (Option.isSome(context)) {
+        liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
+        liveContexts.set(board.projectId, context.value);
+      }
     }
+    // Check disk headroom for new worktrees outside the board lock so tight
+    // volumes automatically reclaim done/deleted/orphan checkouts and throttle
+    // concurrent new checkouts cleanly in Queue instead of dumping extra cards
+    // into Needs you (low-disk) while active work is already moving.
+    const reserveBytes = minWorktreeFreeDiskBytes();
+    const spaceBlockedBoards = new Set<string>();
+    const tightDiskBoards = new Set<string>();
+    const probeWorktreeHeadroom = (boardsToProbe: ReadonlyArray<VibeBoard>) =>
+      Effect.gen(function* () {
+        for (const board of boardsToProbe) {
+          if (board.status !== "running" || board.autoDequeue === false) continue;
+          const context = liveContexts.get(board.projectId);
+          if (!context || context.detection.kind !== "worktree") continue;
+          const scoped = storagePolicy(board.projectId)
+            ? yield* boards.scopedBoard(board, context).pipe(Effect.orElseSucceed(() => board))
+            : board;
+          const branch = scoped.targetBranch ?? context.detection.baseBranch;
+          const policy = storagePolicy(board.projectId);
+          const effectiveReserve = Math.max(
+            reserveBytes,
+            policy && policy !== "invalid" ? (policy.reserveBytes ?? 0) : 0,
+          );
+          if (effectiveReserve <= 0) continue;
+          const directory = Option.isSome(serverConfig)
+            ? worktreeDiskDirectory(serverConfig.value.worktreesDir, context.workspaceRoot)
+            : context.workspaceRoot;
+          const free = yield* destinationFreeBytes(directory);
+          if (free !== null && free < effectiveReserve * 2.5) {
+            tightDiskBoards.add(board.projectId);
+          }
+          const pause = yield* withWorktreeDisk(
+            checkSpace(context.workspaceRoot, branch, board.projectId, true),
+          );
+          if (pause !== null) {
+            spaceBlockedBoards.add(board.projectId);
+          } else {
+            spaceBlockedBoards.delete(board.projectId);
+          }
+        }
+      });
+    yield* probeWorktreeHeadroom(allBoards);
+    if (spaceBlockedBoards.size > 0 && (yield* reclaimStorageUnderPressure)) {
+      yield* probeWorktreeHeadroom(
+        allBoards.filter((board) => spaceBlockedBoards.has(board.projectId)),
+      );
+    }
+
     const claimed = yield* boards.withLock(
       Effect.gen(function* () {
         const active = (yield* store.listCapacityItems()).filter(
@@ -5758,6 +5821,7 @@ export const make = Effect.gen(function* () {
             board.autoDequeue !== false,
         );
         const started: Array<VibeItemRecord> = [];
+        let claimedNewWorktrees = 0;
         let progressed = true;
         while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
           progressed = false;
@@ -5776,10 +5840,27 @@ export const make = Effect.gen(function* () {
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
+            const needsFreshWorktree =
+              liveProjects.get(board.projectId) === true && next.value.worktreePath === null;
+            if (needsFreshWorktree) {
+              // When active work is already running and will free disk as it finishes,
+              // keep extra new-worktree items cleanly queued instead of bouncing them
+              // into Needs you (low-disk). When zero items are active anywhere, allow
+              // one item through so setup can reclaim or surface a single clear card.
+              if (spaceBlockedBoards.has(board.projectId) && active.length + started.length > 0) {
+                continue;
+              }
+              // On tight volumes (< 2.5x reserve), admit at most one new worktree checkout
+              // per drain pass so its real disk footprint is measured before claiming more.
+              if (tightDiskBoards.has(board.projectId) && claimedNewWorktrees >= 1) {
+                continue;
+              }
+            }
             const now = yield* nowIso;
             const item = startQueuedItem(next.value, now);
             yield* store.saveItem(item);
             started.push(item);
+            if (needsFreshWorktree) claimedNewWorktrees += 1;
             reservedByProject.set(board.projectId, occupied + 1);
             progressed = true;
           }
@@ -5838,6 +5919,7 @@ export const make = Effect.gen(function* () {
       // 0. Automatically re-queue items paused for low disk once sufficient space returns.
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
+        yield* reclaimStorageUnderPressure;
         const { workspaceRoot, detection } = context.value;
         // Match setup's repository-specific target. A different (smaller)
         // default tree could otherwise requeue a blocked card on every drain.
@@ -7122,13 +7204,17 @@ export const make = Effect.gen(function* () {
         );
       }
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
-        const monitor = makeWorktreePressureCheck(
-          serverConfig.value.worktreesDir,
-          providers.value,
-          projections,
-        );
+        const worktreesDir = serverConfig.value.worktreesDir;
+        const monitor = makeWorktreePressureCheck(worktreesDir, providers.value, projections);
+        const monitorAndReclaim = Effect.gen(function* () {
+          const free = yield* destinationFreeBytes(worktreesDir);
+          if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
+            yield* reclaimStorageUnderPressure;
+          }
+          yield* monitor;
+        });
         yield* Effect.forkScoped(
-          monitor.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
+          monitorAndReclaim.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
         );
       }
       yield* Effect.forkScoped(

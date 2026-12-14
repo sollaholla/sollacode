@@ -11199,6 +11199,27 @@ describe("VibeBoards", () => {
         assert.strictEqual(recovered.status, "working");
         assert.strictEqual(recovered.worktreePath, resumedDisk.worktreePath);
 
+        // When active work is already moving and disk is between the running builder
+        // floor (0.6x reserve) and the new-checkout reserve (1.0x reserve), keep
+        // additional queued worktree-less items cleanly in `queued` instead of
+        // bouncing them into `needs-you (low-disk)`.
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        const throttledItem = yield* boards.createItem({
+          projectId,
+          title: "Wait in queue while disk is tight",
+          description: "Should stay queued while another worktree is active.",
+        });
+        const fsStats = NodeFS.statfsSync(scratch);
+        const freeNow = fsStats.bavail * fsStats.bsize;
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Math.floor(freeNow * 1.1));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(diskItem.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(throttledItem.itemId)).status, "queued");
+        assert.isNull((yield* getItem(throttledItem.itemId)).attention);
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "1";
+        yield* boards.deleteItem(throttledItem.itemId);
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+
         // 3. Delete an unmerged item -> removes clean worktree & branch, archives idle worker thread.
         const abandonedWorktree = resumedDisk.worktreePath!;
         const abandonedBranch = resumedDisk.branch!;
