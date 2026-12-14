@@ -61,16 +61,13 @@ failure, continues with a full macOS build and relaunch, then exits unsuccessful
 problem remains visible. If no Windows SSH target is reachable, the action reports the skip and
 continues with macOS.
 
-The Windows install is bounded so it cannot hang the release. Before the installer runs, the guarded
-script stops leftover helpers started from the install folder and waits up to a minute for the
-installed files to be released. If a file is still in use, it names the process holding it and stops
-there. The installer then gets 10 minutes. If it runs longer, the script stops only the installer's
-own process tree and reports which processes hold the installed files. The SSH step has a
-30-minute backstop on top of that. A failure before or during the install reopens the version that
-was already installed.
-Silent installs never show the "failed to uninstall old application files" dialog
-(`apps/desktop/resources/installer.nsh`). They exit with code 2 instead, because a dialog in the SSH
-session has no one to answer it.
+The Windows install is bounded so it cannot hang the release. The guarded script gives the silent
+installer 10 minutes. If it runs longer, the script stops only the installer's own process tree.
+When the installer fails or times out, the error names the processes holding the installed files
+open. The SSH step has a 30-minute backstop on top of that. A failure before or during the install
+reopens the version that was already installed. Silent installs never show the "failed to
+uninstall old application files" dialog (`apps/desktop/resources/installer.nsh`). They exit with
+code 2 instead, because a dialog in the SSH session has no one to answer it.
 
 For a machine that is not discoverable through Tailscale, set
 `T3CODE_WINDOWS_SSH_TARGET=user@host`. Multiple comma-separated targets are tried in order;

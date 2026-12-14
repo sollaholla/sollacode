@@ -58,7 +58,7 @@ Test-Shutdown 12500 '' -recycled $true
 Test-Shutdown 12500 '' -changedStart $true
 Test-Shutdown 132000 '11' -timeout $true
 
-# --- Installer runs: bounded wait, exact installer tree, file holders ---
+# --- Installer runs: bounded wait and the exact installer tree ---
 function Assert-Throws([scriptblock]$Block, [string]$Pattern) {
   try {
     & $Block
@@ -71,13 +71,12 @@ function Assert-Throws([scriptblock]$Block, [string]$Pattern) {
   throw "Expected an error matching '$Pattern'"
 }
 
-function New-ProcessInfo($Id, $ParentId, $StartSeconds, $Name = 'x.exe', $Path = $null) {
+function New-ProcessInfo($Id, $ParentId, $StartSeconds, $Name) {
   [pscustomobject]@{
     ProcessId = $Id
     ParentProcessId = $ParentId
     CreationDate = [datetime]::MinValue.AddSeconds($StartSeconds)
     Name = $Name
-    ExecutablePath = $Path
   }
 }
 
@@ -94,7 +93,12 @@ function Stop-Process($Id, [switch]$Force) {
   if (-not $Force) { throw 'Expected a forced stop' }
   $script:stopped += $Id
 }
-function Get-InstallFileHolderSummary { 'none' }
+function Get-InstallFileHolders {
+  if ($script:holderError) { throw 'rstrtmgr unavailable' }
+  $script:holders
+}
+$script:holderError = $false
+$script:holders = @()
 function Start-Process($FilePath, $ArgumentList, [switch]$PassThru) {
   if ($ArgumentList -ne '/S' -or -not $PassThru) { throw 'Installer must run silently with -PassThru' }
   $installer = [pscustomobject]@{ Id = 100; Handle = 1; ExitCode = $script:installerExitCode }
@@ -134,40 +138,11 @@ if (($script:stopped -join ',') -ne '100,101,102') {
   throw "Timed-out installer should stop exactly its tree, stopped [$script:stopped]"
 }
 
-# Only helpers whose executable lives in the install folder are stopped.
-$installDir = 'C:\Example'
-$script:processes = @(
-  New-ProcessInfo 200 1 10 't3-resource-monitor.exe' "$installDir\resources\resource-monitor\t3-resource-monitor.exe"
-  New-ProcessInfo 201 1 10 'claude.exe' 'C:\Users\me\.local\bin\claude.exe'
-  New-ProcessInfo 202 1 10 'sibling.exe' 'C:\ExampleOther\sibling.exe'
-)
-$script:stopped = @()
-$script:elapsed = 0
-Stop-InstallDirectoryProcesses
-if (($script:stopped -join ',') -ne '200') {
-  throw "Expected only the install-folder helper to stop, stopped [$script:stopped]"
-}
-
-# File holders: wait for release, name a persistent holder, tolerate a
-# Restart Manager failure.
-function Get-InstallFileHolders {
-  if ($script:holderError) { throw 'rstrtmgr unavailable' }
-  if ($script:elapsed -lt $script:releasedAt) { return @('Defender (PID 9, session 0)') }
-  @()
-}
-$script:holderError = $false
-$script:elapsed = 0
-$script:releasedAt = 4000
-Wait-InstallFilesReleased
-if ($script:elapsed -ne 4000) { throw "Expected release after 4000 ms, waited $script:elapsed ms" }
-
-$script:elapsed = 0
-$script:releasedAt = [double]::MaxValue
-Assert-Throws { Wait-InstallFilesReleased } 'still in use by: Defender \(PID 9, session 0\)'
-if ($script:elapsed -lt 60000 -or $script:elapsed -gt 62000) { throw "Expected a 60 s wait, waited $script:elapsed ms" }
-
+# A failure names what holds the installed files, and a failed lookup never
+# hides the installer's own error.
+$script:installerFinishes = $true
+$script:installerExitCode = 2
+$script:holders = @('Example Indexer (PID 9, session 0)', 'Example Scanner (PID 10, session 1)')
+Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'exited with code 2\. Install files held by: Example Indexer \(PID 9, session 0\); Example Scanner'
 $script:holderError = $true
-$script:elapsed = 0
-$WarningPreference = 'SilentlyContinue'
-Wait-InstallFilesReleased
-if ($script:elapsed -ne 0) { throw 'A failed holder check should not delay the install' }
+Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'exited with code 2\. Install files held by: unknown \(rstrtmgr unavailable\)'

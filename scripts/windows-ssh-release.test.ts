@@ -185,9 +185,7 @@ describe("windows SSH desktop release", () => {
     // unbounded Start-Process -Wait hung a release on an invisible dialog.
     expect(installer).not.toMatch(/Start-Process[^\n]*-Wait/);
     expect(installer).toContain("$installer.WaitForExit($TimeoutSeconds * 1000)");
-    expect(installer).toMatch(
-      /Stop-ExactAppProcesses\s+Stop-InstallDirectoryProcesses\s+Wait-InstallFilesReleased\s+Invoke-SilentInstaller/,
-    );
+    expect(installer).toMatch(/Stop-ExactAppProcesses\s+Invoke-SilentInstaller/);
   });
 
   it("gives the NSIS uninstall-failure dialog a silent default", () => {

@@ -85,58 +85,12 @@ function Get-InstallDirectory {
   $appExecutable.Substring(0, $appExecutable.LastIndexOf('\'))
 }
 
-function Test-InInstallDirectory([string]$Path) {
-  if ([string]::IsNullOrEmpty($Path)) {
-    return $false
-  }
-  $prefix = (Get-InstallDirectory).TrimEnd('\') + '\'
-  $Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
-}
-
-# Helpers the app started from its own install folder (the resource monitor,
-# console hosts) outlive a force-stopped app. They hold their executables open,
-# so the old version's uninstall cannot move them. Stop only processes whose
-# executable is in the install folder, by captured PID and start time.
-function Stop-InstallDirectoryProcesses {
-  $captured = @(
-    Get-CimInstance Win32_Process |
-      Where-Object { Test-InInstallDirectory $_.ExecutablePath }
-  )
-  foreach ($processInfo in $captured) {
-    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
-    if ($null -ne $current -and $current.ExecutablePath -eq $processInfo.ExecutablePath -and
-        $current.CreationDate -eq $processInfo.CreationDate) {
-      try {
-        Stop-Process -Id ([int]$current.ProcessId) -Force
-      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
-        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
-      }
-    }
-  }
-  $deadline = (Get-Date).AddSeconds(15)
-  do {
-    $remaining = @(
-      Get-CimInstance Win32_Process |
-        Where-Object { Test-InInstallDirectory $_.ExecutablePath }
-    )
-    if ($remaining.Count -gt 0) {
-      Start-Sleep -Milliseconds 250
-    }
-  } while ($remaining.Count -gt 0 -and (Get-Date) -lt $deadline)
-  if ($remaining.Count -gt 0) {
-    $summary = @($remaining | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join '; '
-    throw "Processes started from the Solla Code install folder did not stop: $summary"
-  }
-}
-
-# Names the processes that hold the installed executables, libraries and app
-# archives open, using Windows Restart Manager (what installers use to find
-# them). Registering all ~10k installed files takes over a minute, and these
-# are the files that stay locked while something runs them.
+# Names the processes holding installed files open, using Windows Restart
+# Manager (what installers use to find them). Only runs after an install has
+# failed: registering all ~10k installed files takes over a minute.
 function Get-InstallFileHolders {
   $files = @(
     Get-ChildItem -LiteralPath (Get-InstallDirectory) -Recurse -File -Force -ErrorAction SilentlyContinue |
-      Where-Object { @('.exe', '.dll', '.node', '.asar') -contains $_.Extension.ToLowerInvariant() } |
       ForEach-Object { $_.FullName }
   )
   if ($files.Count -eq 0) {
@@ -221,29 +175,6 @@ function Get-InstallFileHolderSummary {
     return 'none'
   }
   $holders -join '; '
-}
-
-# The old version's uninstall fails when a file it must move is in use. Wait
-# for the stopped app's files to be released, and name the holder instead of
-# starting an installer that can only fail.
-function Wait-InstallFilesReleased {
-  $deadline = (Get-Date).AddSeconds(60)
-  do {
-    try {
-      $holders = @(Get-InstallFileHolders)
-    } catch {
-      # The check only adds a clearer error. The installer's exit code still
-      # guards the install if Restart Manager is unavailable.
-      Write-Warning "Could not check which processes hold Solla Code's files: $($_.Exception.Message)"
-      return
-    }
-    if ($holders.Count -gt 0) {
-      Start-Sleep -Milliseconds 2000
-    }
-  } while ($holders.Count -gt 0 -and (Get-Date) -lt $deadline)
-  if ($holders.Count -gt 0) {
-    throw "Solla Code's installed files are still in use by: $($holders -join '; ')"
-  }
 }
 
 # Stops a timed-out installer and the processes it started (the copied old
@@ -514,8 +445,6 @@ function Restore-InstalledApp {
 
 try {
   Stop-ExactAppProcesses
-  Stop-InstallDirectoryProcesses
-  Wait-InstallFilesReleased
   Invoke-SilentInstaller -Path $InstallerPath -TimeoutSeconds $installerTimeoutSeconds
 } catch {
   Restore-InstalledApp
