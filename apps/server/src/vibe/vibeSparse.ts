@@ -46,10 +46,15 @@ export function managedPath(root: string, path: string) {
 }
 
 // lstat exposes junctions, but not every Windows reparse tag. Large cones go
-// in sequential chunks so no single PowerShell pass nears its timeout.
-export async function rejectReparse(paths: string[], chunk = 4096) {
+// in sequential chunks so no single PowerShell pass nears its timeout, and the
+// whole check fails closed after a minute because callers hold the board lock.
+export async function rejectReparse(paths: string[], chunk = 4096, budgetMs = 60_000) {
   if (NodePath.sep !== "\\") return;
-  for (let i = 0; i < paths.length; i += chunk) await reparseChunk(paths.slice(i, i + chunk));
+  const deadline = performance.now() + budgetMs;
+  for (let i = 0; i < paths.length; i += chunk) {
+    if (performance.now() > deadline) throw new Error("Reparse check exceeded its time budget");
+    await reparseChunk(paths.slice(i, i + chunk));
+  }
 }
 
 async function reparseChunk(paths: string[]) {
