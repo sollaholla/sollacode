@@ -2634,9 +2634,15 @@ export const make = Effect.gen(function* () {
         itemCounts
           .filter((row) => row.status === status)
           .reduce((total, row) => total + row.count, 0);
+      const boardUsesWorktrees =
+        board.gitRepoPath !== null ||
+        itemCounts.some((row) => row.workspaceKind === "worktree" || Boolean(row.mergedCommit));
       const done = itemCounts
         .filter(
-          (row) => vibeColumnForStatus(row.status) === "done" && !isVibeItemInShippedArchive(row),
+          (row) =>
+            vibeColumnForStatus(row.status) === "done" &&
+            !isVibeItemInShippedArchive(row) &&
+            !(row.status === "done" && row.workspaceKind === null && boardUsesWorktrees),
         )
         .reduce((total, row) => total + row.count, 0);
       const readyToRelease = count("ready-to-release");

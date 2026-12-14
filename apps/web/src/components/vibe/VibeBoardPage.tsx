@@ -1043,6 +1043,7 @@ function VibeItemCard({
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
+  mergeHoldTooltip,
   isOverlay,
 }: {
   readonly item: VibeItem;
@@ -1063,6 +1064,7 @@ function VibeItemCard({
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly mergeHoldTooltip?: string | null | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
@@ -1108,9 +1110,18 @@ function VibeItemCard({
             Ready to release
           </span>
         ) : item.status === "merging" ? (
-          <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-            {item.releaseThreadId ? "Release audit…" : "Merging…"}
-          </span>
+          mergeHoldTooltip ? (
+            <span
+              title={mergeHoldTooltip}
+              className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+            >
+              Waiting to merge
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              {item.releaseThreadId ? "Release audit…" : "Merging…"}
+            </span>
+          )
         ) : (item.status === "working" || item.status === "reviewing") &&
           item.releaseApprovedAt != null ? (
           <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
@@ -6099,6 +6110,9 @@ export function VibeBoardPage({
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                         tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
+                        mergeHoldTooltip={
+                          item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
+                        }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                       />
                     ))}

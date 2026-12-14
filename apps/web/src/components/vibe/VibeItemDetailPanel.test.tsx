@@ -3618,6 +3618,21 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  it("shows Waiting to merge and the priority blocker hold when a merging item is held", async () => {
+    const holdText = 'Waiting for priority blocker "Fix frame times" to finish first.';
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "merging" }),
+      activationHold: holdText,
+    });
+    try {
+      expect(container.textContent).toContain("Waiting to merge");
+      expect(container.textContent).toContain(holdText);
+      expect(container.textContent).not.toContain("Shipping");
+    } finally {
+      await unmount();
+    }
+  });
+
   it("offers a swap menu on Start now when all concurrency slots are full", async () => {
     fixture.startItem.mockClear();
     const activeId = "active-item-1" as VibeItemId;
