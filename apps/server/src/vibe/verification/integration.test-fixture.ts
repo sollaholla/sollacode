@@ -104,6 +104,10 @@ export function nodeReadRoots(nodeBinary: string, excludedRoot: string): string[
     } else if (realNode.startsWith("/usr/local/Cellar/")) {
       add("/usr/local");
     }
+    if (NodeOS.type() === "Darwin") {
+      // Official Node.js macOS builds read /System/Library/OpenSSL/openssl.cnf at startup.
+      add("/System/Library/OpenSSL");
+    }
     const vitePlusIdx = realNode.indexOf("/.vite-plus/");
     if (vitePlusIdx >= 0) {
       add(realNode.slice(0, vitePlusIdx + "/.vite-plus".length));
