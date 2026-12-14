@@ -104,6 +104,10 @@ export function nodeReadRoots(nodeBinary: string, excludedRoot: string): string[
     } else if (realNode.startsWith("/usr/local/Cellar/")) {
       add("/usr/local");
     }
+    const vitePlusIdx = realNode.indexOf("/.vite-plus/");
+    if (vitePlusIdx >= 0) {
+      add(realNode.slice(0, vitePlusIdx + "/.vite-plus".length));
+    }
     add(NodePath.dirname(nodeBinary));
   }
   return [...candidates];
@@ -199,5 +203,16 @@ export function assertSandboxPassedOrDiagnose(
     const label = NodeOS.type() === "Linux" ? "Linux" : NodeOS.type();
     NodeAssert.fail(`${label} sandbox self-test failed on this host: ${detail}`);
   }
-  NodeAssert.equal(receipt.status, "passed", receipt.reason);
+  NodeAssert.equal(
+    receipt.status,
+    "passed",
+    [
+      receipt.reason,
+      receipt.tool?.path ? `tool=${receipt.tool.path}` : undefined,
+      receipt.stderrTail ? `stderr=${JSON.stringify(receipt.stderrTail.slice(-600))}` : undefined,
+      receipt.stdoutTail ? `stdout=${JSON.stringify(receipt.stdoutTail.slice(-300))}` : undefined,
+    ]
+      .filter(Boolean)
+      .join(" | "),
+  );
 }
