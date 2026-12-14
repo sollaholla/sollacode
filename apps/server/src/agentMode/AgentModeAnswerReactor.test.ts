@@ -459,20 +459,77 @@ it.effect("still approves a waiting approval card at once when its chat enters A
   }).pipe(Effect.scoped),
 );
 
+const vibeWorker = ThreadId.make("vibe-item:item-1:abcd");
+const vibeReview = ThreadId.make("vibe-review:item-1");
+const vibeAdvisor = ThreadId.make("vibe-advisor:item-1");
+const vibeThreads = [vibeWorker, vibeReview, vibeAdvisor];
+
 it.effect(
   "never auto-answers owner questions raised in Vibe worker, reviewer, or advisor chats",
   () =>
     Effect.gen(function* () {
-      const vibeWorker = ThreadId.make("vibe-item:item-1:abcd");
-      const vibeReview = ThreadId.make("vibe-review:item-1");
-      const vibeAdvisor = ThreadId.make("vibe-advisor:item-1");
-      const world = yield* harness({});
-      for (const threadId of [vibeWorker, vibeReview, vibeAdvisor]) {
+      const world = yield* harness({
+        // Questions open before a restart.
+        open: vibeThreads.map((threadId) => ({
+          threadId,
+          requestId: `startup-${threadId}`,
+          createdAt: "1970-01-01T00:00:00.000Z",
+          payload: question(`startup-${threadId}`, ["Go (Recommended)"]),
+        })),
+      });
+      expect(world.initial).toEqual([]);
+      for (const threadId of vibeThreads) {
+        // Raised while the chat was outside Agent mode, then the chat enters it.
+        yield* world.ask(threadId, `before-mode-${threadId}`);
+        yield* world.askEvent(
+          activityEvent({
+            threadId,
+            kind: "user-input.requested",
+            payload: question(`action-approval:${threadId}`, ["Approve"], "t3_action_approval"),
+            at: DateTime.formatIso(yield* DateTime.now),
+          }),
+        );
         yield* world.setMode(threadId, "agent");
-        yield* world.ask(threadId, `q-${threadId}`);
+        // Raised live in Agent mode.
+        yield* world.ask(threadId, `live-${threadId}`);
       }
+      // The setting turning on again restarts countdowns on waiting questions.
+      yield* world.setAnswersOn(false);
+      yield* world.setAnswersOn(true);
       yield* TestClock.adjust("5 minutes");
       expect(yield* Queue.size(world.answered)).toBe(0);
       expect(yield* world.service.snapshot).toMatchObject({ entries: [] });
+      expect(
+        yield* agentModeAnswersEvent(
+          activityEvent({
+            threadId: vibeWorker,
+            kind: "user-input.requested",
+            payload: question("ring", ["Yes"]),
+          }),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ProjectionSnapshotQuery)({
+                getThreadShellById: () =>
+                  Effect.succeed(Option.some({ interactionMode: "agent" } as never)),
+              }),
+              ServerSettingsService.layerTest({ agentModeAnswers: true }),
+            ),
+          ),
+        ),
+      ).toBe(false);
     }).pipe(Effect.scoped),
+);
+
+it.effect("keeps answering ordinary Agent-mode chats beside a waiting Vibe question", () =>
+  Effect.gen(function* () {
+    const world = yield* harness({});
+    yield* world.setMode(vibeWorker, "agent");
+    yield* world.ask(vibeWorker, "vibe-q");
+    yield* world.ask(agentThread, "plain-q");
+    yield* TestClock.adjust("30 seconds");
+    expect(yield* Queue.take(world.answered)).toMatchObject({ requestId: "plain-q" });
+    yield* TestClock.adjust("5 minutes");
+    expect(yield* Queue.size(world.answered)).toBe(0);
+  }).pipe(Effect.scoped),
 );

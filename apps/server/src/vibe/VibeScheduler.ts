@@ -75,7 +75,13 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
+import {
+  loadOpenUserInputRequestsForThread,
+  userInputRequestText,
+} from "../agentMode/openUserInputRequests.ts";
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -218,6 +224,14 @@ const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
 const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
+/**
+ * How long a Vibe Builder, Reviewer or Advisor question card may wait before
+ * the board says the item needs the owner. Measured from the card itself, so
+ * a restart does not reset it.
+ */
+export const VIBE_OWNER_QUESTION_BOUND_MS = 2 * 60_000;
+/** The longest question excerpt the board shows with the item. */
+const VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH = 600;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
@@ -285,13 +299,35 @@ type MissedStart = {
   readonly cancelledAt: string | null;
 };
 
+type OwnerQuestion = {
+  /** Null when the projection says a card is open but its row was not found. */
+  readonly requestId: string | null;
+  readonly text: string | null;
+};
+
+const VIBE_OWNER_QUESTION_ROLE: ReadonlyArray<readonly [string, string]> = [
+  [VIBE_REVIEW_THREAD_ID_PREFIX, "Reviewer"],
+  [VIBE_ADVISOR_THREAD_ID_PREFIX, "Advisor"],
+];
+
+/** What the board shows on an item whose chat is waiting on the owner. */
+export const vibeOwnerQuestionMessage = (threadId: string, question: OwnerQuestion) => {
+  const role =
+    VIBE_OWNER_QUESTION_ROLE.find(([prefix]) => threadId.startsWith(prefix))?.[1] ?? "Builder";
+  const text = question.text?.replace(/\s+/gu, " ").trim();
+  return text
+    ? `The ${role} asked: "${clip(text, VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH)}" Answer it in the ${role} chat.`
+    : `The ${role} is waiting for your answer in its chat.`;
+};
+
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | MissedStart
   | {
       readonly kind: "busy";
       readonly authenticationRequired?: boolean;
-      readonly waitingOnUserInput?: boolean;
+      /** A question card past {@link VIBE_OWNER_QUESTION_BOUND_MS}, still waiting on the owner. */
+      readonly ownerQuestion?: OwnerQuestion;
     }
   | {
       readonly kind: "settled";
@@ -439,6 +475,7 @@ export const make = Effect.gen(function* () {
       }),
     );
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const sql = yield* SqlClient.SqlClient;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const providers = yield* Effect.serviceOption(ProviderService);
   const store = boards.store;
@@ -1170,6 +1207,55 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
+  /**
+   * A review stays open while its Reviewer waits on the owner, since grades can
+   * only land on an item in review. The board gets one note per card instead.
+   */
+  const reviewerQuestionsNoted = new Map<string, string>();
+  const noteReviewerQuestion = (
+    item: VibeItemRecord,
+    reviewerThreadId: ThreadId,
+    question: OwnerQuestion,
+  ) =>
+    Effect.gen(function* () {
+      const key = question.requestId ?? "unknown";
+      if (reviewerQuestionsNoted.get(reviewerThreadId) === key) return;
+      reviewerQuestionsNoted.delete(reviewerThreadId);
+      reviewerQuestionsNoted.set(reviewerThreadId, key);
+      for (const threadId of reviewerQuestionsNoted.keys()) {
+        if (reviewerQuestionsNoted.size <= 256) break;
+        reviewerQuestionsNoted.delete(threadId);
+      }
+      yield* note(item, `Waiting on you: ${vibeOwnerQuestionMessage(reviewerThreadId, question)}`);
+    });
+
+  /** When the projection lost the card's row, its age counts from first sight. */
+  const ownerQuestionFirstSeen = new Map<string, number>();
+  /**
+   * The oldest question card open in a Vibe chat, once it has waited past
+   * {@link VIBE_OWNER_QUESTION_BOUND_MS}; null while it is younger.
+   */
+  const openOwnerQuestion = (threadId: ThreadId, now: number) =>
+    Effect.gen(function* (): Effect.fn.Return<OwnerQuestion | null> {
+      const open = yield* loadOpenUserInputRequestsForThread(threadId).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.orElseSucceed(() => []),
+      );
+      const oldest = open[0];
+      let since = oldest ? Date.parse(oldest.createdAt) : Number.NaN;
+      if (Number.isFinite(since)) {
+        ownerQuestionFirstSeen.delete(threadId);
+      } else {
+        since = ownerQuestionFirstSeen.get(threadId) ?? now;
+        ownerQuestionFirstSeen.set(threadId, since);
+      }
+      if (now - since < VIBE_OWNER_QUESTION_BOUND_MS) return null;
+      return {
+        requestId: oldest?.requestId ?? null,
+        text: oldest ? userInputRequestText(oldest.payload) : null,
+      };
+    });
+
   const observeChat = (input: {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
@@ -1181,6 +1267,14 @@ export const make = Effect.gen(function* () {
       if (shell._tag === "Failure") return { kind: "busy" };
       if (Option.isNone(shell.success)) return { kind: "missing-thread" };
       const chat = shell.success.value;
+      // A card waiting on the owner holds the chat whatever its prompt is doing:
+      // the prompt may be the turn that asked, or queued behind it unstarted.
+      if (chat.hasPendingUserInput && isVibeOwnerQuestionThread(input.threadId)) {
+        settleSeen.delete(input.threadId);
+        const question = yield* openOwnerQuestion(input.threadId, now);
+        return question === null ? { kind: "busy" } : { kind: "busy", ownerQuestion: question };
+      }
+      ownerQuestionFirstSeen.delete(input.threadId);
       const receipt = yield* store
         .getPromptTurn({ threadId: input.threadId, messageId: input.messageId })
         .pipe(Effect.result);
@@ -1223,18 +1317,6 @@ export const make = Effect.gen(function* () {
           cancelledAt: turn?.deliveryUpdatedAt ?? null,
           reason: turn?.blockedReason ?? null,
         };
-      }
-      if (chat.hasPendingUserInput && input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)) {
-        const key = "pending-user-input";
-        const seen = settleSeen.get(input.threadId);
-        if (!seen || seen.key !== key) {
-          settleSeen.set(input.threadId, { key, since: now });
-          return { kind: "busy" };
-        }
-        if (now - seen.since >= VIBE_SETTLE_STABLE_MS) {
-          return { kind: "busy", waitingOnUserInput: true };
-        }
-        return { kind: "busy" };
       }
       const shellHasLiveBackgroundTasks = (shellChat: OrchestrationThreadShell, nowMs: number) =>
         shellChat.session?.status !== "error" &&
@@ -2432,6 +2514,13 @@ export const make = Effect.gen(function* () {
       });
       switch (observed.kind) {
         case "busy":
+          if (observed.ownerQuestion) {
+            yield* needsYou(
+              item,
+              "owner-question",
+              vibeOwnerQuestionMessage(advisorThreadId, observed.ownerQuestion),
+            );
+          }
           return;
         case "missing-thread": {
           const advisorState = yield* getThreadState(advisorThreadId);
@@ -3011,11 +3100,11 @@ export const make = Effect.gen(function* () {
               "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
               { builderAttempt: true },
             );
-          } else if (observed.waitingOnUserInput) {
+          } else if (observed.ownerQuestion) {
             yield* needsYou(
               item,
               "owner-question",
-              "Waiting for your answer to a question in the Builder chat.",
+              vibeOwnerQuestionMessage(item.workerThreadId, observed.ownerQuestion),
               { builderAttempt: true },
             );
           }
@@ -4059,6 +4148,8 @@ export const make = Effect.gen(function* () {
               null,
               "The reviewer is waiting for authentication. Sign in to the selected provider account.",
             );
+          else if (observed.ownerQuestion)
+            yield* noteReviewerQuestion(item, review.reviewerThreadId, observed.ownerQuestion);
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
@@ -5748,12 +5839,40 @@ export const make = Effect.gen(function* () {
           continue;
         }
         if (item.workerThreadId === null) continue;
+        const builderDispatch = item.attention?.kind === "dispatch-failed";
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        if (ownerQuestion) {
+          // The chat that asked: the Advisor while it consults, else the Builder.
+          const asking = yield* projections
+            .getThreadShellById(item.advisorThreadId ?? item.workerThreadId)
+            .pipe(Effect.result);
+          // A failed read proves nothing; wait for the next poll.
+          if (asking._tag === "Failure") continue;
+          // Answered, settled without an answer (stale after a restart), or the
+          // chat is gone: back to work either way, where the normal checks take over.
+          if (Option.isNone(asking.success) || !asking.success.value.hasPendingUserInput) {
+            const saved = yield* patchItem(item, (latest, now) =>
+              canReconcileNeedsYou(latest) &&
+              latest.attention?.kind === "owner-question" &&
+              latest.attention.at === item.attention?.at &&
+              latest.workerThreadId === item.workerThreadId &&
+              latest.advisorThreadId === item.advisorThreadId &&
+              latest.promptMessageId === item.promptMessageId
+                ? // The prompt's dispatch time stays: a hand-in made before the
+                  // question must still count once the turn settles.
+                  { ...latest, status: "working", attention: null, updatedAt: now }
+                : null,
+            );
+            if (saved !== null) {
+              settleSeen.delete(item.workerThreadId);
+              yield* note(saved, "The question is closed. Back to work.");
+            }
+          }
+          continue;
+        }
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
 
-        const builderDispatch = item.attention?.kind === "dispatch-failed";
-        const ownerQuestion = item.attention?.kind === "owner-question";
-        if (ownerQuestion && shell.value.hasPendingUserInput) continue;
         const nowMs = yield* Clock.currentTimeMillis;
         const active =
           vibeThreadHasActiveTurn(shell.value) ||
@@ -5761,18 +5880,9 @@ export const make = Effect.gen(function* () {
             shell.value.session?.status !== "interrupted" &&
             liveBackgroundTasks(shell.value, nowMs) !== null) ||
           (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
-        const ownerQuestionSessionAlive =
-          shell.value.session?.status !== "stopped" &&
-          shell.value.session?.status !== "error" &&
-          shell.value.session?.status !== "interrupted";
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
-          : ownerQuestion
-            ? active ||
-              (ownerQuestionSessionAlive &&
-                item.attention?.at !== undefined &&
-                shell.value.updatedAt > item.attention.at)
-            : active;
+          : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&

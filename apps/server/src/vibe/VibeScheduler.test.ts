@@ -82,6 +82,7 @@ import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
+  VIBE_OWNER_QUESTION_BOUND_MS,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_SCHEDULER_STALL_CHECK_MS,
@@ -2894,6 +2895,7 @@ describe("Vibe repository selection", () => {
           [133, "VibeDeployQueuePolicy"],
           [134, "VibeDuplicateReleases"],
           [135, "VibeProcessSessions"],
+          [136, "VibeProcessKeepOwnerQuestion"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -12900,58 +12902,323 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
-  it.effect(
-    "pauses a Builder waiting on an owner question to Needs you (owner-question) and auto-resumes once answered",
-    () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        const boards = yield* setUp;
-        const scheduler = yield* VibeScheduler;
-        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
-        const item = yield* startItem(world, "Item asking owner");
-        const second = yield* boards.createItem({
-          projectId,
-          title: "Queued next item",
-          description: "## Acceptance\n- [inspection] Inspect change",
-        });
-
-        const shell = world.shells.get(item.workerThreadId!)!;
-        const turnId = TurnId.make("turn-q1");
+  describe("owner questions", () => {
+    /** Opens a question card in a chat, as the projection records one. */
+    const askOwner = (
+      world: World,
+      threadId: ThreadId,
+      requestId: string,
+      question = "Accept the item as it is?",
+    ) =>
+      Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const payload = JSON.stringify({
+          requestId,
+          questions: [
+            {
+              id: "decision",
+              header: "Decision",
+              question,
+              options: [{ label: "Accept", description: "Accept it" }],
+            },
+          ],
+        });
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at,
+             user_input_request_id)
+          VALUES (${`ask-${requestId}`}, ${threadId}, NULL, 'approval', 'user-input.requested',
+            'Question', ${payload}, ${now}, ${requestId})
+        `;
+        const shell = world.shells.get(threadId)!;
+        world.shells.set(threadId, { ...shell, hasPendingUserInput: true, updatedAt: now });
+      });
+    /** The owner answers the card (or it settles stale). */
+    const answerOwner = (world: World, threadId: ThreadId, requestId: string) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at,
+             user_input_request_id)
+          VALUES (${`answer-${requestId}`}, ${threadId}, NULL, 'info', 'user-input.resolved',
+            'Answered', ${JSON.stringify({ requestId, answers: { decision: "Accept" } })},
+            ${now}, ${requestId})
+        `;
+        const shell = world.shells.get(threadId)!;
+        world.shells.set(threadId, { ...shell, hasPendingUserInput: false, updatedAt: now });
+      });
+    const runningTurn = (world: World, item: VibeItemRecord) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const turnId = TurnId.make(`turn-${item.promptMessageId}`);
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* sql`
           INSERT INTO projection_turns
             (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
           VALUES (${item.workerThreadId!}, ${turnId}, ${item.promptMessageId!}, 'running', ${now}, '[]')
         `;
+        const shell = world.shells.get(item.workerThreadId!)!;
         world.shells.set(item.workerThreadId!, {
           ...shell,
-          hasPendingUserInput: true,
-          session: { ...shell.session!, status: "running", activeTurnId: turnId },
+          session: {
+            threadId: item.workerThreadId!,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: turnId,
+            lastError: null,
+            updatedAt: now,
+          } as never,
         });
+      });
+    const turnStarts = (world: World, threadId: ThreadId) =>
+      world.commands.filter(
+        (command) => command.type === "thread.turn.start" && command.threadId === threadId,
+      ).length;
 
-        yield* drainSettled;
-        const paused = yield* getItem(item.itemId);
-        assert.strictEqual(paused.status, "needs-you");
-        assert.strictEqual(paused.attention?.kind, "owner-question");
-        // Freeing the concurrency slot lets the queued item start while this one waits on the owner.
-        const secondAfterPause = yield* getItem(second.itemId);
-        assert.strictEqual(secondAfterPause.status, "working");
+    it.effect(
+      "moves a Builder to Needs you with its question once the card outlasts the bound, frees the slot, and resumes the same turn when answered",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+          const item = yield* startItem(world, "Item asking owner");
+          const second = yield* boards.createItem({
+            projectId,
+            title: "Queued next item",
+            description: "## Acceptance\n- [inspection] Inspect change",
+          });
+          yield* runningTurn(world, item);
+          yield* askOwner(world, item.workerThreadId!, "q-builder");
 
-        // Once the owner answers, hasPendingUserInput clears and the turn resumes.
-        world.shells.set(item.workerThreadId!, {
-          ...world.shells.get(item.workerThreadId!)!,
-          hasPendingUserInput: false,
-          session: { ...shell.session!, status: "running", activeTurnId: turnId },
-          updatedAt: "2099-01-01T00:00:00.000Z",
-        });
-        yield* scheduler.drain;
-        const resumed = yield* getItem(item.itemId);
-        assert.strictEqual(resumed.status, "working");
-        assert.strictEqual(resumed.attention, null);
-      }).pipe(Effect.provide(makeLayer(world)));
-    },
-  );
+          // Inside the bound the owner may still be watching: nothing moves.
+          yield* drainSettled;
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS - 10_000));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(second.itemId)).status, "queued");
+
+          yield* TestClock.adjust(Duration.millis(10_000));
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+          assert.strictEqual(
+            paused.attention?.message,
+            'The Builder asked: "Accept the item as it is?" Answer it in the Builder chat.',
+          );
+          // The slot it held goes to the queued item.
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(second.itemId)).status, "working");
+
+          // Still waiting: no amount of polling moves it back.
+          yield* TestClock.adjust(Duration.hours(6));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+
+          const startsBefore = turnStarts(world, item.workerThreadId!);
+          yield* answerOwner(world, item.workerThreadId!, "q-builder");
+          yield* scheduler.drain;
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.isNull(resumed.attention);
+          // The same turn carries on: no new prompt, same prompt message.
+          assert.strictEqual(resumed.promptMessageId, item.promptMessageId);
+          assert.strictEqual(turnStarts(world, item.workerThreadId!), startsBefore);
+          const detail = yield* boards.itemDetail(item.itemId);
+          assert.isTrue(
+            detail.notes.some((entry) => entry.text.includes("The Builder asked:")),
+            "the board note carries the question",
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "flags a question even when the Builder's prompt is queued behind it unstarted",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Prompt behind a question");
+          // No provider turn ever starts for the prompt: the chat is held by an
+          // earlier turn's open card.
+          yield* askOwner(world, item.workerThreadId!, "q-held", "May I use the staging key?");
+          const startsBefore = turnStarts(world, item.workerThreadId!);
+          yield* TestClock.adjust(
+            Duration.millis(Math.max(VIBE_OWNER_QUESTION_BOUND_MS, VIBE_PROMPT_START_STALL_MS) + 1),
+          );
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+          assert.include(paused.attention?.message ?? "", "May I use the staging key?");
+          // It is not mistaken for a stalled start, so nothing is re-sent.
+          assert.strictEqual(turnStarts(world, item.workerThreadId!), startsBefore);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "holds a hand-in while the Builder's card is open, then reviews once it is answered",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Hand in, then ask");
+          yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Built." });
+          yield* askOwner(world, item.workerThreadId!, "q-accept");
+          // The turn ends with AGENT_STOP while the card stays open.
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId!,
+            messageId: item.promptMessageId!,
+            state: "completed",
+            reply: "Asked the owner to accept.\n\nAGENT_STOP",
+          });
+          yield* drainSettled;
+          yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
+          yield* scheduler.drain;
+          const holding = yield* getItem(item.itemId);
+          assert.strictEqual(holding.status, "working");
+          assert.isNull(holding.activeReviewId, "no review round while the card is open");
+
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS));
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+          assert.isNull(paused.activeReviewId);
+
+          yield* answerOwner(world, item.workerThreadId!, "q-accept");
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          yield* drainSettled;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.ok(reviewing.activeReviewId);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "returns to work when the card settles without an answer, so the item cannot stick",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Stale card");
+          yield* runningTurn(world, item);
+          yield* askOwner(world, item.workerThreadId!, "q-stale");
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+          // A restart settles the card stale and stops the session.
+          yield* answerOwner(world, item.workerThreadId!, "q-stale");
+          const shell = world.shells.get(item.workerThreadId!)!;
+          world.shells.set(item.workerThreadId!, {
+            ...shell,
+            session: { ...shell.session!, status: "stopped", activeTurnId: null },
+          });
+          yield* scheduler.drain;
+          const back = yield* getItem(item.itemId);
+          assert.strictEqual(back.status, "working");
+          assert.isNull(back.attention);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "moves an Advisor's question to Needs you and resumes the Advisor when answered",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            advisorModelSelection: {
+              instanceId: ProviderInstanceId.make("advisor-provider"),
+              model: "advisor-deep",
+            },
+          });
+          const created = yield* boards.createItem({
+            projectId,
+            title: "Advisor asks",
+            description: "[inspection] Inspect it.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const advising = yield* getItem(created.itemId);
+          assert.ok(advising.advisorThreadId && advising.advisorPromptMessageId);
+          yield* askOwner(
+            world,
+            advising.advisorThreadId,
+            "q-advisor",
+            "Which branch is canonical?",
+          );
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          const paused = yield* getItem(created.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(
+            paused.attention?.message,
+            'The Advisor asked: "Which branch is canonical?" Answer it in the Advisor chat.',
+          );
+          // The Builder chat has no card, which must not count as an answer.
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(created.itemId)).status, "needs-you");
+
+          yield* answerOwner(world, advising.advisorThreadId, "q-advisor");
+          yield* scheduler.drain;
+          const resumed = yield* getItem(created.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.strictEqual(resumed.advisorThreadId, advising.advisorThreadId);
+          assert.strictEqual(resumed.advisorPromptMessageId, advising.advisorPromptMessageId);
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "tells the board once when a Reviewer waits on the owner, keeping the review open",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Reviewer asks");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* askOwner(
+            world,
+            review.reviewerThreadId,
+            "q-review",
+            "Is the staging host in scope?",
+          );
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const waiting = yield* getItem(item.itemId);
+          assert.strictEqual(waiting.status, "reviewing");
+          assert.strictEqual(waiting.activeReviewId, review.reviewId);
+          const notes = (yield* boards.itemDetail(item.itemId)).notes.filter((entry) =>
+            entry.text.startsWith("Waiting on you: The Reviewer asked:"),
+          );
+          assert.lengthOf(notes, 1);
+          assert.include(notes[0]?.text ?? "", "Is the staging host in scope?");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+  });
 
   it.effect(
     "stops immediately in Needs you (review-cap) when a review fails only on unavailable verification evidence",

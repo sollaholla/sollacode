@@ -1186,7 +1186,9 @@ function VibeItemCard({
           )}
         >
           {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
-          <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
+          <span className="line-clamp-2 min-w-0 wrap-anywhere">
+            <RedactedInlineText text={item.attention.message} />
+          </span>
         </div>
       ) : latestNote ? (
         <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">

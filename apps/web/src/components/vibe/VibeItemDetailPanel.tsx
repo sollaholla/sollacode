@@ -1786,7 +1786,11 @@ export function VibeItemDetailPanel({
                   )}
                   <VibeCollapsibleText
                     text={item.attention.message}
-                    expandLabel="Show full error"
+                    expandLabel={
+                      item.attention.kind === "owner-question"
+                        ? "Show full question"
+                        : "Show full error"
+                    }
                     className="min-w-0 flex-1"
                   />
                 </div>
