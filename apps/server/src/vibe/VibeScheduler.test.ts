@@ -15901,4 +15901,70 @@ describe("review loop stops", () => {
         }),
       ),
   );
+
+  it.effect(
+    "excludes actively deploying done items from snapshot keptWorktreeCount until deploy finishes",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Shipped feature awaiting deploy",
+          description: "Should not trigger yellow kept-worktree banner while deploying.",
+        });
+        const saved = Option.getOrThrow(yield* store.getItem(item.itemId));
+        yield* store.saveItem({
+          ...saved,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: world.workspaceRoot,
+          branch: "vibe/shipped-feature-awaiting-deploy",
+          baseBranch: "main",
+          worktreePath: "/tmp/worktrees/acme-deploying-kept/vibe-shipped-feature-awaiting-deploy",
+          mergedCommit: "abc1234",
+          completedAt: "2026-12-10T12:00:00.000Z",
+        });
+        const releaseId = VibeReleaseId.make("rel-deploying-kept");
+        yield* store.insertRelease({
+          releaseId,
+          projectId,
+          baseBranch: "main",
+          releaseVersion: "1.0.1",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [item.itemId],
+          itemTitles: [item.title],
+          landedCommits: ["abc1234"],
+          createdAt: "2026-12-10T11:55:00.000Z",
+          shippedAt: "2026-12-10T12:00:00.000Z",
+          deployStatus: "running",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          deployStartedAt: "2026-12-10T12:00:05.000Z",
+          deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
+          deployPromptMessageId: null,
+          deployPromptDispatchedAt: null,
+          deployPromptAttempts: NonNegativeInt.make(0),
+          deployNudgedAt: null,
+        });
+
+        const whileDeploying = yield* boards.snapshot(projectId);
+        assert.strictEqual(whileDeploying.keptWorktreeCount, 0);
+
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        yield* store.saveRelease({
+          ...release,
+          deployStatus: "succeeded",
+          deployCompletedAt: "2026-12-10T12:05:00.000Z",
+        });
+
+        const afterDeploy = yield* boards.snapshot(projectId);
+        assert.strictEqual(afterDeploy.keptWorktreeCount, 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

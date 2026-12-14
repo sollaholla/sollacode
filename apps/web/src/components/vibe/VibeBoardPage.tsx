@@ -6575,7 +6575,11 @@ export function VibeBoardPage({
                             ) : cleanRemovableCount > 0 ? (
                               "Shared files can reduce the space recovered."
                             ) : rows.length ? (
-                              "Expand a row to see why it’s kept."
+                              rows.some((row) => row.state === "review") ? (
+                                "Expand a row to see why it’s kept. Open any amber row to inspect or discard."
+                              ) : (
+                                "Expand a row to see why it’s kept."
+                              )
                             ) : keptWorktreeCount > 0 ? (
                               "Remaining worktrees are protected."
                             ) : (

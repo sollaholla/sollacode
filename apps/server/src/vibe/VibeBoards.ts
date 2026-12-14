@@ -2742,13 +2742,37 @@ export const make = Effect.gen(function* () {
       const doneItemIds = new Set(
         items.filter((entry) => entry.status === "done").map((entry) => entry.itemId),
       );
-      const trackedKeptDoneCount = yield* store
-        .countDoneItemsWithWorktrees(projectId)
-        .pipe(Effect.orElseSucceed(() => NonNegativeInt.make(0)));
+      const ownershipOpt = yield* loadWorktreeOwnershipState.pipe(
+        Effect.map(Option.some),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      const trackedKeptDoneCount = yield* Effect.gen(function* () {
+        const doneWithWorktrees = yield* store.listDoneItemsWithWorktrees(projectId);
+        if (doneWithWorktrees.length === 0) return 0;
+        if (Option.isNone(ownershipOpt)) return doneWithWorktrees.length;
+        const ownership = ownershipOpt.value;
+        const protectedItemIds = new Set([
+          ...ownership.deploying,
+          ...deployHolds.map((hold) => hold.itemId),
+        ]);
+        const protectedMatcher = yield* buildWorktreePathMatcher(ownership.activeItemPaths, {
+          matchDescendants: true,
+        });
+        let count = 0;
+        for (const entry of doneWithWorktrees) {
+          if (entry.worktreePath === null) continue;
+          if (protectedItemIds.has(entry.itemId)) continue;
+          if (yield* protectedMatcher.matches(entry.worktreePath)) continue;
+          count += 1;
+        }
+        return count;
+      }).pipe(Effect.orElseSucceed(() => 0));
       const orphanedWorktreeCount =
         usesWorktrees && Option.isSome(context) && Option.isSome(serverConfig)
           ? yield* Effect.gen(function* () {
-              const ownership = yield* loadWorktreeOwnershipState;
+              const ownership = Option.isSome(ownershipOpt)
+                ? ownershipOpt.value
+                : yield* loadWorktreeOwnershipState;
               const trackedPaths = new Set<string>(ownership.orphanExcludedPaths);
               for (const entry of items) {
                 if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
