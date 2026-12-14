@@ -6,7 +6,9 @@ import {
   DatabaseCompactionResult,
   DatabaseCompactionSchedule,
   DatabaseStorageError,
+  type DatabaseAutoVacuum,
   type DatabaseCompactionDeferral,
+  type DatabaseReclaimResult,
   type DatabaseStorageStatus,
 } from "@t3tools/contracts";
 import {
@@ -28,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -41,12 +44,16 @@ import {
   type SqliteRow,
   makeWorkerSqlite,
 } from "./DatabaseCompactionWorker.ts";
+import { reclaimDatabaseSpace } from "./DatabaseReclaim.ts";
 
 /**
  * Database compaction: rewriting `state.sqlite` without its free pages.
  *
  * SQLite reuses pages freed by deleted threads but never gives them back to
- * the disk (the database runs with auto_vacuum off). A person schedules a
+ * the disk while auto_vacuum is off, as it is on every database created
+ * before this compaction existed. The compacted copy is written with
+ * auto_vacuum INCREMENTAL, so afterwards DatabaseReclaim.ts can return free
+ * pages while the server runs. A person schedules a
  * compaction from Settings; the next server start runs it before the main
  * SQLite client opens the file, with nothing else using the database:
  *
@@ -538,6 +545,10 @@ export const compactDatabaseFile = Effect.fn("DatabaseCompaction.compactDatabase
     yield* source.exec("PRAGMA fullfsync = ON");
     yield* source.exec("BEGIN EXCLUSIVE; COMMIT;");
 
+    // The copy is written with auto_vacuum INCREMENTAL (the original's own
+    // header is untouched), so from then on free pages can be returned to the
+    // disk while the server runs; see DatabaseReclaim.ts.
+    yield* source.exec("PRAGMA auto_vacuum = INCREMENTAL");
     yield* source.exec(`VACUUM INTO ${quoteLiteral(tempPath)}`);
     const sourceFacts = yield* readFacts(source);
 
@@ -821,6 +832,7 @@ export const readDatabaseStorageStatus = Effect.fn("DatabaseCompaction.readStatu
   const pageCount = yield* pragma("page_count");
   const freePageCount = yield* pragma("freelist_count");
   const liveBytes = Math.max(0, pageCount - freePageCount) * pageSize;
+  const autoVacuum = AUTO_VACUUM_MODES[yield* pragma("auto_vacuum")] ?? "none";
   const request = yield* readCompactionRequest(dbPath);
   return {
     fileBytes: yield* fileSize(dbPath),
@@ -835,8 +847,19 @@ export const readDatabaseStorageStatus = Effect.fn("DatabaseCompaction.readStatu
     estimatedSeconds: compactionEstimatedSeconds(liveBytes),
     scheduled: request?.schedule ?? null,
     lastResult: yield* readLastCompactionResult(dbPath),
+    autoVacuum,
   } satisfies DatabaseStorageStatus;
 });
+
+const AUTO_VACUUM_MODES: ReadonlyArray<DatabaseAutoVacuum> = ["none", "full", "incremental"];
+
+/** A person's Reclaim button: long enough for gigabytes on a healthy disk. */
+const MANUAL_RECLAIM_BUDGET = Duration.seconds(60);
+/** The idle pass wakes this often and, past the threshold, returns at most IDLE_RECLAIM_MAX_BYTES. */
+const IDLE_RECLAIM_INTERVAL = Duration.minutes(10);
+const IDLE_RECLAIM_BUDGET = Duration.seconds(3);
+const IDLE_RECLAIM_THRESHOLD_BYTES = 64 * 1024 * 1024;
+const IDLE_RECLAIM_MAX_BYTES = 256 * 1024 * 1024;
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -845,6 +868,8 @@ export class DatabaseStorage extends Context.Service<
     /** Compacts at the next start. Scheduling twice keeps the first request time. */
     readonly schedule: Effect.Effect<DatabaseStorageStatus, DatabaseStorageError>;
     readonly cancel: Effect.Effect<DatabaseStorageStatus, DatabaseStorageError>;
+    /** Truncates the WAL and returns free pages now, within MANUAL_RECLAIM_BUDGET. */
+    readonly reclaim: Effect.Effect<DatabaseReclaimResult, DatabaseStorageError>;
   }
 >()("t3/persistence/DatabaseCompaction/DatabaseStorage") {}
 
@@ -869,6 +894,59 @@ export const layer = Layer.effect(
     const cancel = withServices(
       removeCompactionRequest(dbPath).pipe(Effect.andThen(readDatabaseStorageStatus(dbPath))),
     );
-    return DatabaseStorage.of({ status, schedule, cancel });
+
+    // One reclaim at a time: a person's run and the idle pass never overlap.
+    const reclaimLock = yield* Semaphore.make(1);
+    const runReclaim = (options: { readonly budget: Duration.Input; readonly maxPages?: number }) =>
+      reclaimLock.withPermits(1)(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const sqlite = yield* makeWorkerSqlite;
+            return yield* reclaimDatabaseSpace({ dbPath, sqlite, ...options });
+          }),
+        ),
+      );
+
+    const reclaim = withServices(
+      Effect.gen(function* () {
+        const outcome = yield* runReclaim({ budget: MANUAL_RECLAIM_BUDGET });
+        yield* Effect.logInfo("Database space reclaimed.", { ...outcome });
+        return {
+          beforeBytes: outcome.beforeBytes,
+          afterBytes: outcome.afterBytes,
+          reclaimedBytes: outcome.reclaimedPages * outcome.pageSize,
+          remainingFreeBytes: outcome.remainingFreePages * outcome.pageSize,
+          complete: outcome.complete,
+          walTruncated: outcome.walTruncated,
+          status: yield* readDatabaseStorageStatus(dbPath),
+        } satisfies DatabaseReclaimResult;
+      }),
+    );
+
+    // The idle pass: small and periodic, only on an incremental database
+    // with a meaningful amount of free space. It never fails the server.
+    const idlePass = withServices(
+      Effect.gen(function* () {
+        const current = yield* readDatabaseStorageStatus(dbPath);
+        if (current.autoVacuum !== "incremental") return;
+        if (current.reclaimableBytes < IDLE_RECLAIM_THRESHOLD_BYTES) return;
+        const outcome = yield* runReclaim({
+          budget: IDLE_RECLAIM_BUDGET,
+          maxPages: Math.ceil(IDLE_RECLAIM_MAX_BYTES / current.pageSize),
+        });
+        yield* Effect.logDebug("Idle database reclaim pass.", { ...outcome });
+      }),
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Idle database reclaim pass failed.", { detail: error.detail }),
+      ),
+    );
+    yield* Effect.sleep(IDLE_RECLAIM_INTERVAL).pipe(
+      Effect.andThen(idlePass),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    return DatabaseStorage.of({ status, schedule, cancel, reclaim });
   }),
 );

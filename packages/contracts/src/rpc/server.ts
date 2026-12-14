@@ -36,6 +36,7 @@ import {
   ProjectStorageResult,
   DatabaseStorageError,
   DatabaseStorageStatus,
+  DatabaseReclaimResult,
   HostRepairStartError,
   HostRepairStartInput,
   HostRepairStartResult,
@@ -377,6 +378,13 @@ export const WsServerCancelDatabaseCompactionRpc = Rpc.make(
     error: Schema.Union([DatabaseStorageError, EnvironmentAuthorizationError]),
   },
 );
+
+/** Checkpoints the write-ahead log and returns free pages to the disk now, within a time budget. */
+export const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
+  payload: Schema.Struct({}),
+  success: DatabaseReclaimResult,
+  error: Schema.Union([DatabaseStorageError, EnvironmentAuthorizationError]),
+});
 
 export const WsServerStartHostRepairRpc = Rpc.make(WS_METHODS.serverStartHostRepair, {
   payload: HostRepairStartInput,

@@ -615,6 +615,11 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: databaseCompactionScheduler,
       concurrency: configConcurrency,
     }),
+    reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:reclaim-database-space",
+      tag: WS_METHODS.serverReclaimDatabaseSpace,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     startHostRepair: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:start-host-repair",
       tag: WS_METHODS.serverStartHostRepair,
