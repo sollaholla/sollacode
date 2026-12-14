@@ -1,6 +1,8 @@
 import {
   databaseCompactionConfirmMessage,
+  databaseReclaimConfirmMessage,
   describeDatabaseStorage,
+  describeReclaimResult,
 } from "@t3tools/client-runtime/state/databaseStorage";
 import {
   isAtomCommandInterrupted,
@@ -35,6 +37,9 @@ export function DatabaseStorageRow(props: {
   const cancelCompaction = useAtomCommand(serverEnvironment.cancelDatabaseCompaction, {
     reportFailure: false,
   });
+  const reclaimSpace = useAtomCommand(serverEnvironment.reclaimDatabaseSpace, {
+    reportFailure: false,
+  });
   // A command's reply is shown until the query catches up, so the row never
   // flips back to its old state in between.
   const [replied, setReplied] = useState<DatabaseStorageStatus | null>(null);
@@ -59,6 +64,33 @@ export function DatabaseStorageRow(props: {
     Alert.alert(failureTitle, error instanceof Error ? error.message : "Try again.");
   };
 
+  const reclaim = async () => {
+    setBusy(true);
+    const result = await reclaimSpace({ environmentId: props.environmentId, input: {} });
+    setBusy(false);
+    if (result._tag === "Success") {
+      setReplied(result.value.status);
+      query.refresh();
+      const summary = describeReclaimResult(result.value);
+      Alert.alert(summary.title, summary.detail);
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    Alert.alert(
+      "Could not reclaim database space",
+      error instanceof Error ? error.message : "Try again.",
+    );
+  };
+
+  const confirmReclaim = () => {
+    if (status === null) return;
+    Alert.alert(`Reclaim space on ${props.label}?`, databaseReclaimConfirmMessage(status), [
+      { text: "Cancel", style: "cancel" },
+      { text: "Reclaim now", onPress: () => void reclaim() },
+    ]);
+  };
+
   const confirmSchedule = () => {
     if (status === null) return;
     Alert.alert(
@@ -75,6 +107,11 @@ export function DatabaseStorageRow(props: {
   };
 
   const scheduled = status?.scheduled ?? null;
+  // An incremental database returns free space live; compaction is only
+  // offered while it is still the way to do that.
+  const reclaimFirst = scheduled === null && view !== null && view.reclaimNow;
+  const showCompact =
+    view !== null && (scheduled !== null || view.compactionNeeded || !view.reclaimNow);
   return (
     <View className={props.first ? "gap-2 p-4" : "gap-2 border-t border-border p-4"}>
       <View className="flex-row items-center gap-3">
@@ -86,25 +123,42 @@ export function DatabaseStorageRow(props: {
             <ActivityIndicator />
           ) : null
         ) : (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={
-              scheduled === null
-                ? `Compact the database on ${props.label}`
-                : `Cancel the scheduled compaction on ${props.label}`
-            }
-            disabled={busy || (scheduled === null && !view.reclaimable)}
-            onPress={() =>
-              scheduled === null
-                ? confirmSchedule()
-                : void run(cancelCompaction, "Could not cancel the scheduled compaction")
-            }
-            className="rounded-full px-3 py-2 disabled:opacity-40"
-          >
-            <Text className="font-t3-medium text-primary" numberOfLines={1}>
-              {scheduled === null ? "Compact" : "Cancel"}
-            </Text>
-          </Pressable>
+          <View className="flex-row items-center">
+            {reclaimFirst ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Reclaim database space on ${props.label}`}
+                disabled={busy}
+                onPress={confirmReclaim}
+                className="rounded-full px-3 py-2 disabled:opacity-40"
+              >
+                <Text className="font-t3-medium text-primary" numberOfLines={1}>
+                  {busy ? "Working…" : "Reclaim"}
+                </Text>
+              </Pressable>
+            ) : null}
+            {showCompact ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  scheduled === null
+                    ? `Compact the database on ${props.label}`
+                    : `Cancel the scheduled compaction on ${props.label}`
+                }
+                disabled={busy || (scheduled === null && !view.compactionNeeded)}
+                onPress={() =>
+                  scheduled === null
+                    ? confirmSchedule()
+                    : void run(cancelCompaction, "Could not cancel the scheduled compaction")
+                }
+                className="rounded-full px-3 py-2 disabled:opacity-40"
+              >
+                <Text className="font-t3-medium text-primary" numberOfLines={1}>
+                  {scheduled === null ? "Compact" : "Cancel"}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         )}
       </View>
       {view === null ? (

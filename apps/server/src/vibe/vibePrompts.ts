@@ -39,6 +39,7 @@ const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
   "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
+  "If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling `vibe_submit_work`. Only the owner answers it: after two minutes the board lists the item under Needs you with your question, and their answer resumes this chat.",
 ];
 
 /** Applied at dispatch so stored retries and provider handoffs get the current preference. */

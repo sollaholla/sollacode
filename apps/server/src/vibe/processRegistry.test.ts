@@ -769,6 +769,18 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           SELECT status FROM vibe_items WHERE item_id='a'
         `;
         assert.equal(promoted?.status, "working");
+
+        // Waiting on an owner question must keep the live worker CLI alive instead of stopping it.
+        const { start, stopped } = yield* fixture;
+        const token = yield* start("vibe-item:a", 150);
+        yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='owner-question' WHERE item_id='a'`;
+        yield* first.sweep;
+        const [row] = yield* sql<{ stopping: number; settled: number }>`
+          SELECT stopping, settled FROM vibe_process_sessions WHERE token=${token}
+        `;
+        assert.equal(row?.stopping, 0);
+        assert.equal(row?.settled, 0);
+        assert.deepEqual(stopped, []);
       }),
   );
 });

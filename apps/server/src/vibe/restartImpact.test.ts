@@ -83,10 +83,16 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
       yield* session("b".repeat(32), "vibe-item:build:b", { stopping: 1 });
       yield* session("c".repeat(32), "vibe-deploy:r:a", { item: null, release: "r" });
 
-      // A chat waiting on the person can still run its task.
-      yield* item("paused", "needs-you", "vibe-item:paused:a");
+      // A chat waiting on the owner's answer keeps its CLI and its jobs
+      // (migration 136), so its task and detached process stay listed.
+      yield* item("paused", "working", "vibe-item:paused:a");
       yield* thread("vibe-item:paused:a");
       yield* task("vibe-item:paused:a", "bake", 10, "Light bake");
+      yield* sql`INSERT INTO vibe_process_sessions (token,epoch,thread_id,item_id,worktree,started,snapshot)
+        VALUES (${"d".repeat(32)},'e','vibe-item:paused:a','paused','/w',1,
+          ${JSON.stringify([{ pid: 43, started: "1", executable: "/bin/bake", group: 43, detached: true }])})`;
+      yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='owner-question'
+        WHERE item_id='paused'`;
       // A stopped chat's tasks are gone even without a completion report.
       yield* item("stopped", "working", "vibe-item:stopped:a");
       yield* thread("vibe-item:stopped:a");
@@ -113,6 +119,7 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
           ["background-task", "Builder", "quiet", "Background task", null, null],
           ["process", "Builder", "Release build", "Unity (41)", 41, "2026-12-14T01:30:00.500Z"],
           ["process", "Builder", "Release build", "42", 42, null],
+          ["process", "Builder", "paused", "bake (43)", 43, null],
         ],
       );
       assert.strictEqual(

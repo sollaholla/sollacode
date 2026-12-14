@@ -442,8 +442,9 @@ async function readVerifiedObjects(
   store: ObjectStore,
   format: ObjectFormat,
   oids: ReadonlyArray<string>,
-  type: "commit" | "tree",
+  type: "commit" | "tree" | "blob",
   signal?: AbortSignal,
+  maxSingleBytes = MAX_TREE_OBJECT_BYTES,
 ): Promise<Map<string, Buffer>> {
   const request = {
     store,
@@ -460,7 +461,7 @@ async function readVerifiedObjects(
     if (header[2] !== type) throw new SnapshotRefused(`unreadable ${type} object`);
     const size = Number(header[3]);
     total += size;
-    if (size > MAX_TREE_OBJECT_BYTES || total > MAX_OBJECT_BATCH_BYTES)
+    if (size > maxSingleBytes || total > MAX_OBJECT_BATCH_BYTES)
       throw new SnapshotRefused(`${type} objects too large`);
   }
   const output = await git(["cat-file", "--batch"], request);
@@ -548,10 +549,101 @@ function* parseTree(body: Buffer, oidBytes: number) {
   }
 }
 
+const MAX_SYMLINK_TARGET_BYTES = 4096;
+
+/**
+ * Resolves a tracked git symlink (`120000`) target relative to its repository
+ * path. Returns `{ resolved, exact }` when the target stays strictly inside
+ * the repository, or `undefined` if it is absolute, malformed, or escapes.
+ */
+function resolveIntraRepoSymlinkTarget(
+  linkPath: string,
+  rawTargetBytes: Buffer,
+): { readonly resolved: string; readonly exact: boolean } | undefined {
+  let rawTarget: string;
+  try {
+    rawTarget = utf8.decode(rawTargetBytes);
+  } catch {
+    return undefined;
+  }
+  const stripped = rawTarget.replace(/\r?\n$/u, "");
+  const exact = stripped === rawTarget;
+  if (
+    stripped.length === 0 ||
+    stripped.includes("\0") ||
+    stripped.startsWith("/") ||
+    stripped.startsWith("\\") ||
+    /^[A-Za-z]:/u.test(stripped) ||
+    stripped.includes("\\")
+  ) {
+    return undefined;
+  }
+  const parent = NodePath.posix.dirname(linkPath);
+  const joined = parent === "." ? stripped : `${parent}/${stripped}`;
+  const resolved = NodePath.posix.normalize(joined).replace(/\/+$/u, "");
+  if (
+    resolved.length === 0 ||
+    resolved === "." ||
+    resolved === ".." ||
+    resolved.startsWith("../") ||
+    resolved.startsWith("/")
+  ) {
+    return undefined;
+  }
+  if (repoPathProblem(resolved)) return undefined;
+  return { resolved, exact };
+}
+
+async function lookupVerifiedTreeEntry(
+  store: ObjectStore,
+  identity: CommitIdentity,
+  repoPath: string,
+  signal?: AbortSignal,
+): Promise<{ readonly mode: string; readonly oid: string } | undefined> {
+  const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
+  const parts = repoPath.split("/");
+  let treeOid = identity.tree;
+  for (let i = 0; i < parts.length; i += 1) {
+    const trees = await readVerifiedObjects(
+      store,
+      identity.objectFormat,
+      [treeOid],
+      "tree",
+      signal,
+    );
+    const body = trees.get(treeOid);
+    if (!body) return undefined;
+    let matched: { readonly mode: string; readonly oid: string } | undefined;
+    for (const entry of parseTree(body, oidBytes)) {
+      if (entry.name === parts[i]) {
+        matched = { mode: entry.mode, oid: entry.oid };
+        break;
+      }
+    }
+    if (!matched) return undefined;
+    if (i === parts.length - 1) return matched;
+    if (matched.mode !== "40000") return undefined;
+    treeOid = matched.oid;
+  }
+  return undefined;
+}
+
+export interface PlanSnapshotOptions {
+  /**
+   * Skip gitlink submodule entries (`160000`) instead of refusing the snapshot.
+   * Used by ad-hoc verification runs on repositories that contain vendored
+   * submodules outside the code under test.
+   */
+  readonly skipSubmodules?: boolean;
+}
+
 /**
  * Lists what a snapshot would write, from the verified commit and trees, and
- * refuses it before anything is written: links, submodules, unsafe or
- * colliding paths, and anything over the limits.
+ * refuses it before anything is written: escaping links, unsupported
+ * submodules, unsafe or colliding paths, and anything over the limits.
+ * Intra-repo symlinks to tracked regular files are materialized as regular
+ * files verified against their target blob id; intra-repo directory or
+ * dangling symlinks are skipped rather than creating symlinks in the snapshot.
  */
 export async function planSnapshot(
   source: GitSource,
@@ -559,6 +651,7 @@ export async function planSnapshot(
   roots: ReadonlyArray<string> | undefined,
   limits: SnapshotLimits,
   signal?: AbortSignal,
+  options?: PlanSnapshotOptions,
 ): Promise<SnapshotPlan> {
   const store = await openObjectStore(source, signal);
   const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
@@ -567,6 +660,8 @@ export async function planSnapshot(
     !roots ||
     roots.some((root) => isUnderRoot(directory, root) || root.startsWith(directory + "/"));
   const blobs: { path: string; oid: string; executable: boolean }[] = [];
+  const regularFiles = new Map<string, { readonly oid: string; readonly executable: boolean }>();
+  const symlinks: { path: string; oid: string }[] = [];
   const collisions = new PathCollisions();
   let level: { path: string; oid: string }[] = [{ path: "", oid: identity.tree }];
   let treeBytes = 0;
@@ -601,20 +696,77 @@ export async function planSnapshot(
           continue;
         }
         if (!wanted(path)) continue;
-        if (entry.mode === "120000")
-          throw new SnapshotRefused(`symbolic link: ${path.slice(0, 200)}`);
-        if (entry.mode === "160000") throw new SnapshotRefused(`submodule: ${path.slice(0, 200)}`);
+        if (entry.mode === "120000") {
+          const problem = repoPathProblem(path);
+          if (problem) throw new SnapshotRefused(`unsafe path (${problem}): ${path.slice(0, 200)}`);
+          symlinks.push({ path, oid: entry.oid });
+          continue;
+        }
+        if (entry.mode === "160000") {
+          if (options?.skipSubmodules) continue;
+          throw new SnapshotRefused(`submodule: ${path.slice(0, 200)}`);
+        }
         if (entry.mode !== "100644" && entry.mode !== "100755")
           throw new SnapshotRefused(`unsupported entry: ${path.slice(0, 200)}`);
         const problem = repoPathProblem(path);
         if (problem) throw new SnapshotRefused(`unsafe path (${problem}): ${path.slice(0, 200)}`);
         if (!collisions.add(path))
           throw new SnapshotRefused(`colliding path: ${path.slice(0, 200)}`);
-        blobs.push({ path, oid: entry.oid, executable: entry.mode === "100755" });
+        const blob = { path, oid: entry.oid, executable: entry.mode === "100755" };
+        blobs.push(blob);
+        regularFiles.set(path, { oid: blob.oid, executable: blob.executable });
         if (blobs.length > limits.maxFiles) throw new SnapshotRefused("too many files");
       }
     }
     level = next;
+  }
+  if (symlinks.length > 0) {
+    const linkTargets = await readVerifiedObjects(
+      store,
+      identity.objectFormat,
+      [...new Set(symlinks.map((link) => link.oid))],
+      "blob",
+      signal,
+      MAX_SYMLINK_TARGET_BYTES,
+    );
+    for (const link of symlinks) {
+      const targetBytes = linkTargets.get(link.oid);
+      const parsedTarget = targetBytes
+        ? resolveIntraRepoSymlinkTarget(link.path, targetBytes)
+        : undefined;
+      if (!parsedTarget) {
+        throw new SnapshotRefused(`symbolic link: ${link.path.slice(0, 200)}`);
+      }
+      if (!parsedTarget.exact) {
+        // Malformed trailing-newline intra-repo symlink (dangling on disk): skip safely.
+        continue;
+      }
+      let targetFile = regularFiles.get(parsedTarget.resolved);
+      if (!targetFile && roots) {
+        const lookedUp = await lookupVerifiedTreeEntry(
+          store,
+          identity,
+          parsedTarget.resolved,
+          signal,
+        );
+        if (lookedUp && (lookedUp.mode === "100644" || lookedUp.mode === "100755")) {
+          targetFile = { oid: lookedUp.oid, executable: lookedUp.mode === "100755" };
+        }
+      }
+      if (!targetFile) {
+        // Intra-repo symlink to a directory or dangling repo path: skip without creating a symlink.
+        continue;
+      }
+      if (!collisions.add(link.path)) {
+        throw new SnapshotRefused(`colliding path: ${link.path.slice(0, 200)}`);
+      }
+      blobs.push({
+        path: link.path,
+        oid: targetFile.oid,
+        executable: targetFile.executable,
+      });
+      if (blobs.length > limits.maxFiles) throw new SnapshotRefused("too many files");
+    }
   }
   for (const root of roots ?? [])
     if (!blobs.some((blob) => isUnderRoot(blob.path, root)))
@@ -643,13 +795,20 @@ export async function planSnapshot(
   return { entries, bytes, roots };
 }
 
+const formatGiB = (bytes: number): string => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+
 /** Refuses a snapshot that would leave less than `reserve` bytes free. */
 export function checkDiskBudget(directory: string, plan: SnapshotPlan, reserve: number) {
   const stats = NodeFS.statfsSync(directory);
   const free = stats.bavail * stats.bsize;
   // Allocation slack: a block per file is charged on top of the content.
   const needed = plan.bytes + plan.entries.length * stats.bsize;
-  if (free - needed < reserve) throw new SnapshotRefused("not enough free disk space");
+  const required = needed + reserve;
+  if (free < required) {
+    throw new SnapshotRefused(
+      `not enough free disk space (need ${formatGiB(required)}, have ${formatGiB(free)})`,
+    );
+  }
 }
 
 /**

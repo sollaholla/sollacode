@@ -38,6 +38,10 @@ const setup = Layer.effectDiscard(
     // Another process (the CLI, a second server) may hold the write lock
     // briefly; wait for it rather than fail with SQLITE_BUSY.
     yield* sql`PRAGMA busy_timeout = 5000;`;
+    // Only takes effect on a new, empty database (existing ones switch when
+    // compacted): free pages can then be returned to the disk while the
+    // server runs. See DatabaseReclaim.ts.
+    yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
     yield* sql`PRAGMA journal_mode = WAL;`;
     yield* sql`PRAGMA foreign_keys = ON;`;
     // node:sqlite is synchronous, and FULL fsyncs the WAL on every commit on

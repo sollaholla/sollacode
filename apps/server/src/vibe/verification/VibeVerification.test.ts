@@ -23,6 +23,7 @@ import {
   isBroadWindowsReadRoot,
   isWindowsAppAliasStub,
   makeWith,
+  windowsNpmCliCandidates,
   windowsNpmCodexCandidates,
   windowsPnpmCandidates,
 } from "./VibeVerification.ts";
@@ -407,18 +408,9 @@ describe("VibeVerification runs", () => {
   );
 
   it.effect(
-    "runs ad-hoc reviewer checks without vibe-verification.json when the worker has full-access, waits for settlement, and satisfies gate()",
+    "runs ad-hoc reviewer checks without vibe-verification.json or codex when the worker has full-access, uses host-worktree mode, and satisfies gate()",
     () =>
       Effect.gen(function* () {
-        if (!isWindows && NodeOS.type() !== "Darwin") return;
-        const fakeBinDir = NodePath.join(stateDir, "fake-bin");
-        NodeFS.mkdirSync(fakeBinDir, { recursive: true });
-        const fakeCodex = NodePath.join(fakeBinDir, isWindows ? "codex.exe" : "codex");
-        NodeFS.writeFileSync(fakeCodex, "#!/bin/sh\nexit 0\n");
-        NodeFS.chmodSync(fakeCodex, 0o755);
-        const previousPath = process.env.PATH;
-        process.env.PATH = `${fakeBinDir}${NodePath.delimiter}${previousPath ?? ""}`;
-
         const review = {
           reviewId: "r-adhoc",
           itemId: "i-adhoc",
@@ -432,10 +424,12 @@ describe("VibeVerification runs", () => {
           workerThreadId: "vibe-item:i-adhoc:builder",
         };
         let runtimeMode: "full-access" | "approval-required" = "full-access";
+        let capturedMode: string | undefined;
         const layer = Layer.effect(
           VibeVerification,
           makeWith({
             runner: async (request) => {
+              capturedMode = request.executionMode;
               const finished = {
                 ...startingReceipt(request),
                 status: "passed" as const,
@@ -490,11 +484,12 @@ describe("VibeVerification runs", () => {
           );
           NodeAssert.match(shellErr.detail, /shell/iu);
 
-          // Approved direct command runs, waits for settlement, and proves the commit in gate().
+          // Approved direct command runs in host-worktree mode, waits for settlement, and proves the commit in gate().
           const outcome = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
             argv: [process.execPath, "--version"],
             waitSeconds: 5,
           });
+          NodeAssert.equal(capturedMode, "host-worktree");
           NodeAssert.equal(outcome.reused, false);
           NodeAssert.equal(outcome.receipt.status, "passed");
           NodeAssert.equal(outcome.receipt.provesCommit, true);
@@ -512,15 +507,7 @@ describe("VibeVerification runs", () => {
             }),
           );
           NodeAssert.match(denied.detail, /Full access/iu);
-        }).pipe(
-          Effect.provide(layer),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (previousPath === undefined) delete process.env.PATH;
-              else process.env.PATH = previousPath;
-            }),
-          ),
-        );
+        }).pipe(Effect.provide(layer));
       }),
   );
 
@@ -570,6 +557,19 @@ describe("VibeVerification runs", () => {
     NodeAssert.equal(
       pnpmCandidates.includes(
         "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs",
+      ),
+      true,
+    );
+
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npm").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npx").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js",
       ),
       true,
     );

@@ -26,14 +26,13 @@ const parse = (json: string): unknown => {
   }
 };
 
-/** Open questions, oldest first, from chats that are not deleted. */
-export const loadOpenUserInputRequests = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const threads = yield* sql<{ threadId: string }>`
-    SELECT thread_id AS "threadId" FROM projection_threads
-    WHERE pending_user_input_count > 0 AND deleted_at IS NULL`;
-  const open: Array<OpenUserInputRequest> = [];
-  for (const { threadId } of threads) {
+/**
+ * The open questions in one chat, oldest first. Bounded to the newest
+ * {@link ROWS_PER_THREAD} question rows, read through the user-input index.
+ */
+export const loadOpenUserInputRequestsForThread = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     // The same settling rule as the projection's pending count
     // (ProjectionPipeline.refreshPendingUserInputSummary): a failed answer the
     // provider called stale or unroutable settles its request.
@@ -45,6 +44,7 @@ export const loadOpenUserInputRequests = Effect.gen(function* () {
         AND user_input_request_id IS NOT NULL
       ORDER BY created_at DESC, activity_id DESC LIMIT ${ROWS_PER_THREAD}`;
     const settled = new Set<string>();
+    const open: Array<OpenUserInputRequest> = [];
     for (const row of rows) {
       const payload = parse(row.payload);
       if (typeof payload !== "object" || payload === null) continue;
@@ -59,6 +59,35 @@ export const loadOpenUserInputRequests = Effect.gen(function* () {
         payload: payload as Record<string, unknown>,
       });
     }
+    return open.toReversed();
+  });
+
+/** Open questions, oldest first, from chats that are not deleted. */
+export const loadOpenUserInputRequests = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const threads = yield* sql<{ threadId: string }>`
+    SELECT thread_id AS "threadId" FROM projection_threads
+    WHERE pending_user_input_count > 0 AND deleted_at IS NULL`;
+  const open: Array<OpenUserInputRequest> = [];
+  for (const { threadId } of threads) {
+    open.push(...(yield* loadOpenUserInputRequestsForThread(threadId)));
   }
   return open.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 });
+
+/**
+ * The question text a request asks, one question per line, or null when the
+ * payload carries none (a sign-in request, say). Untrusted agent text: the
+ * caller bounds and redacts it where it is shown.
+ */
+export function userInputRequestText(payload: Record<string, unknown>): string | null {
+  const { questions } = payload;
+  if (!Array.isArray(questions)) return null;
+  const lines = questions.flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const { question, header } = entry as Record<string, unknown>;
+    const text = typeof question === "string" && question.trim() ? question : header;
+    return typeof text === "string" && text.trim() ? [text.trim().replace(/\s+/gu, " ")] : [];
+  });
+  return lines.length > 0 ? lines.join("\n") : null;
+}

@@ -1184,7 +1184,7 @@ resumedJobs.layer("Vibe resumed dispatch", (it) => {
 const mcpRouting = makeProviderServiceLayer();
 mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
   it.effect(
-    "blocks unsupported reviewer providers before launch and constrains every supported turn",
+    "allows any reviewer provider with background-only runtimeMode and constrains every turn",
     () =>
       Effect.gen(function* () {
         const provider = yield* ProviderService.ProviderService;
@@ -1205,10 +1205,8 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
             providerInstanceId: ProviderInstanceId.make(name),
             runtimeMode: "full-access",
           });
-        const before = mcpRouting.cursor.startSession.mock.calls.length;
-        const blocked = yield* start("cursor").pipe(Effect.flip);
-        assert.include(blocked.message, "background-only");
-        assert.equal(mcpRouting.cursor.startSession.mock.calls.length, before);
+        const cursorSession = yield* start("cursor");
+        assert.equal(cursorSession.runtimeMode, "approval-required");
         const session = yield* start("codex");
         assert.equal(session.runtimeMode, "approval-required");
         for (const input of ["Access denied. Review the logs.", "Stop desktop use.", "Resume."]) {

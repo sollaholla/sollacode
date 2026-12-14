@@ -604,6 +604,11 @@ export type DatabaseCompactionSchedule = typeof DatabaseCompactionSchedule.Type;
  * whether a compaction is scheduled for its next start and how the last one
  * went. Free pages are space SQLite reuses but never returns to the disk.
  */
+/** SQLite's auto_vacuum mode. "incremental" lets free pages be returned to the
+    disk while the server runs; a compaction switches a database to it. */
+export const DatabaseAutoVacuum = Schema.Literals(["none", "full", "incremental"]);
+export type DatabaseAutoVacuum = typeof DatabaseAutoVacuum.Type;
+
 export const DatabaseStorageStatus = Schema.Struct({
   fileBytes: NonNegativeInt,
   walBytes: NonNegativeInt,
@@ -620,8 +625,34 @@ export const DatabaseStorageStatus = Schema.Struct({
   estimatedSeconds: NonNegativeInt,
   scheduled: Schema.NullOr(DatabaseCompactionSchedule),
   lastResult: Schema.NullOr(DatabaseCompactionResult),
+  /** Present exactly when the server answers server.reclaimDatabaseSpace;
+      clients offer "Reclaim now" only then. */
+  autoVacuum: Schema.optionalKey(DatabaseAutoVacuum),
 });
 export type DatabaseStorageStatus = typeof DatabaseStorageStatus.Type;
+
+/**
+ * One run of server.reclaimDatabaseSpace: the write-ahead log checkpointed and
+ * truncated and, on an incremental database, free pages returned to the disk
+ * for up to the run's time budget. Never removes rows.
+ */
+export const DatabaseReclaimResult = Schema.Struct({
+  /** The database and its write-ahead log before and after the run. */
+  beforeBytes: NonNegativeInt,
+  afterBytes: NonNegativeInt,
+  /** Free pages returned to the disk, in bytes. */
+  reclaimedBytes: NonNegativeInt,
+  /** Free space still inside the file. */
+  remainingFreeBytes: NonNegativeInt,
+  /** False when free pages remain that another run could return: the time
+      budget ran out or the server's own writes kept the lock. Always true on
+      a database that is not incremental, where only compaction helps. */
+  complete: Schema.Boolean,
+  /** False when a reader kept the write-ahead log from being truncated. */
+  walTruncated: Schema.Boolean,
+  status: DatabaseStorageStatus,
+});
+export type DatabaseReclaimResult = typeof DatabaseReclaimResult.Type;
 
 export const CHAT_HISTORY_MAX_DAYS = 3_650;
 export const ChatHistoryCleanupPreviewInput = Schema.Struct({

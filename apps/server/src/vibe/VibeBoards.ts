@@ -164,6 +164,11 @@ import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  isOwnerQuestionReview,
+  isReviewOpenToReviewer,
+  reopenOwnerQuestionReview,
+} from "./ownerQuestionReview.ts";
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { expandHomePath } from "../pathExpansion.ts";
@@ -3373,9 +3378,12 @@ export const make = Effect.gen(function* () {
       (review.value.status === "running" || review.value.status === "paused")
     ) {
       yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+      // A review parked on its Reviewer's question still has a live turn
+      // holding the open card; any other paused review has none.
+      const live = review.value.status === "running" || isOwnerQuestionReview(item, review.value);
       return {
         invalidated: true,
-        reviewerThreadId: review.value.status === "running" ? review.value.reviewerThreadId : null,
+        reviewerThreadId: live ? review.value.reviewerThreadId : null,
       };
     }
     return { invalidated: false, reviewerThreadId: null as ThreadId | null };
@@ -4305,18 +4313,28 @@ export const make = Effect.gen(function* () {
         const itemReviews = yield* store
           .listItemReviews(itemId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-        yield* store
+        // An item waiting on an owner question still has the asking chat's
+        // turn open on its card: stop it rather than leave it running.
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        const reviewerThreadId = yield* store
           .withTransaction(
             Effect.gen(function* () {
-              if (vibeItemAwaitsReviewerEditDecision(item)) {
-                yield* abandonActiveReview(item, yield* nowIso);
-              }
+              const abandoned =
+                vibeItemAwaitsReviewerEditDecision(item) || ownerQuestion
+                  ? yield* abandonActiveReview(item, yield* nowIso)
+                  : null;
               if (record) yield* store.rememberDeletedWorktree(record);
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
+              return abandoned?.reviewerThreadId ?? null;
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
+        if (ownerQuestion) {
+          if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
+          if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
+          if (reviewerThreadId) yield* interruptThreadIfRunning(reviewerThreadId);
+        }
         return { item, itemReviews, record };
       }),
     ).pipe(
@@ -4417,6 +4435,12 @@ export const make = Effect.gen(function* () {
         if (item.status !== "needs-you" || item.attention === null) {
           return yield* new VibeInvalidRequestError({
             detail: "Only items that need you can be retried.",
+          });
+        }
+        if (item.attention.kind === "owner-question") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Answer the question in the agent's chat. The item goes back to work on its own once it is answered.",
           });
         }
         if (item.deployRecovery?.targetBranch === null && !item.deployRecovery.capacityHold) {
@@ -4822,9 +4846,13 @@ export const make = Effect.gen(function* () {
           item.baseBranch;
         const now = yield* nowIso;
 
-        if (!vibeItemHoldsAgentSlot(item.status) || item.workspaceKind === "worktree") {
-          yield* requireActivation(item.projectId, item.itemId);
+        const gate = yield* activationGate(item.projectId);
+        if (gate.pendingInterrupts) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Wait for the interrupted Vibe chats to stop before starting more work.",
+          });
         }
+        const waitingOnPriorityBlocker = !vibeCanActivate(gate, item.itemId);
 
         // Resolve and validate the target graded review before interrupting any active work.
         const itemReviews = yield* store
@@ -4969,7 +4997,9 @@ export const make = Effect.gen(function* () {
         const destinationNote = !isWorktree
           ? " Marked Done."
           : shouldMergeNow
-            ? ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
+            ? waitingOnPriorityBlocker
+              ? ` Queued to merge into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"} automatically once the priority blocker finishes.`
+              : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
           item: accepted,
@@ -6470,14 +6500,35 @@ export const make = Effect.gen(function* () {
           .getItemByWorkerThread(threadId)
           .pipe(Effect.mapError(storeFailure("finding this chat's item")));
         if (Option.isNone(item)) return yield* notVibeChat();
-        if (item.value.status !== "working") {
+        const isAnsweredOwnerQuestion =
+          item.value.status === "needs-you" && item.value.attention?.kind === "owner-question";
+        if (item.value.status !== "working" && !isAnsweredOwnerQuestion) {
           return yield* new VibeInvalidRequestError({
             detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
           });
         }
+        // A review parked on its Reviewer's question is still in progress:
+        // leaving Needs you here would orphan that Reviewer and its card.
+        if (isAnsweredOwnerQuestion && item.value.activeReviewId !== null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "This item is in review, waiting on the owner's answer to the Reviewer. Hand in again only if the review sends it back.",
+          });
+        }
+        // The hand-in is kept, but while the asking chat's card is open the
+        // item stays in Needs you: no review round starts on a pending question.
+        const stillAsking =
+          isAnsweredOwnerQuestion &&
+          (yield* projections
+            .getThreadShellById(item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId)
+            .pipe(
+              Effect.map((shell) => Option.isSome(shell) && shell.value.hasPendingUserInput),
+              Effect.orElseSucceed(() => true),
+            ));
         const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item.value,
+          ...(stillAsking ? {} : { status: "working" as const, attention: null }),
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
           updatedAt: now,
@@ -6486,7 +6537,9 @@ export const make = Effect.gen(function* () {
         yield* addNote({
           item: next,
           kind: "system",
-          text: "Handed in for review. The reviewer starts once this chat finishes its turn.",
+          text: stillAsking
+            ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
+            : "Handed in for review. The reviewer starts once this chat finishes its turn.",
         });
         return next;
       }),
@@ -6497,10 +6550,16 @@ export const make = Effect.gen(function* () {
       const review = yield* store
         .getReviewByThread(threadId)
         .pipe(Effect.mapError(storeFailure("finding the active review")));
-      if (Option.isNone(review) || review.value.status !== "running")
+      if (
+        Option.isNone(review) ||
+        (review.value.status !== "running" && review.value.status !== "paused")
+      )
         return yield* new VibeNotFoundError({ detail: "No open review for this chat." });
       const item = yield* requireItem(review.value.itemId);
-      if (item.activeReviewId !== review.value.reviewId || item.status !== "reviewing")
+      if (
+        !isReviewOpenToReviewer(item, review.value) ||
+        (item.status !== "reviewing" && !isOwnerQuestionReview(item, review.value))
+      )
         return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
       return describeCi(inspectCi(item, review.value), criterion);
     },
@@ -6509,23 +6568,48 @@ export const make = Effect.gen(function* () {
   const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary, evidence }) =>
     withLock(
       Effect.gen(function* () {
-        const review = yield* store
+        const found = yield* store
           .getReviewByThread(threadId)
           .pipe(Effect.mapError(storeFailure("finding this chat's review")));
-        if (Option.isNone(review)) {
+        if (Option.isNone(found)) {
           return yield* new VibeNotFoundError({
             detail: "This chat is not reviewing a Vibe item.",
           });
         }
-        const item = yield* requireItem(review.value.itemId);
+        let review = found.value;
+        let item = yield* requireItem(review.itemId);
+        // The Reviewer can submit just after the owner answers, before the
+        // scheduler reopens a review parked on that question.
+        if (isOwnerQuestionReview(item, review)) {
+          const reviewer = yield* projections
+            .getThreadShellById(review.reviewerThreadId)
+            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+          if (Option.isSome(reviewer) && reviewer.value.hasPendingUserInput) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Your question to the owner is still open. Wait for the answer, then submit.",
+            });
+          }
+        }
+        const reopened = yield* store
+          .withTransaction(reopenOwnerQuestionReview(store, item, review, yield* nowIso))
+          .pipe(Effect.mapError(storeFailure("reopening the review")));
+        if (reopened !== null) {
+          item = reopened.item;
+          review = reopened.review;
+          yield* addNote({
+            item,
+            kind: "system",
+            text: "The question is closed. The review continues.",
+          });
+        }
         if (
-          review.value.status !== "running" ||
-          item.activeReviewId !== review.value.reviewId ||
+          review.status !== "running" ||
+          item.activeReviewId !== review.reviewId ||
           item.status !== "reviewing"
         ) {
           return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
         }
-        if (review.value.grades.length > 0) {
+        if (review.grades.length > 0) {
           return yield* new VibeInvalidRequestError({
             detail: "Grades for this review were already submitted; a review is submitted once.",
           });
@@ -6541,14 +6625,14 @@ export const make = Effect.gen(function* () {
             detail: "Each discipline may be graded only once.",
           });
         }
-        const boundEvidence = evidence ? attachCi(item, review.value, evidence) : null;
+        const boundEvidence = evidence ? attachCi(item, review, evidence) : null;
         if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
           return yield* new VibeInvalidRequestError({
             detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
           });
         }
         const next: VibeReviewRecord = {
-          ...review.value,
+          ...review,
           evidence: boundEvidence,
           grades: grades.map((entry) => ({
             discipline: entry.discipline,
@@ -6576,7 +6660,7 @@ export const make = Effect.gen(function* () {
           kind: "system",
           text: clip(
             [
-              `Review round ${review.value.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+              `Review round ${review.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
               ...(boundEvidence?.checks.map((check) =>
                 vibeCheckLabel(check, boundEvidence.attestations),
               ) ?? []),

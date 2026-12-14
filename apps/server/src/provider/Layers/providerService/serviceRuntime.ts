@@ -328,20 +328,19 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       if (credential) {
         const hostConfig = yield* Effect.serviceOption(ServerConfig);
         const hostPlatform = yield* HostProcessPlatform;
-        const shellBridgeInstructions =
-          !isVibeReviewer && Option.isSome(hostConfig)
-            ? yield* Effect.tryPromise({
-                try: () =>
-                  createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform),
-                catch: (cause) =>
-                  new ProviderAdapterRequestError({
-                    provider: "mcp",
-                    method: "prepareMcpSession",
-                    detail: "Could not prepare host MCP tools",
-                    cause,
-                  }),
-              }).pipe(Effect.orDie)
-            : undefined;
+        const shellBridgeInstructions = Option.isSome(hostConfig)
+          ? yield* Effect.tryPromise({
+              try: () =>
+                createMcpShellBridge(credential.config, hostConfig.value.stateDir, hostPlatform),
+              catch: (cause) =>
+                new ProviderAdapterRequestError({
+                  provider: "mcp",
+                  method: "prepareMcpSession",
+                  detail: "Could not prepare host MCP tools",
+                  cause,
+                }),
+            }).pipe(Effect.orDie)
+          : undefined;
         McpProviderSession.setMcpProviderSession({
           ...credential.config,
           ...(shellBridgeInstructions ? { shellBridgeInstructions } : {}),
