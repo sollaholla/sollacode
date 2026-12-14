@@ -13273,6 +13273,114 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       },
     );
 
+    /** A review whose Reviewer asked the owner, past the bound and parked in Needs you. */
+    const parkReviewerQuestion = (world: World, title: string, requestId: string) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, title);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* askOwner(world, review.reviewerThreadId, requestId);
+        // The Reviewer's turn is still running, holding the card.
+        const shell = world.shells.get(review.reviewerThreadId)!;
+        world.shells.set(review.reviewerThreadId, {
+          ...shell,
+          session: {
+            threadId: review.reviewerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: TurnId.make(`turn-${requestId}`),
+            lastError: null,
+            updatedAt: shell.updatedAt,
+          } as never,
+        });
+        yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+        yield* scheduler.drain;
+        const parked = yield* getItem(item.itemId);
+        assert.strictEqual(parked.attention?.kind, "owner-question");
+        return { item: parked, review };
+      });
+    const interrupted = (world: World, threadId: ThreadId) =>
+      world.commands.some(
+        (command) => command.type === "thread.turn.interrupt" && command.threadId === threadId,
+      );
+
+    it.effect("stops a Reviewer waiting on the owner when the item is accepted", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const { item, review } = yield* parkReviewerQuestion(world, "Accept while asking", "q-a");
+        assert.isFalse(interrupted(world, review.reviewerThreadId));
+        yield* boards.acceptItem({ itemId: item.itemId });
+        assert.isTrue(interrupted(world, review.reviewerThreadId));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "invalid",
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("stops the chats of an item waiting on the owner when it is deleted", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const { item, review } = yield* parkReviewerQuestion(world, "Delete while asking", "q-d");
+        yield* boards.deleteItem(item.itemId);
+        assert.isTrue(interrupted(world, review.reviewerThreadId));
+        assert.isTrue(interrupted(world, item.workerThreadId!));
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("keeps a parked review closed to grades while its question is still open", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const { item, review } = yield* parkReviewerQuestion(world, "Submit too soon", "q-s");
+        const refused = yield* boards
+          .submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+            summary: "Reviewed.",
+          })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "still open");
+        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("parks a card with no question text under the generic waiting message", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Sign-in card");
+        yield* runningTurn(world, item);
+        // A sign-in request: open, but it carries no questions.
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at,
+             user_input_request_id)
+          VALUES ('ask-sign-in', ${item.workerThreadId!}, NULL, 'approval', 'user-input.requested',
+            'Sign in', ${encodeJson({ requestId: "credential:1", credentialRequest: { kind: "person" } })},
+            ${now}, 'credential:1')
+        `;
+        const shell = world.shells.get(item.workerThreadId!)!;
+        world.shells.set(item.workerThreadId!, { ...shell, hasPendingUserInput: true });
+        yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+        yield* scheduler.drain;
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.attention?.kind, "owner-question");
+        assert.strictEqual(
+          paused.attention?.message,
+          "The Builder is waiting for your answer in its chat.",
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
     it.effect("accepts grades a Reviewer submits before the scheduler reopens its review", () => {
       const world = newWorld();
       return Effect.gen(function* () {

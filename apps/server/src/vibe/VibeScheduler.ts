@@ -20,6 +20,8 @@ import {
   VibeDeployedCommit,
   VibeReleaseId,
   VibeReviewId,
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationThreadShell,
@@ -231,6 +233,8 @@ export const VIBE_SETTLE_STABLE_MS = 3_000;
  * a restart does not reset it.
  */
 export const VIBE_OWNER_QUESTION_BOUND_MS = 2 * 60_000;
+/** Chats whose open card has no readable row, remembered to time the bound. */
+const VIBE_OWNER_QUESTION_FIRST_SEEN_MAX = 256;
 /** The longest question excerpt the board shows with the item. */
 const VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH = 600;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
@@ -306,15 +310,13 @@ type OwnerQuestion = {
   readonly text: string | null;
 };
 
-const VIBE_OWNER_QUESTION_ROLE: ReadonlyArray<readonly [string, string]> = [
-  [VIBE_REVIEW_THREAD_ID_PREFIX, "Reviewer"],
-  [VIBE_ADVISOR_THREAD_ID_PREFIX, "Advisor"],
-];
-
 /** What the board shows on an item whose chat is waiting on the owner. */
 export const vibeOwnerQuestionMessage = (threadId: string, question: OwnerQuestion) => {
-  const role =
-    VIBE_OWNER_QUESTION_ROLE.find(([prefix]) => threadId.startsWith(prefix))?.[1] ?? "Builder";
+  const role = isVibeReviewThreadId(threadId)
+    ? "Reviewer"
+    : isVibeAdvisorThreadId(threadId)
+      ? "Advisor"
+      : "Builder";
   const text = question.text?.replace(/\s+/gu, " ").trim();
   return text
     ? `The ${role} asked: "${clip(text, VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH)}" Answer it in the ${role} chat.`
@@ -1270,6 +1272,11 @@ export const make = Effect.gen(function* () {
       } else {
         since = ownerQuestionFirstSeen.get(threadId) ?? now;
         ownerQuestionFirstSeen.set(threadId, since);
+        // Chats deleted mid-question are never observed again; keep the newest.
+        for (const stale of ownerQuestionFirstSeen.keys()) {
+          if (ownerQuestionFirstSeen.size <= VIBE_OWNER_QUESTION_FIRST_SEEN_MAX) break;
+          ownerQuestionFirstSeen.delete(stale);
+        }
       }
       if (now - since < VIBE_OWNER_QUESTION_BOUND_MS) return null;
       return {

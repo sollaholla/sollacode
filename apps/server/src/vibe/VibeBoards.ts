@@ -3346,9 +3346,12 @@ export const make = Effect.gen(function* () {
       (review.value.status === "running" || review.value.status === "paused")
     ) {
       yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+      // A review parked on its Reviewer's question still has a live turn
+      // holding the open card; any other paused review has none.
+      const live = review.value.status === "running" || isOwnerQuestionReview(item, review.value);
       return {
         invalidated: true,
-        reviewerThreadId: review.value.status === "running" ? review.value.reviewerThreadId : null,
+        reviewerThreadId: live ? review.value.reviewerThreadId : null,
       };
     }
     return { invalidated: false, reviewerThreadId: null as ThreadId | null };
@@ -4278,18 +4281,28 @@ export const make = Effect.gen(function* () {
         const itemReviews = yield* store
           .listItemReviews(itemId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-        yield* store
+        // An item waiting on an owner question still has the asking chat's
+        // turn open on its card: stop it rather than leave it running.
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        const reviewerThreadId = yield* store
           .withTransaction(
             Effect.gen(function* () {
-              if (vibeItemAwaitsReviewerEditDecision(item)) {
-                yield* abandonActiveReview(item, yield* nowIso);
-              }
+              const abandoned =
+                vibeItemAwaitsReviewerEditDecision(item) || ownerQuestion
+                  ? yield* abandonActiveReview(item, yield* nowIso)
+                  : null;
               if (record) yield* store.rememberDeletedWorktree(record);
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
+              return abandoned?.reviewerThreadId ?? null;
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
+        if (ownerQuestion) {
+          if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
+          if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
+          if (reviewerThreadId) yield* interruptThreadIfRunning(reviewerThreadId);
+        }
         return { item, itemReviews, record };
       }),
     ).pipe(
@@ -6505,9 +6518,19 @@ export const make = Effect.gen(function* () {
         let item = yield* requireItem(review.itemId);
         // The Reviewer can submit just after the owner answers, before the
         // scheduler reopens a review parked on that question.
-        const reopened = yield* reopenOwnerQuestionReview(store, item, review, yield* nowIso).pipe(
-          Effect.mapError(storeFailure("reopening the review")),
-        );
+        if (isOwnerQuestionReview(item, review)) {
+          const reviewer = yield* projections
+            .getThreadShellById(review.reviewerThreadId)
+            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+          if (Option.isSome(reviewer) && reviewer.value.hasPendingUserInput) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Your question to the owner is still open. Wait for the answer, then submit.",
+            });
+          }
+        }
+        const reopened = yield* store
+          .withTransaction(reopenOwnerQuestionReview(store, item, review, yield* nowIso))
+          .pipe(Effect.mapError(storeFailure("reopening the review")));
         if (reopened !== null) {
           item = reopened.item;
           review = reopened.review;
