@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 // @effect-diagnostics nodeBuiltinImport:off - Standalone electron-builder orchestration; runs under plain node, not an Effect runtime.
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
@@ -24,7 +25,9 @@ import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -144,6 +147,7 @@ interface BuildCliInput {
   readonly verbose: Option.Option<boolean>;
   readonly wslPrebuild: Option.Option<string>;
   readonly resourceMonitorPrebuild: Option.Option<string>;
+  readonly builderTimeoutMinutes: Option.Option<number>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -203,6 +207,38 @@ export class BuildCommandFailedError extends Schema.TaggedErrorClass<BuildComman
     ].filter((section): section is string => section !== undefined);
     const outputSuffix = outputSections.length > 0 ? `\n\n${outputSections.join("\n\n")}` : "";
     return `Command exited with non-zero exit code (${this.exitCode})${outputSuffix}`;
+  }
+}
+
+export class BuildCommandTimedOutError extends Schema.TaggedErrorClass<BuildCommandTimedOutError>()(
+  "BuildCommandTimedOutError",
+  {
+    command: Schema.String,
+    timeoutMinutes: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `Command did not finish within ${this.timeoutMinutes} minutes and was stopped: ${this.command}. If it legitimately needs longer, raise --builder-timeout-minutes (env: T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES).`;
+  }
+}
+
+export class NsisTemplatePathTooLongError extends Schema.TaggedErrorClass<NsisTemplatePathTooLongError>()(
+  "NsisTemplatePathTooLongError",
+  {
+    path: Schema.String,
+    length: Schema.Int,
+    limit: Schema.Int,
+  },
+) {
+  override get message(): string {
+    return [
+      `electron-builder's NSIS template path is ${this.length} characters, over the ${this.limit}-character Windows MAX_PATH limit:`,
+      `  ${this.path}`,
+      "The makensis that electron-builder runs on macOS and Linux crashes or hangs on such paths. A long checkout path (Vibe worktrees, for example) plus pnpm's long virtual-store directory names push it over.",
+      "Reinstall with shorter virtual-store names, then build again:",
+      "  pnpm install --frozen-lockfile --config.virtual-store-dir-max-length=40",
+      "or build from a checkout with a shorter path.",
+    ].join("\n");
   }
 }
 
@@ -531,6 +567,7 @@ interface ResolvedBuildOptions {
   readonly verbose: boolean;
   readonly wslPrebuild: string | undefined;
   readonly resourceMonitorPrebuild: string | undefined;
+  readonly builderTimeoutMinutes: number;
 }
 
 interface StagePackageJson {
@@ -761,6 +798,12 @@ const AzureTrustedSigningOptionsConfig = Config.all({
   ),
 });
 
+// Bounds the electron-builder step so a wedged packager (makensis has hung in an
+// unkillable state) fails the build instead of blocking it forever. Signed mac
+// builds notarize inside this step, so the default leaves plenty of room.
+export const DEFAULT_BUILDER_TIMEOUT_MINUTES = 90;
+const BuilderTimeoutMinutes = Schema.Finite.check(Schema.isGreaterThan(0));
+
 const BuildEnvConfig = Config.all({
   platform: Config.schema(BuildPlatform, "T3CODE_DESKTOP_PLATFORM").pipe(Config.option),
   target: Config.string("T3CODE_DESKTOP_TARGET").pipe(Config.option),
@@ -782,6 +825,10 @@ const BuildEnvConfig = Config.all({
   resourceMonitorPrebuild: Config.string("T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD").pipe(
     Config.option,
   ),
+  builderTimeoutMinutes: Config.schema(
+    BuilderTimeoutMinutes,
+    "T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES",
+  ).pipe(Config.option),
 });
 
 const resolveBooleanFlag = (flag: Option.Option<boolean>, envValue: boolean) =>
@@ -831,6 +878,11 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const resourceMonitorPrebuild =
     Option.getOrUndefined(input.resourceMonitorPrebuild) ??
     Option.getOrUndefined(env.resourceMonitorPrebuild);
+  const builderTimeoutMinutes = mergeOptions(
+    input.builderTimeoutMinutes,
+    env.builderTimeoutMinutes,
+    DEFAULT_BUILDER_TIMEOUT_MINUTES,
+  );
 
   return {
     platform,
@@ -844,6 +896,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     verbose,
     wslPrebuild,
     resourceMonitorPrebuild,
+    builderTimeoutMinutes,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -855,7 +908,7 @@ export function localVpCommand(repoRoot: string, args: ReadonlyArray<string>) {
   } as const;
 }
 
-const runCommand = Effect.fn("runCommand")(function* (
+const runCommandUnbounded = Effect.fn("runCommand")(function* (
   command: ChildProcess.Command,
   options: {
     readonly label: string;
@@ -882,6 +935,45 @@ const runCommand = Effect.fn("runCommand")(function* (
     });
   }
 });
+
+// How long stopping a timed-out command may take. Longer than the command's own
+// `forceKillAfter`, so a killable process is always reaped before we give up.
+const COMMAND_STOP_GRACE = Duration.seconds(30);
+
+/**
+ * Runs a build command. With `timeoutMinutes`, the command is stopped and the
+ * build fails with BuildCommandTimedOutError once that time passes. Give such a
+ * command `forceKillAfter` so SIGTERM escalates to SIGKILL.
+ *
+ * The command runs on a detached fiber in its own scope. Stopping it waits for
+ * the process to exit, and a process wedged in the kernel (as makensis has been)
+ * never does, so that wait is bounded and the failure is reported regardless.
+ */
+export const runCommand = (
+  command: ChildProcess.Command,
+  options: {
+    readonly label: string;
+    readonly verbose: boolean;
+    readonly timeoutMinutes?: number;
+  },
+) => {
+  const run = Effect.scoped(runCommandUnbounded(command, options));
+  const timeoutMinutes = options.timeoutMinutes;
+  if (timeoutMinutes === undefined) return run;
+  return Effect.gen(function* () {
+    const fiber = yield* Effect.forkDetach(run);
+    const stop = Fiber.interrupt(fiber).pipe(Effect.timeout(COMMAND_STOP_GRACE), Effect.ignore);
+    // Decide the timeout before stopping anything: stopping makes the joined
+    // fiber end as interrupted, which must not be what the build reports.
+    const finished = yield* Fiber.join(fiber).pipe(
+      Effect.timeoutOption(Duration.minutes(timeoutMinutes)),
+      Effect.onInterrupt(() => stop),
+    );
+    if (Option.isSome(finished)) return finished.value;
+    yield* stop;
+    return yield* new BuildCommandTimedOutError({ command: options.label, timeoutMinutes });
+  });
+};
 
 export function resolveMacSpeechTranscriberTargets(
   arch: typeof BuildArch.Type,
@@ -1472,6 +1564,68 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   return buildConfig;
 });
 
+// Windows MAX_PATH is 260 characters including the terminating NUL.
+export const NSIS_TEMPLATE_PATH_LIMIT = 259;
+
+/**
+ * The real directory of the electron-builder NSIS templates this checkout
+ * builds with, resolved the way electron-builder itself loads them (through
+ * pnpm's symlinks to the virtual store). Undefined when it cannot be resolved,
+ * in which case electron-builder reports the missing install itself.
+ */
+const resolveNsisTemplatesDir = Effect.fn("resolveNsisTemplatesDir")(function* (repoRoot: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const appBuilderLibManifest = Option.getOrUndefined(
+    yield* Effect.option(
+      Effect.try(() => {
+        const requireFromDesktop = NodeModule.createRequire(
+          path.join(repoRoot, "apps/desktop/package.json"),
+        );
+        const electronBuilderManifest = requireFromDesktop.resolve("electron-builder/package.json");
+        return NodeModule.createRequire(electronBuilderManifest).resolve(
+          "app-builder-lib/package.json",
+        );
+      }),
+    ),
+  );
+  if (appBuilderLibManifest === undefined) return undefined;
+  const appBuilderLibDir = yield* fs.realPath(path.dirname(appBuilderLibManifest));
+  return path.join(appBuilderLibDir, "templates", "nsis");
+});
+
+/** The longest path among the files and folders below `templatesDir`. */
+export const findLongestNsisTemplatePath = Effect.fn("findLongestNsisTemplatePath")(function* (
+  templatesDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entries = yield* fs.readDirectory(templatesDir, { recursive: true });
+  let longest = templatesDir;
+  for (const entry of entries) {
+    const entryPath = path.join(templatesDir, entry);
+    if (entryPath.length > longest.length) longest = entryPath;
+  }
+  return longest;
+});
+
+/**
+ * electron-builder's makensis for macOS and Linux crashes or hangs on include
+ * paths past MAX_PATH, so refuse up front rather than after the whole build.
+ */
+export const assertNsisTemplatePathsFit = Effect.fn("assertNsisTemplatePathsFit")(function* (
+  templatesDir: string,
+) {
+  const longest = yield* findLongestNsisTemplatePath(templatesDir);
+  if (longest.length > NSIS_TEMPLATE_PATH_LIMIT) {
+    return yield* new NsisTemplatePathTooLongError({
+      path: longest,
+      length: longest.length,
+      limit: NSIS_TEMPLATE_PATH_LIMIT,
+    });
+  }
+});
+
 const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(function* (
   platform: typeof BuildPlatform.Type,
   stageResourcesDir: string,
@@ -1581,6 +1735,13 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     return yield* new UnsupportedDesktopBuildPlatformError({
       platform: options.platform,
     });
+  }
+
+  if (options.platform === "win" && hostPlatform !== "win32") {
+    const nsisTemplatesDir = yield* resolveNsisTemplatesDir(repoRoot);
+    if (nsisTemplatesDir !== undefined) {
+      yield* assertNsisTemplatePathsFit(nsisTemplatesDir);
+    }
   }
 
   const electronVersion = desktopPackageJson.dependencies.electron;
@@ -1922,10 +2083,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       cwd: repoRoot,
       env: buildEnv,
       shell: builderCommand.shell,
+      // A packager stuck in exit ignores SIGTERM; escalate so stopping it
+      // after a timeout cannot itself wait forever.
+      forceKillAfter: "10 seconds",
     }),
     {
       label: `vp exec --filter @t3tools/desktop -- electron-builder --projectDir ${stageAppDir} ${platformConfig.cliFlag} --${options.arch} --publish never`,
       verbose: options.verbose,
+      timeoutMinutes: options.builderTimeoutMinutes,
     },
   );
 
@@ -2017,6 +2182,13 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   resourceMonitorPrebuild: Flag.string("resource-monitor-prebuild").pipe(
     Flag.withDescription(
       "Path to a prebuilt target-native resource monitor (env: T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD).",
+    ),
+    Flag.optional,
+  ),
+  builderTimeoutMinutes: Flag.float("builder-timeout-minutes").pipe(
+    Flag.withSchema(BuilderTimeoutMinutes),
+    Flag.withDescription(
+      `Stop electron-builder and fail if it runs longer than this, default ${DEFAULT_BUILDER_TIMEOUT_MINUTES} (env: T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES).`,
     ),
     Flag.optional,
   ),
