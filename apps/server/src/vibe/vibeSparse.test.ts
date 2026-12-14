@@ -195,7 +195,7 @@ it.effect(
           }),
         );
         expect(lateLock.message).toContain("Pinned");
-        console.info("C4 late changes", {
+        yield* Effect.logInfo("C4 late changes", {
           claimChecks: claims,
           ownership: claimed.message,
           metadata: lateLock.message,
@@ -222,7 +222,7 @@ it.effect(
         const log = journalPath(stateDir, t.itemId, t.path);
         const journal = yield* Effect.promise(() => readJournal(log));
         expect(journal?.files).toEqual(["assets/data.bin"]);
-        console.info("C3 retained evidence and local files", {
+        yield* Effect.logInfo("C3 retained evidence and local files", {
           dropped: journal?.files,
           proofTimestampUnchanged: NodeFS.statSync(evidence).mtimeMs === stamp,
         });
@@ -232,20 +232,33 @@ it.effect(
         const restored = yield* manage("restore", t, true, null);
         expect(restored.kind, restored.message).toBe("full");
         expect(NodeFS.readFileSync(asset, "utf8")).toBe("data");
+        // Main's removal refuses either leftover, so a restore must not leave them.
+        const admin = NodePath.join(root, ".git", "worktrees", "vibe-demo");
+        const worktreeConfig = NodePath.join(admin, "config.worktree");
+        expect(NodeFS.existsSync(worktreeConfig)).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(admin, "info"))).toBe(false);
+        expect(command(path, ["config", "--worktree", "demo.owner", "kept"]).exitCode).toBe(0);
+        expect((yield* manage()).message).toContain("Existing worktree config");
+        expect(NodeFS.readFileSync(asset, "utf8")).toBe("data");
+        NodeFS.unlinkSync(worktreeConfig);
         expect((yield* manage()).kind).toBe("retained");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         NodeFS.writeFileSync(log, JSON.stringify({ ...journal, phase: "applying" }));
         expect(yield* Effect.promise(() => pendingSparseItems(stateDir))).toEqual([t.itemId]);
         expect((yield* manage()).kind).toBe("full");
         expect(NodeFS.existsSync(log)).toBe(false);
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         NodeFS.writeFileSync(log, JSON.stringify({ ...journal, phase: "applying" }));
         NodeFS.unlinkSync(asset);
         const interrupted = yield* manage();
         expect(interrupted.kind, interrupted.message).toBe("full");
-        console.info("C6 interrupted before index commit", {
+        yield* Effect.logInfo("C6 interrupted before index commit", {
           recovery: interrupted.kind,
           journalRemaining: NodeFS.existsSync(log),
         });
         expect(NodeFS.readFileSync(asset, "utf8")).toBe("data");
+        expect(NodeFS.existsSync(worktreeConfig)).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(admin, "info"))).toBe(false);
       } finally {
         NodeFS.rmSync(stateDir, { recursive: true, force: true });
       }
@@ -273,7 +286,6 @@ it("C4 traces ancestor checks and never probes a leaf through an external link",
         }),
       ).rejects.toThrow("Unsafe tracked path");
       expect(probes).toEqual(["assets"]);
-      console.info("C4 lstat trace", { mode, probes });
     }
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });

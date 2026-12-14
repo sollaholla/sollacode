@@ -251,7 +251,8 @@ const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
     (yield* run(git, t.path, ["symbolic-ref", "HEAD"])).trim() !== "refs/heads/" + t.branch
   )
     return yield* Effect.fail("Unverified checkout or branch.");
-  yield* Effect.tryPromise(async () => {
+  const residue = yield* Effect.tryPromise(async () => {
+    let found = false;
     const back = NodePath.join(admin, "gitdir");
     for (const dir of [NodePath.dirname(admin), admin]) {
       if (!(await NodeFSP.lstat(dir)).isDirectory()) throw new Error();
@@ -273,12 +274,14 @@ const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
         if (e.code !== "ENOENT") throw e;
       });
       if (!s) continue;
+      found ||= name !== "index";
       if (name === "locked" || (name === "info" ? !s.isDirectory() : !s.isFile() || s.nlink !== 1))
         throw new Error();
       if (name === "info") await rejectReparse([p]);
       else existing.push(p);
     }
     await rejectReparse(existing);
+    return found;
   }).pipe(Effect.mapError(() => "Pinned, linked or unverified Git metadata."));
   if (
     (yield* run(git, t.root, ["config", "--local", "--bool", "extensions.worktreeConfig"]).pipe(
@@ -316,7 +319,37 @@ const verify = Effect.fn("Vibe.verifySparseTarget")(function* (
         .some((row) => row && (!row.startsWith(" D ") || !interrupted.has(row.slice(3)))))
   )
     return yield* Effect.fail("Dirty tracked files.");
-  return { identity: id, head };
+  return { identity: id, head, admin, residue };
+});
+
+// Git keeps config.worktree and info/sparse-checkout after disable, and main's
+// removal refuses any checkout with either. Retention only starts without
+// them, so after a verified restore they hold nothing but Git's sparse state.
+const clearResidue = Effect.fn("Vibe.clearSparseResidue")(function* (
+  git: VibeGitRunner,
+  path: string,
+  admin: string,
+) {
+  const names = (yield* run(git, path, ["config", "--worktree", "--list", "--name-only", "-z"]))
+    .split("\0")
+    .filter(Boolean);
+  const ours = new Set(["core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse"]);
+  if (names.some((name) => !ours.has(name.toLowerCase())))
+    return yield* Effect.fail("Kept other worktree settings.");
+  yield* Effect.tryPromise(async () => {
+    const info = NodePath.join(admin, "info");
+    const entries = await NodeFSP.readdir(info).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+    });
+    if (entries && entries.some((name) => name !== "sparse-checkout")) throw new Error();
+    if (entries?.length) await NodeFSP.unlink(NodePath.join(info, "sparse-checkout"));
+    if (entries) await NodeFSP.rmdir(info);
+    await NodeFSP.unlink(NodePath.join(admin, "config.worktree")).catch(
+      (e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+      },
+    );
+  }).pipe(Effect.mapError(() => "Kept other sparse metadata."));
 });
 
 const skipped = Effect.fn("Vibe.skipped")(function* (git: VibeGitRunner, path: string) {
@@ -520,14 +553,19 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
           );
       }
       yield* Effect.tryPromise(() => checkFiles(t, journal.files, "present"));
-      yield* verify(git, t, true);
+      const restored = yield* verify(git, t, true);
+      const residue = yield* clearResidue(git, t.path, restored.admin).pipe(
+        Effect.as(""),
+        Effect.catch((error) => Effect.succeed(" " + error)),
+      );
       yield* Effect.tryPromise(() => NodeFSP.unlink(file));
-      return result("full", "Restored full checkout.");
+      return result("full", "Restored full checkout." + residue);
     }
     const sparse = policy?.sparse;
     if (!sparse || pathKey(t.root) !== pathKey(sparse.repository))
       return result("blocked", "Repository does not match owner policy.");
     const before = yield* verify(git, t, false);
+    if (before.residue) return result("blocked", "Existing worktree config or sparse file.");
     if (
       (yield* skipped(git, t.path)).size ||
       (yield* run(git, t.path, [
@@ -557,7 +595,8 @@ export const manageSparse = Effect.fn("Vibe.manageSparse")(
     const record: Journal = {
       phase: "applying",
       itemId: t.itemId,
-      ...before,
+      identity: before.identity,
+      head: before.head,
       files: selection.files,
       bytes: selection.bytes,
     };

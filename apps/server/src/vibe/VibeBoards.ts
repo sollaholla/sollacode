@@ -1314,6 +1314,7 @@ export const make = Effect.gen(function* () {
               return { kind: "blocked", message: "Too many reviews to verify evidence." };
             const reviews = recovering ? [] : yield* store.listItemReviews(item.itemId);
             const notes = yield* store.listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
+            // @effect-diagnostics-next-line preferSchemaOverJson:off
             const evidence = JSON.stringify([
               item.submittedSummary,
               item.releaseSummary,

@@ -160,7 +160,7 @@ it.effect("C2 interrupts Git during strict sizing and releases the checkout perm
     yield* Fiber.interrupt(fiber);
     expect(cancelled).toBe(true);
     yield* withWorktreeDisk(Effect.void);
-    console.info(
+    yield* Effect.logInfo(
       "C2 interrupted sizing and reacquired disk permit in ms",
       performance.now() - start,
     );

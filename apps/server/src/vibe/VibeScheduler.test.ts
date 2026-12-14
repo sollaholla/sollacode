@@ -36,6 +36,7 @@ import {
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
+import { journalPath } from "./vibeSparse.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -10627,6 +10628,7 @@ describe("VibeBoards", () => {
         const tip = write(["commit-tree", tree, "-m", "Large fixture"]);
         write(["branch", "large", tip]);
         yield* boards.updateBoard({ projectId, targetBranch: "large" });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
           [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
         });
@@ -10651,7 +10653,7 @@ describe("VibeBoards", () => {
         const listings = calls.mock.calls.filter(([, args]) => args[0] === "ls-tree");
         const polls = calls.mock.calls.slice(first);
         const probes = polls.filter(([, args]) => args.some((arg) => arg.endsWith("^{tree}")));
-        console.info("C2 Git trace", {
+        yield* Effect.logInfo("C2 Git trace", {
           entries: 8192,
           drains: 8,
           initialGitCalls: first,
@@ -10670,6 +10672,7 @@ describe("VibeBoards", () => {
         assert.isFalse(NodeFS.existsSync(worktreesDir));
         assert.strictEqual((yield* getItem(item.itemId)).updatedAt, blocked.updatedAt);
         yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
         calls.mockRestore();
         yield* boards.retryItem(item.itemId, "front");
@@ -10810,6 +10813,7 @@ describe("VibeBoards", () => {
           releaseApproval: "auto",
           autoReleaseReview: true,
         });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
           [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
         });
@@ -10825,6 +10829,7 @@ describe("VibeBoards", () => {
         assert.strictEqual(blocked.worktreePath, null);
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(budgetItem.itemId)).updatedAt, blocked.updatedAt);
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
         yield* boards.retryItem(budgetItem.itemId, "front");
         yield* scheduler.drain;
@@ -10983,6 +10988,7 @@ describe("VibeBoards", () => {
           ["worktreeConfig unset", { ...dropApp, repository: repo }],
         ] as const) {
           git(repo, "worktree", "add", "-B", branch, path, "main");
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
           process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
             [projectId]: { reserveBytes: 1, sparse },
           });
@@ -10997,11 +11003,38 @@ describe("VibeBoards", () => {
         }
         // Retention only shrinks a checkout that main keeps, here for an untracked file.
         git(repo, "config", "extensions.worktreeConfig", "true");
-        git(repo, "worktree", "add", "-B", branch, path, "main");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: 1, sparse: { ...dropApp, repository: repo } },
+        });
         const untracked = NodePath.join(path, "capture.log");
+        const interrupted = { ...landed, worktreePath: path, branch, keepWorktree: false };
+        git(repo, "worktree", "add", "-B", branch, path, "main");
+        NodeFS.writeFileSync(untracked, "local capture\n");
+        yield* store.saveItem(interrupted);
+        const firstRetain = yield* boards.retireDoneWorktrees({
+          done: interrupted,
+          autoDeployQueued: false,
+        });
+        assert.include(firstRetain.join(" "), "Retained sparse");
+        // An interrupted operation is finished first, then main's removal applies.
+        const journal = journalPath(stateDir, landed.itemId, path);
+        NodeFS.writeFileSync(
+          journal,
+          NodeFS.readFileSync(journal, "utf8").replace('"phase":"retained"', '"phase":"applying"'),
+        );
+        NodeFS.unlinkSync(untracked);
+        const recoveredNotes = yield* boards.retireDoneWorktrees({
+          done: interrupted,
+          autoDeployQueued: false,
+        });
+        assert.isFalse(NodeFS.existsSync(path), recoveredNotes.join(" "));
+        assert.isFalse(NodeFS.existsSync(journal));
+        git(repo, "worktree", "add", "-B", branch, path, "main");
         NodeFS.writeFileSync(untracked, "local capture\n");
         const retained = { ...landed, worktreePath: path, branch, keepWorktree: true };
         yield* store.saveItem(retained);
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
           [projectId]: {
             reserveBytes: 1,
@@ -11030,6 +11063,7 @@ describe("VibeBoards", () => {
         assert.include(notes.join(" "), "Retained sparse");
         assert.isFalse(NodeFS.existsSync(asset));
         assert.strictEqual(NodeFS.readFileSync(untracked, "utf8"), "local capture\n");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
           [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
         });
@@ -11061,7 +11095,7 @@ describe("VibeBoards", () => {
         dispatch.mockRestore();
         assert.deepEqual(filesAtDispatch, ["base\nfirst\nsecond\n"]);
         assert.strictEqual(NodeFS.readFileSync(asset, "utf8"), "base\nfirst\nsecond\n");
-        console.info("C5 sparse checkout Retry", {
+        yield* Effect.logInfo("C5 sparse checkout Retry", {
           blocked: pausedRestore.attention?.kind,
           workerBeforeRetry: pausedRestore.workerThreadId,
           restoredBeforeTurnStart: filesAtDispatch.length === 1,

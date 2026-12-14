@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Resolve owner policy paths before any Git call.
 import * as NodePath from "node:path";
 
 export interface StoragePolicy {
