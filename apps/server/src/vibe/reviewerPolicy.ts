@@ -70,9 +70,10 @@ const READ_ONLY_GIT_SUBCOMMANDS = new Set([
 const MCP_BRIDGE_ACTIONS = new Set(["list", "describe", "call", "instructions"]);
 
 /**
- * Splits a shell command into `&&`- or newline-separated segments while honoring
- * single quotes, double quotes, and POSIX backslash-newline line continuations.
- * Returns `null` if any disallowed unquoted shell operator (`;`, `|`, `&`,
+ * Splits a shell command into `&&`-, `;`-, or newline-separated segments while
+ * honoring single quotes, double quotes, POSIX backslash-newline continuations,
+ * Windows backslash paths, and PowerShell's leading `&` call operator.
+ * Returns `null` if any disallowed unquoted shell operator (`|`, background `&`,
  * `` ` ``, `$(`, `>`, `<`) appears outside quotes.
  */
 function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>> | null {
@@ -145,30 +146,40 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
       i += 2;
       continue;
     }
-    if (ch === "\\" && i + 1 < command.length) {
+    // Preserve unquoted Windows path backslashes (e.g. `C:\Users\me\...`), only
+    // treating `\` as a POSIX escape before whitespace or shell metacharacters.
+    if (ch === "\\" && i + 1 < command.length && /[\s'"\\;|&$`<>]/u.test(command[i + 1]!)) {
       current += command[i + 1]!;
       inToken = true;
       i += 1;
       continue;
     }
-    if (ch === "\n" || ch === "\r") {
+    if (ch === "\n" || ch === "\r" || ch === ";") {
       pushSegment();
       continue;
     }
-    if (ch === ";" || ch === "|" || ch === "`" || ch === ">" || ch === "<") {
+    if (ch === "|" || ch === "`" || ch === ">" || ch === "<") {
       return null;
     }
     if (ch === "$" && command[i + 1] === "(") {
       return null;
     }
     if (ch === "&") {
-      if (command[i + 1] !== "&") return null;
-      pushToken();
-      if (tokens.length === 0) return null;
-      segments.push(tokens);
-      tokens = [];
-      i += 1;
-      continue;
+      if (command[i + 1] === "&") {
+        pushToken();
+        if (tokens.length === 0) return null;
+        segments.push(tokens);
+        tokens = [];
+        i += 1;
+        continue;
+      }
+      // PowerShell call operator `& <executable> ...` is only valid as the
+      // standalone leading token of a segment (never backgrounding `&`).
+      if (tokens.length === 0 && !inToken && /\s/u.test(command[i + 1] ?? "")) {
+        tokens.push("&");
+        continue;
+      }
+      return null;
     }
     if (/\s/u.test(ch)) {
       pushToken();
@@ -183,21 +194,48 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
   return segments;
 }
 
+function stripPowerShellCallOperator(tokens: ReadonlyArray<string>): ReadonlyArray<string> {
+  return tokens[0] === "&" ? tokens.slice(1) : tokens;
+}
+
 function isCdSegment(tokens: ReadonlyArray<string>): boolean {
-  if (tokens[0] !== "cd") return false;
-  if (tokens.length === 2) return true;
-  return tokens.length === 3 && tokens[1]!.toLowerCase() === "/d";
+  const cmd = tokens[0]?.toLowerCase();
+  if (cmd === "cd") {
+    if (tokens.length === 2) return true;
+    return tokens.length === 3 && tokens[1]!.toLowerCase() === "/d";
+  }
+  if (cmd === "set-location" || cmd === "sl") {
+    if (tokens.length === 2) return true;
+    const flag = tokens[1]?.toLowerCase();
+    return tokens.length === 3 && (flag === "-path" || flag === "-literalpath");
+  }
+  return false;
 }
 
 function isWinElectronEnvSegment(tokens: ReadonlyArray<string>): boolean {
-  return (
+  if (
     tokens.length === 2 &&
     tokens[0]!.toLowerCase() === "set" &&
     tokens[1] === "ELECTRON_RUN_AS_NODE=1"
-  );
+  ) {
+    return true;
+  }
+  if (tokens.length === 1 && tokens[0]!.toLowerCase() === "$env:electron_run_as_node=1") {
+    return true;
+  }
+  if (
+    tokens.length === 3 &&
+    tokens[0]!.toLowerCase() === "$env:electron_run_as_node" &&
+    tokens[1] === "=" &&
+    tokens[2] === "1"
+  ) {
+    return true;
+  }
+  return false;
 }
 
-function isMcpHelperSegment(tokens: ReadonlyArray<string>, threadId: string): boolean {
+function isMcpHelperSegment(rawTokens: ReadonlyArray<string>, threadId: string): boolean {
+  const tokens = stripPowerShellCallOperator(rawTokens);
   let idx = 0;
   while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) {
     if (!tokens[idx]!.startsWith("ELECTRON_RUN_AS_NODE=")) return false;
@@ -207,10 +245,14 @@ function isMcpHelperSegment(tokens: ReadonlyArray<string>, threadId: string): bo
   const helperPath = tokens[idx + 1]!.replaceAll("\\", "/");
   const action = tokens[idx + 2]!;
   const expectedFile = `thread-${threadId.replaceAll(/[^A-Za-z0-9_-]/g, "_")}.cjs`;
-  return helperPath.endsWith(`/mcp-tools/${expectedFile}`) && MCP_BRIDGE_ACTIONS.has(action);
+  return (
+    helperPath.toLowerCase().endsWith(`/mcp-tools/${expectedFile.toLowerCase()}`) &&
+    MCP_BRIDGE_ACTIONS.has(action)
+  );
 }
 
-function isReadOnlyGitSegment(tokens: ReadonlyArray<string>): boolean {
+function isReadOnlyGitSegment(rawTokens: ReadonlyArray<string>): boolean {
+  const tokens = stripPowerShellCallOperator(rawTokens);
   if (tokens.length < 2) return false;
   const exe = tokens[0]!.replaceAll("\\", "/").split("/").pop()?.toLowerCase();
   if (exe !== "git" && exe !== "git.exe") return false;
@@ -242,18 +284,19 @@ function isReadOnlyGitSegment(tokens: ReadonlyArray<string>): boolean {
   return true;
 }
 
-function isReadOnlyShellUtilitySegment(tokens: ReadonlyArray<string>): boolean {
+function isReadOnlyShellUtilitySegment(rawTokens: ReadonlyArray<string>): boolean {
+  const tokens = stripPowerShellCallOperator(rawTokens);
   const exe = tokens[0]?.replaceAll("\\", "/").split("/").pop()?.toLowerCase();
   if (!exe) return false;
-  if (exe === "echo" || exe === "printf") {
+  if (exe === "echo" || exe === "printf" || exe === "write-output" || exe === "write-host") {
     return !tokens.slice(1).some((arg) => arg.includes("$"));
   }
-  if (exe === "pwd") {
+  if (exe === "pwd" || exe === "get-location") {
     return (
       tokens.length === 1 || (tokens.length === 2 && (tokens[1] === "-P" || tokens[1] === "-L"))
     );
   }
-  if (exe === "df" || exe === "ls" || exe === "dir") {
+  if (exe === "df" || exe === "ls" || exe === "dir" || exe === "get-childitem") {
     return !tokens.slice(1).some((arg) => arg.includes("$"));
   }
   return false;
