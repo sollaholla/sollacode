@@ -42,6 +42,7 @@ import { repoPathProblem } from "./repoPaths.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
+import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
 
 export class VibeVerificationError extends Data.TaggedError("VibeVerificationError")<{
   readonly detail: string;
@@ -1156,7 +1157,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const run: VibeVerificationShape["run"] = (threadId, commandId) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
-        if (review.status !== "running" || item.activeReviewId !== review.reviewId)
+        if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");
@@ -1224,7 +1225,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const runAdHoc: VibeVerificationShape["runAdHoc"] = (threadId, input) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
-        if (review.status !== "running" || item.activeReviewId !== review.reviewId)
+        if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");

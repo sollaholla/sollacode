@@ -87,6 +87,7 @@ import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEng
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
 import { recoverDurableJobs } from "./durableJobs.ts";
 import {
   storagePolicy,
@@ -1208,26 +1209,47 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * A review stays open while its Reviewer waits on the owner, since grades can
-   * only land on an item in review. The board gets one note per card instead.
+   * Parks a review whose Reviewer waits on the owner: the review pauses and
+   * the item moves to Needs you, freeing its slot, until the question closes.
    */
-  const reviewerQuestionsNoted = new Map<string, string>();
-  const noteReviewerQuestion = (
+  const pauseReviewForQuestion = Effect.fn("VibeScheduler.pauseReviewForQuestion")(function* (
     item: VibeItemRecord,
-    reviewerThreadId: ThreadId,
+    review: VibeReviewRecord,
     question: OwnerQuestion,
-  ) =>
-    Effect.gen(function* () {
-      const key = question.requestId ?? "unknown";
-      if (reviewerQuestionsNoted.get(reviewerThreadId) === key) return;
-      reviewerQuestionsNoted.delete(reviewerThreadId);
-      reviewerQuestionsNoted.set(reviewerThreadId, key);
-      for (const threadId of reviewerQuestionsNoted.keys()) {
-        if (reviewerQuestionsNoted.size <= 256) break;
-        reviewerQuestionsNoted.delete(threadId);
-      }
-      yield* note(item, `Waiting on you: ${vibeOwnerQuestionMessage(reviewerThreadId, question)}`);
-    });
+  ) {
+    const message = vibeOwnerQuestionMessage(review.reviewerThreadId, question);
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
+            if (
+              current?.status !== "reviewing" ||
+              current.activeReviewId !== review.reviewId ||
+              latest?.status !== "running" ||
+              latest.grades.length
+            )
+              return null;
+            const now = yield* nowIso;
+            yield* store.saveReview({ ...latest, status: "paused" });
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              attention: { kind: "owner-question", message, at: now },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("pausing the review for a question")));
+    if (saved) {
+      yield* note(saved, `Needs you: ${message}`);
+      yield* boards.changed(item.projectId);
+    }
+  });
 
   /** When the projection lost the card's row, its age counts from first sight. */
   const ownerQuestionFirstSeen = new Map<string, number>();
@@ -4149,7 +4171,7 @@ export const make = Effect.gen(function* () {
               "The reviewer is waiting for authentication. Sign in to the selected provider account.",
             );
           else if (observed.ownerQuestion)
-            yield* noteReviewerQuestion(item, review.reviewerThreadId, observed.ownerQuestion);
+            yield* pauseReviewForQuestion(item, review, observed.ownerQuestion);
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
@@ -5841,6 +5863,35 @@ export const make = Effect.gen(function* () {
         if (item.workerThreadId === null) continue;
         const builderDispatch = item.attention?.kind === "dispatch-failed";
         const ownerQuestion = item.attention?.kind === "owner-question";
+        if (ownerQuestion && item.activeReviewId !== null) {
+          const reviewId = VibeReviewId.make(item.activeReviewId);
+          const parked = yield* store.getReview(reviewId).pipe(Effect.result);
+          if (parked._tag === "Failure" || Option.isNone(parked.success)) continue;
+          const asking = yield* projections
+            .getThreadShellById(parked.success.value.reviewerThreadId)
+            .pipe(Effect.result);
+          if (asking._tag === "Failure") continue;
+          if (Option.isSome(asking.success) && asking.success.value.hasPendingUserInput) continue;
+          const reopened = yield* boards
+            .withLock(
+              store.withTransaction(
+                Effect.gen(function* () {
+                  const current = Option.getOrNull(yield* store.getItem(item.itemId));
+                  const review = Option.getOrNull(yield* store.getReview(reviewId));
+                  if (current === null || review === null) return null;
+                  if (current.attention?.at !== item.attention?.at) return null;
+                  return yield* reopenOwnerQuestionReview(store, current, review, yield* nowIso);
+                }),
+              ),
+            )
+            .pipe(Effect.mapError(storeFailure("reopening the review")));
+          if (reopened !== null) {
+            settleSeen.delete(parked.success.value.reviewerThreadId);
+            yield* boards.changed(item.projectId);
+            yield* note(reopened.item, "The question is closed. The review continues.");
+          }
+          continue;
+        }
         if (ownerQuestion) {
           // The chat that asked: the Advisor while it consults, else the Builder.
           const asking = yield* projections

@@ -12903,6 +12903,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
   );
 
   describe("owner questions", () => {
+    const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
     /** Opens a question card in a chat, as the projection records one. */
     const askOwner = (
       world: World,
@@ -12913,7 +12914,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const now = DateTime.formatIso(yield* DateTime.now);
-        const payload = JSON.stringify({
+        const payload = encodeJson({
           requestId,
           questions: [
             {
@@ -12944,7 +12945,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
             (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at,
              user_input_request_id)
           VALUES (${`answer-${requestId}`}, ${threadId}, NULL, 'info', 'user-input.resolved',
-            'Answered', ${JSON.stringify({ requestId, answers: { decision: "Accept" } })},
+            'Answered', ${encodeJson({ requestId, answers: { decision: "Accept" } })},
             ${now}, ${requestId})
         `;
         const shell = world.shells.get(threadId)!;
@@ -13015,6 +13016,11 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           // The slot it held goes to the queued item.
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(second.itemId)).status, "working");
+
+          // Retry would queue a prompt behind the open card; answering is the way back.
+          const retry = yield* boards.retryItem(item.itemId, "front").pipe(Effect.flip);
+          assert.include(retry.message, "Answer the question");
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
 
           // Still waiting: no amount of polling moves it back.
           yield* TestClock.adjust(Duration.hours(6));
@@ -13099,6 +13105,30 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           yield* answerOwner(world, item.workerThreadId!, "q-accept");
           yield* scheduler.drain;
           assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          // The answer starts a follow-up turn; the review waits for it to end.
+          const followUp = `followup-${item.itemId}`;
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO projection_turns
+              (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+            VALUES (${item.workerThreadId!}, ${`turn-${followUp}`}, ${followUp}, 'running', ${now}, '[]')
+          `;
+          const shell = world.shells.get(item.workerThreadId!)!;
+          world.shells.set(item.workerThreadId!, {
+            ...shell,
+            latestTurn: { turnId: `turn-${followUp}`, state: "running", requestedAt: now } as never,
+          });
+          yield* drainSettled;
+          assert.isNull((yield* getItem(item.itemId)).activeReviewId);
+          world.shells.set(item.workerThreadId!, {
+            ...world.shells.get(item.workerThreadId!)!,
+            latestTurn: {
+              turnId: `turn-${followUp}`,
+              state: "completed",
+              requestedAt: now,
+            } as never,
+          });
           yield* drainSettled;
           yield* scheduler.drain;
           yield* scheduler.drain;
@@ -13190,31 +13220,113 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     );
 
     it.effect(
-      "tells the board once when a Reviewer waits on the owner, keeping the review open",
+      "parks a review whose Reviewer waits on the owner and continues the same round when answered",
       () => {
         const world = newWorld();
         return Effect.gen(function* () {
           const boards = yield* setUp;
           const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
           const item = yield* startItem(world, "Reviewer asks");
           const review = yield* handInAndOpenReview(world, item.itemId);
-          yield* askOwner(
-            world,
-            review.reviewerThreadId,
-            "q-review",
-            "Is the staging host in scope?",
-          );
+          const queued = yield* boards.createItem({
+            projectId,
+            title: "Queued behind the review",
+            description: "## Acceptance\n- [inspection] Inspect change",
+          });
+          yield* askOwner(world, review.reviewerThreadId, "q-review", "Is staging in scope?");
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+
           yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
           yield* scheduler.drain;
-          yield* scheduler.drain;
-          const waiting = yield* getItem(item.itemId);
-          assert.strictEqual(waiting.status, "reviewing");
-          assert.strictEqual(waiting.activeReviewId, review.reviewId);
-          const notes = (yield* boards.itemDetail(item.itemId)).notes.filter((entry) =>
-            entry.text.startsWith("Waiting on you: The Reviewer asked:"),
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+          assert.strictEqual(
+            paused.attention?.message,
+            'The Reviewer asked: "Is staging in scope?" Answer it in the Reviewer chat.',
           );
-          assert.lengthOf(notes, 1);
-          assert.include(notes[0]?.text ?? "", "Is the staging host in scope?");
+          assert.strictEqual(paused.activeReviewId, review.reviewId);
+          const parked = Option.getOrThrow(yield* store.getReview(review.reviewId));
+          assert.strictEqual(parked.status, "paused");
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
+
+          yield* answerOwner(world, review.reviewerThreadId, "q-review");
+          yield* scheduler.drain;
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "reviewing");
+          assert.isNull(resumed.attention);
+          assert.strictEqual(resumed.activeReviewId, review.reviewId);
+          assert.strictEqual(resumed.reviewRound, paused.reviewRound);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "running",
+          );
+          yield* gradeAndSettle(world, review, passingGrades);
+          const graded = Option.getOrThrow(yield* store.getReview(review.reviewId));
+          assert.lengthOf(graded.grades, passingGrades.length);
+          assert.notStrictEqual((yield* getItem(item.itemId)).attention?.kind, "owner-question");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect("accepts grades a Reviewer submits before the scheduler reopens its review", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Reviewer answers fast");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* askOwner(world, review.reviewerThreadId, "q-fast");
+        yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+        // The owner answers and the Reviewer submits before the next poll.
+        yield* answerOwner(world, review.reviewerThreadId, "q-fast");
+        const ci = yield* boards.ciReceipts(review.reviewerThreadId);
+        assert.ok(ci);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+          summary: "Reviewed.",
+        });
+        const after = yield* getItem(item.itemId);
+        assert.strictEqual(after.status, "reviewing");
+        assert.isNull(after.attention);
+        const graded = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        assert.strictEqual(graded.status, "running");
+        assert.lengthOf(graded.grades, passingGrades.length);
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect(
+      "never reports a Builder that ended its turn on an open card as having stopped without handing in",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Ask, then stop");
+          yield* askOwner(world, item.workerThreadId!, "q-stop");
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId!,
+            messageId: item.promptMessageId!,
+            state: "completed",
+            reply: "Waiting for the owner.\n\nAGENT_STOP",
+          });
+          yield* drainSettled;
+          yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 1));
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS));
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+          assert.isNull(paused.activeReviewId);
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );

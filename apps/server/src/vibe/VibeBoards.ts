@@ -164,6 +164,11 @@ import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  isOwnerQuestionReview,
+  isReviewOpenToReviewer,
+  reopenOwnerQuestionReview,
+} from "./ownerQuestionReview.ts";
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { expandHomePath } from "../pathExpansion.ts";
@@ -4387,6 +4392,12 @@ export const make = Effect.gen(function* () {
             detail: "Only items that need you can be retried.",
           });
         }
+        if (item.attention.kind === "owner-question") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Answer the question in the agent's chat. The item goes back to work on its own once it is answered.",
+          });
+        }
         if (item.deployRecovery?.targetBranch === null && !item.deployRecovery.capacityHold) {
           return yield* new VibeInvalidRequestError({
             detail:
@@ -6464,10 +6475,16 @@ export const make = Effect.gen(function* () {
       const review = yield* store
         .getReviewByThread(threadId)
         .pipe(Effect.mapError(storeFailure("finding the active review")));
-      if (Option.isNone(review) || review.value.status !== "running")
+      if (
+        Option.isNone(review) ||
+        (review.value.status !== "running" && review.value.status !== "paused")
+      )
         return yield* new VibeNotFoundError({ detail: "No open review for this chat." });
       const item = yield* requireItem(review.value.itemId);
-      if (item.activeReviewId !== review.value.reviewId || item.status !== "reviewing")
+      if (
+        !isReviewOpenToReviewer(item, review.value) ||
+        (item.status !== "reviewing" && !isOwnerQuestionReview(item, review.value))
+      )
         return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
       return describeCi(inspectCi(item, review.value), criterion);
     },
@@ -6476,23 +6493,38 @@ export const make = Effect.gen(function* () {
   const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary, evidence }) =>
     withLock(
       Effect.gen(function* () {
-        const review = yield* store
+        const found = yield* store
           .getReviewByThread(threadId)
           .pipe(Effect.mapError(storeFailure("finding this chat's review")));
-        if (Option.isNone(review)) {
+        if (Option.isNone(found)) {
           return yield* new VibeNotFoundError({
             detail: "This chat is not reviewing a Vibe item.",
           });
         }
-        const item = yield* requireItem(review.value.itemId);
+        let review = found.value;
+        let item = yield* requireItem(review.itemId);
+        // The Reviewer can submit just after the owner answers, before the
+        // scheduler reopens a review parked on that question.
+        const reopened = yield* reopenOwnerQuestionReview(store, item, review, yield* nowIso).pipe(
+          Effect.mapError(storeFailure("reopening the review")),
+        );
+        if (reopened !== null) {
+          item = reopened.item;
+          review = reopened.review;
+          yield* addNote({
+            item,
+            kind: "system",
+            text: "The question is closed. The review continues.",
+          });
+        }
         if (
-          review.value.status !== "running" ||
-          item.activeReviewId !== review.value.reviewId ||
+          review.status !== "running" ||
+          item.activeReviewId !== review.reviewId ||
           item.status !== "reviewing"
         ) {
           return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
         }
-        if (review.value.grades.length > 0) {
+        if (review.grades.length > 0) {
           return yield* new VibeInvalidRequestError({
             detail: "Grades for this review were already submitted; a review is submitted once.",
           });
@@ -6508,14 +6540,14 @@ export const make = Effect.gen(function* () {
             detail: "Each discipline may be graded only once.",
           });
         }
-        const boundEvidence = evidence ? attachCi(item, review.value, evidence) : null;
+        const boundEvidence = evidence ? attachCi(item, review, evidence) : null;
         if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
           return yield* new VibeInvalidRequestError({
             detail: "Keep evidence under 64 KiB. Reference artifacts by path.",
           });
         }
         const next: VibeReviewRecord = {
-          ...review.value,
+          ...review,
           evidence: boundEvidence,
           grades: grades.map((entry) => ({
             discipline: entry.discipline,
@@ -6543,7 +6575,7 @@ export const make = Effect.gen(function* () {
           kind: "system",
           text: clip(
             [
-              `Review round ${review.value.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+              `Review round ${review.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
               ...(boundEvidence?.checks.map((check) =>
                 vibeCheckLabel(check, boundEvidence.attestations),
               ) ?? []),

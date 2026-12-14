@@ -1944,7 +1944,10 @@ export function VibeItemDetailPanel({
                     </p>
                   ) : null}
                 </>
-              ) : !item.deployRecovery?.capacityHold &&
+              ) : // An owner question clears itself once answered in its chat; a
+              // retry would only queue a prompt behind the open card.
+              item.attention.kind !== "owner-question" &&
+                !item.deployRecovery?.capacityHold &&
                 item.deployRecovery?.targetBranch !== null ? (
                 <div className="flex flex-wrap gap-2">
                   <Button
