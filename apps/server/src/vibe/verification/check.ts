@@ -14,12 +14,13 @@ import { ensurePrivateDirectory, hashFile, isWindows } from "./files.ts";
 import { readCodexVersion } from "./runner.ts";
 import {
   type CommitIdentity,
+  type ObjectStore,
   SnapshotRefused,
   gitVersion,
   headCommit,
   missingRoots,
   openObjectStore,
-  resolveCommit,
+  resolveCommitIn,
 } from "./snapshot.ts";
 
 /**
@@ -159,10 +160,16 @@ async function checkPinnedTool(
   return { usable: matches && !inside, checks };
 }
 
+/** HEAD's verified identity and the store it was read from, opened once per project. */
+interface Head {
+  readonly store: ObjectStore;
+  readonly identity: CommitIdentity;
+}
+
 async function checkCommand(
   project: VerificationProject,
   command: VerificationCommand,
-  head: CommitIdentity | string,
+  head: Head | string,
   signal?: AbortSignal,
 ): Promise<ConfigCheck[]> {
   const name = `command ${command.id}`;
@@ -184,15 +191,18 @@ async function checkCommand(
     return checks;
   }
   try {
-    const missing = await missingRoots(project, head, command.includeRoots, signal);
+    const missing = await missingRoots(head.store, head.identity, command.includeRoots, signal);
     for (const root of command.includeRoots)
       checks.push(
         missing.includes(root)
           ? problem(
               `${name} include root ${root}`,
-              `Not in the repository's HEAD (${head.commit.slice(0, 12)}).`,
+              `Not in the repository's HEAD (${head.identity.commit.slice(0, 12)}).`,
             )
-          : ok(`${name} include root ${root}`, `Present at HEAD (${head.commit.slice(0, 12)}).`),
+          : ok(
+              `${name} include root ${root}`,
+              `Present at HEAD (${head.identity.commit.slice(0, 12)}).`,
+            ),
       );
   } catch (error) {
     checks.push(problem(`${name} include roots`, `HEAD could not be read: ${refusal(error)}.`));
@@ -204,6 +214,7 @@ async function checkProject(
   project: VerificationProject,
   stateDir: string,
   runsDirectory: string,
+  windows: boolean,
   signal?: AbortSignal,
 ): Promise<ProjectCheck> {
   const checks: ConfigCheck[] = [];
@@ -235,6 +246,9 @@ async function checkProject(
   const codex = await checkPinnedTool("codex", project.codex, trust, MAX_HASHED_TOOL_BYTES, signal);
   checks.push(...codex.checks);
   if (!codex.usable) checks.push(skipped("codex version", unusable("codex")));
+  else if (!windows)
+    // A run stops before starting Codex on such a host; so does the check.
+    checks.push(skipped("codex version", "Not started: this host cannot run commands."));
   else {
     const cwd = ensurePrivateDirectory(runsDirectory);
     const version = cwd ? await readCodexVersion(project.codex.path, cwd, signal) : undefined;
@@ -249,33 +263,32 @@ async function checkProject(
 
   const gitTool = await checkPinnedTool("git", project.git, trust, MAX_GIT_BINARY_BYTES, signal);
   checks.push(...gitTool.checks);
-  let gitWorks = false;
+  let head: Head | string = "untrusted" in trust ? trust.untrusted : "Needs a working pinned git.";
   if (!gitTool.usable || "untrusted" in trust) checks.push(skipped("git version", unusable("git")));
   else
     try {
+      // One checked store for the version, HEAD and every include root.
       const store = await openObjectStore(project, signal);
       const version = await gitVersion(store, signal);
-      gitWorks = version.supported;
       checks.push(
         version.supported
           ? ok("git version", version.version)
           : problem("git version", `${version.version}; git 2.44 or newer is required.`),
       );
+      if (version.supported && project.commands.some((command) => command.includeRoots)) {
+        const commit = headCommit(trust.root);
+        if (!commit) head = "The repository's HEAD could not be read from .git.";
+        else
+          try {
+            head = { store, identity: await resolveCommitIn(store, commit, signal) };
+          } catch (error) {
+            head = `HEAD could not be read: ${refusal(error)}.`;
+          }
+      }
     } catch (error) {
       checks.push(problem("git version", `git could not run: ${refusal(error)}.`));
     }
 
-  let head: CommitIdentity | string = "Needs a working pinned git.";
-  if (gitWorks && "root" in trust && project.commands.some((command) => command.includeRoots)) {
-    const commit = headCommit(trust.root);
-    if (!commit) head = "The repository's HEAD could not be read from .git.";
-    else
-      try {
-        head = await resolveCommit(project, commit, signal);
-      } catch (error) {
-        head = `HEAD could not be read: ${refusal(error)}.`;
-      }
-  }
   for (const command of project.commands)
     checks.push(...(await checkCommand(project, command, head, signal)));
   return { repositoryRoot: project.repositoryRoot, checks };
@@ -309,7 +322,13 @@ export async function checkVerificationConfig(
   const projects: ProjectCheck[] = [];
   for (const project of loaded.config.projects)
     projects.push(
-      await checkProject(project, options.stateDir, options.runsDirectory, options.signal),
+      await checkProject(
+        project,
+        options.stateDir,
+        options.runsDirectory,
+        options.windows ?? isWindows,
+        options.signal,
+      ),
     );
   return {
     file: "ok",

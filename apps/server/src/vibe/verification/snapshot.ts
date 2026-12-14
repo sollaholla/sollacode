@@ -509,9 +509,18 @@ export async function resolveCommit(
   commit: string,
   signal?: AbortSignal,
 ): Promise<CommitIdentity> {
+  if (!formatOf(commit)) throw new SnapshotRefused("not a full commit id");
+  return resolveCommitIn(await openObjectStore(source, signal), commit, signal);
+}
+
+/** `resolveCommit` against a store already checked for this operation. */
+export async function resolveCommitIn(
+  store: ObjectStore,
+  commit: string,
+  signal?: AbortSignal,
+): Promise<CommitIdentity> {
   const format = formatOf(commit);
   if (!format) throw new SnapshotRefused("not a full commit id");
-  const store = await openObjectStore(source, signal);
   await requireGit(store, signal);
   const body = (await readVerifiedObjects(store, format, [commit], "commit", signal)).get(commit);
   const tree = /^tree ([0-9a-f]+)\n/u.exec(body?.toString("utf8", 0, 200) ?? "")?.[1];
@@ -524,12 +533,11 @@ export async function resolveCommit(
  * trees on each root's path. Every tree is verified against its id.
  */
 export async function missingRoots(
-  source: GitSource,
+  store: ObjectStore,
   identity: CommitIdentity,
   roots: ReadonlyArray<string>,
   signal?: AbortSignal,
 ): Promise<ReadonlyArray<string>> {
-  const store = await openObjectStore(source, signal);
   const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
   const missing: string[] = [];
   for (const root of roots) {

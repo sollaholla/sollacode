@@ -224,15 +224,17 @@ const Limits = Schema.Struct({
   ),
 });
 
+const PinnedTool = Schema.Struct({ path: AbsolutePath, sha256: Sha256 });
+
 export const VerificationProject = Schema.Struct({
   repositoryRoot: AbsolutePath,
   /** The Codex executable that provides the sandbox, pinned by hash. */
-  codex: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  codex: PinnedTool,
   /**
    * The native git executable that reads the repository's objects, pinned by
    * hash. On Windows use Git's `mingw64/bin/git.exe`, not the `cmd` launcher.
    */
-  git: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  git: PinnedTool,
   /** Owner directories commands may read, such as an interpreter or toolchain. */
   readRoots: Schema.optionalKey(
     Schema.Array(AbsolutePath).check(Schema.isMaxLength(16), Schema.makeFilter(unique)),
@@ -273,13 +275,21 @@ export type VerificationConfig = typeof VerificationConfig.Type;
 const decodeConfig = Schema.decodeUnknownExit(Schema.fromJsonString(VerificationConfig));
 
 const MAX_REASON_LENGTH = 300;
-/** Key names are echoed only when they look like a setting, never arbitrary text. */
-const SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
+/**
+ * Key names a reason may echo: only the schema's own field names. Any other
+ * key, such as an unknown setting or an `env` variable name, is file content
+ * and shows as `[…]`.
+ */
+const FIELD_NAMES: ReadonlySet<string> = new Set(
+  [VerificationConfig, VerificationProject, VerificationCommand, Limits, PinnedTool].flatMap(
+    (schema) => Object.keys(schema.fields),
+  ),
+);
 
 const describeKey = (key: PropertyKey) =>
   typeof key === "number"
     ? `[${key}]`
-    : typeof key === "string" && SAFE_KEY.test(key)
+    : typeof key === "string" && FIELD_NAMES.has(key)
       ? `.${key}`
       : "[…]";
 

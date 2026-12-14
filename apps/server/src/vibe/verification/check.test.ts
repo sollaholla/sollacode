@@ -114,7 +114,7 @@ describe("owner configuration decoding", () => {
       ],
       [
         { version: 1, projects: [{ ...project(), extra: true }] },
-        "projects[0].extra: unknown setting",
+        "projects[0][…]: unknown setting",
       ],
       ["{ do-not-print-me", "not valid JSON"],
     ];
@@ -126,6 +126,16 @@ describe("owner configuration decoding", () => {
       NodeAssert.equal(loaded.reason, expected);
       NodeAssert.ok(!loaded.reason.includes("do-not-print-me"));
     }
+    // Only the schema's own field names are echoed; an env or unknown key name is file content.
+    writeConfig({
+      version: 1,
+      projects: [{ ...project(), env: { EXAMPLE_TOKEN: "line\nbreak" }, "sk-example-1234": 1 }],
+    });
+    const named = loadVerificationConfig(stateDir);
+    NodeAssert.equal(named.status, "invalid");
+    if (named.status !== "invalid") return;
+    NodeAssert.ok(!/EXAMPLE_TOKEN|sk-example|line\nbreak/u.test(named.reason), named.reason);
+    NodeAssert.match(named.reason, /projects\[0\]\.env\[…\]: expected an argument/u);
     // Many failures stay bounded, and a hostile key name is not echoed.
     const keys = Object.fromEntries(
       Array.from({ length: 60 }, (_, index) => [`do-not-print-me ${index}`, 1]),
@@ -235,6 +245,8 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.ok(!JSON.stringify(report).includes("do-not-print-me"));
 
     const posix = await run(false);
+    // Like a run, nothing starts Codex on a host that cannot run commands.
+    NodeAssert.equal(find(posix.projects[0]!.checks, "codex version").status, "skipped");
     NodeAssert.equal(posix.host.status, "problem");
     NodeAssert.match(posix.host.detail, /only Windows hosts can contain every process/u);
     NodeAssert.equal(posix.problems, 1);
@@ -307,6 +319,10 @@ describe.skipIf(isWindows)("owner settings check", () => {
       "command unit-tests include roots",
     ])
       NodeAssert.equal(find(overlapChecks, name).status, "skipped", name);
+    NodeAssert.match(
+      find(overlapChecks, "command unit-tests include roots").detail,
+      /state folder is inside this repository/u,
+    );
   });
 
   it("reports a repository that does not resolve and tools that are missing", async () => {

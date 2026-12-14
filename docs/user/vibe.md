@@ -152,7 +152,7 @@ Fields, and whether each is required:
 
 Any other key makes the file invalid.
 
-- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` or `Get-FileHash <path>` on Windows, or `shasum -a 256 <path>` on macOS. Pins are accepted in uppercase or lowercase and treated the same.
+- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` or `(Get-FileHash <path>).Hash` in PowerShell on Windows, or `shasum -a 256 <path>` on macOS. Pins are accepted in uppercase or lowercase and treated the same.
 - `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and runs never read the repository's own Git config, hooks or refs. (The settings check below reads `HEAD` and its ref, but no config.)
 - `argv[0]` must be an absolute program. Shells and script hosts (`cmd`, PowerShell, `sh`, `bash`, `.bat`, `.ps1`, …) are refused. `{output}` and `{tmp}` (whole arguments, or followed by `/name`) become the run's output and temp directories. Result files are read from `{output}`.
 - `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
@@ -164,7 +164,7 @@ Any other key makes the file invalid.
 
 Ask a chat you own (not a Vibe worker or reviewer chat) to run `vibe_board` with `action: "check_verification_config"`. It reads `vibe-verification.json` and reports, for each project:
 
-- whether the file parses. An invalid file names the failing setting and what it expects, for example `projects[0].commands[0].resultFiles: expected a list` or `projects[0].codex.sha256: expected a sha256 of 64 hex digits`. The same reason appears in the approval blocker and in the reviewer's `vibe_verification` listing. Reasons never quote the file's values, and `env` values are never shown.
+- whether the file parses. An invalid file names the failing setting and what it expects, for example `projects[0].commands[0].resultFiles: expected a list` or `projects[0].codex.sha256: expected a sha256 of 64 hex digits`. The same reason appears in the approval blocker and in the reviewer's `vibe_verification` listing. Reasons never quote the file's values. Only Solla's own setting names are spelled out; an unknown key or an `env` variable name shows as `[…]`.
 - whether `repositoryRoot` resolves to a folder, and whether Solla's state folder is inside it.
 - whether the pinned Codex and Git exist, match their `sha256`, sit outside the repository, and report a version. A mismatched hash shows the file's actual hash, so you can update the pin.
 - for each command, whether `argv[0]` exists and is an accepted program, and whether each `includeRoots` entry exists at the repository's current HEAD.
