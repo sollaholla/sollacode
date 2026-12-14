@@ -424,7 +424,10 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       const config = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined);
 
       const win = config.win as Record<string, unknown>;
-      assert.deepStrictEqual(config.nsis, { differentialPackage: false });
+      assert.deepStrictEqual(config.nsis, {
+        differentialPackage: false,
+        include: "installer.nsh",
+      });
       assert.equal(win.icon, "icon.ico");
       assert.equal(win.signAndEditExecutable, true);
       assert.notProperty(win, "azureSignOptions");

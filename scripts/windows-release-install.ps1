@@ -11,6 +11,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $appExecutable = Join-Path $env:LOCALAPPDATA 'Programs\solla-code\Solla Code.exe'
+# Normal installs take a minute or two, including the old version's uninstall.
+$installerTimeoutSeconds = 600
 
 function Get-AppProcesses {
   @(
@@ -76,6 +78,229 @@ function Stop-ExactAppProcesses {
   if ($remaining.Count -gt 0) {
     $summary = @($remaining | ForEach-Object { "PID $($_.ProcessId)" }) -join '; '
     throw "Captured Solla Code processes did not stop: $summary"
+  }
+}
+
+function Get-InstallDirectory {
+  $appExecutable.Substring(0, $appExecutable.LastIndexOf('\'))
+}
+
+# Names the processes holding installed files open, using Windows Restart
+# Manager (what installers use to find them). Only runs after an install has
+# failed: registering all ~10k installed files takes over a minute.
+function Get-InstallFileHolders {
+  $files = @(
+    Get-ChildItem -LiteralPath (Get-InstallDirectory) -Recurse -File -Force -ErrorAction SilentlyContinue |
+      ForEach-Object { $_.FullName }
+  )
+  if ($files.Count -eq 0) {
+    return @()
+  }
+  if (-not ('SollaRestartManager' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
+
+public static class SollaRestartManager {
+  [StructLayout(LayoutKind.Sequential)]
+  struct RM_UNIQUE_PROCESS { public int dwProcessId; public FILETIME ProcessStartTime; }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct RM_PROCESS_INFO {
+    public RM_UNIQUE_PROCESS Process;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+    public int ApplicationType;
+    public uint AppStatus;
+    public uint TSSessionId;
+    [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+  }
+
+  const int ERROR_MORE_DATA = 234;
+
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+  static extern int RmStartSession(out uint session, int flags, string key);
+  [DllImport("rstrtmgr.dll")]
+  static extern int RmEndSession(uint session);
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+  static extern int RmRegisterResources(uint session, uint fileCount, string[] files,
+    uint processCount, RM_UNIQUE_PROCESS[] processes, uint serviceCount, string[] services);
+  [DllImport("rstrtmgr.dll")]
+  static extern int RmGetList(uint session, out uint needed, ref uint count,
+    [In, Out] RM_PROCESS_INFO[] info, ref uint rebootReasons);
+
+  public static string[] Holders(string[] files) {
+    uint session;
+    int result = RmStartSession(out session, 0, Guid.NewGuid().ToString("N"));
+    if (result != 0) throw new InvalidOperationException("RmStartSession failed: " + result);
+    try {
+      result = RmRegisterResources(session, (uint)files.Length, files, 0, null, 0, null);
+      if (result != 0) throw new InvalidOperationException("RmRegisterResources failed: " + result);
+      RM_PROCESS_INFO[] info = new RM_PROCESS_INFO[0];
+      for (int attempt = 0; attempt < 5; attempt++) {
+        uint needed;
+        uint count = (uint)info.Length;
+        uint reasons = 0;
+        result = RmGetList(session, out needed, ref count, info, ref reasons);
+        if (result == 0) {
+          List<string> holders = new List<string>();
+          for (int i = 0; i < count; i++) {
+            holders.Add(info[i].strAppName + " (PID " + info[i].Process.dwProcessId + ", session " + info[i].TSSessionId + ")");
+          }
+          return holders.ToArray();
+        }
+        if (result != ERROR_MORE_DATA) break;
+        info = new RM_PROCESS_INFO[needed];
+      }
+      throw new InvalidOperationException("RmGetList failed: " + result);
+    } finally {
+      RmEndSession(session);
+    }
+  }
+}
+'@
+  }
+  @([SollaRestartManager]::Holders([string[]]$files))
+}
+
+function Get-InstallFileHolderSummary {
+  try {
+    $holders = @(Get-InstallFileHolders)
+  } catch {
+    return "unknown ($($_.Exception.Message))"
+  }
+  if ($holders.Count -eq 0) {
+    return 'none'
+  }
+  $holders -join '; '
+}
+
+# Stops a timed-out installer and the processes it started (the copied old
+# uninstaller and its helpers). Children are matched by parent PID and a start
+# time at or after their parent's, so a recycled PID never pulls in an
+# unrelated process.
+function Stop-InstallerTree([int]$RootProcessId) {
+  $all = @(Get-CimInstance Win32_Process)
+  $root = @($all | Where-Object { [int]$_.ProcessId -eq $RootProcessId })
+  if ($root.Count -eq 0) {
+    return @()
+  }
+  $tree = [System.Collections.Generic.List[object]]::new()
+  $tree.Add($root[0])
+  for ($index = 0; $index -lt $tree.Count; $index++) {
+    $parent = $tree[$index]
+    foreach ($child in $all) {
+      if ([int]$child.ParentProcessId -eq [int]$parent.ProcessId -and
+          [int]$child.ProcessId -ne [int]$parent.ProcessId -and
+          $child.CreationDate -ge $parent.CreationDate -and
+          -not $tree.Contains($child)) {
+        $tree.Add($child)
+      }
+    }
+  }
+  foreach ($processInfo in $tree) {
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
+    if ($null -ne $current -and $current.CreationDate -eq $processInfo.CreationDate) {
+      try {
+        Stop-Process -Id ([int]$current.ProcessId) -Force
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+      }
+    }
+  }
+  @($tree | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" })
+}
+
+# Waits for the installer process itself, for a bounded time. Start-Process
+# -Wait waited for every descendant with no limit, so an installer stuck on a
+# dialog in the non-interactive SSH session hung the release indefinitely.
+function Invoke-SilentInstaller([string]$Path, [int]$TimeoutSeconds) {
+  $installer = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
+  # Windows PowerShell reports ExitCode only when the handle was opened before
+  # the process exited.
+  $null = $installer.Handle
+  if (-not $installer.WaitForExit($TimeoutSeconds * 1000)) {
+    try {
+      $stopped = @(Stop-InstallerTree -RootProcessId ([int]$installer.Id)) -join '; '
+    } catch {
+      $stopped = "unknown ($($_.Exception.Message))"
+    }
+    throw "Windows installer did not finish within $TimeoutSeconds seconds, most likely waiting on a dialog nobody can see in this session. Stopped: $stopped. Install files held by: $(Get-InstallFileHolderSummary)"
+  }
+  if ($installer.ExitCode -ne 0) {
+    throw "Windows installer exited with code $($installer.ExitCode). Install files held by: $(Get-InstallFileHolderSummary)"
+  }
+}
+
+# WSL backend processes the app started (`wsl.exe -- node` runs the server from
+# resources\app.asar.unpacked). A force-stopped app never shuts them down, and
+# the Linux side can keep install files open through the WSL file share, which
+# makes the old version's uninstall fail. Matched as descendants of app
+# processes, each started at or after its parent, so a recycled PID never
+# pulls in an unrelated process.
+function Get-AppWslProcesses {
+  $all = @(Get-CimInstance Win32_Process)
+  $tree = [System.Collections.Generic.List[object]]::new()
+  foreach ($processInfo in $all) {
+    if ($processInfo.ExecutablePath -eq $appExecutable) {
+      $tree.Add($processInfo)
+    }
+  }
+  for ($index = 0; $index -lt $tree.Count; $index++) {
+    $parent = $tree[$index]
+    foreach ($child in $all) {
+      if ([int]$child.ParentProcessId -eq [int]$parent.ProcessId -and
+          [int]$child.ProcessId -ne [int]$parent.ProcessId -and
+          $child.CreationDate -ge $parent.CreationDate -and
+          -not $tree.Contains($child)) {
+        $tree.Add($child)
+      }
+    }
+  }
+  @($tree | Where-Object { $_.Name -eq 'wsl.exe' })
+}
+
+function Stop-CapturedProcesses($Captured) {
+  foreach ($processInfo in @($Captured)) {
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
+    if ($null -ne $current -and $current.CreationDate -eq $processInfo.CreationDate) {
+      try {
+        Stop-Process -Id ([int]$current.ProcessId) -Force
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+      }
+    }
+  }
+}
+
+# Closing the window only sends Solla Code to the tray, and a force-stop skips
+# its shutdown (including stopping a WSL backend). A second launch with
+# --solla-quit asks the running copy to quit properly. It must start in the
+# signed-in session, where the running copy is.
+function Request-AppQuit {
+  if (@(Get-AppProcesses).Count -eq 0) {
+    return
+  }
+  $quitTask = $null
+  try {
+    $quitTask = Start-InteractiveAppTask -Arguments '--solla-quit'
+    $quitDeadline = (Get-Date).AddSeconds(45)
+    do {
+      Start-Sleep -Milliseconds 250
+      $remaining = @(Get-AppProcesses)
+    } while ($remaining.Count -gt 0 -and (Get-Date) -lt $quitDeadline)
+    if ($remaining.Count -gt 0) {
+      Write-Warning "Solla Code did not quit within 45 seconds; stopping it."
+    }
+  } catch {
+    # Stop-ExactAppProcesses still stops the app; this only makes it graceful.
+    Write-Warning "Could not ask Solla Code to quit: $($_.Exception.Message)"
+  } finally {
+    if ($null -ne $quitTask) {
+      Remove-InteractiveAppTask -Task $quitTask
+    }
   }
 }
 
@@ -156,18 +381,21 @@ function Get-ReadyState {
   } else {
     $null
   }
-  $ready =
-    $roots.Count -eq 1 -and
-    $roots[0].CommandLine -match '(?:^|\s)--auto-resume(?:\s|$)' -and
-    $explorerSessionIds -contains $rootSessionId -and
-    $listenerProcessIds.Count -eq 1 -and
-    $null -ne $listenerProcess -and
-    $listenerProcess.ExecutablePath -eq $appExecutable -and
-    [int]$listenerProcess.ParentProcessId -eq [int]$roots[0].ProcessId -and
-    $httpStatus -eq 200
+  # The first unmet condition, so a failed check says what it waited for.
+  $notReady =
+    if ($roots.Count -ne 1) { "$($roots.Count) app roots" }
+    elseif ($roots[0].CommandLine -notmatch '(?:^|\s)--auto-resume(?:\s|$)') { 'root without --auto-resume' }
+    elseif ($explorerSessionIds -notcontains $rootSessionId) { 'root outside the desktop session' }
+    elseif ($listenerProcessIds.Count -ne 1) { "$($listenerProcessIds.Count) listeners" }
+    elseif ($null -eq $listenerProcess -or $listenerProcess.ExecutablePath -ne $appExecutable) { 'listener is not the app' }
+    elseif ([int]$listenerProcess.ParentProcessId -ne [int]$roots[0].ProcessId) { 'listener is not a child of the root' }
+    elseif ($httpStatus -ne 200) { "HTTP $httpStatus" }
+    else { $null }
+  $ready = $null -eq $notReady
 
   [pscustomobject]@{
     Ready = $ready
+    NotReady = $notReady
     Roots = $roots
     RootParent = $rootParent
     RootSessionId = $rootSessionId
@@ -177,7 +405,7 @@ function Get-ReadyState {
   }
 }
 
-function Start-InteractiveAppTask {
+function Start-InteractiveAppTask([string]$Arguments = '--auto-resume') {
   $taskService = New-Object -ComObject 'Schedule.Service'
   $taskService.Connect()
   $taskFolder = $taskService.GetFolder('\')
@@ -197,7 +425,7 @@ function Start-InteractiveAppTask {
 
   $escapedExecutable = $appExecutable.Replace("'", "''")
   $escapedWorkingDirectory = (Split-Path -Parent $appExecutable).Replace("'", "''")
-  $launchScript = "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue; Start-Process -FilePath '$escapedExecutable' -ArgumentList '--auto-resume' -WorkingDirectory '$escapedWorkingDirectory'"
+  $launchScript = "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue; Start-Process -FilePath '$escapedExecutable' -ArgumentList '$Arguments' -WorkingDirectory '$escapedWorkingDirectory'"
   $encodedLaunchScript = [Convert]::ToBase64String(
     [Text.Encoding]::Unicode.GetBytes($launchScript)
   )
@@ -272,6 +500,7 @@ function Restore-InstalledApp {
     return
   }
   if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
+    Write-Warning "Solla Code is not installed at $appExecutable; nothing to relaunch. Reinstall it on this machine."
     return
   }
   $restoreTask = $null
@@ -292,11 +521,12 @@ function Restore-InstalledApp {
 }
 
 try {
+  $wslProcesses = @(Get-AppWslProcesses)
+  Request-AppQuit
   Stop-ExactAppProcesses
-  $installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait
-  if ($installerProcess.ExitCode -ne 0) {
-    throw "Windows installer exited with code $($installerProcess.ExitCode)"
-  }
+  # Normally gone with a graceful quit; stop what a forced stop left behind.
+  Stop-CapturedProcesses $wslProcesses
+  Invoke-SilentInstaller -Path $InstallerPath -TimeoutSeconds $installerTimeoutSeconds
 } catch {
   Restore-InstalledApp
   throw
@@ -404,15 +634,22 @@ try {
 # A transient listener is not release proof. Let startup settle, then require
 # several consecutive healthy samples. A single missed HTTP sample or one
 # backend handoff should not fail an otherwise durable interactive launch.
+# Each sample takes about a second, and up to five while a first launch after
+# an install is still loading, so the window leaves room to recover from a
+# missed sample late in it (a 30 s window failed a healthy launch that way).
 Start-Sleep -Seconds 10
-$stableDeadline = (Get-Date).AddSeconds(30)
+$stableDeadline = (Get-Date).AddSeconds(60)
 $consecutiveStableChecks = 0
+$missedStableChecks = 0
+$missedReasons = @{}
 do {
   $stableState = Get-ReadyState
   if ($stableState.Ready) {
     $consecutiveStableChecks++
   } else {
     $consecutiveStableChecks = 0
+    $missedStableChecks++
+    $missedReasons[$stableState.NotReady] = 1 + [int]$missedReasons[$stableState.NotReady]
   }
   if ($consecutiveStableChecks -lt 6) {
     Start-Sleep -Milliseconds 500
@@ -420,7 +657,7 @@ do {
 } while ($consecutiveStableChecks -lt 6 -and (Get-Date) -lt $stableDeadline)
 if ($consecutiveStableChecks -lt 6) {
   $rootSummary = @($stableState.Roots | ForEach-Object { "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)" }) -join '; '
-  throw "Windows release lost its durable --auto-resume process or health check. Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
+  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed: $(@($missedReasons.Keys | ForEach-Object { "$_ x$($missedReasons[$_])" }) -join ', ')). Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
 }
 
 [pscustomobject]@{

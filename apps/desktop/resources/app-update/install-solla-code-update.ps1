@@ -314,7 +314,15 @@ try {
   }
   $installer = Start-Process -FilePath $verified.Path -ArgumentList "/S" -Wait -PassThru
   if ($installer.ExitCode -ne 0) {
-    throw "The Solla Code installer exited with code $($installer.ExitCode)."
+    # A failed silent update (for example, the old version's files were still
+    # in use) leaves the installed version in place. Reopen it instead of
+    # leaving Solla Code closed with no message.
+    $reopened = ""
+    if (Test-Path -LiteralPath $Target -PathType Leaf) {
+      $null = Start-DetachedProcess -Path $Target -Arguments "--auto-resume"
+      $reopened = " Reopened the installed version."
+    }
+    throw "The Solla Code installer exited with code $($installer.ExitCode).$reopened"
   }
   if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) {
     throw "The Solla Code installer completed but the application executable is missing."
