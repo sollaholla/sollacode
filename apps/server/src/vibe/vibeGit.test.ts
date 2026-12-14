@@ -23,18 +23,22 @@ import {
   detectVibeWorkspace,
   ensureVibeScratchExcluded,
   fastForwardTargetToWorktree,
+  findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
+  formatUntrackedVibeArchiveDetail,
   inspectOrphanedVibeWorktrees,
   inspectReviewerEdit,
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
+  isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
   isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
+  prepareVibeMergeInWorktree,
   restoreMissingVibeWorktree,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
@@ -807,6 +811,349 @@ describe("workspaceFingerprint", () => {
         expect(result).toEqual({ ok: true, committed: true });
         expect(git(worktree, "show", "HEAD:feature.txt")).toBe("real work");
       }),
+    );
+  });
+
+  describe("untracked binary archives outside .solla-cache/", () => {
+    const committedPaths = (dir: string) =>
+      git(dir, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean).toSorted();
+    const excludeFile = () => NodePath.join(repo, ".git", "info", "exclude");
+
+    const initRepoWithTrackedArchive = () => {
+      initRepo();
+      NodeFS.mkdirSync(NodePath.join(repo, "apps", "mobile", "deps"), { recursive: true });
+      write(repo, "apps/mobile/deps/pkg.tgz", "tracked tgz v1\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "track mobile tgz");
+    };
+
+    it("recognizes binary archive filenames without matching directories or plain files", () => {
+      expect(isBinaryArchivePath("x.tar")).toBe(true);
+      expect(isBinaryArchivePath("apps/mobile/deps/pkg.tgz")).toBe(true);
+      expect(isBinaryArchivePath("nested/bundle.tar.gz")).toBe(true);
+      expect(isBinaryArchivePath("nested/bundle.TAR.ZST")).toBe(true);
+      expect(isBinaryArchivePath("out/release.zip")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.7z")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.rar")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.tbz2")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.txz")).toBe(true);
+      expect(isBinaryArchivePath("dir.tar/")).toBe(false);
+      expect(isBinaryArchivePath("dir.tar/notes.txt")).toBe(false);
+      expect(isBinaryArchivePath(".tar")).toBe(false);
+      expect(isBinaryArchivePath("x.tar.bak")).toBe(false);
+      expect(isBinaryArchivePath("src/index.ts")).toBe(false);
+    });
+
+    it.effect(
+      "refuses untracked x.tar and nested archives without hiding them in info/exclude",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithTrackedArchive();
+          const worktree = makeItemWorktree();
+          const head = git(worktree, "rev-parse", "HEAD");
+          write(worktree, "feature.txt", "real work\n");
+          write(worktree, "x.tar", "tar header bytes\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "out"), { recursive: true });
+          write(worktree, "out/bundle.zip", "zip bytes\n");
+
+          const result = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree,
+            title: "Untracked archive test",
+          });
+
+          expect(result).toEqual({
+            ok: false,
+            reason: "untracked-archive",
+            untrackedArchives: ["out/bundle.zip", "x.tar"],
+            detail: formatUntrackedVibeArchiveDetail(["out/bundle.zip", "x.tar"]),
+          });
+          expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+          expect(committedPaths(worktree)).not.toContain("out/bundle.zip");
+          // Real leftovers stay safely on disk until the untracked archives are resolved.
+          expect(read(worktree, "feature.txt")).toBe("real work\n");
+          // Main checkout's own untracked archives stay visible (not hidden in info/exclude).
+          write(repo, "owner-backup.tar", "owner archive\n");
+          expect(git(repo, "status", "--porcelain=v1", "--untracked-files=all")).toContain(
+            "?? owner-backup.tar",
+          );
+          expect(NodeFS.readFileSync(excludeFile(), "utf8")).not.toContain("*.tar");
+        }),
+    );
+
+    it.effect("still commits modified, deleted, and renamed tracked .tgz archives", () =>
+      Effect.gen(function* () {
+        initRepoWithTrackedArchive();
+        const worktree = makeItemWorktree();
+
+        // 1. Modify a tracked archive in place.
+        write(worktree, "apps/mobile/deps/pkg.tgz", "tracked tgz v2\n");
+        const modified = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Modify tracked archive",
+        });
+        expect(modified).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg.tgz")).toBe("tracked tgz v2");
+
+        // 2. Rename a tracked archive via plain filesystem rename (unstaged).
+        NodeFS.renameSync(
+          NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
+          NodePath.join(worktree, "apps/mobile/deps/pkg-renamed.tgz"),
+        );
+        const renamedPlain = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Plain rename tracked archive",
+        });
+        expect(renamedPlain).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-renamed.tgz");
+        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+
+        // 3. Rename a tracked archive via git mv and modify its contents.
+        git(worktree, "mv", "apps/mobile/deps/pkg-renamed.tgz", "apps/mobile/deps/pkg-v3.tgz");
+        write(worktree, "apps/mobile/deps/pkg-v3.tgz", "tracked tgz v3\n");
+        const renamedGit = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Git mv tracked archive",
+        });
+        expect(renamedGit).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg-v3.tgz")).toBe("tracked tgz v3");
+
+        // 4. Delete a tracked archive.
+        NodeFS.unlinkSync(NodePath.join(worktree, "apps/mobile/deps/pkg-v3.tgz"));
+        const deleted = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Delete tracked archive",
+        });
+        expect(deleted).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg-v3.tgz");
+      }),
+    );
+
+    it.effect(
+      "allows a deliberately staged archive while refusing a separate untracked archive",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          write(worktree, "deliberate.tgz", "explicitly staged\n");
+          git(worktree, "add", "deliberate.tgz");
+          expect(yield* findUntrackedVibeArchives(runner, worktree)).toEqual([]);
+
+          const committed = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree,
+            title: "Staged archive",
+          });
+          expect(committed).toEqual({ ok: true, committed: true });
+          expect(committedPaths(worktree)).toContain("deliberate.tgz");
+        }),
+    );
+
+    it.effect(
+      "blocks commitAcknowledgedVibeCheckout cleanly without a changed loop when x.tar is present",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          write(worktree, "feature.txt", "accepted work\n");
+          const cleanAccepted = yield* snapshotVibeCheckout(runner, worktree);
+
+          // Case 1: x.tar appears AFTER the accepted snapshot.
+          write(worktree, "x.tar", "untracked archive\n");
+          const afterSnapshot = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Archive after snapshot",
+            accepted: cleanAccepted,
+          });
+          expect(afterSnapshot.kind).toBe("blocked");
+          if (afterSnapshot.kind === "blocked") {
+            expect(afterSnapshot.detail).toContain("x.tar");
+          }
+
+          // Case 2: x.tar was already present when the snapshot was captured.
+          const withArchiveAccepted = yield* snapshotVibeCheckout(runner, worktree);
+          const atSnapshot = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Archive at snapshot",
+            accepted: withArchiveAccepted,
+          });
+          expect(atSnapshot.kind).toBe("blocked");
+          if (atSnapshot.kind === "blocked") {
+            expect(atSnapshot.detail).toContain("x.tar");
+            expect(atSnapshot.detail).not.toContain("The staged changes changed before commit.");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+
+          // Removing x.tar lets the original cleanAccepted snapshot commit immediately.
+          NodeFS.unlinkSync(NodePath.join(worktree, "x.tar"));
+          const recovered = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Recovered after removing archive",
+            accepted: cleanAccepted,
+          });
+          expect(recovered.kind).toBe("committed");
+          expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+        }),
+    );
+
+    it.effect(
+      "keeps no-op, zero-drift, and landing checks in agreement when an untracked archive or scratch exists",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          const head = git(worktree, "rev-parse", "HEAD");
+
+          // Scratch under .solla-cache/ stays ignored across all clean/no-op checks.
+          NodeFS.mkdirSync(NodePath.join(worktree, ".solla-cache", "task"), { recursive: true });
+          write(worktree, ".solla-cache/task/capture.tar", "scratch archive\n");
+          expect(
+            yield* isVibeNoOpAgainstTarget(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+            }),
+          ).toBe(head);
+          expect(
+            yield* isCleanZeroDriftReviewedWorktree(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+              reviewedCommit: head,
+            }),
+          ).toBe(true);
+
+          // An untracked archive outside .solla-cache/ is NOT treated as clean/no-op/zero-drift
+          // and blocks landing with its path instead of committing it.
+          write(worktree, "x.tar", "stray root archive\n");
+          expect(
+            yield* isVibeNoOpAgainstTarget(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+            }),
+          ).toBeNull();
+          expect(
+            yield* isCleanZeroDriftReviewedWorktree(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+              reviewedCommit: head,
+            }),
+          ).toBe(false);
+
+          const prepared = yield* prepareVibeMergeInWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            title: "Prepare with x.tar",
+          });
+          expect(prepared.kind).toBe("blocked");
+          if (prepared.kind === "blocked") {
+            expect(prepared.detail).toContain("x.tar");
+          }
+
+          const landed = yield* landVibeItem(runner, {
+            root: repo,
+            worktree,
+            baseBranch: "main",
+            title: "Land with x.tar",
+          });
+          expect(landed.kind).toBe("blocked");
+          if (landed.kind === "blocked") {
+            expect(landed.detail).toContain("x.tar");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+        }),
+    );
+
+    it.effect(
+      "detects root-level and sibling untracked archives and reports repo-relative paths when invoked from a worktree subdirectory",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithTrackedArchive();
+          NodeFS.mkdirSync(NodePath.join(repo, "packages", "web"), { recursive: true });
+          write(repo, "packages/web/index.ts", "export const ok = true;\n");
+          git(repo, "add", "--all");
+          git(repo, "commit", "--message", "add nested workspace subdir");
+
+          const worktree = makeItemWorktree();
+          const subdir = NodePath.join(worktree, "packages", "web");
+          const head = git(worktree, "rev-parse", "HEAD");
+
+          write(worktree, "x.tar", "root-level untracked archive\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "other"), { recursive: true });
+          write(worktree, "other/sibling.zip", "sibling untracked archive\n");
+          write(worktree, "packages/web/local.tgz", "subdir untracked archive\n");
+
+          // All three archives are reported with repo-relative paths from a subdirectory cwd.
+          expect(yield* findUntrackedVibeArchives(runner, subdir)).toEqual([
+            "other/sibling.zip",
+            "packages/web/local.tgz",
+            "x.tar",
+          ]);
+
+          // commitVibeWorktreeLeftovers invoked from subdir refuses and does not commit any archive.
+          const leftover = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir leftover commit",
+          });
+          expect(leftover).toEqual({
+            ok: false,
+            reason: "untracked-archive",
+            untrackedArchives: ["other/sibling.zip", "packages/web/local.tgz", "x.tar"],
+            detail: formatUntrackedVibeArchiveDetail([
+              "other/sibling.zip",
+              "packages/web/local.tgz",
+              "x.tar",
+            ]),
+          });
+          expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+
+          // commitAcknowledgedVibeCheckout invoked from subdir returns blocked (never changed or committed).
+          const snapshotWithArchives = yield* snapshotVibeCheckout(runner, subdir);
+          const acked = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree: subdir,
+            title: "Subdir acknowledged commit",
+            accepted: snapshotWithArchives,
+          });
+          expect(acked.kind).toBe("blocked");
+          if (acked.kind === "blocked") {
+            expect(acked.detail).toContain("x.tar");
+            expect(acked.detail).toContain("other/sibling.zip");
+            expect(acked.detail).toContain("packages/web/local.tgz");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+
+          // Fails closed with VibeGitError if rev-parse --show-toplevel fails.
+          const brokenTopLevel: VibeGitRunner = {
+            ...runner,
+            run: (cwd, args, options) =>
+              args[0] === "rev-parse" && args.includes("--show-toplevel")
+                ? Effect.succeed({ exitCode: 128, stdout: "", stderr: "not a git repository" })
+                : runner.run(cwd, args, options),
+          };
+          const failed = yield* findUntrackedVibeArchives(brokenTopLevel, subdir).pipe(
+            Effect.result,
+          );
+          expect(failed._tag).toBe("Failure");
+
+          // Removing the untracked archives lets an unstaged rename of a tracked root archive commit from subdir.
+          NodeFS.unlinkSync(NodePath.join(worktree, "x.tar"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "other/sibling.zip"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "packages/web/local.tgz"));
+          NodeFS.renameSync(
+            NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
+            NodePath.join(worktree, "apps/mobile/deps/pkg-v2.tgz"),
+          );
+          const renamed = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir tracked archive rename",
+          });
+          expect(renamed).toEqual({ ok: true, committed: true });
+          expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-v2.tgz");
+          expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+        }),
     );
   });
 

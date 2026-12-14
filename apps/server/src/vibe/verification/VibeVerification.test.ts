@@ -16,6 +16,7 @@ import { isWindows } from "./files.ts";
 import { VERIFICATION_CONFIG_FILE, commandHash, type VerificationProject } from "./config.ts";
 import { openReceiptStore, saveReceipt } from "./receipts.ts";
 import { startingReceipt } from "./runner.ts";
+import { createRunTempDirectory } from "./sandbox.ts";
 import {
   MAX_QUEUED_RUNS,
   VibeVerification,
@@ -85,6 +86,54 @@ describe("VibeVerification gate", () => {
       NodeAssert.match(result.blockers[0]!, /invalid/u);
       writeConfig({ version: 1, projects: [{ ...project(), unknownKey: true }] });
       NodeAssert.equal((yield* gate({ repositoryRoot: "/elsewhere", commit })).blockers.length, 1);
+    }),
+  );
+
+  it.effect("names the failing setting in the blocker and the reviewer's listing", () =>
+    Effect.gen(function* () {
+      const broken = project();
+      writeConfig({
+        version: 1,
+        projects: [
+          {
+            ...broken,
+            env: { EXAMPLE_TOKEN: "do-not-print-me" },
+            commands: [{ ...broken.commands[0]!, timeoutSeconds: "soon" }],
+          },
+        ],
+      });
+      const expected = "projects[0].commands[0].timeoutSeconds: expected a number";
+      const blocker = (yield* gate({ repositoryRoot: repo, commit })).blockers[0] ?? "";
+      NodeAssert.ok(blocker.includes(expected), blocker);
+      NodeAssert.ok(!blocker.includes("do-not-print-me"));
+      const layer = VibeVerificationLive.pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () =>
+                Effect.succeed(
+                  Option.some({
+                    reviewId: "r1",
+                    itemId: "i1",
+                    status: "running",
+                    reviewedCommit: commit,
+                  }),
+                ),
+              getItem: () =>
+                Effect.succeed(
+                  Option.some({ itemId: "i1", activeReviewId: "r1", repositoryRoot: repo }),
+                ),
+            } as never),
+          ),
+        ),
+      );
+      const listing = yield* Effect.flatMap(VibeVerification, (verification) =>
+        verification.list("thread-1" as never),
+      ).pipe(Effect.provide(layer));
+      NodeAssert.equal(listing.enabled, false);
+      NodeAssert.equal(listing.reason, `The owner's runner configuration is invalid: ${expected}.`);
     }),
   );
 
@@ -281,7 +330,29 @@ describe("VibeVerification gate", () => {
       saveReceipt(store, receipt);
       const passed = yield* gate({ repositoryRoot: repo, commit });
       NodeAssert.deepEqual(passed.blockers, []);
-      NodeAssert.deepEqual([...passed.provenReceipts], [receipt.receiptId]);
+      // An unbound command's receipt is proven but may be cited for no criterion.
+      NodeAssert.deepEqual(
+        [...passed.provenReceipts],
+        [[receipt.receiptId, { commandId: "unit-tests", adHoc: false, criteria: [] }]],
+      );
+      // The owner binds it to criteria; the binding is read at gate time, so the
+      // receipt stays valid and now proves exactly what the owner declared.
+      writeConfig({
+        version: 1,
+        projects: [
+          {
+            ...configured,
+            commands: [{ ...command, criteria: ["C1", "C3"] }, configured.commands[1]!],
+          },
+        ],
+      });
+      const bound = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(bound.blockers, []);
+      NodeAssert.deepEqual(bound.provenReceipts.get(receipt.receiptId), {
+        commandId: "unit-tests",
+        adHoc: false,
+        criteria: ["C1", "C3"],
+      });
       // Changing the command definition retires its old receipts.
       writeConfig({
         version: 1,
@@ -475,18 +546,32 @@ describe("VibeVerification runs", () => {
           const listed = yield* verification.list("vibe-review:i-adhoc" as never);
           NodeAssert.equal(listed.enabled, true);
           NodeAssert.equal(listed.adHocSupported, true);
+          NodeAssert.match(listed.hint ?? "", /criteria=\['C1', …\]/u);
 
           // Shells are still banned in ad-hoc mode.
           const shellErr = yield* Effect.flip(
             verification.runAdHoc("vibe-review:i-adhoc" as never, {
               argv: ["/bin/sh", "-c", "true"],
+              criteria: ["C1"],
             }),
           );
           NodeAssert.match(shellErr.detail, /shell/iu);
 
           // Approved direct command runs in host-worktree mode, waits for settlement, and proves the commit in gate().
+          // A run must say which criteria it proves, as valid criterion IDs.
+          for (const criteria of [[], ["lint"], ["C0"]]) {
+            const unbound = yield* Effect.flip(
+              verification.runAdHoc("vibe-review:i-adhoc" as never, {
+                argv: [process.execPath, "--version"],
+                criteria,
+              }),
+            );
+            NodeAssert.match(unbound.detail, /criteria must list the criterion IDs/u);
+          }
+
           const outcome = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
             argv: [process.execPath, "--version"],
+            criteria: ["C1", "C1"],
             waitSeconds: 5,
           });
           NodeAssert.equal(capturedMode, "host-worktree");
@@ -494,20 +579,102 @@ describe("VibeVerification runs", () => {
           NodeAssert.equal(outcome.receipt.status, "passed");
           NodeAssert.equal(outcome.receipt.provesCommit, true);
           NodeAssert.equal(outcome.receipt.stdoutTail, "ok 1 passed");
+          NodeAssert.deepEqual(outcome.receipt.criteria, ["C1"]);
+
+          // The same receipt is reused for the same criteria, but never handed out for
+          // other criteria: those get a run of their own, bound to them.
+          const again = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C1"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(again.reused, true);
+          NodeAssert.equal(again.receipt.receiptId, outcome.receipt.receiptId);
+          const other = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C2"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(other.reused, false);
+          NodeAssert.notEqual(other.receipt.receiptId, outcome.receipt.receiptId);
 
           const gateResult = yield* verification.gate({ repositoryRoot: repo, commit });
           NodeAssert.equal(gateResult.available, true);
-          NodeAssert.equal(gateResult.provenReceipts.has(outcome.receipt.receiptId), true);
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(outcome.receipt.receiptId), {
+            commandId: outcome.receipt.commandId,
+            adHoc: true,
+            criteria: ["C1"],
+          });
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(other.receipt.receiptId)?.criteria, [
+            "C2",
+          ]);
+          const listed2 = yield* verification.list("vibe-review:i-adhoc" as never);
+          NodeAssert.deepEqual(
+            listed2.adHocReceipts?.map((receipt) => receipt.criteria).toSorted(),
+            [["C1"], ["C2"]],
+          );
 
           // Without full-access, ad-hoc execution is refused.
           runtimeMode = "approval-required";
           const denied = yield* Effect.flip(
             verification.runAdHoc("vibe-review:i-adhoc" as never, {
               argv: [process.execPath, "--version"],
+              criteria: ["C1"],
             }),
           );
           NodeAssert.match(denied.detail, /Full access/iu);
         }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "sweeps stale run temp folders for its stateDir at startup without touching other servers",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = NodePath.join(stateDir, "home", ".solla-code");
+        const realisticStateDir = NodePath.join(baseDir, "userdata");
+        const otherStateDir = NodePath.join(stateDir, "other-userdata");
+        NodeFS.mkdirSync(realisticStateDir, { recursive: true, mode: 0o700 });
+        NodeFS.mkdirSync(otherStateDir, { recursive: true, mode: 0o700 });
+
+        const ownRunsDir = NodePath.join(realisticStateDir, "vibe-verification", "runs");
+        const otherRunsDir = NodePath.join(otherStateDir, "vibe-verification", "runs");
+        // Ensure parent dirs exist before creating run temp dirs so scope hashes match startup.
+        NodeAssert.ok(openReceiptStore(realisticStateDir));
+        NodeAssert.ok(openReceiptStore(otherStateDir));
+
+        const staleOwnTmp = createRunTempDirectory(ownRunsDir, {
+          stateDir: realisticStateDir,
+          baseDir,
+        });
+        const activeOtherTmp = createRunTempDirectory(otherRunsDir, {
+          stateDir: otherStateDir,
+        });
+        NodeAssert.ok(staleOwnTmp, "expected stale own run temp dir");
+        NodeAssert.ok(activeOtherTmp, "expected active other run temp dir");
+        try {
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), true);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+
+          const layer = VibeVerificationLive.pipe(
+            Layer.provide(
+              Layer.succeed(
+                ServerConfig,
+                ServerConfig.of({ stateDir: realisticStateDir, baseDir } as never),
+              ),
+            ),
+            Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+          );
+          yield* Effect.flatMap(VibeVerification, (verification) =>
+            verification.gate({ repositoryRoot: repo, commit }),
+          ).pipe(Effect.provide(layer));
+
+          NodeAssert.equal(NodeFS.existsSync(staleOwnTmp), false);
+          NodeAssert.equal(NodeFS.existsSync(activeOtherTmp), true);
+        } finally {
+          NodeFS.rmSync(staleOwnTmp, { recursive: true, force: true });
+          NodeFS.rmSync(activeOtherTmp, { recursive: true, force: true });
+        }
       }),
   );
 

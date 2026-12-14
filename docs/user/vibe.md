@@ -73,7 +73,7 @@ A reviewer must independently check every acceptance criterion on the current re
 
 **Inspection or execution.** Vibe takes the requirement from the brief before reading the review. Ambiguous criteria require execution. Prefix a static criterion with `[inspection]` (for example, `- [inspection] Compare the public signatures`). Use `[execution]` for runtime checks. A standalone edit such as “Update the README” or “Fix typos in the README” allows inspection. With `[inspection]` or a docs-only title, an edit may also name another target, such as `[inspection] Update the changelog for 1.4`. A title such as `Docs only: …`, `Pure refactor: …` or `Inspection only: …` allows static actions such as comparing signatures with main. Each bullet still needs its own classification. A draft surviving a power cycle requires execution even under a docs-only title. A single glossary edit such as `[inspection] Update the README to explain latency` is static. Explaining a list of terms such as “input and output” is also static. Measuring latency requires execution. Explicit execution markers take priority. Mixed instructions in a single criterion require execution in either order, even in a docs-only brief. Put separate checks on separate lines so each can use the right evidence.
 
-Reading a diff, matching blob IDs or reading someone else's test log is **inspection**. Review cards and notes show each reported kind, source and status. Older checks with no kind count at most as inspection. **Execution (unverified)** is a claim, even with a passing result. Runtime criteria require **Execution (attested)**. Use `kind: "execution"` with a matching [attested CI receipt](vibe-attested-ci.md), or with `source: "runner"` citing a verification runner receipt that passed at the reviewed commit. Cards label a runner check **Execution (runner receipt cited)**; the gate, not the label, decides whether the receipt counts. Solla rechecks receipts at approval and release. Without a trusted receipt the gate blocks automatic approval. Report unavailable checks with a below-target grade and retest steps. Manual acceptance remains a separate decision.
+Reading a diff, matching blob IDs or reading someone else's test log is **inspection**. Review cards and notes show each reported kind, source and status. Older checks with no kind count at most as inspection. **Execution (unverified)** is a claim, even with a passing result. Runtime criteria require **Execution (attested)**. Use `kind: "execution"` with a matching [attested CI receipt](vibe-attested-ci.md), or with `source: "runner"` citing a verification runner receipt that passed at the reviewed commit and is [bound to that criterion](#criterion-binding). Cards label a runner check **Execution (runner receipt cited)**; the gate, not the label, decides whether the receipt counts. Solla rechecks receipts at approval and release. Without a trusted receipt the gate blocks automatic approval. Report unavailable checks with a below-target grade and retest steps. Manual acceptance remains a separate decision.
 
 For graphics, list assets under **## Assets** with one bullet per piece. The reviewer inventories the full scope and grades each piece and view. 3D work needs scene and close views from multiple angles under different lighting. 2D work needs native and intended scales across the relevant states and backgrounds. Improvement claims require matched before and after captures. Builder screenshots alone cannot pass. The full evidence is available in the board tool's item detail.
 
@@ -126,13 +126,13 @@ To configure explicit commands, create `vibe-verification.json` in the Solla sta
           "resultFiles": [],
           "captureStdout": true,
           "summary": "python-unittest",
+          "criteria": ["C1"],
           "required": true
         },
         {
           "id": "editor-playmode",
           "argv": ["D:/Editor/Example/Editor.exe"],
           "timeoutSeconds": 60,
-          "resultFiles": [],
           "unsupported": "Needs a licensed GPU editor"
         }
       ]
@@ -141,13 +141,57 @@ To configure explicit commands, create `vibe-verification.json` in the Solla sta
 }
 ```
 
-- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` on Windows or `shasum -a 256 <path>` on macOS.
-- `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and it never reads the repository's own Git config, hooks or refs.
+Fields, and whether each is required:
+
+| Field                                                            | Required | Notes                                                                                      |
+| ---------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `version`                                                        | Required | Always `1`.                                                                                |
+| `projects`                                                       | Required | Up to 32 entries.                                                                          |
+| `repositoryRoot`                                                 | Required | Absolute path to the repository (with a drive letter on Windows).                          |
+| `codex.path`, `codex.sha256`                                     | Required | The pinned Codex executable.                                                               |
+| `git.path`, `git.sha256`                                         | Required | The pinned Git executable.                                                                 |
+| `readRoots`                                                      | Optional | Up to 16 absolute folders.                                                                 |
+| `env`                                                            | Optional | Up to 32 variables.                                                                        |
+| `limits`                                                         | Optional | Each limit is optional too.                                                                |
+| `commands`                                                       | Required | 1 to 32 entries.                                                                           |
+| `commands[].id`                                                  | Required | Lowercase letters, digits and `-`, unique per project.                                     |
+| `commands[].argv`                                                | Required | 1 to 64 arguments.                                                                         |
+| `commands[].timeoutSeconds`                                      | Required | 1 to 14,400.                                                                               |
+| `commands[].includeRoots`                                        | Optional | Absent copies the whole tree.                                                              |
+| `commands[].resultFiles`                                         | Optional | Absent means `[]`, and counts as the same command as `[]`, so earlier receipts stay valid. |
+| `commands[].criteria`                                            | Optional | Acceptance criterion IDs (such as `C1`) a passed receipt proves; absent proves none.       |
+| `commands[].captureStdout`, `summary`, `required`, `unsupported` | Optional |                                                                                            |
+
+Any other key makes the file invalid.
+
+- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` or `(Get-FileHash <path>).Hash` in PowerShell on Windows, or `shasum -a 256 <path>` on macOS. Pins are accepted in uppercase or lowercase and treated the same.
+- `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and runs never read the repository's own Git config, hooks or refs. (The settings check below reads `HEAD` and its ref, but no config.)
 - `argv[0]` must be an absolute program. Shells and script hosts (`cmd`, PowerShell, `sh`, `bash`, `.bat`, `.ps1`, …) are refused. `{output}` and `{tmp}` (whole arguments, or followed by `/name`) become the run's output and temp directories. Result files are read from `{output}`.
 - `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
 - `readRoots` are folders commands may read, such as an interpreter. `env` sets the only extra environment variables commands get; your own environment, tokens and credentials are not passed. It cannot set, in any letter case, the variables the runner sets itself: `PATH`, `SystemRoot`, `windir`, `SystemDrive`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `CODEX_HOME` and `LOCALAPPDATA`.
 - `required: true` blocks approval until a passed receipt for that command exists at the reviewed commit. A reviewer's description can never replace it.
+- `criteria` lists the acceptance criteria, by ID (`C1`, `C2`, … in the order the item's acceptance section lists them), that a passed receipt of the command proves. See [Criterion binding](#criterion-binding).
 - `unsupported` declares a command that cannot run in the sandbox, such as one needing a licensed GPU editor. It always reports **unsupported**.
+
+### Criterion binding
+
+A runner receipt proves only the criteria its command is bound to, the way an attested CI receipt names its criterion. A reviewer citing a passed lint receipt against "a saved draft survives a power cycle" is refused, at submission and again at release, with the receipt, its command, the criteria it is bound to and the criterion it was cited for.
+
+- **Owner commands** are bound by `criteria` in `vibe-verification.json`. A command without `criteria` proves no criterion: its receipts still satisfy `required`, but a reviewer cannot cite them. Configurations written before binding existed need `criteria` added before their receipts count as evidence again. The binding is read when Solla checks the review, so adding or changing `criteria` does not invalidate existing receipts or need a rerun.
+- **Ad-hoc checks** take `criteria` with `argv`, fixed when the run starts and recorded in its receipt. A receipt is reused only for the same command and criteria; a run for other criteria is a separate run. Ad-hoc receipts from before binding prove no criterion. The reviewer still chooses an ad-hoc command and its criteria, so this binding makes the claim explicit and per criterion; it does not show the command tests what the criterion describes. When that matters, configure owner commands with `criteria`.
+- Criterion IDs are positions in each item's acceptance list, and `vibe-verification.json` applies to every item in a repository. `"criteria": ["C1"]` therefore binds the command to the first criterion of every item. Bind a command to an ID only when it proves that criterion in every item, for example when your briefs always list "The test suite passes" first.
+
+### Check your runner settings
+
+Ask a chat you own (not a Vibe worker or reviewer chat) to run `vibe_board` with `action: "check_verification_config"`. It reads `vibe-verification.json` and reports, for each project:
+
+- whether the file parses. An invalid file names the failing setting and what it expects, for example `projects[0].commands[0].resultFiles: expected a list` or `projects[0].codex.sha256: expected a sha256 of 64 hex digits`. The same reason appears in the approval blocker and in the reviewer's `vibe_verification` listing. Reasons never quote the file's values. Only Solla's own setting names are spelled out; an unknown key or an `env` variable name shows as `[…]`.
+- whether `repositoryRoot` resolves to a folder, and whether Solla's state folder is inside it.
+- whether the pinned Codex and Git exist, match their `sha256`, sit outside the repository, and report a version. A mismatched hash shows the file's actual hash, so you can update the pin.
+- for each command, whether `argv[0]` exists and is an accepted program, and whether each `includeRoots` entry exists at the repository's current HEAD.
+- whether this host can run sandboxed verification commands at all (Windows with MXC or macOS with Seatbelt).
+
+The check runs nothing in a sandbox and starts no command. The only programs it starts are `codex --version` and Git's version, each only after its hash matched, the same way a run starts them. It reads the repository's HEAD from `.git` without running Git and never reads the repository's config.
 
 Each run copies the commit from Git objects (never your working tree). Git reads only the repository's `.git/objects` store, never its config, hooks or refs, and an object store containing links or alternate stores is refused. Git's memory is capped while it reads objects, so a repository may need `git repack` if a small file is stored as a change to a much larger one. The store is checked before every run and listing; one holding more than 500,000 files needs `git gc` first. Every commit, tree and file is checked against its object id. The run refuses links, submodules and unsafe or colliding names (including names that differ only in case and `~1`-style short names), then proves the sandbox before running: the command can read and write its own directory but not a canary outside it or the shared temp folder, and has no network. Commands run on **Windows** in Codex's unelevated MXC sandbox (kill-on-close job without breakaway) and on **macOS** in Codex's Seatbelt sandbox (with no network and writes confined to the run directory). Each run gets its own empty `LOCALAPPDATA` (Windows), temp and home folders; your profile is never used. The sandbox refuses writes outside the run directory and has no network, and the snapshot holds only the committed files you include (plus read-only projected `node_modules` for ad-hoc checks). Tests that need network or host writes fail there whatever the code does, so cover those with other evidence. There is no elevated fallback. The command runs with a time limit and bounded output, and anything it started is stopped when it ends. Disk is guarded on all hosts (default 8 GiB reserve); free-memory reserve (default 2 GiB) applies on Windows by default (macOS counts reclaimable cache as used memory) and can be configured via `limits.memoryReserveBytes`. Neither Codex's sandbox nor Solla limits how much memory or how many processes a command uses before that.
 
@@ -177,7 +221,9 @@ A release containing only recovery work escalates to **Needs you** after a faile
 
 ## Choose a deploy queue
 
-In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** holds those older releases for explicit approval if a newer deployment fails in the same directory and branch. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** retires a queued release, including one still in its auto-deploy delay, as soon as a newer deployment in the same directory and branch starts or succeeds with all of that release's commits. The release shows **Superseded by** the newer version, no longer counts as queued, and never deploys, even after a restart or if that newer deployment later fails. Retry the newest release instead. A queued release whose commits the newer deployment does not contain waits its turn. If a newer deployment fails, Newest only holds such releases for explicit approval. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+
+Newest only applies if the deployment directory uses it now or the deploy was approved under it, so switching to it also retires deploys approved earlier. A newer deployment contains a release's commits when each one is an ancestor of its pinned commit, or, for a deploy approved under Every release, of that release's own landed commits.
 
 For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
 
@@ -219,6 +265,7 @@ Pausing or retiring an item stops its owned processes, including detached tools 
 ## Storage, worktrees & cleanup
 
 - **Agent scratch stays out of commits**. Agents put disposable output under `.solla-cache/`. When Vibe creates or restores an item worktree, and again before it snapshots or commits one, it adds `.solla-cache/` to the repository's local `.git/info/exclude`. Git then ignores those folders even when the project's `.gitignore` lacks the rule: the builder's own `git add -A`, the review snapshot, the leftover commit Vibe makes at hand-in and landing, and the clean checks all skip them. The rule lives in the shared Git directory, so `git status` in your main checkout skips them too. This matters because scratch can hold archives whose headers record local account names, and a commit keeps them in history after a later delete. Ignore rules only cover untracked files, so anything already tracked under `.solla-cache/` is still committed. So is anything a builder force-adds or staged before the rule existed.
+- **Untracked binary archives outside `.solla-cache/` are never auto-committed**. Vibe refuses to hand in, accept, or auto-commit leftover untracked binary archives (`.tar`, `.zip`, `.tgz`, `.tar.gz`, `.7z`, `.rar`, `.gz`, `.bz2`, `.xz`, `.zst`, and similar) outside `.solla-cache/` without hiding them in `.git/info/exclude`. Instead, it surfaces the archive paths in **Needs you** (or rejects `vibe_submit_work`) so the builder can delete them, move scratch archives under `.solla-cache/`, or the owner can commit them deliberately. Modifying, deleting, or renaming an already-tracked archive (such as `apps/mobile/deps/*.tgz`) still commits normally.
 - **Host storage indicator**: Both the Vibe overview header and each Vibe project board header display the connected host's free disk space (scoped to that board's or environment's machine) and open the interactive **Free up storage space** popover to start a cleanup thread or ask active project chats to clean up. When multiple Vibe-capable environments are connected on the Vibe overview, each host's indicator is labeled by machine so you can check and clean storage on the right computer.
 - **Attachments**: Images attached to Vibe items or Auto intake stay protected for the lifetime of the item (they are never purged by the 48-hour transient attachment sweep) and are deleted automatically when you remove them or delete/clear the item, unless still referenced by another item.
 - **Keep worktree** starts off. In **New item**, either Auto or Manual can save a checkout after completion or deletion. Changing the switch and submitting saves your choice for this project. Auto only applies it to new cards. **Use Settings default** clears the project preference. Set the fallback in **Settings → Storage → Keep Vibe worktrees by default**.
@@ -262,7 +309,7 @@ Vibe leaves local files and referenced evidence in place. It records the dropped
 
 Durable verification jobs are long commands, such as a test suite or a cold preparation, that keep running while Solla restarts for an update. They are separate from the reviewer's sandboxed `vibe_verification` runner. Durable jobs run in the item's checkout under the host account and never count as review evidence.
 
-Open an item in the web or desktop board, expand **Durable verification jobs**, and choose **Enable**. The setting is off for every project until a person turns it on, and it needs an administrative connection with terminal access.
+Open an item in the web, mobile, or desktop board, expand **Durable verification jobs**, and choose **Enable**. The setting is off for every project until a person turns it on, and it requires a session with terminal access.
 
 **Starting a job.** While the builder is working, either:
 

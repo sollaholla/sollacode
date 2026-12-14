@@ -43,7 +43,7 @@ import {
   releaseBlockers,
   reviewBlockers,
 } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -122,6 +122,7 @@ import type {
 } from "../persistence/Services/VibeStore.ts";
 import {
   clearCancelledVibeDeploy,
+  releaseLabel,
   hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
@@ -147,6 +148,8 @@ import {
   ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
+  findUntrackedVibeArchives,
+  formatUntrackedVibeArchiveDetail,
   resolveVibeDeployCommit,
   headCommit,
   localBranchHead,
@@ -484,7 +487,7 @@ export const make = Effect.gen(function* () {
         duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
         orElse: () =>
           Effect.succeed({
-            provenReceipts: new Set<string>(),
+            provenReceipts: new Map<string, ProvenReceipt>(),
             blockers: ["Verification runner check timed out; approvals wait until it responds"],
             available: false,
           }),
@@ -2184,10 +2187,24 @@ export const make = Effect.gen(function* () {
           : context.projectRoot;
       let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
       if (item.workspaceKind === "worktree" && item.worktreePath) {
-        yield* commitVibeWorktreeLeftovers(boards.git, {
+        const leftovers = yield* commitVibeWorktreeLeftovers(boards.git, {
           worktree: item.worktreePath,
           title: `${item.title} (review round ${round})`,
-        }).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(Effect.result);
+        if (
+          leftovers._tag === "Success" &&
+          !leftovers.success.ok &&
+          leftovers.success.reason === "untracked-archive"
+        ) {
+          yield* needsYou(item, "review-not-submitted", leftovers.success.detail);
+          return;
+        }
+        if (leftovers._tag === "Failure") {
+          yield* Effect.logWarning("vibe.review.leftover-commit-failed", {
+            itemId: item.itemId,
+            detail: leftovers.failure.detail,
+          });
+        }
         const head = yield* headCommit(boards.git, item.worktreePath).pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -4606,6 +4623,18 @@ export const make = Effect.gen(function* () {
             }),
           );
           if (atAdmission && !blockers.length) {
+            const untrackedArchives = yield* findUntrackedVibeArchives(
+              boards.git,
+              worktreePath,
+            ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            if (untrackedArchives.length > 0) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                formatUntrackedVibeArchiveDetail(untrackedArchives),
+              );
+              return;
+            }
             const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
             );
@@ -4798,6 +4827,17 @@ export const make = Effect.gen(function* () {
           }
           expectedItemCommit = committed.success.commit;
         } else {
+          const untrackedArchives = yield* findUntrackedVibeArchives(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
+          if (untrackedArchives.length > 0) {
+            yield* needsYou(
+              activeItem,
+              "release-commit-blocked",
+              formatUntrackedVibeArchiveDetail(untrackedArchives),
+            );
+            return;
+          }
           const prior = checkoutFromFingerprint(activeItem.releaseWorkspaceFingerprint);
           const current = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
             Effect.orElseSucceed(() => null),
@@ -5823,6 +5863,22 @@ export const make = Effect.gen(function* () {
             board.status === "running" &&
             board.autoDequeue !== false,
         );
+        // Stop draining queued items into doomed worktrees once a board's Builder or
+        // Advisor model is already paused on a provider usage limit; switching models
+        // or retrying the paused item clears this automatically.
+        const usageLimitedBoards = new Set<string>();
+        for (const board of candidates) {
+          const paused = yield* store.listProjectItemsByStatus(board.projectId, ["needs-you"]);
+          if (
+            paused.some(
+              (entry) =>
+                entry.attention?.kind === "usage-limit" &&
+                /^(?:Builder|Advisor) paused on a usage limit/u.test(entry.attention.message),
+            )
+          ) {
+            usageLimitedBoards.add(board.projectId);
+          }
+        }
         const started: Array<VibeItemRecord> = [];
         let claimedNewWorktrees = 0;
         let progressed = true;
@@ -5830,6 +5886,7 @@ export const make = Effect.gen(function* () {
           progressed = false;
           for (const board of candidates) {
             if (active.length + started.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+            if (usageLimitedBoards.has(board.projectId)) continue;
             const capacity = liveProjects.get(board.projectId)
               ? Math.max(1, board.maxConcurrentAgents)
               : 1;
@@ -6556,6 +6613,20 @@ export const make = Effect.gen(function* () {
     });
   };
 
+  /**
+   * Retires a superseded deploy. Call with the board lock held and a freshly read row. A
+   * labelled supersede is a terminal, persisted state; a still-running crash-recovered row or
+   * an unlabelled ("Every release") supersede keeps the previous clear-only behavior.
+   */
+  const retireSupersededDeploy = (latest: VibeReleaseRecord, by: string | null) =>
+    (by === null ? Effect.succeed(false) : store.supersedeQueuedDeploy(latest.releaseId, by)).pipe(
+      Effect.flatMap((retired) =>
+        retired ? Effect.void : store.saveRelease(clearCancelledVibeDeploy(latest)),
+      ),
+      Effect.mapError(storeFailure("saving the release")),
+      Effect.andThen(boards.changed(latest.projectId)),
+    );
+
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {
       if (release.deployStatus !== "queued" && release.deployStatus !== "running") return;
@@ -6601,11 +6672,8 @@ export const make = Effect.gen(function* () {
             });
             if (Option.isSome(contextOpt)) {
               const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
-              if (order === "superseded") {
-                yield* store
-                  .saveRelease(clearCancelledVibeDeploy(latest))
-                  .pipe(Effect.mapError(storeFailure("saving the release")));
-                yield* boards.changed(release.projectId);
+              if (order.kind === "superseded") {
+                yield* retireSupersededDeploy(latest, order.by);
                 return;
               }
             }
@@ -6657,16 +6725,24 @@ export const make = Effect.gen(function* () {
       // Start a fresh agent only after rechecking superseding, queue order, and approved paths.
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
         const order = yield* boards.queuedDeployOrder(release, board, context);
-        if (order === "superseded") {
-          yield* patchRelease(release, (latest) =>
-            latest.deployStatus === release.deployStatus &&
-            latest.deployThreadId === release.deployThreadId
-              ? clearCancelledVibeDeploy(latest)
-              : null,
+        if (order.kind === "superseded") {
+          yield* boards.withLock(
+            Effect.gen(function* () {
+              const current = yield* store
+                .getRelease(release.releaseId)
+                .pipe(Effect.mapError(storeFailure("loading the release")));
+              if (
+                Option.isNone(current) ||
+                current.value.deployStatus !== release.deployStatus ||
+                current.value.deployThreadId !== release.deployThreadId
+              )
+                return;
+              yield* retireSupersededDeploy(current.value, order.by);
+            }),
           );
           return;
         }
-        if (order === "deferred") return;
+        if (order.kind === "deferred") return;
         if (
           release.deployNotBefore &&
           (yield* Clock.currentTimeMillis) < Date.parse(release.deployNotBefore)
@@ -6743,14 +6819,11 @@ export const make = Effect.gen(function* () {
               latestBoard,
               latestContextOpt.value,
             );
-            if (recheckedOrder === "superseded") {
-              yield* store
-                .saveRelease(clearCancelledVibeDeploy(latest))
-                .pipe(Effect.mapError(storeFailure("saving the release")));
-              yield* boards.changed(release.projectId);
+            if (recheckedOrder.kind === "superseded") {
+              yield* retireSupersededDeploy(latest, recheckedOrder.by);
               return null;
             }
-            if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            if (recheckedOrder.kind === "deferred" || latestBoard.status === "paused") return null;
             if (
               latest.deployNotBefore &&
               (yield* Clock.currentTimeMillis) < Date.parse(latest.deployNotBefore)
@@ -6788,6 +6861,14 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveRelease(next)
               .pipe(Effect.mapError(storeFailure("saving the release")));
+            // The pin verified these older releases' commits by ancestry; their queued
+            // deploys can never add anything, so retire them as this deploy starts.
+            const carrierLabel = releaseLabel(next);
+            for (const carried of pin?.carriedReleases ?? []) {
+              yield* store
+                .supersedeQueuedDeploy(carried.releaseId, carrierLabel)
+                .pipe(Effect.mapError(storeFailure("retiring superseded deploys")));
+            }
             // The next deploy of this project opens its own drain. A failure
             // here must not stop this deploy; the pass's prune closes it later.
             yield* store

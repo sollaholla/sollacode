@@ -13,6 +13,7 @@ import {
   reviewRevision,
   reviewCriteria,
 } from "./reviewEvidence.ts";
+import type { ProvenReceipt, RunnerGate } from "./verification/VibeVerification.ts";
 
 const item = {
   title: "Improve 2D and 3D art",
@@ -259,7 +260,18 @@ describe("runner evidence", () => {
       ],
     },
   });
-  const proven = { provenReceipts: new Set([receiptId]), blockers: [] };
+  const gateWith = (
+    criteria: ReadonlyArray<string>,
+    proof: Partial<ProvenReceipt> = {},
+    blockers: ReadonlyArray<string> = [],
+  ): RunnerGate => ({
+    provenReceipts: new Map([
+      [receiptId, { commandId: "unit-tests", adHoc: false, criteria, ...proof }],
+    ]),
+    blockers,
+  });
+  const nothingProven: RunnerGate = { provenReceipts: new Map(), blockers: [] };
+  const proven = gateWith(["C1", "C2"]);
 
   it("accepts a check that cites a receipt Solla proved for this commit", () => {
     expect(reviewBlockers(brief, submission({}), proven)).toEqual([]);
@@ -268,9 +280,7 @@ describe("runner evidence", () => {
 
   it("refuses runner checks without a proven receipt, whatever the text says", () => {
     // A valid citation, but this commit has no proven receipt.
-    expect(
-      reviewBlockers(brief, submission({}), { provenReceipts: new Set(), blockers: [] }),
-    ).not.toEqual([]);
+    expect(reviewBlockers(brief, submission({}), nothingProven)).not.toEqual([]);
     for (const check of [
       { artifact: "receipt:ffffffffffffffffffffffffffffffff" },
       { artifact: "Ran all tests on my machine, all green" },
@@ -286,7 +296,7 @@ describe("runner evidence", () => {
     expect(releaseBlockers(brief, passed, proven)).toEqual([]);
     // Without the gate a receipt citation proves nothing, so release must be given it.
     expect(releaseBlockers(brief, passed)).not.toEqual([]);
-    const required = { provenReceipts: new Set([receiptId]), blockers: ["Required check x"] };
+    const required = gateWith(["C1"], {}, ["Required check x"]);
     expect(releaseBlockers(brief, passed, required)).toContain("Required check x");
   });
 
@@ -309,7 +319,7 @@ describe("runner evidence", () => {
       },
     };
     const blocked = reviewBlockers(brief, reviewerChecked, {
-      provenReceipts: new Set(),
+      provenReceipts: new Map(),
       blockers: ["Required runner check unit-tests has no passed receipt for abc"],
     });
     expect(blocked).toContain("Required runner check unit-tests has no passed receipt for abc");
@@ -356,7 +366,7 @@ describe("runner evidence", () => {
     for (const kind of ["inspection", undefined] as const)
       for (const issues of run(kind))
         expect(issues).toEqual(["C2 requires kind execution for a runner receipt"]);
-    for (const issues of run("execution", { provenReceipts: new Set(), blockers: [] }))
+    for (const issues of run("execution", nothingProven))
       expect(issues).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
     // A reviewer cannot borrow a proven receipt by describing it.
     const claimed = reviewBlockers(
@@ -379,6 +389,109 @@ describe("runner evidence", () => {
       proven,
     );
     expect(claimed.join()).toContain("C2 requires Solla-attested execution");
+  });
+
+  describe("criterion binding", () => {
+    const two = {
+      title: "Keep drafts",
+      description:
+        "## Acceptance\n- [execution] Unit tests pass\n- [execution] A saved draft survives a power cycle",
+    };
+    const cite = (criterion: string, gate: RunnerGate, status?: "passed") => {
+      const review = {
+        ...round,
+        grades: [{ discipline: "Testing", grade: "A+" as const, findings: "" }],
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: ["C1", "C2"].map((id) => ({
+            criterion: id,
+            source: "runner" as const,
+            kind: "execution" as const,
+            status: "passed" as const,
+            steps: "vibe_verification run unit-tests",
+            result: "Ran 12 tests, OK",
+            artifact: `receipt:${receiptId}`,
+          })),
+        },
+      };
+      const only = review.evidence.checks.filter((c) => c.criterion === criterion);
+      const single = { ...review, evidence: { ...review.evidence, checks: only } };
+      const issues = (blockers: string[]) => blockers.filter((b) => b.startsWith(criterion));
+      return {
+        submission: issues(reviewBlockers(two, single, gate)),
+        release: issues(releaseBlockers(two, { ...single, status: status ?? "passed" }, gate)),
+      };
+    };
+    const mismatch =
+      `C2 cites receipt ${receiptId} from runner command unit-tests, ` +
+      "which is bound to C1, not C2";
+
+    it("accepts a receipt for a command bound to the cited criterion", () => {
+      expect(cite("C1", gateWith(["C1"]))).toEqual({ submission: [], release: [] });
+      expect(cite("C2", gateWith(["C1", "C2"]))).toEqual({ submission: [], release: [] });
+    });
+
+    it("rejects the same receipt against another criterion, naming the mismatch at submission and release", () => {
+      expect(cite("C2", gateWith(["C1"]))).toEqual({
+        submission: [mismatch],
+        release: [mismatch],
+      });
+    });
+
+    it("rejects a receipt whose owner command is bound to no criterion", () => {
+      const reason =
+        `C1 cites receipt ${receiptId} from runner command unit-tests, ` +
+        "which proves no criterion until the owner binds it in vibe-verification.json";
+      expect(cite("C1", gateWith([]))).toEqual({ submission: [reason], release: [reason] });
+    });
+
+    it("binds ad-hoc receipts to the criteria their run was started for", () => {
+      const adHoc = { commandId: "adhoc-0123456789abcdef", adHoc: true };
+      expect(cite("C1", gateWith(["C1"], adHoc))).toEqual({ submission: [], release: [] });
+      expect(cite("C2", gateWith(["C1"], adHoc)).submission).toEqual([
+        `C2 cites receipt ${receiptId} from ad-hoc runner check adhoc-0123456789abcdef, which is bound to C1, not C2`,
+      ]);
+      // Receipts from before binding carry no criteria and prove none.
+      expect(cite("C1", gateWith([], adHoc)).submission).toEqual([
+        `C1 cites receipt ${receiptId} from ad-hoc runner check adhoc-0123456789abcdef, which was run without criteria; rerun it with criteria including C1`,
+      ]);
+    });
+
+    it("keeps the proven-receipt, status and kind checks ahead of the binding", () => {
+      const unproven = cite("C2", nothingProven).submission;
+      expect(unproven).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
+      const review = {
+        ...round,
+        grades: [{ discipline: "Testing", grade: "A+" as const, findings: "" }],
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: [
+            {
+              criterion: "C1",
+              source: "runner" as const,
+              kind: "inspection" as const,
+              status: "passed" as const,
+              steps: "s",
+              result: "r",
+              artifact: `receipt:${receiptId}`,
+            },
+            {
+              criterion: "C2",
+              source: "runner" as const,
+              kind: "execution" as const,
+              status: "failed" as const,
+              steps: "s",
+              result: "r",
+              artifact: `receipt:${receiptId}`,
+            },
+          ],
+        },
+      };
+      expect(reviewBlockers(two, review, gateWith(["C1", "C2"]))).toEqual([
+        "C1 requires kind execution for a runner receipt",
+        "C2 cites no runner receipt that passed at this commit (failed)",
+      ]);
+    });
   });
 
   it("accepts a proven runner receipt on an inspection-only criterion", () => {

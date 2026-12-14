@@ -597,6 +597,13 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   /** Pre-install drain of the current or last deploy attempt. */
   deployDrain: Schema.optionalKey(Schema.NullOr(VibeDeployDrain)),
   carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+  /**
+   * Label of the newer release whose started or successful deploy already contains this
+   * release's commits. Set when a queued deploy was retired as superseded and never ran.
+   */
+  deploySupersededBy: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  ),
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
   deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
   deployConfigured: Schema.optionalKey(Schema.Boolean),
