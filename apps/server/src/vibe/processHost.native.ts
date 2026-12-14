@@ -2,8 +2,10 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
-import { darwinBoot, type JobOwner } from "./posixJobs.ts";
+import { darwinBoot, verifyDarwinRoot, type JobOwner } from "./posixJobs.ts";
 import {
   bindProcessSession,
   forgetProcessSession,
@@ -27,16 +29,18 @@ const launcher = String.raw`
   child.unref();
 `;
 
-async function fixture(label: string) {
+async function fixture(label: string, launches = 1) {
   const owner: JobOwner = {
     token: NodeCrypto.randomBytes(16).toString("hex"),
     thread_id: "vibe-item:" + label,
   };
-  const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
   const phases: string[] = [];
   await bindProcessSession(owner.thread_id, owner.token, async (phase, pid, birth) => {
     phases.push(phase);
-    if (phase === "darwin") owner.roots = (await darwinBoot()) + ":" + birth;
+    if (phase === "darwin") {
+      if (!(await verifyDarwinRoot(pid, birth)) || (await verifyDarwinRoot(pid, "1"))) return false;
+      owner.roots = owner.roots ? owner.roots + "," + birth : (await darwinBoot()) + ":" + birth;
+    }
     if (phase === "pending") owner.launcher = pid + ":" + birth;
     if (phase === "assigned") {
       if (owner.launcher !== pid + ":" + birth) return false;
@@ -44,6 +48,22 @@ async function fixture(label: string) {
     }
     return true;
   });
+  const children = [];
+  try {
+    for (let i = 0; i < launches; i++) {
+      phases.length = 0;
+      children.push(await launchChild(owner));
+      if (windowsJobHost) NodeAssert.deepEqual(phases, ["pending", "assigned"]);
+      if (darwinJobHost) NodeAssert.deepEqual(phases, ["darwin"]);
+    }
+    return { owner, children };
+  } finally {
+    forgetProcessSession(owner.thread_id, owner.token);
+  }
+}
+
+async function launchChild(owner: JobOwner) {
+  const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
   const command = ownedCommand(
     { command: process.execPath, args: ["-e", launcher], shell: false },
     env,
@@ -69,27 +89,34 @@ async function fixture(label: string) {
       parent.stdout.once("end", () => reject(Error("Missing detached child")));
     }),
   ]);
-  forgetProcessSession(owner.thread_id, owner.token);
   NodeAssert.equal(exit, 0);
-  if (windowsJobHost) NodeAssert.deepEqual(phases, ["pending", "assigned"]);
-  if (darwinJobHost) NodeAssert.deepEqual(phases, ["darwin"]);
   NodeAssert.ok(Number.isSafeInteger(pid) && pid > 1);
-  return { owner, pid, ended };
+  return { pid, ended };
 }
 
 NodeTest.test(
-  "stops only the selected detached descendant after both launchers exit",
+  "stops both retained-session descendants after launcher exit and spares a peer",
   { timeout: 45000 },
   async (t) => {
-    const a = await fixture("one");
+    const launchesStarted = performance.now();
+    const a = await fixture("one", 2);
     const b = await fixture("two");
-    t.diagnostic("Both provider launchers exited before inspection.");
+    t.diagnostic("Two launches on one session and a peer launcher exited before inspection.");
     const metrics = { scans: 0, bytes: 0, skipped: 0 };
     const began = performance.now();
-    const inspect = () => processHost.inspect([a.owner, b.owner], undefined, metrics);
+    const inspect = async () => {
+      const result = await processHost.inspect([a.owner, b.owner], undefined, metrics);
+      for (const members of result.values()) members.sort((x, y) => x.pid - y.pid);
+      return result;
+    };
     const saved = await inspect();
-    const first = saved.get(a.owner.token)?.find((p) => p.pid === a.pid);
-    const second = saved.get(b.owner.token)?.find((p) => p.pid === b.pid);
+    const selected = saved.get(a.owner.token) ?? [];
+    NodeAssert.deepEqual(
+      new Set(selected.map((p) => p.pid)),
+      new Set(a.children.map((c) => c.pid)),
+    );
+    const first = selected[0];
+    const second = saved.get(b.owner.token)?.find((p) => p.pid === b.children[0]?.pid);
     NodeAssert.ok(first && second);
     NodeAssert.equal(first.executable, second.executable);
     if (!windowsJobHost) NodeAssert.equal(first.group, first.pid);
@@ -100,7 +127,8 @@ NodeTest.test(
       JSON.stringify({
         kernel,
         jobs: 2,
-        detached: 2,
+        launchMs: began - launchesStarted,
+        detached: 3,
         ...metrics,
         ms: performance.now() - began,
       }),
@@ -110,10 +138,10 @@ NodeTest.test(
       await processHost.stop(a.owner, [{ ...first, started: "1" }]);
       await processHost.stop(a.owner, [second]);
       NodeAssert.deepEqual(await inspect(), saved);
-      t.diagnostic("Recycled creation time and foreign job rejected. Both children alive.");
+      t.diagnostic("Recycled creation time and foreign job rejected. All three children alive.");
       const start = performance.now();
-      await processHost.stop(a.owner, [first]);
-      await a.ended;
+      await processHost.stop(a.owner, selected);
+      await Promise.all(a.children.map((c) => c.ended));
       stopped = true;
       const after = await inspect();
       NodeAssert.equal(after.has(a.owner.token), false);
@@ -121,17 +149,75 @@ NodeTest.test(
       t.diagnostic(
         JSON.stringify({
           selectedExited: true,
+          selectedCount: selected.length,
           peerAlive: true,
           stopMs: performance.now() - start,
         }),
       );
     } finally {
-      if (!stopped) await processHost.stop(a.owner, [first]);
+      if (!stopped) await processHost.stop(a.owner, selected);
       await processHost.stop(b.owner, [second]);
-      await b.ended;
+      await Promise.all(b.children.map((c) => c.ended));
     }
   },
 );
+
+if (darwinJobHost) {
+  NodeTest.test("executes a provider path containing an equals sign", async () => {
+    const thread = "vibe-item:equals";
+    const token = NodeCrypto.randomBytes(16).toString("hex");
+    const env = { ...process.env, SOLLA_THREAD_ID: thread };
+    const dir = await NodeFSP.mkdtemp(NodePath.resolve(".vibe-launch="));
+    const path = NodePath.join(dir, "fixture");
+    try {
+      await NodeFSP.writeFile(path, '#!/bin/sh\nprintf "%s" "$1"\n', { mode: 0o700, flag: "wx" });
+      await bindProcessSession(thread, token, async (phase) => phase === "darwin");
+      const command = ownedCommand(
+        { command: path, args: ["literal argument"], shell: false },
+        env,
+      );
+      const output = await new Promise<string>((resolve, reject) => {
+        NodeChildProcess.execFile(
+          command.command,
+          command.args,
+          { env, timeout: 10000 },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
+      });
+      NodeAssert.equal(output, "literal argument");
+    } finally {
+      forgetProcessSession(thread, token);
+      await NodeFSP.unlink(path);
+      await NodeFSP.rmdir(dir);
+    }
+  });
+
+  NodeTest.test("preserves exported shell variables without leaking gate credentials", async () => {
+    const thread = "vibe-item:environment";
+    const token = NodeCrypto.randomBytes(16).toString("hex");
+    const variables = { CDPATH: "/tmp", IFS: " \t\n", ENV: "example", BASH_ENV: "example" };
+    const env = { ...process.env, ...variables, SOLLA_THREAD_ID: thread };
+    await bindProcessSession(thread, token, async (phase) => phase === "darwin");
+    try {
+      const check = `
+        const assert=require("node:assert/strict");
+        for (const [key,value] of Object.entries(${JSON.stringify(variables)})) assert.equal(process.env[key],value);
+        assert.ok(!Object.keys(process.env).some(k=>k.startsWith("SOLLA_GATE_")));
+      `;
+      const command = ownedCommand(
+        { command: process.execPath, args: ["-e", check], shell: false },
+        env,
+      );
+      await new Promise<void>((resolve, reject) => {
+        NodeChildProcess.execFile(command.command, command.args, { env, timeout: 10000 }, (error) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+    } finally {
+      forgetProcessSession(thread, token);
+    }
+  });
+}
 
 if (windowsJobHost)
   NodeTest.test(

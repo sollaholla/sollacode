@@ -29,10 +29,20 @@ const sessions = new Map<
   string,
   { token: string; gate: Awaited<ReturnType<typeof openLaunchGate>> | undefined }
 >();
-export async function bindProcessSession(thread: string, token: string, admit: AdmitLaunch) {
+export async function prepareProcessSession(thread: string, token: string, admit: AdmitLaunch) {
   const gate = windowsJobHost || darwinJobHost ? await openLaunchGate(admit) : undefined;
-  sessions.get(thread)?.gate?.close();
-  sessions.set(thread, { token, gate });
+  return {
+    bind() {
+      sessions.get(thread)?.gate?.close();
+      sessions.set(thread, { token, gate });
+    },
+    close() {
+      gate?.close();
+    },
+  };
+}
+export async function bindProcessSession(thread: string, token: string, admit: AdmitLaunch) {
+  (await prepareProcessSession(thread, token, admit)).bind();
 }
 export function forgetProcessSession(thread: string, token: string) {
   const session = sessions.get(thread);
@@ -52,7 +62,9 @@ export function ownsProcessSession(thread: string) {
 // groups. A random session capability follows tools that create new groups.
 export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessEnv) {
   const session = sessions.get(env.SOLLA_THREAD_ID ?? "");
-  delete env.SOLLA_JOB;
+  for (const key of Object.keys(env)) {
+    if (/^SOLLA_(?:JOB(?:_FILE|_ARGS)?|GATE_(?:PORT|KEY|GRANT))$/iu.test(key)) delete env[key];
+  }
   if (!session) return command;
   const { token, gate } = session;
   if (gate) Object.assign(env, gate.env);

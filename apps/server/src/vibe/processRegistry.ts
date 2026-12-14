@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Per-launch OS ownership capabilities.
 import * as NodeCrypto from "node:crypto";
-import { darwinBoot } from "./posixJobs.ts";
+import { darwinBoot, verifyDarwinRoot } from "./posixJobs.ts";
 import type { LaunchPhase } from "./launchGate.ts";
 import { checkoutIdentity, partialEvidence } from "./processEvidence.ts";
 import * as NodePath from "node:path";
@@ -14,7 +14,7 @@ import {
 import { Clock, DateTime, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import {
-  bindProcessSession,
+  prepareProcessSession,
   currentSession,
   forgetProcessSession,
   ownedCommand,
@@ -349,6 +349,8 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     birth: string,
   ) {
     const identity = pid + ":" + birth;
+    if (phase === "darwin" && !(yield* Effect.tryPromise(() => verifyDarwinRoot(pid, birth))))
+      return false;
     const boot = phase === "darwin" ? yield* Effect.tryPromise(darwinBoot) : "";
     return yield* exclusive(
       Effect.gen(function* () {
@@ -368,7 +370,21 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             WHERE ${active} AND launcher IS NULL RETURNING token`
             : yield* sql`UPDATE vibe_process_sessions SET launcher=NULL
             WHERE ${active} AND launcher=${identity} RETURNING token`;
-        return rows.length === 1;
+        if (phase !== "pending" || rows.length) return rows.length === 1;
+        // A wrapper can die during initialization. On contention alone,
+        // recheck that exact reservation instead of waiting for a sweep.
+        const [prior] = yield* sql<{ launcher: string }>`
+          SELECT launcher FROM vibe_process_sessions WHERE ${active} AND launcher IS NOT NULL`;
+        if (!prior || prior.launcher === identity) return false;
+        const members = yield* Effect.tryPromise(() =>
+          host.inspect([{ thread_id: thread, token, launcher: prior.launcher }]),
+        );
+        if (members.get(token)?.some((p) => p.pid + ":" + p.started === prior.launcher))
+          return false;
+        const claimed = yield* sql`
+          UPDATE vibe_process_sessions SET launcher=${identity}
+          WHERE ${active} AND launcher=${prior.launcher} RETURNING token`;
+        return claimed.length === 1;
       }),
     );
   });
@@ -401,7 +417,10 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         const started = yield* Clock.currentTimeMillis;
         const root =
           cwd && cwd.length <= 4096 ? yield* Effect.promise(() => checkoutIdentity(cwd)) : null;
-        yield* sql.withTransaction(
+        // Open the listener before mutating durable ownership. Publish the
+        // binding only after commit, and close it if registration fails.
+        const run = Effect.runPromiseWith(yield* Effect.context<never>());
+        const register = sql.withTransaction(
           Effect.gen(function* () {
             const entry = yield* owner(thread);
             const worktree = entry?.worktree ?? cwd;
@@ -428,13 +447,20 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             `;
           }),
         );
-        const run = Effect.runPromiseWith(yield* Effect.context<never>());
-        yield* Effect.tryPromise(() =>
-          bindProcessSession(thread, token, (phase, pid, birth) =>
-            run(admit(thread, token, phase, pid, birth)),
+        yield* Effect.acquireUseRelease(
+          Effect.tryPromise(() =>
+            prepareProcessSession(thread, token, (phase, pid, birth) =>
+              run(admit(thread, token, phase, pid, birth)),
+            ),
           ),
+          () => register,
+          (prepared, exit) =>
+            Effect.sync(() => {
+              if (exit._tag === "Failure") return prepared.close();
+              prepared.bind();
+              if (!reuse) launching.add(token);
+            }),
         );
-        if (!reuse) launching.add(token);
       }),
     );
   });

@@ -71,8 +71,18 @@ die "invalid admission" unless $reply eq "$grant\n";
 alarm 0;
 # Taint mode protects the system Perl launcher from inherited module options.
 # Restore the provider's PATH via env, keeping all arguments out of a shell.
+# Perl checks these even for list-form exec of an absolute program. They
+# are opaque provider data, never shell input or part of the launcher.
+for my $key (qw(IFS CDPATH ENV BASH_ENV)) {
+  next unless exists $ENV{$key};
+  $ENV{$key} =~ /\A(.*)\z/s;
+  $ENV{$key}=$1;
+}
 my $path=$ENV{PATH};
 $ENV{PATH}="/usr/bin:/bin";
+# BSD env would consume an executable containing "=" as another variable.
+# A zero adjustment keeps its priority and passes the path as an operand.
+unshift @ARGV, "/usr/bin/nice", "-n", "0" if index($ARGV[0],"=")>=0;
 my @args=map { /\A(.*)\z/s; $1 } ("PATH=$path",@ARGV);
 exec {"/usr/bin/env"} "/usr/bin/env",@args or die "exec failed";
 `;
@@ -186,23 +196,50 @@ for my $id (@pids) {
 print "end $bytes $skipped\n";
 `;
 
+// Verify the boot-unique birth and original parent while the launcher
+// waits for admission. System Perl can have a redacted environment, so
+// use the kernel identity directly, independent of the environment scan.
+export async function verifyDarwinRoot(pid: number, birth: string) {
+  const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
+    "/usr/bin/perl",
+    [
+      "-T",
+      "-e",
+      String.raw`
+use strict;
+sub birth {
+  my $info="\0" x 56;
+  die "missing birth identity" unless syscall(336,2,0+$_[0],17,0,$info,56)==56;
+  return unpack("x16QQ",$info);
+}
+my ($server)=birth(getppid());
+my ($pid)=$ENV{TARGET}=~/\A([1-9][0-9]{0,9})\z/;
+my ($id,$parent)=birth($pid);
+print "ok" if $server && $parent==$server && $id eq $ENV{BIRTH};
+`,
+    ],
+    {
+      cwd: "/",
+      env: { TARGET: String(pid), BIRTH: birth },
+      timeout: 3000,
+      maxBuffer: 1024,
+      encoding: "utf8",
+    },
+  );
+  return stdout === "ok";
+}
+
 async function darwin(
   owners: Map<string, JobOwner>,
   pids: readonly number[] | undefined,
   metrics: ScanMetrics,
   add: (owner: JobOwner, p: JobProcess) => void,
 ) {
-  // Keep the native argument and environment block below ARG_MAX even
-  // for the largest registry batch and long thread IDs.
-  if (owners.size > 16 || (pids?.length ?? 0) > 4096) {
-    const entries = [...owners];
-    for (let i = 0; i < entries.length; i += 16) {
-      const batch = new Map(entries.slice(i, i + 16));
-      if (!pids) await darwin(batch, undefined, metrics, add);
-      else
-        for (let j = 0; j < pids.length; j += 4096)
-          await darwin(batch, pids.slice(j, j + 4096), metrics, add);
-    }
+  // Split only when the encoded arguments risk exceeding ARG_MAX.
+  // Ordinary sessions share one process walk, even on a busy board.
+  if (pids && pids.length > 4096) {
+    for (let i = 0; i < pids.length; i += 4096)
+      await darwin(owners, pids.slice(i, i + 4096), metrics, add);
     return;
   }
   const bootId = await darwinBoot();
@@ -214,6 +251,19 @@ async function darwin(
       throw Error("Invalid Darwin roots");
     for (const id of ids) roots.push(id + ":" + tag);
   }
+  const wanted = Array.from(
+    owners,
+    ([tag, o]) => tag + ":" + Buffer.from(o.thread_id).toString("hex"),
+  ).join(",");
+  const targets = pids?.join(",") ?? "";
+  if (owners.size > 1 && wanted.length + targets.length + roots.length * 86 > 192 * 1024) {
+    const entries = [...owners];
+    const mid = Math.floor(entries.length / 2);
+    await darwin(new Map(entries.slice(0, mid)), pids, metrics, add);
+    await darwin(new Map(entries.slice(mid)), pids, metrics, add);
+    return;
+  }
+  metrics.scans++;
   const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
     "/usr/bin/perl",
     ["-T", "-e", darwinScan],
@@ -224,11 +274,8 @@ async function darwin(
       encoding: "utf8",
       env: {
         ROOTS: roots.join(","),
-        PIDS: pids?.join(",") ?? "",
-        WANTED: Array.from(
-          owners,
-          ([tag, o]) => tag + ":" + Buffer.from(o.thread_id).toString("hex"),
-        ).join(","),
+        PIDS: targets,
+        WANTED: wanted,
       },
     },
   );
@@ -417,9 +464,11 @@ export async function posixJobs(
     list.push(p);
     found.set(owner.token, list);
   };
-  metrics.scans++;
   // eslint-disable-next-line t3code/no-global-process-runtime -- The procfs and Darwin layouts are native kernel ABIs.
   if (process.platform === "darwin") await darwin(owners, pids, metrics, add);
-  else await linux(owners, pids, metrics, add);
+  else {
+    metrics.scans++;
+    await linux(owners, pids, metrics, add);
+  }
   return found;
 }

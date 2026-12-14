@@ -21,10 +21,18 @@ using System.Runtime.InteropServices;
 public static class VibeJob {
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern IntPtr CreateJobObject(IntPtr attrs,string name);
-  public static IntPtr Create(string name) {
+  // A retained session can start another CLI while a detached child
+  // still holds its job. CreateJobObject atomically opens that same job
+  // or creates it if the last member already exited.
+  public static IntPtr Join(string name, IntPtr process) {
     IntPtr job = CreateJobObject(IntPtr.Zero, name);
-    if (job == IntPtr.Zero || Marshal.GetLastWin32Error() == 183)
-      throw new InvalidOperationException("Cannot create private job");
+    if (job == IntPtr.Zero) throw new InvalidOperationException("Cannot open session job");
+    bool member;
+    if (!AssignProcessToJobObject(job, process) ||
+        !IsProcessInJob(process, job, out member) || !member) {
+      CloseHandle(job);
+      throw new InvalidOperationException("Cannot join session job");
+    }
     return job;
   }
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
@@ -114,8 +122,7 @@ export function windowsJobCommand(
     shell: false,
     args: args(
       String.raw`
-$job = [VibeJob]::Create("Local\SollaVibe-$env:SOLLA_JOB")
-if ($job -eq [IntPtr]::Zero -or ![VibeJob]::AssignProcessToJobObject($job,[Diagnostics.Process]::GetCurrentProcess().Handle)) { throw 'Cannot join job' }
+$job = [VibeJob]::Join("Local\SollaVibe-$env:SOLLA_JOB",[Diagnostics.Process]::GetCurrentProcess().Handle)
 Request-Admission assigned
 Remove-Item Env:SOLLA_GATE_PORT, Env:SOLLA_GATE_KEY, Env:SOLLA_GATE_GRANT
 $info = New-Object Diagnostics.ProcessStartInfo

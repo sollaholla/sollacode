@@ -17,6 +17,8 @@ import {
 } from "./processHost.ts";
 
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import * as LaunchGate from "./launchGate.ts";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -381,6 +383,49 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       assert.include(note?.text, "No surviving processes");
     }),
   );
+  if (windowsJobHost || darwinJobHost) {
+    it.effect("leaves no registration behind if the launch gate cannot open", () =>
+      Effect.gen(function* () {
+        const { sql, first } = yield* fixture;
+        const thread = "vibe-item:a";
+        const cwd = NodePath.resolve("fixture");
+        const gate = vi
+          .spyOn(LaunchGate, "openLaunchGate")
+          .mockRejectedValueOnce(new Error("unavailable"));
+        try {
+          yield* first.start(thread, cwd).pipe(Effect.flip);
+          assert.equal((yield* sql`SELECT token FROM vibe_process_sessions`).length, 0);
+          yield* first.start(thread, cwd, Effect.succeed(true));
+          const token = currentSession(thread);
+          assert.isDefined(token);
+          forgetProcessSession(thread, token);
+        } finally {
+          gate.mockRestore();
+        }
+      }),
+    );
+  }
+
+  it.effect("retries immediately only after the reserved Windows launcher exits", () =>
+    Effect.gen(function* () {
+      const { first, live } = yield* fixture;
+      const thread = "vibe-item:a";
+      yield* first.start(thread, NodePath.resolve("fixture"));
+      yield* first.finishLaunch(thread);
+      const token = currentSession(thread);
+      assert.isDefined(token);
+      const reserve = (pid: number) => first.admit(thread, token, "pending", pid, "100");
+      assert.isTrue(yield* reserve(job.pid));
+      live.set(token, [job]);
+      assert.isFalse(yield* reserve(121));
+      live.delete(token);
+      assert.isTrue(yield* reserve(121));
+      assert.isFalse(yield* first.admit(thread, token, "assigned", job.pid, "100"));
+      assert.isTrue(yield* first.admit(thread, token, "assigned", 121, "100"));
+      forgetProcessSession(thread, token);
+    }),
+  );
+
   it.effect(
     "keeps a Windows launcher pending across restart and refuses late assignment after rapid requeue",
     () =>
@@ -431,6 +476,20 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
   );
 
   if (darwinJobHost) {
+    it.effect("shares one Darwin process walk across a board of small sessions", () =>
+      Effect.gen(function* () {
+        const owners = Array.from({ length: 32 }, (_, i) => ({
+          token: NodeCrypto.randomBytes(16).toString("hex"),
+          thread_id: "vibe-item:large-" + i,
+        }));
+        const metrics = { scans: 0, bytes: 0, skipped: 0 };
+        const members = yield* Effect.promise(() =>
+          processHost.inspect(owners, undefined, metrics),
+        );
+        assert.equal(members.size, 0);
+        assert.equal(metrics.scans, 1);
+      }),
+    );
     it.effect(
       "recovers a clean-environment orphan from the committed Darwin launch after parent exit",
       () =>
@@ -698,6 +757,20 @@ it("streams exact Linux environment entries across reads, including late duplica
     await NodeFSP.unlink(path);
     await NodeFSP.rmdir(dir);
   }
+});
+
+it("strips stale launch credentials from an untracked chat", () => {
+  const env: NodeJS.ProcessEnv = {
+    SOLLA_THREAD_ID: "ordinary",
+    SOLLA_GATE_KEY: "stale",
+    SOLLA_GATE_PORT: "1",
+    solla_gate_grant: "stale",
+    SOLLA_JOB: "stale",
+    SOLLA_JOB_FILE: "runner",
+    SOLLA_JOB_ARGS: "unused",
+  };
+  ownedCommand({ command: "runner", args: [], shell: false }, env);
+  assert.deepEqual(env, { SOLLA_THREAD_ID: "ordinary" });
 });
 
 it("parses only known Windows job members, never a command name", () => {
