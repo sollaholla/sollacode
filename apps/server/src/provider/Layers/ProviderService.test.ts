@@ -465,6 +465,7 @@ vibeDeployRouting.layer((it) => {
         deployExecution: {
           deployQueuePolicy: "every" as const,
           autoDeploySettleMinutes: 0,
+          preInstallDrainMinutes: 0,
           identity,
           workflowFiles: ["deploy.sh" as VibeDeployWorkflowFile],
           modelSelection,

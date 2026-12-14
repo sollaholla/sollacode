@@ -5,6 +5,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import {
   ProviderDriverKind,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
@@ -814,6 +815,7 @@ export function VibeReleaseDialog({
   deployMode,
   deployQueuePolicy,
   autoDeploySettleMinutes,
+  preInstallDrainMinutes,
   deployWorkflowFiles,
   deployPrompt,
   deployModelSelection,
@@ -854,6 +856,7 @@ export function VibeReleaseDialog({
   readonly fallbackReleaseSelection?: ModelSelection | undefined;
   readonly deployQueuePolicy?: VibeDeployQueuePolicy | undefined;
   readonly autoDeploySettleMinutes?: number | undefined;
+  readonly preInstallDrainMinutes?: number | undefined;
   readonly deployMode?: VibeDeployMode | undefined;
   readonly deployWorkflowFiles?: ReadonlyArray<string> | undefined;
   readonly deployPrompt?: string | null | undefined;
@@ -887,6 +890,8 @@ export function VibeReleaseDialog({
   const historyTabId = `${idPrefix}-tab-history`;
   const panelId = `${idPrefix}-tabpanel`;
   const settleInputId = `${idPrefix}-settle-minutes`;
+  const drainInputId = `${idPrefix}-drain-minutes`;
+  const drainHelpId = `${idPrefix}-drain-help`;
   const workflowInputId = `${idPrefix}-workflow-file`;
   const workflowErrorId = `${idPrefix}-workflow-error`;
   const deployPromptId = `${idPrefix}-deploy-prompt`;
@@ -1118,6 +1123,12 @@ export function VibeReleaseDialog({
     (usePreviewSettings
       ? scopedPreview?.autoDeploySettleMinutes
       : (autoDeploySettleMinutes ?? scopedPreview?.autoDeploySettleMinutes)) ??
+    0;
+  const drainMinutes =
+    scopedSnapshot?.board.preInstallDrainMinutes ??
+    (usePreviewSettings
+      ? scopedPreview?.preInstallDrainMinutes
+      : (preInstallDrainMinutes ?? scopedPreview?.preInstallDrainMinutes)) ??
     0;
   const savedWorkflowFiles =
     scopedSnapshot?.board.deployWorkflowFiles ??
@@ -1435,7 +1446,8 @@ export function VibeReleaseDialog({
     change:
       | { deployMode: VibeDeployMode }
       | { deployQueuePolicy: VibeDeployQueuePolicy }
-      | { autoDeploySettleMinutes: number },
+      | { autoDeploySettleMinutes: number }
+      | { preInstallDrainMinutes: number },
   ) => {
     const mode = "deployMode" in change ? change.deployMode : undefined;
     if (busy || (mode && mode === effectiveDeployMode) || (!mode && !deployRoot)) return;
@@ -1462,7 +1474,11 @@ export function VibeReleaseDialog({
         toastManager.add({
           type: "success",
           title: !mode
-            ? "Deploy queue saved"
+            ? "preInstallDrainMinutes" in change
+              ? change.preInstallDrainMinutes > 0
+                ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
+                : "Deploys install without waiting"
+              : "Deploy queue saved"
             : mode === "auto"
               ? "Auto-deploy enabled"
               : "Manual deploy enabled",
@@ -1618,6 +1634,7 @@ export function VibeReleaseDialog({
           deployMode: "manual",
           deployQueuePolicy: "every",
           autoDeploySettleMinutes: 0,
+          preInstallDrainMinutes: 0,
           deployWorkflowFiles: [],
           deployPrompt: null,
           deployModelSelection: null,
@@ -2316,6 +2333,59 @@ export function VibeReleaseDialog({
                       </p>
                     </form>
                   ) : null}
+                  <form
+                    key={`${deployRoot}:drain:${drainMinutes}`}
+                    className="flex min-w-0 flex-col gap-1.5"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const minutes = Number(new FormData(event.currentTarget).get("minutes"));
+                      if (
+                        Number.isInteger(minutes) &&
+                        minutes >= 0 &&
+                        minutes <= VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES &&
+                        minutes !== drainMinutes
+                      )
+                        void saveDeploySettings({ preInstallDrainMinutes: minutes });
+                    }}
+                  >
+                    <label
+                      className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                      htmlFor={drainInputId}
+                    >
+                      Pre-install wait (minutes)
+                    </label>
+                    <div className="flex gap-2">
+                      <Input
+                        id={drainInputId}
+                        name="minutes"
+                        type="number"
+                        min={0}
+                        max={VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES}
+                        step={1}
+                        required
+                        defaultValue={drainMinutes}
+                        disabled={busy || !deployRoot}
+                        aria-describedby={drainHelpId}
+                        className="h-8 min-w-0 flex-1 text-xs"
+                      />
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        className="h-8 px-3 text-xs"
+                        disabled={busy || !deployRoot}
+                      >
+                        Save wait
+                      </Button>
+                    </div>
+                    <p
+                      id={drainHelpId}
+                      className="text-[11px] leading-relaxed text-muted-foreground"
+                    >
+                      {drainMinutes > 0
+                        ? `Before a deploy restarts Solla, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 installs at once.`
+                        : `Off: deploys install at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
+                    </p>
+                  </form>
                 </div>
 
                 {/* Workflow files + custom prompt */}

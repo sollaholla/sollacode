@@ -524,6 +524,16 @@ export interface VibeBoardsShape {
     context: VibeProjectContext,
   ) => Effect.Effect<"superseded" | "deferred" | "ready", VibeError>;
 
+  /**
+   * The live pre-install drain bound, in minutes, of a deploy workspace.
+   * Read on every pass so the owner can shorten or end a wait in progress.
+   */
+  readonly preInstallDrainMinutes: (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) => Effect.Effect<number, VibeError>;
+
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
     readonly threadId: ThreadId;
@@ -801,6 +811,12 @@ export function toVibeReleaseHistoryEntry(
       : {}),
     ...(record.deployNotBefore ? { deployNotBefore: record.deployNotBefore } : {}),
     ...(record.deployedCommit ? { deployedCommit: record.deployedCommit } : {}),
+    // A queued deploy shows only a live wait. Any other status shows how its
+    // attempt started; a requeue keeps the previous record until it starts.
+    ...(record.deployDrain &&
+    (record.deployStatus === "queued") === (record.deployDrain.state === "waiting")
+      ? { deployDrain: record.deployDrain }
+      : {}),
     ...(record.carriedBy ? { carriedBy: record.carriedBy } : {}),
     pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
     releaseId: record.releaseId,
@@ -1628,6 +1644,7 @@ export const make = Effect.gen(function* () {
         deployMode: "manual",
         deployQueuePolicy: "every",
         autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
         deployWorkflowFiles: [],
         deployPrompt: null,
         deployModelSelection: null,
@@ -1649,6 +1666,7 @@ export const make = Effect.gen(function* () {
     deployMode: "manual",
     deployQueuePolicy: "every",
     autoDeploySettleMinutes: 0,
+    preInstallDrainMinutes: 0,
     deployWorkflowFiles: [],
     deployPrompt: null,
     deployModelSelection: null,
@@ -1685,6 +1703,7 @@ export const make = Effect.gen(function* () {
           deployMode: board.deployMode,
           deployQueuePolicy: board.deployQueuePolicy,
           autoDeploySettleMinutes: board.autoDeploySettleMinutes,
+          preInstallDrainMinutes: board.preInstallDrainMinutes,
           deployWorkflowFiles: board.deployWorkflowFiles,
           deployPrompt: board.deployPrompt,
           deployModelSelection: board.deployModelSelection,
@@ -2155,6 +2174,15 @@ export const make = Effect.gen(function* () {
         !state.findSuperseding(candidate),
     );
   });
+
+  const preInstallDrainMinutes: VibeBoardsShape["preInstallDrainMinutes"] = (
+    board,
+    context,
+    workspaceRoot,
+  ) =>
+    workspaceSettings(board, context, workspaceRoot).pipe(
+      Effect.map((settings) => settings.preInstallDrainMinutes),
+    );
 
   const queuedDeployOrder: VibeBoardsShape["queuedDeployOrder"] = (release, board, context) =>
     loadDeployScopeState(board, context, [release]).pipe(
@@ -2692,6 +2720,7 @@ export const make = Effect.gen(function* () {
         if (
           input.deployQueuePolicy !== undefined ||
           input.autoDeploySettleMinutes !== undefined ||
+          input.preInstallDrainMinutes !== undefined ||
           input.deployMode !== undefined ||
           nextDeployWorkflowFiles !== undefined ||
           nextDeployPrompt !== undefined ||
@@ -2717,6 +2746,9 @@ export const make = Effect.gen(function* () {
               : {}),
             ...(input.autoDeploySettleMinutes !== undefined
               ? { autoDeploySettleMinutes: input.autoDeploySettleMinutes }
+              : {}),
+            ...(input.preInstallDrainMinutes !== undefined
+              ? { preInstallDrainMinutes: input.preInstallDrainMinutes }
               : {}),
             ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
             ...(nextDeployWorkflowFiles !== undefined
@@ -6190,6 +6222,7 @@ export const make = Effect.gen(function* () {
         deployMode: board.deployMode ?? "manual",
         deployQueuePolicy: board.deployQueuePolicy,
         autoDeploySettleMinutes: board.autoDeploySettleMinutes,
+        preInstallDrainMinutes: board.preInstallDrainMinutes,
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],
         deployPrompt: board.deployPrompt ?? null,
         deployModelSelection: board.deployModelSelection ?? null,
@@ -7750,6 +7783,7 @@ export const make = Effect.gen(function* () {
     acknowledgeDeployFailure,
     carryCandidates,
     queuedDeployOrder,
+    preInstallDrainMinutes,
     reportProgress,
     submitWork,
     ciReceipts,

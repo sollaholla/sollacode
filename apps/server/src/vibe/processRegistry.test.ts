@@ -29,7 +29,8 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
-import { makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import { decodeSnapshot, makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import * as Option from "effect/Option";
 
 const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const fromJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
@@ -544,6 +545,12 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           const warning = yield* restarted.recovery(thread);
           assert.include(warning?.text, "Surviving processes");
           assert.include(warning?.text, String(pid));
+          // launchd adopted the orphan: the restart-impact list may name it.
+          const [saved] = yield* sql<{
+            snapshot: string;
+          }>`SELECT snapshot FROM vibe_process_sessions WHERE token=${token}`;
+          const members = Option.getOrThrow(decodeSnapshot(saved?.snapshot ?? ""));
+          assert.isTrue(members.find((member) => member.pid === pid)?.detached);
           yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
           yield* restarted.sweep;
           yield* Effect.promise(() => exited);
@@ -833,11 +840,33 @@ it("strips stale launch credentials from an untracked chat", () => {
 
 it("parses only known Windows job members, never a command name", () => {
   const token = "a".repeat(32);
-  assert.throws(() => parseWindowsJobs(token + " 1 110 app", new Set([token])));
+  assert.throws(() => parseWindowsJobs(token + " 1 110 0 app", new Set([token])));
   const executable = String.raw`C:\Example Tools\runner.exe`;
+  // The detached flag is required, so an older listing cannot shift the path.
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])),
+  );
+  assert.throws(() =>
+    parseWindowsJobs(token + " 420 132123456789012345 2 " + executable, new Set([token])),
+  );
   assert.deepEqual(
-    parseWindowsJobs(token + " 420 132123456789012345 " + executable, new Set([token])).get(token),
-    [{ pid: 420, started: "132123456789012345", executable, group: 0 }],
+    parseWindowsJobs(
+      [
+        token + " 420 132123456789012345 0 " + executable,
+        token + " 421 132123456789012346 1 " + String.raw`C:\Unity\1 Unity.exe`,
+      ].join("\r\n"),
+      new Set([token]),
+    ).get(token),
+    [
+      { pid: 420, started: "132123456789012345", executable, group: 0 },
+      {
+        pid: 421,
+        started: "132123456789012346",
+        executable: String.raw`C:\Unity\1 Unity.exe`,
+        group: 0,
+        detached: true,
+      },
+    ],
   );
   assert.throws(() => parseWindowsJobs("x".repeat(1024 * 1024 + 1), new Set([token])));
 });
