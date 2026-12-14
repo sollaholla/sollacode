@@ -273,18 +273,40 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.equal(absentRoot.status, "problem");
     NodeAssert.match(absentRoot.detail, /^Not in the repository's HEAD/u);
 
-    // A state folder inside the repository cannot be trusted.
+    // A state folder inside the repository cannot be trusted, so its matching pins start nothing.
     const inner = NodePath.join(repo, ".solla-state");
     NodeFS.mkdirSync(inner);
-    writeConfig({ version: 1, projects: [{ ...project(), git: gitPin }] }, inner);
+    writeConfig(
+      {
+        version: 1,
+        projects: [
+          {
+            ...project(),
+            codex,
+            git: gitPin,
+            commands: [{ ...command, argv: [program()], includeRoots: ["src"] }],
+          },
+        ],
+      },
+      inner,
+    );
     const overlap = await checkVerificationConfig({
       stateDir: inner,
       runsDirectory: NodePath.join(root, "runs"),
       windows: true,
     });
-    const state = find(overlap.projects[0]!.checks, "state folder");
+    const overlapChecks = overlap.projects[0]!.checks;
+    const state = find(overlapChecks, "state folder");
     NodeAssert.equal(state.status, "problem");
     NodeAssert.match(state.detail, /state folder is inside this repository/u);
+    for (const name of [
+      "codex hash",
+      "codex version",
+      "git hash",
+      "git version",
+      "command unit-tests include roots",
+    ])
+      NodeAssert.equal(find(overlapChecks, name).status, "skipped", name);
   });
 
   it("reports a repository that does not resolve and tools that are missing", async () => {
@@ -296,5 +318,21 @@ describe.skipIf(isWindows)("owner settings check", () => {
     NodeAssert.equal(find(checks, "repositoryRoot").status, "problem");
     NodeAssert.equal(find(checks, "codex path").detail, "No file at codex.path.");
     NodeAssert.equal(find(checks, "git version").status, "skipped");
+
+    // Matching pins are neither hashed nor started while the repository is unknown.
+    writeConfig({
+      version: 1,
+      projects: [
+        {
+          ...project(),
+          repositoryRoot: NodePath.join(root, "gone"),
+          codex: fakeCodex(),
+          git: gitPin,
+        },
+      ],
+    });
+    const unresolved = (await run()).projects[0]!.checks;
+    for (const name of ["codex hash", "codex version", "git hash", "git version"])
+      NodeAssert.equal(find(unresolved, name).status, "skipped", name);
   });
 });

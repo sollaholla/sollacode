@@ -98,17 +98,27 @@ export function hostCheck(windows = isWindows): ConfigCheck {
       );
 }
 
+/**
+ * Whether a project's pins may be hashed and run. Like the runner, a
+ * repository that does not resolve, or that holds Solla's state folder (so the
+ * settings file itself may be repository-written), starts nothing.
+ */
+type Trust = { readonly root: string } | { readonly untrusted: string };
+
 interface ToolState {
   /** The tool exists, matches its pin and sits outside the repository. */
   readonly usable: boolean;
   readonly checks: ReadonlyArray<ConfigCheck>;
 }
 
-/** Existence, pinned hash and location of codex or git; never runs it. */
+/**
+ * Existence, pinned hash and location of codex or git; never runs it. Pins
+ * from settings that cannot be trusted are not even hashed.
+ */
 async function checkPinnedTool(
   label: "codex" | "git",
   pin: { readonly path: string; readonly sha256: string },
-  repositoryRoot: string | undefined,
+  trust: Trust,
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<ToolState> {
@@ -118,6 +128,13 @@ async function checkPinnedTool(
       checks: [problem(`${label} path`, `No file at ${label}.path.`)],
     };
   const checks: ConfigCheck[] = [ok(`${label} path`, `${label}.path exists.`)];
+  if ("untrusted" in trust) {
+    checks.push(
+      skipped(`${label} hash`, trust.untrusted),
+      skipped(`${label} location`, trust.untrusted),
+    );
+    return { usable: false, checks };
+  }
   const actual = await hashFile(pin.path, maxBytes, signal);
   const matches = actual === pin.sha256;
   checks.push(
@@ -130,17 +147,14 @@ async function checkPinnedTool(
             : `${label} could not be hashed (unreadable or too large).`,
         ),
   );
-  const inside =
-    repositoryRoot !== undefined && insideCheckout(NodePath.dirname(pin.path), repositoryRoot);
+  const inside = insideCheckout(NodePath.dirname(pin.path), trust.root);
   checks.push(
-    repositoryRoot === undefined
-      ? skipped(`${label} location`, "Needs a repositoryRoot that resolves.")
-      : inside
-        ? problem(
-            `${label} location`,
-            `${label} is installed inside the repository; install it outside.`,
-          )
-        : ok(`${label} location`, `${label} is outside the repository.`),
+    inside
+      ? problem(
+          `${label} location`,
+          `${label} is installed inside the repository; install it outside.`,
+        )
+      : ok(`${label} location`, `${label} is outside the repository.`),
   );
   return { usable: matches && !inside, checks };
 }
@@ -199,22 +213,28 @@ async function checkProject(
       ? ok("repositoryRoot", "repositoryRoot resolves to a folder.")
       : problem("repositoryRoot", "repositoryRoot does not resolve to a folder."),
   );
-  const root = resolves ? project.repositoryRoot : undefined;
+  const overlaps = resolves && stateOverlaps(stateDir, project.repositoryRoot);
   checks.push(
-    root === undefined
+    !resolves
       ? skipped("state folder", "Needs a repositoryRoot that resolves.")
-      : stateOverlaps(stateDir, root)
+      : overlaps
         ? problem(
             "state folder",
             "Solla's state folder is inside this repository, so runner settings and receipts cannot be trusted. Move the state folder outside it.",
           )
         : ok("state folder", "Solla's state folder is outside the repository."),
   );
+  const trust: Trust = !resolves
+    ? { untrusted: "Needs a repositoryRoot that resolves." }
+    : overlaps
+      ? { untrusted: "Not checked while Solla's state folder is inside this repository." }
+      : { root: project.repositoryRoot };
+  const unusable = (label: string) =>
+    "untrusted" in trust ? trust.untrusted : `Needs a matching ${label} outside the repository.`;
 
-  const codex = await checkPinnedTool("codex", project.codex, root, MAX_HASHED_TOOL_BYTES, signal);
+  const codex = await checkPinnedTool("codex", project.codex, trust, MAX_HASHED_TOOL_BYTES, signal);
   checks.push(...codex.checks);
-  if (!codex.usable)
-    checks.push(skipped("codex version", "Needs a matching codex outside the repository."));
+  if (!codex.usable) checks.push(skipped("codex version", unusable("codex")));
   else {
     const cwd = ensurePrivateDirectory(runsDirectory);
     const version = cwd ? await readCodexVersion(project.codex.path, cwd, signal) : undefined;
@@ -227,11 +247,10 @@ async function checkProject(
     );
   }
 
-  const gitTool = await checkPinnedTool("git", project.git, root, MAX_GIT_BINARY_BYTES, signal);
+  const gitTool = await checkPinnedTool("git", project.git, trust, MAX_GIT_BINARY_BYTES, signal);
   checks.push(...gitTool.checks);
   let gitWorks = false;
-  if (!gitTool.usable || root === undefined)
-    checks.push(skipped("git version", "Needs a matching git outside a repository that resolves."));
+  if (!gitTool.usable || "untrusted" in trust) checks.push(skipped("git version", unusable("git")));
   else
     try {
       const store = await openObjectStore(project, signal);
@@ -247,8 +266,8 @@ async function checkProject(
     }
 
   let head: CommitIdentity | string = "Needs a working pinned git.";
-  if (gitWorks && root !== undefined && project.commands.some((command) => command.includeRoots)) {
-    const commit = headCommit(root);
+  if (gitWorks && "root" in trust && project.commands.some((command) => command.includeRoots)) {
+    const commit = headCommit(trust.root);
     if (!commit) head = "The repository's HEAD could not be read from .git.";
     else
       try {
