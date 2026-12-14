@@ -68,7 +68,9 @@ export const VerificationReceipt = Schema.Struct({
     codexVersion: Schema.optionalKey(Text(200)),
     platform: Text(32),
     windowsMxc: Schema.Boolean,
-    containment: Schema.optionalKey(Schema.Literals(["windows-mxc", "macos-seatbelt"])),
+    containment: Schema.optionalKey(
+      Schema.Literals(["windows-mxc", "macos-seatbelt", "host-worktree"]),
+    ),
   }),
   adHoc: Schema.optionalKey(Schema.Boolean),
   tool: Schema.optionalKey(Schema.Struct({ path: Text(1024), sha256: Text(64) })),

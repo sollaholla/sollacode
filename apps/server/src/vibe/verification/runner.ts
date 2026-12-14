@@ -30,6 +30,7 @@ import {
 import {
   type RunLayout,
   expandArgv,
+  hostVerificationEnv,
   prepareRunDirectories,
   runLayout,
   sandboxArgs,
@@ -103,6 +104,16 @@ export interface RunRequest {
   readonly now: () => string;
   readonly signal?: AbortSignal;
   readonly adHoc?: boolean;
+  /**
+   * `sandbox` (default) copies a commit snapshot and runs inside `codex sandbox`.
+   * `host-worktree` (Full-Access ad-hoc runs only) checks out the exact commit
+   * into a disposable detached git worktree and runs the resolved native tool
+   * directly on the host with a sanitized environment, process-tree limits, and
+   * Builder worktree integrity checks.
+   */
+  readonly executionMode?: "sandbox" | "host-worktree";
+  /** Optional Builder worktree path checked for unintended mutation during host-worktree runs. */
+  readonly builderWorktreePath?: string;
   /** Ad-hoc mode: link repository node_modules read-only into the snapshot while rewriting workspace links to snapshot files. */
   readonly linkNodeModules?: boolean;
   /** Optional validated repo-relative subdirectory inside the snapshot. */
@@ -243,8 +254,10 @@ export function receiptKey(
 /** A receipt that is not running yet, so it can be saved before any work starts. */
 export function startingReceipt(request: RunRequest): VerificationReceipt {
   const platform = isWindows ? "windows" : NodeOS.type() === "Darwin" ? "macos" : "linux";
-  const containment =
-    platform === "windows"
+  const hostWorktree = request.executionMode === "host-worktree";
+  const containment = hostWorktree
+    ? ("host-worktree" as const)
+    : platform === "windows"
       ? ("windows-mxc" as const)
       : platform === "macos"
         ? ("macos-seatbelt" as const)
@@ -263,12 +276,61 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
       codexPath: request.project.codex.path,
       codexSha256: request.project.codex.sha256,
       platform,
-      windowsMxc: isWindows,
+      windowsMxc: !hostWorktree && isWindows,
       ...(containment ? { containment } : {}),
     },
     ...(request.adHoc ? { adHoc: true } : {}),
     artifacts: [],
     startedAt: request.now(),
+  };
+}
+
+function pathInsideDirectory(candidate: string, parent: string): boolean {
+  try {
+    const realCandidate = NodeFS.realpathSync.native(candidate);
+    const realParent = NodeFS.realpathSync.native(parent);
+    const a = isWindows ? realCandidate.toLowerCase() : realCandidate;
+    const b = isWindows ? realParent.toLowerCase() : realParent;
+    const prefix = b.endsWith(NodePath.sep) ? b : b + NodePath.sep;
+    return a === b || a.startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
+
+async function inspectWorktreeState(
+  gitPath: string,
+  worktreePath: string,
+  tmpDir: string,
+  signal?: AbortSignal,
+): Promise<{ readonly head: string; readonly trackedClean: boolean } | undefined> {
+  if (!NodeFS.existsSync(worktreePath)) return undefined;
+  const env = hostVerificationEnv({ tmpDir, windows: isWindows });
+  const head = await runProcess({
+    program: gitPath,
+    args: ["-C", worktreePath, "rev-parse", "HEAD"],
+    cwd: worktreePath,
+    env,
+    timeoutMs: 15_000,
+    maxOutputBytes: 4096,
+    ...(signal ? { signal } : {}),
+  });
+  if (head.exitCode !== 0) return undefined;
+  const headSha = head.stdout.toString("utf8").trim();
+  if (!/^[0-9a-f]{40,64}$/iu.test(headSha)) return undefined;
+  const status = await runProcess({
+    program: gitPath,
+    args: ["-C", worktreePath, "status", "--porcelain", "--untracked-files=no"],
+    cwd: worktreePath,
+    env,
+    timeoutMs: 15_000,
+    maxOutputBytes: 256 * 1024,
+    ...(signal ? { signal } : {}),
+  });
+  if (status.exitCode !== 0) return undefined;
+  return {
+    head: headSha,
+    trackedClean: status.stdout.toString("utf8").trim().length === 0,
   };
 }
 
@@ -307,6 +369,251 @@ export async function runVerification(request: RunRequest): Promise<Verification
   const interrupted = () => finish("interrupted", "the run was stopped");
   if (stopped()) return interrupted();
   if (command.unsupported) return finish("unsupported", command.unsupported);
+
+  if (request.executionMode === "host-worktree") {
+    const limits = limitsFor(project);
+    const gitSha = await hashFile(project.git.path, MAX_HASHED_TOOL_BYTES, signal);
+    if (stopped()) return interrupted();
+    if (gitSha !== project.git.sha256)
+      return finish("unsupported", "git does not match the verified host binary hash");
+    const runsRoot = ensurePrivateDirectory(request.runsDirectory);
+    if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
+
+    const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
+    const hostTmp = NodePath.join(layout.root, "tmp");
+    const emptyHooks = NodePath.join(layout.root, "empty-hooks");
+    let worktreeCreated = false;
+    try {
+      const identity = await resolveCommit(project, request.commit, signal);
+      if (stopped()) return interrupted();
+      const diskStats = NodeFS.statfsSync(runsRoot);
+      if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
+        return finish("unsupported", "free disk space is below the reserve");
+      }
+      NodeFS.mkdirSync(layout.root, { mode: 0o700 });
+      NodeFS.mkdirSync(hostTmp, { mode: 0o700 });
+      NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
+      receipt = { ...receipt, tree: identity.tree };
+      saveReceipt(request.store, receipt);
+
+      const gitEnv = hostVerificationEnv({ tmpDir: hostTmp, windows: isWindows });
+      const worktreeAdd = await runProcess({
+        program: project.git.path,
+        args: [
+          "-c",
+          `core.hooksPath=${emptyHooks}`,
+          ...(isWindows ? ["-c", "core.longpaths=true"] : []),
+          "-C",
+          project.repositoryRoot,
+          "worktree",
+          "add",
+          "--detach",
+          "--force",
+          layout.work,
+          identity.commit,
+        ],
+        cwd: runsRoot,
+        env: gitEnv,
+        timeoutMs: 180_000,
+        maxOutputBytes: 1024 * 1024,
+        ...(signal ? { signal } : {}),
+      });
+      if (stopped()) return interrupted();
+      if (worktreeAdd.exitCode !== 0) {
+        const detail = tail(worktreeAdd.stderr).trim().split(/\r?\n/u).slice(-3).join(" ").trim();
+        return finish(
+          "failed",
+          detail
+            ? `could not create verification worktree: ${detail}`
+            : "could not create verification worktree",
+        );
+      }
+      worktreeCreated = true;
+
+      const isolatedPath =
+        pathInsideDirectory(layout.work, runsRoot) &&
+        !pathInsideDirectory(layout.work, project.repositoryRoot) &&
+        (!request.builderWorktreePath ||
+          !NodeFS.existsSync(request.builderWorktreePath) ||
+          !pathInsideDirectory(layout.work, request.builderWorktreePath));
+      const headCheck = await runProcess({
+        program: project.git.path,
+        args: ["-C", layout.work, "rev-parse", "HEAD"],
+        cwd: layout.work,
+        env: gitEnv,
+        timeoutMs: 15_000,
+        maxOutputBytes: 4096,
+        ...(signal ? { signal } : {}),
+      });
+      const exactCommit =
+        headCheck.exitCode === 0 && headCheck.stdout.toString("utf8").trim() === identity.commit;
+      const isolationPassed = isolatedPath && exactCommit;
+      receipt = {
+        ...receipt,
+        selfTest: {
+          passed: isolationPassed,
+          checks: [
+            { name: "isolated-detached-worktree", passed: isolationPassed },
+            { name: "sanitized-host-env", passed: true },
+          ],
+        },
+      };
+      if (!isolationPassed) {
+        return finish(
+          "unsupported",
+          "verification worktree isolation or commit check did not pass",
+        );
+      }
+
+      const linkedNodeModules = request.linkNodeModules
+        ? linkReadOnlyNodeModules(project.repositoryRoot, layout.work)
+        : [];
+      const commandCwd = request.cwdRelative
+        ? NodePath.join(layout.work, request.cwdRelative)
+        : layout.work;
+      if (request.cwdRelative) {
+        const stat = NodeFS.statSync(commandCwd, { throwIfNoEntry: false });
+        if (!stat?.isDirectory() || !pathInsideDirectory(commandCwd, layout.work)) {
+          return finish(
+            "failed",
+            `cwd '${request.cwdRelative}' does not exist inside commit ${identity.commit.slice(0, 12)}`,
+          );
+        }
+      }
+
+      const program = command.argv[0]!;
+      const toolSha = await hashFile(program, MAX_HASHED_TOOL_BYTES, signal);
+      if (stopped()) return interrupted();
+      if (!toolSha) return finish("unsupported", "the command's program is missing or unreadable");
+      receipt = { ...receipt, tool: { path: program, sha256: toolSha } };
+
+      const worktreeBefore = request.builderWorktreePath
+        ? await inspectWorktreeState(project.git.path, request.builderWorktreePath, hostTmp, signal)
+        : undefined;
+      if (worktreeBefore) {
+        receipt = { ...receipt, worktreeBefore };
+      }
+
+      const extraPath = [
+        ...(linkedNodeModules.length > 0
+          ? [NodePath.join(layout.work, "node_modules", ".bin")]
+          : []),
+        ...(request.extraPath ?? []),
+      ];
+      const extraEnv: Record<string, string> = {
+        ...project.env,
+        npm_config_manage_package_manager_versions: "false",
+      };
+      const outcome = await runProcess({
+        program,
+        args: command.argv.slice(1),
+        cwd: commandCwd,
+        env: hostVerificationEnv({
+          tmpDir: hostTmp,
+          owner: extraEnv,
+          windows: isWindows,
+          extraPath,
+        }),
+        timeoutMs: command.timeoutSeconds * 1000,
+        maxOutputBytes: limits.maxOutputBytes,
+        ...(signal ? { signal } : {}),
+        guard: () => {
+          const stats = NodeFS.statfsSync(layout.root);
+          if (stats.bavail * stats.bsize < limits.diskReserveBytes)
+            return "free disk space fell below the reserve";
+          if (limits.memoryReserveBytes > 0 && NodeOS.freemem() < limits.memoryReserveBytes)
+            return "free memory fell below the reserve";
+          return undefined;
+        },
+      });
+
+      const worktreeAfter =
+        worktreeBefore && request.builderWorktreePath
+          ? await inspectWorktreeState(
+              project.git.path,
+              request.builderWorktreePath,
+              hostTmp,
+              signal,
+            )
+          : undefined;
+      if (worktreeAfter) {
+        receipt = { ...receipt, worktreeAfter };
+      }
+
+      const unittest = command.summary ? parseUnittestSummary(outcome.stderr) : undefined;
+      receipt = {
+        ...receipt,
+        process: {
+          exitCode: outcome.exitCode,
+          signal: outcome.signal,
+          timedOut: outcome.timedOut,
+          outputLimit: outcome.outputLimit,
+          survivors: outcome.survivors,
+          durationMs: outcome.durationMs,
+        },
+        ...(unittest ? { unittest } : {}),
+        stdoutTail: tail(outcome.stdout),
+        stderrTail: tail(outcome.stderr),
+      };
+      if (stopped()) return interrupted();
+
+      const keep = (name: string, data: Uint8Array) => {
+        const artifact: ReceiptArtifact = storeArtifact(
+          request.store,
+          receipt.receiptId,
+          name,
+          data,
+        );
+        receipt = { ...receipt, artifacts: [...receipt.artifacts, artifact] };
+      };
+      if (command.captureStdout) {
+        keep("stdout.txt", outcome.stdout);
+        keep("stderr.txt", outcome.stderr);
+      }
+
+      if (outcome.stoppedBy) return finish("failed", outcome.stoppedBy);
+      if (outcome.timedOut) return finish("failed", "timed out");
+      if (outcome.outputLimit) return finish("failed", "output exceeded its limit");
+      if (outcome.survivors) return finish("failed", "processes outlived the command");
+      if (
+        worktreeBefore &&
+        worktreeAfter &&
+        (worktreeBefore.head !== worktreeAfter.head ||
+          (worktreeBefore.trackedClean && !worktreeAfter.trackedClean))
+      ) {
+        return finish("failed", "the Builder's worktree changed during verification");
+      }
+      if (outcome.exitCode !== 0)
+        return finish("failed", `exited with ${outcome.exitCode ?? outcome.signal ?? "no status"}`);
+      if (command.summary && !unittest)
+        return finish("failed", "no unittest summary in the output");
+      if (unittest && (!unittest.ok || unittest.failures > 0 || unittest.errors > 0))
+        return finish("failed", "unit tests failed");
+      if (unittest && unittest.ran === 0) return finish("failed", "no tests ran");
+      return finish("passed");
+    } catch (error) {
+      if (stopped()) return interrupted();
+      return finish(
+        error instanceof SnapshotRefused ? "unsupported" : "failed",
+        error instanceof SnapshotRefused
+          ? `snapshot refused: ${error.reason}`
+          : "the run could not complete",
+      );
+    } finally {
+      await removeRunFolder(layout.root);
+      if (worktreeCreated) {
+        await runProcess({
+          program: project.git.path,
+          args: ["-C", project.repositoryRoot, "worktree", "prune", "--expire", "now"],
+          cwd: runsRoot,
+          env: hostVerificationEnv({ tmpDir: NodeOS.tmpdir(), windows: isWindows }),
+          timeoutMs: 30_000,
+          maxOutputBytes: 64 * 1024,
+        }).catch(() => undefined);
+      }
+    }
+  }
+
   // Windows uses the unelevated MXC sandbox; macOS uses Codex's Seatbelt
   // profile plus process-group cleanup and survivor detection. Both require
   // runSelfTest to prove filesystem and network isolation before every run.
