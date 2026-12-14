@@ -291,6 +291,9 @@ function Request-AppQuit {
       Start-Sleep -Milliseconds 250
       $remaining = @(Get-AppProcesses)
     } while ($remaining.Count -gt 0 -and (Get-Date) -lt $quitDeadline)
+    if ($remaining.Count -gt 0) {
+      Write-Warning "Solla Code did not quit within 45 seconds; stopping it."
+    }
   } catch {
     # Stop-ExactAppProcesses still stops the app; this only makes it graceful.
     Write-Warning "Could not ask Solla Code to quit: $($_.Exception.Message)"

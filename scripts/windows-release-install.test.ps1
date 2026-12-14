@@ -182,6 +182,7 @@ function Start-InteractiveAppTask($Arguments) {
 }
 function Remove-InteractiveAppTask($Task) { $script:removedTask = $Task }
 
+$WarningPreference = 'SilentlyContinue'
 $script:taskError = $false
 $script:elapsed = 0
 $script:appExitAt = 3000
@@ -199,7 +200,6 @@ if ($script:elapsed -lt 45000 -or $script:elapsed -gt 45500) { throw "Expected a
 $script:taskError = $true
 $script:elapsed = 0
 $script:removedTask = $null
-$WarningPreference = 'SilentlyContinue'
 Request-AppQuit
 if ($script:elapsed -ne 0 -or $null -ne $script:removedTask) { throw 'A failed quit request should fall through to the forced stop' }
 
