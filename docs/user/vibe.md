@@ -115,7 +115,7 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 
 Updates install immediately. When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
 
-Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.
+Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. Windows tracks every process in the session's job. On macOS, a detached process that clears its environment is found only through a launcher or an intermediate process that Vibe recorded while it was running, so a tool started through a short-lived shell with a cleared environment may be missed. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.
 
 ## Storage, worktrees & cleanup
 
