@@ -171,7 +171,9 @@ A release containing only recovery work escalates to **Needs you** after a faile
 
 ## Choose a deploy queue
 
-In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** holds those older releases for explicit approval if a newer deployment fails in the same directory and branch. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+In **Release → Deploy**, choose a queue for the deployment directory. **Every release** is the default. Older queued releases can run after a newer failure. **Newest only** retires a queued release, including one still in its auto-deploy delay, as soon as a newer deployment in the same directory and branch starts or succeeds with all of that release's commits. The release shows **Superseded by** the newer version, no longer counts as queued, and never deploys, even after a restart or if that newer deployment later fails. Retry the newest release instead. A queued release whose commits the newer deployment does not contain waits its turn. If a newer deployment fails, Newest only holds such releases for explicit approval. A running deploy keeps going. Use **History** to approve an eligible held release or retry the newest one. A newer success supersedes older releases without marking them successful.
+
+Newest only applies if the deployment directory uses it now or the deploy was approved under it, so switching to it also retires deploys approved earlier. A newer deployment contains a release's commits when each one is an ancestor of its pinned commit, or, for a deploy approved under Every release, of that release's own landed commits.
 
 For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
 

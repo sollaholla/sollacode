@@ -88,6 +88,8 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           (yield* excluded).map((row) => ({ ...row })),
           before.map((row) => ({ ...row, duplicate_of: null })),
         );
+        // The store reads columns later migrations add; they leave these rows unchanged.
+        yield* runMigrations();
         const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
         assert.strictEqual(older.deployStatus, null);
         assert.strictEqual(older.duplicateOf, "twin");

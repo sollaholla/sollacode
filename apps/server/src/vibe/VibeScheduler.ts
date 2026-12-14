@@ -105,6 +105,7 @@ import type {
 } from "../persistence/Services/VibeStore.ts";
 import {
   clearCancelledVibeDeploy,
+  releaseLabel,
   hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
@@ -5973,6 +5974,20 @@ export const make = Effect.gen(function* () {
     });
   };
 
+  /**
+   * Retires a superseded deploy. Call with the board lock held and a freshly read row. A
+   * labelled supersede is a terminal, persisted state; a still-running crash-recovered row or
+   * an unlabelled ("Every release") supersede keeps the previous clear-only behavior.
+   */
+  const retireSupersededDeploy = (latest: VibeReleaseRecord, by: string | null) =>
+    (by === null ? Effect.succeed(false) : store.supersedeQueuedDeploy(latest.releaseId, by)).pipe(
+      Effect.flatMap((retired) =>
+        retired ? Effect.void : store.saveRelease(clearCancelledVibeDeploy(latest)),
+      ),
+      Effect.mapError(storeFailure("saving the release")),
+      Effect.andThen(boards.changed(latest.projectId)),
+    );
+
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {
       if (release.deployStatus !== "queued" && release.deployStatus !== "running") return;
@@ -6018,11 +6033,8 @@ export const make = Effect.gen(function* () {
             });
             if (Option.isSome(contextOpt)) {
               const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
-              if (order === "superseded") {
-                yield* store
-                  .saveRelease(clearCancelledVibeDeploy(latest))
-                  .pipe(Effect.mapError(storeFailure("saving the release")));
-                yield* boards.changed(release.projectId);
+              if (order.kind === "superseded") {
+                yield* retireSupersededDeploy(latest, order.by);
                 return;
               }
             }
@@ -6074,16 +6086,24 @@ export const make = Effect.gen(function* () {
       // Start a fresh agent only after rechecking superseding, queue order, and approved paths.
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
         const order = yield* boards.queuedDeployOrder(release, board, context);
-        if (order === "superseded") {
-          yield* patchRelease(release, (latest) =>
-            latest.deployStatus === release.deployStatus &&
-            latest.deployThreadId === release.deployThreadId
-              ? clearCancelledVibeDeploy(latest)
-              : null,
+        if (order.kind === "superseded") {
+          yield* boards.withLock(
+            Effect.gen(function* () {
+              const current = yield* store
+                .getRelease(release.releaseId)
+                .pipe(Effect.mapError(storeFailure("loading the release")));
+              if (
+                Option.isNone(current) ||
+                current.value.deployStatus !== release.deployStatus ||
+                current.value.deployThreadId !== release.deployThreadId
+              )
+                return;
+              yield* retireSupersededDeploy(current.value, order.by);
+            }),
           );
           return;
         }
-        if (order === "deferred") return;
+        if (order.kind === "deferred") return;
         if (
           release.deployNotBefore &&
           (yield* Clock.currentTimeMillis) < Date.parse(release.deployNotBefore)
@@ -6158,14 +6178,11 @@ export const make = Effect.gen(function* () {
               latestBoard,
               latestContextOpt.value,
             );
-            if (recheckedOrder === "superseded") {
-              yield* store
-                .saveRelease(clearCancelledVibeDeploy(latest))
-                .pipe(Effect.mapError(storeFailure("saving the release")));
-              yield* boards.changed(release.projectId);
+            if (recheckedOrder.kind === "superseded") {
+              yield* retireSupersededDeploy(latest, recheckedOrder.by);
               return null;
             }
-            if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            if (recheckedOrder.kind === "deferred" || latestBoard.status === "paused") return null;
             if (
               latest.deployNotBefore &&
               (yield* Clock.currentTimeMillis) < Date.parse(latest.deployNotBefore)
@@ -6202,6 +6219,14 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveRelease(next)
               .pipe(Effect.mapError(storeFailure("saving the release")));
+            // The pin verified these older releases' commits by ancestry; their queued
+            // deploys can never add anything, so retire them as this deploy starts.
+            const carrierLabel = releaseLabel(next);
+            for (const carried of pin?.carriedReleases ?? []) {
+              yield* store
+                .supersedeQueuedDeploy(carried.releaseId, carrierLabel)
+                .pipe(Effect.mapError(storeFailure("retiring superseded deploys")));
+            }
             yield* boards.changed(release.projectId);
             return next;
           }),
