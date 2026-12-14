@@ -110,6 +110,7 @@ const model: ModelSelection = {
  */
 interface World {
   liveBuilder?: ThreadId;
+  liveBackgroundTaskThread?: ThreadId | undefined;
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
   readonly acceptedCommandIds: Set<string>;
@@ -401,8 +402,8 @@ const makeLayer = (
     projections,
     Layer.mock(ProviderService)({
       listSessions: () =>
-        Effect.sync(() =>
-          world.liveBuilder
+        Effect.sync(() => [
+          ...(world.liveBuilder
             ? [
                 {
                   threadId: world.liveBuilder,
@@ -413,8 +414,21 @@ const makeLayer = (
                   updatedAt: "2026-06-01T12:00:00.000Z",
                 },
               ]
-            : [],
-        ),
+            : []),
+          ...(world.liveBackgroundTaskThread
+            ? [
+                {
+                  threadId: world.liveBackgroundTaskThread,
+                  provider: ProviderDriverKind.make("claudeAgent"),
+                  runtimeMode: "full-access" as const,
+                  status: "ready" as const,
+                  activeBackgroundTaskCount: 1,
+                  createdAt: "2026-06-01T12:00:00.000Z",
+                  updatedAt: "2026-06-01T12:00:00.000Z",
+                },
+              ]
+            : []),
+        ]),
     }),
     engine,
     gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus),
@@ -13072,6 +13086,86 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
       );
+    },
+  );
+
+  it.effect(
+    "keeps a working builder active while shell or provider background tasks are live, and recovers needs-you on live background tasks",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Long background benchmark");
+        const workerThreadId = item.workerThreadId!;
+
+        // 1. Builder turn finishes while a shell-projected background task is running.
+        const startedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId: item.promptMessageId!,
+          state: "completed",
+        });
+        const existingShell = world.shells.get(workerThreadId)!;
+        world.shells.set(workerThreadId, {
+          ...existingShell,
+          session: {
+            threadId: workerThreadId,
+            status: "ready",
+            providerName: "claudeAgent",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: startedAt,
+          },
+          backgroundTasks: {
+            count: 1,
+            startedAt,
+            lastActivityAt: startedAt,
+          },
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 10_000));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+        // 2. Even past the 30-minute shell staleness window, a live provider session
+        // reporting activeBackgroundTaskCount > 0 keeps the builder working.
+        world.liveBackgroundTaskThread = workerThreadId;
+        yield* TestClock.adjust(Duration.minutes(45));
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 10_000));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+        // 3. Once both background task signals end without a hand-in, no-submit fires normally.
+        world.liveBackgroundTaskThread = undefined;
+        world.shells.set(workerThreadId, {
+          ...world.shells.get(workerThreadId)!,
+          backgroundTasks: null,
+        });
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 10_000));
+        yield* scheduler.drain;
+        const stalled = yield* getItem(item.itemId);
+        assert.strictEqual(stalled.status, "needs-you");
+        assert.strictEqual(stalled.attention?.kind, "no-submit");
+
+        // 4. If live background tasks appear on a needs-you builder, reconcileNeedsYou resumes it.
+        const resumedAt = DateTime.formatIso(yield* DateTime.now);
+        world.shells.set(workerThreadId, {
+          ...world.shells.get(workerThreadId)!,
+          backgroundTasks: {
+            count: 1,
+            startedAt: resumedAt,
+            lastActivityAt: resumedAt,
+          },
+        });
+        yield* scheduler.drain;
+        const recovered = Option.getOrThrow(yield* store.getItem(item.itemId));
+        assert.strictEqual(recovered.status, "working");
+      }).pipe(Effect.provide(makeLayer(world)));
     },
   );
 });

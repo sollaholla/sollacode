@@ -50,6 +50,7 @@ import {
   isPausedFailedSession,
   isUsageLockedError,
 } from "@t3tools/shared/threadPause";
+import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
   lowestVibeGrade,
   sameVibeWorkspacePath,
@@ -1081,6 +1082,19 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const providerHasLiveBackgroundTasks = Effect.fn("VibeScheduler.providerHasLiveBackgroundTasks")(
+    function* (threadId: ThreadId) {
+      if (Option.isNone(providers)) return false;
+      const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+        Effect.map((opt) => Option.getOrElse(opt, () => [])),
+      );
+      return sessions.some(
+        (s) => s.threadId === threadId && (s.activeBackgroundTaskCount ?? 0) > 0,
+      );
+    },
+  );
+
   // An interrupt cancels the delivery transactionally, but its asynchronous
   // teardown can leave a starting session behind. Never stop a provider here.
   const reconcileCancelledStart = Effect.fn("VibeScheduler.reconcileCancelledStart")(function* (
@@ -1220,14 +1234,20 @@ export const make = Effect.gen(function* () {
         }
         return { kind: "busy" };
       }
+      const shellHasLiveBackgroundTasks = (shellChat: OrchestrationThreadShell, nowMs: number) =>
+        shellChat.session?.status !== "error" &&
+        shellChat.session?.status !== "interrupted" &&
+        liveBackgroundTasks(shellChat, nowMs) !== null;
       const waiting =
         latest === null ||
         !TERMINAL_TURN_STATES.has(latest.state) ||
         // A completed steer uses the host turn, which can predate the prompt.
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
+        shellHasLiveBackgroundTasks(chat, now) ||
         chat.hasPendingUserInput ||
-        chat.hasPendingApprovals;
+        chat.hasPendingApprovals ||
+        (yield* providerHasLiveBackgroundTasks(input.threadId));
       if (waiting) {
         settleSeen.delete(input.threadId);
         return { kind: "busy" };
@@ -5732,7 +5752,13 @@ export const make = Effect.gen(function* () {
         const builderDispatch = item.attention?.kind === "dispatch-failed";
         const ownerQuestion = item.attention?.kind === "owner-question";
         if (ownerQuestion && shell.value.hasPendingUserInput) continue;
-        const active = vibeThreadHasActiveTurn(shell.value);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const active =
+          vibeThreadHasActiveTurn(shell.value) ||
+          (shell.value.session?.status !== "error" &&
+            shell.value.session?.status !== "interrupted" &&
+            liveBackgroundTasks(shell.value, nowMs) !== null) ||
+          (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : ownerQuestion

@@ -711,6 +711,58 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       }
     }),
   );
+  it.effect(
+    "tracks active Vibe ownership across resumable needs-you kinds and promotes queued workers on explicit user resume",
+    () =>
+      Effect.gen(function* () {
+        const { sql, first } = yield* fixture;
+        assert.isTrue(yield* first.isActiveOwner("ordinary-thread"));
+        assert.isTrue(yield* first.isActiveOwner("vibe-item:a"));
+
+        for (const kind of [
+          "usage-limit",
+          "turn-failed",
+          "no-submit",
+          "dispatch-failed",
+          "stopped",
+          "owner-question",
+          "review-cap",
+          "scheduler-timeout",
+          "merge-blocked",
+        ]) {
+          yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind=${kind} WHERE item_id='a'`;
+          assert.isTrue(
+            yield* first.isActiveOwner("vibe-item:a"),
+            `expected needs-you (${kind}) worker to stay resumable`,
+          );
+        }
+
+        // Non-resumable attention kinds and queued/done items are inactive owners.
+        yield* sql`UPDATE vibe_items SET status='needs-you', attention_kind='reviewer-edited' WHERE item_id='a'`;
+        assert.isFalse(yield* first.isActiveOwner("vibe-item:a"));
+        yield* sql`UPDATE vibe_items SET status='queued', attention_kind=NULL WHERE item_id='a'`;
+        assert.isFalse(yield* first.isActiveOwner("vibe-item:a"));
+        assert.isFalse(yield* first.activateQueuedForUserResume("ordinary-thread"));
+
+        // Blocked while a pending interrupt exists on the board.
+        yield* sql`INSERT INTO vibe_pending_interrupts(project_id,thread_id,command_id,requested_at) VALUES('p','vibe-item:b','cmd-1','now')`;
+        assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        yield* sql`DELETE FROM vibe_pending_interrupts`;
+
+        // Blocked while another priority deploy-recovery item is active on the board.
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json='{"releaseId":"r1"}', merge_priority=1, status='working' WHERE item_id='b'`;
+        assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json=NULL, merge_priority=0 WHERE item_id='b'`;
+
+        // Unblocked queued worker promotes cleanly to working and becomes an active owner.
+        assert.isTrue(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        assert.isTrue(yield* first.isActiveOwner("vibe-item:a"));
+        const [promoted] = yield* sql<{ status: string }>`
+          SELECT status FROM vibe_items WHERE item_id='a'
+        `;
+        assert.equal(promoted?.status, "working");
+      }),
+  );
 });
 it("revalidates the exact process before signaling a detached POSIX group", () => {
   const sent: number[] = [];

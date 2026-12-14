@@ -338,7 +338,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       WHERE i.item_id=${thread.split(":")[1] ?? ""}
         AND (i.status IN ('working','reviewing') OR (
           i.status='needs-you' AND i.worker_thread_id=${thread}
-          AND i.attention_kind IN ('usage-limit','turn-failed','no-submit','dispatch-failed','stopped')
+          AND i.attention_kind IN ('usage-limit','turn-failed','no-submit','dispatch-failed','stopped','owner-question','review-cap','scheduler-timeout','merge-blocked')
         ))
         AND (i.worker_thread_id=${thread} OR i.advisor_thread_id=${thread} OR EXISTS(
           SELECT 1 FROM vibe_reviews r WHERE r.review_id=i.active_review_id
@@ -538,5 +538,49 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           ),
     };
   });
-  return { start, finishLaunch, stop, sweep, recovery, admit };
+  const isActiveOwner = Effect.fn("VibeProcess.isActiveOwner")(function* (thread: string) {
+    if (!trackedThread(thread)) return true;
+    const entry = yield* owner(thread).pipe(Effect.orElseSucceed(() => undefined));
+    return entry !== undefined;
+  });
+
+  const activateQueuedForUserResume = Effect.fn("VibeProcess.activateQueuedForUserResume")(
+    function* (thread: string) {
+      if (!isVibeWorkerThreadId(thread)) return false;
+      const itemId = thread.split(":")[1] ?? "";
+      if (!itemId) return false;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const rows = yield* sql<{ item_id: string }>`
+        UPDATE vibe_items
+        SET status='working', attention_kind=NULL, attention_message=NULL, attention_at=NULL, updated_at=${now}
+        WHERE item_id=${itemId}
+          AND worker_thread_id=${thread}
+          AND status='queued'
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_pending_interrupts p WHERE p.project_id = vibe_items.project_id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_items b
+            WHERE b.project_id = vibe_items.project_id
+              AND b.item_id <> vibe_items.item_id
+              AND b.deploy_recovery_json IS NOT NULL
+              AND b.merge_priority = 1
+              AND b.status IN ('queued','working','reviewing','merging','needs-you')
+          )
+        RETURNING item_id
+      `;
+      return rows.length === 1;
+    },
+  );
+
+  return {
+    start,
+    finishLaunch,
+    stop,
+    sweep,
+    recovery,
+    admit,
+    isActiveOwner,
+    activateQueuedForUserResume,
+  };
 }
