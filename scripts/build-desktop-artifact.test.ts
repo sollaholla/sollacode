@@ -2,11 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/unstable/process";
+
+import {
+  parseWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_FILES,
+} from "./lib/windows-payload-manifest.ts";
 
 import {
   BuildCommandFailedError,
@@ -23,6 +30,9 @@ import {
   MACOS_SPEECH_TRANSCRIBER_EXTRA_RESOURCE,
   WINDOWS_ELEVATION_SERVICE_EXTRA_RESOURCE,
   UnsupportedDesktopBuildArchitectureError,
+  PayloadManifestUnsupportedPlatformError,
+  WindowsPayloadFileMissingError,
+  writeWindowsPayloadManifest,
   LinuxIconResizeError,
   localVpCommand,
   resolveDesktopRuntimeDependencies,
@@ -516,6 +526,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         verbose: Option.none(),
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -555,6 +566,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             verbose: Option.none(),
             wslPrebuild: Option.none(),
             resourceMonitorPrebuild: Option.none(),
+            payloadManifestOut: Option.none(),
           }),
         );
 
@@ -578,6 +590,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         verbose: Option.some(false),
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
       }).pipe(
         Effect.provide(
           ConfigProvider.layer(
@@ -598,5 +611,73 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.signed, false);
       assert.equal(resolved.verbose, false);
     }),
+  );
+  it.effect("accepts a payload manifest only for Windows builds", () =>
+    Effect.gen(function* () {
+      const input = (platform: "mac" | "linux" | "win") => ({
+        platform: Option.some(platform),
+        target: Option.none(),
+        arch: Option.some("x64" as const),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.some("release/windows-payload.json"),
+      });
+
+      const resolved = yield* resolveBuildOptions(input("win"));
+      assert.isTrue(resolved.payloadManifestOut?.endsWith("release/windows-payload.json"));
+      // Resolved against the repo root, so the build's cwd never matters.
+      assert.notEqual(resolved.payloadManifestOut, "release/windows-payload.json");
+
+      for (const platform of ["mac", "linux"] as const) {
+        const error = yield* Effect.flip(resolveBuildOptions(input(platform)));
+        assert.instanceOf(error, PayloadManifestUnsupportedPlatformError);
+        assert.equal(error.platform, platform);
+      }
+    }),
+  );
+  it.effect("fingerprints every Windows payload file and names a missing one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "windows-payload-" });
+      const unpackedDir = path.join(root, "win-unpacked");
+      const outputPath = path.join(root, "out", "windows-payload.json");
+      const write = (payloadPath: string, content: string) =>
+        Effect.gen(function* () {
+          const filePath = path.join(unpackedDir, ...payloadPath.split("/"));
+          yield* fs.makeDirectory(path.dirname(filePath), { recursive: true });
+          yield* fs.writeFileString(filePath, content);
+        });
+
+      const [asar, ...rest] = WINDOWS_PAYLOAD_FILES;
+      yield* write(asar, "abc");
+      const missing = yield* Effect.flip(writeWindowsPayloadManifest({ unpackedDir, outputPath }));
+      assert.instanceOf(missing, WindowsPayloadFileMissingError);
+      assert.equal(missing.payloadPath, rest[0]);
+      assert.isFalse(yield* fs.exists(outputPath));
+
+      for (const payloadPath of rest) yield* write(payloadPath, "");
+      yield* writeWindowsPayloadManifest({ unpackedDir, outputPath });
+      const manifest = parseWindowsPayloadManifest(yield* fs.readFileString(outputPath));
+      assert.deepStrictEqual(
+        manifest.files.map((file) => file.path),
+        [...WINDOWS_PAYLOAD_FILES],
+      );
+      // Known SHA-256 vectors for "abc" and the empty string.
+      assert.equal(
+        manifest.files[0]?.sha256,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      );
+      assert.equal(
+        manifest.files[1]?.sha256,
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      );
+    }).pipe(Effect.scoped),
   );
 });
