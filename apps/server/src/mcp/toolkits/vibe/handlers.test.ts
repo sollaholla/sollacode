@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
+import { VibeVerification } from "../../../vibe/verification/VibeVerification.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
@@ -212,7 +213,11 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
       ThreadId.make("vibe-review:item-1:1"),
       ThreadId.make("vibe-advisor:item-1:start"),
     ]) {
-      for (const action of ["list_boards", "release_history"] as const) {
+      for (const action of [
+        "list_boards",
+        "release_history",
+        "check_verification_config",
+      ] as const) {
         const error = yield* handleVibeBoard({ action }).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -317,6 +322,7 @@ it.effect(
         { action: "ship_release" as const },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
+        { action: "check_verification_config" as const },
       ]) {
         const error = yield* handleVibeBoard(blockedAction).pipe(
           Effect.provide(baseLayer),
@@ -326,6 +332,42 @@ it.effect(
         assert.include(error.message, "Vibe worker chats cannot manage");
       }
     }),
+);
+
+it.effect("vibe_board check_verification_config returns the owner's settings report", () =>
+  Effect.gen(function* () {
+    const report = {
+      file: "invalid" as const,
+      reason: "projects[0].commands[0].timeoutSeconds: expected a number",
+      host: { name: "host", status: "problem" as const, detail: "not Windows" },
+      projects: [],
+      problems: 1,
+    };
+    const result = yield* handleVibeBoard({ action: "check_verification_config" }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId: ThreadId.make("regular-chat-1"),
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({}),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+          }),
+          Layer.mock(VibeVerification)({ check: Effect.succeed(report) }),
+        ),
+      ),
+    );
+    assert.strictEqual(result.action, "check_verification_config");
+    assert.include(result.detail, "projects[0].commands[0].timeoutSeconds");
+    assert.deepStrictEqual(result.verificationConfig, report);
+  }),
 );
 
 it.effect(

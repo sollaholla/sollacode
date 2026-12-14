@@ -122,7 +122,6 @@ Create `vibe-verification.json` in the Solla state directory (`~/.solla-code/use
           "id": "editor-playmode",
           "argv": ["D:/Editor/Example/Editor.exe"],
           "timeoutSeconds": 60,
-          "resultFiles": [],
           "unsupported": "Needs a licensed GPU editor"
         }
       ]
@@ -131,13 +130,47 @@ Create `vibe-verification.json` in the Solla state directory (`~/.solla-code/use
 }
 ```
 
-- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` on Windows or `shasum -a 256 <path>` on macOS.
+Fields, and whether each is required:
+
+| Field                                                            | Required | Notes                                                                                      |
+| ---------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `version`                                                        | Required | Always `1`.                                                                                |
+| `projects`                                                       | Required | Up to 32 entries.                                                                          |
+| `repositoryRoot`                                                 | Required | Absolute path to the repository (with a drive letter on Windows).                          |
+| `codex.path`, `codex.sha256`                                     | Required | The pinned Codex executable.                                                               |
+| `git.path`, `git.sha256`                                         | Required | The pinned Git executable.                                                                 |
+| `readRoots`                                                      | Optional | Up to 16 absolute folders.                                                                 |
+| `env`                                                            | Optional | Up to 32 variables.                                                                        |
+| `limits`                                                         | Optional | Each limit is optional too.                                                                |
+| `commands`                                                       | Required | 1 to 32 entries.                                                                           |
+| `commands[].id`                                                  | Required | Lowercase letters, digits and `-`, unique per project.                                     |
+| `commands[].argv`                                                | Required | 1 to 64 arguments.                                                                         |
+| `commands[].timeoutSeconds`                                      | Required | 1 to 14,400.                                                                               |
+| `commands[].includeRoots`                                        | Optional | Absent copies the whole tree.                                                              |
+| `commands[].resultFiles`                                         | Optional | Absent means `[]`, and counts as the same command as `[]`, so earlier receipts stay valid. |
+| `commands[].captureStdout`, `summary`, `required`, `unsupported` | Optional |                                                                                            |
+
+Any other key makes the file invalid.
+
+- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` or `Get-FileHash <path>` on Windows, or `shasum -a 256 <path>` on macOS. Pins are accepted in uppercase or lowercase and treated the same.
 - `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and it never reads the repository's own Git config, hooks or refs.
 - `argv[0]` must be an absolute program. Shells and script hosts (`cmd`, PowerShell, `sh`, `bash`, `.bat`, `.ps1`, …) are refused. `{output}` and `{tmp}` (whole arguments, or followed by `/name`) become the run's output and temp directories. Result files are read from `{output}`.
 - `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
 - `readRoots` are folders commands may read, such as an interpreter. `env` sets the only extra environment variables commands get; your own environment, tokens and credentials are not passed. It cannot set, in any letter case, the variables the runner sets itself: `PATH`, `SystemRoot`, `windir`, `SystemDrive`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `CODEX_HOME` and `LOCALAPPDATA`.
 - `required: true` blocks approval until a passed receipt for that command exists at the reviewed commit. A reviewer's description can never replace it.
 - `unsupported` declares a command that cannot run in the sandbox, such as one needing a licensed GPU editor. It always reports **unsupported**.
+
+### Check your runner settings
+
+Ask a chat you own (not a Vibe worker or reviewer chat) to run `vibe_board` with `action: "check_verification_config"`. It reads `vibe-verification.json` and reports, for each project:
+
+- whether the file parses. An invalid file names the failing setting and what it expects, for example `projects[0].commands[0].resultFiles: expected a list` or `projects[0].codex.sha256: expected a sha256 of 64 hex digits`. The same reason appears in the approval blocker and in the reviewer's `vibe_verification` listing. Reasons never quote the file's values, and `env` values are never shown.
+- whether `repositoryRoot` resolves to a folder, and whether Solla's state folder is inside it.
+- whether the pinned Codex and Git exist, match their `sha256`, sit outside the repository, and report a version. A mismatched hash shows the file's actual hash, so you can update the pin.
+- for each command, whether `argv[0]` exists and is an accepted program, and whether each `includeRoots` entry exists at the repository's current HEAD.
+- whether this host can run commands at all (only Windows can).
+
+The check runs nothing in a sandbox and starts no command. The only programs it starts are `codex --version` and Git's version, each only after its hash matched, the same way a run starts them. It reads the repository's HEAD from `.git` without running Git and never reads the repository's config.
 
 Each run copies the commit from Git objects (never your working tree). Git reads only the repository's `.git/objects` store, never its config, hooks or refs, and an object store containing links or alternate stores is refused. Git's memory is capped while it reads objects, so a repository may need `git repack` if a small file is stored as a change to a much larger one. The store is checked before every run and listing; one holding more than 500,000 files needs `git gc` first. Every commit, tree and file is checked against its object id. The run refuses links, submodules and unsafe or colliding names (including names that differ only in case and `~1`-style short names), then proves the sandbox before running: the command can read and write its own directory but not a canary outside it or the shared temp folder, and has no network. Commands run only on Windows, in Codex's unelevated MXC sandbox, which stops every process a command starts. Each run gets its own empty `LOCALAPPDATA`, temp and home folders; your profile is never used. The sandbox runs every process in a kill-on-close job without breakaway, refuses symbolic links and offers no free drive letters, and the snapshot holds only the committed files you include. Tests that need any of those fail there whatever the code does, so list sandbox-safe subsets as commands and cover the rest with other evidence. There is no elevated fallback. On macOS a process can detach itself and outlive Codex's sandbox, so commands there report **unsupported**. The command runs with a time limit and bounded output, and anything it started is stopped when it ends. Disk and memory are guarded, not capped: twice a second Solla checks free disk space and free memory (default reserves 8 GiB and 2 GiB) and stops the run if either falls below its reserve. Neither Codex's sandbox nor Solla limits how much memory or how many processes a command uses before that.
 

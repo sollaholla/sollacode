@@ -5,7 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { ensurePrivateDirectory, hashFile, isWindows, systemRoot } from "./files.ts";
+import {
+  ensurePrivateDirectory,
+  hashFile,
+  isWindows,
+  readBoundedFile,
+  systemRoot,
+} from "./files.ts";
 import {
   PathCollisions,
   abortsWindowsPath,
@@ -416,16 +422,27 @@ export interface CommitIdentity {
   readonly objectFormat: ObjectFormat;
 }
 
-/** Git older than 2.44 lacks `--no-lazy-fetch`; such hosts are unsupported. */
-async function requireGit(store: ObjectStore, signal?: AbortSignal) {
+/**
+ * The pinned git's reported version, after the same store and hash checks a
+ * run makes. Throws `SnapshotRefused` when git cannot run or says nothing.
+ */
+export async function gitVersion(
+  store: ObjectStore,
+  signal?: AbortSignal,
+): Promise<{ readonly version: string; readonly supported: boolean }> {
   // A git that cannot run says so; only a git that runs is judged by its version.
   const output = (await git(["--version"], { store, ...(signal ? { signal } : {}) })).toString(
     "utf8",
   );
-  const version = /git version (\d+)\.(\d+)/u.exec(output);
+  const version = /git version (\d+)\.(\d+)[0-9A-Za-z.]*/u.exec(output);
   if (!version) throw new SnapshotRefused("git did not report a version");
   const [major, minor] = [Number(version[1]), Number(version[2])];
-  if (major < 2 || (major === 2 && minor < 44))
+  return { version: version[0], supported: major > 2 || (major === 2 && minor >= 44) };
+}
+
+/** Git older than 2.44 lacks `--no-lazy-fetch`; such hosts are unsupported. */
+async function requireGit(store: ObjectStore, signal?: AbortSignal) {
+  if (!(await gitVersion(store, signal)).supported)
     throw new SnapshotRefused("git 2.44 or newer is required");
 }
 
@@ -500,6 +517,80 @@ export async function resolveCommit(
   const tree = /^tree ([0-9a-f]+)\n/u.exec(body?.toString("utf8", 0, 200) ?? "")?.[1];
   if (!tree || tree.length !== commit.length) throw new SnapshotRefused("unreadable commit");
   return { commit, tree, objectFormat: format };
+}
+
+/**
+ * The include roots that name nothing in a commit, found by walking only the
+ * trees on each root's path. Every tree is verified against its id.
+ */
+export async function missingRoots(
+  source: GitSource,
+  identity: CommitIdentity,
+  roots: ReadonlyArray<string>,
+  signal?: AbortSignal,
+): Promise<ReadonlyArray<string>> {
+  const store = await openObjectStore(source, signal);
+  const oidBytes = identity.objectFormat === "sha1" ? 20 : 32;
+  const missing: string[] = [];
+  for (const root of roots) {
+    let tree: string = identity.tree;
+    const segments = root.split("/");
+    for (const [index, segment] of segments.entries()) {
+      const objects = await readVerifiedObjects(
+        store,
+        identity.objectFormat,
+        [tree],
+        "tree",
+        signal,
+      );
+      const body: Buffer | undefined = objects.get(tree);
+      const entry = body
+        ? [...parseTree(body, oidBytes)].find((candidate) => candidate.name === segment)
+        : undefined;
+      const last = index === segments.length - 1;
+      if (!entry || (!last && entry.mode !== "40000")) {
+        missing.push(root);
+        break;
+      }
+      if (last) break;
+      tree = entry.oid;
+    }
+  }
+  return missing;
+}
+
+/** Longest ref name and largest packed-refs file the owner check reads. */
+const MAX_HEAD_BYTES = 4096;
+const MAX_PACKED_REFS_BYTES = 8 * 1024 * 1024;
+const SAFE_REF = /^refs\/[A-Za-z0-9._/-]{1,240}$/u;
+
+/**
+ * The commit the repository's HEAD names, read from `.git/HEAD` and its ref
+ * without running git or reading any repository config. Each file is a
+ * bounded read that never follows a link. Undefined when HEAD cannot be read
+ * this way (a worktree link, an unborn branch, an unusual ref).
+ */
+export function headCommit(repositoryRoot: string): string | undefined {
+  const dotGit = NodePath.join(repositoryRoot, ".git");
+  if (!realDirectory(dotGit)) return undefined;
+  const head = readBoundedFile(NodePath.join(dotGit, "HEAD"), MAX_HEAD_BYTES)
+    ?.toString("utf8")
+    .trim();
+  if (!head) return undefined;
+  if (formatOf(head)) return head;
+  const ref = /^ref: (.+)$/u.exec(head)?.[1];
+  if (!ref || !SAFE_REF.test(ref) || ref.split("/").some((part) => part === ".." || part === ""))
+    return undefined;
+  const loose = readBoundedFile(NodePath.join(dotGit, ...ref.split("/")), MAX_HEAD_BYTES)
+    ?.toString("utf8")
+    .trim();
+  if (loose !== undefined) return formatOf(loose) ? loose : undefined;
+  const packed = readBoundedFile(NodePath.join(dotGit, "packed-refs"), MAX_PACKED_REFS_BYTES);
+  for (const line of packed?.toString("utf8").split("\n") ?? []) {
+    const [oid, name] = line.trim().split(" ");
+    if (name === ref && oid && formatOf(oid)) return oid;
+  }
+  return undefined;
 }
 
 export interface SnapshotEntry {

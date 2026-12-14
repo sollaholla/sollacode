@@ -260,13 +260,14 @@ export const VibeBoardToolAction = Schema.Literals([
   "release_history",
   "auto_tag",
   "rename_tag",
+  "check_verification_config",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may only call list_boards, get_board, get_item_detail, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -508,6 +509,25 @@ export const VibeBoardToolInput = Schema.Struct({
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
 
+const VerificationConfigCheck = Schema.Struct({
+  name: Schema.String,
+  status: Schema.Literals(["ok", "problem", "skipped"]),
+  detail: Schema.String,
+});
+
+export const VibeVerificationConfigReport = Schema.Struct({
+  file: Schema.Literals(["absent", "invalid", "ok", "error"]),
+  reason: Schema.optionalKey(Schema.String),
+  host: VerificationConfigCheck,
+  projects: Schema.Array(
+    Schema.Struct({
+      repositoryRoot: Schema.String,
+      checks: Schema.Array(VerificationConfigCheck),
+    }),
+  ),
+  problems: NonNegativeInt,
+});
+
 export const VibeBoardToolResult = Schema.Struct({
   action: VibeBoardToolAction,
   detail: Schema.String,
@@ -521,6 +541,7 @@ export const VibeBoardToolResult = Schema.Struct({
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),
   releaseHistory: Schema.optionalKey(VibeReleaseHistoryPage),
+  verificationConfig: Schema.optionalKey(VibeVerificationConfigReport),
   release: Schema.optional(VibeReleaseHistoryEntry),
   autoTag: Schema.optional(
     Schema.Struct({

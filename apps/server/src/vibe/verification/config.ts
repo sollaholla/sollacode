@@ -1,7 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off - The owner file is read with descriptor checks.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
+import type * as SchemaIssue from "effect/SchemaIssue";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { isWindows, readBoundedFile, sha256Hex } from "./files.ts";
 import { repoPathProblem } from "./repoPaths.ts";
@@ -69,7 +75,22 @@ const Argument = Schema.String.check(
     expected: "an argument without NUL or line breaks",
   }),
 );
-const Sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+/**
+ * A sha256 pin in either case, stored lowercase: PowerShell's `Get-FileHash`
+ * prints uppercase, `sha256sum` lowercase, and both name the same file.
+ */
+const Sha256 = Schema.String.check(
+  Schema.isPattern(/^[0-9a-fA-F]{64}$/u, { expected: "a sha256 of 64 hex digits" }),
+).pipe(
+  Schema.decodeTo(
+    Schema.String.check(
+      Schema.makeFilter((value) => /^[0-9a-f]{64}$/u.test(value), {
+        expected: "64 hex digits",
+      }),
+    ),
+    SchemaTransformation.toLowerCase(),
+  ),
+);
 const unique = <T>(values: ReadonlyArray<T>) => new Set(values).size === values.length;
 
 // Shells and script hosts would turn one argument into a program. Interpreters
@@ -147,6 +168,10 @@ export const VerificationCommand = Schema.Struct({
     ),
   ),
   timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 3600 })),
+  /**
+   * Files the command writes to `{output}` that become artifacts. Absent
+   * decodes as `[]`, so both spellings hash alike and old receipts still count.
+   */
   resultFiles: Schema.Array(
     Schema.String.check(
       Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
@@ -157,12 +182,14 @@ export const VerificationCommand = Schema.Struct({
         expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
       }),
     ),
-  ).check(
-    Schema.isMaxLength(16),
-    Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
-      expected: "result file names that differ by more than letter case",
-    }),
-  ),
+  )
+    .check(
+      Schema.isMaxLength(16),
+      Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
+        expected: "result file names that differ by more than letter case",
+      }),
+    )
+    .pipe(Schema.withDecodingDefaultTypeKey(Effect.succeed([]))),
   /** Keep standard output as an artifact; a bounded tail is always kept. */
   captureStdout: Schema.optionalKey(Schema.Boolean),
   /** Parse the final Python unittest line into run, failure, error and skip counts. */
@@ -245,6 +272,98 @@ export type VerificationConfig = typeof VerificationConfig.Type;
 
 const decodeConfig = Schema.decodeUnknownExit(Schema.fromJsonString(VerificationConfig));
 
+const MAX_REASON_LENGTH = 300;
+/** Key names are echoed only when they look like a setting, never arbitrary text. */
+const SAFE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
+
+const describeKey = (key: PropertyKey) =>
+  typeof key === "number"
+    ? `[${key}]`
+    : typeof key === "string" && SAFE_KEY.test(key)
+      ? `.${key}`
+      : "[…]";
+
+const describePath = (path: ReadonlyArray<PropertyKey>) =>
+  path.map(describeKey).join("").replace(/^\./u, "");
+
+/** What a schema node accepts, from the schema alone. */
+function expectedOf(ast: SchemaAST.AST): string {
+  switch (ast._tag) {
+    case "String":
+      return "a string";
+    case "Number":
+      return "a number";
+    case "Boolean":
+      return "true or false";
+    case "Arrays":
+      return "a list";
+    case "Objects":
+      return "an object";
+    case "Literal":
+      return JSON.stringify(ast.literal);
+    default: {
+      const expected = ast.annotations?.expected;
+      return typeof expected === "string" ? expected : "a different value";
+    }
+  }
+}
+
+/**
+ * Flattens a decode issue into `path: expectation` lines. Only the schema and
+ * the failing location are described; the file's values never are, so a
+ * reason can be shown to a reviewer without leaking an env value or a path.
+ */
+function locatedIssues(
+  issue: SchemaIssue.Issue,
+  path: ReadonlyArray<PropertyKey>,
+  out: string[],
+): void {
+  const at = (message: string) => {
+    const where = describePath(path);
+    out.push(where ? `${where}: ${message}` : message);
+  };
+  switch (issue._tag) {
+    case "Pointer":
+      return locatedIssues(issue.issue, [...path, ...issue.path], out);
+    case "Composite":
+    case "AnyOf":
+      if (issue.issues.length === 0) return at(`expected ${expectedOf(issue.ast)}`);
+      for (const inner of issue.issues) locatedIssues(inner, path, out);
+      return;
+    case "Encoding":
+      return locatedIssues(issue.issue, path, out);
+    case "Filter": {
+      const expected = issue.filter.annotations?.expected;
+      if (issue.issue._tag !== "InvalidValue") return locatedIssues(issue.issue, path, out);
+      return at(typeof expected === "string" ? `expected ${expected}` : "not allowed");
+    }
+    case "MissingKey":
+      return at("missing");
+    case "UnexpectedKey":
+      return at("unknown setting");
+    case "InvalidType":
+      return at(`expected ${expectedOf(issue.ast)}`);
+    case "InvalidValue":
+      // At the root this is the JSON parser, whose message quotes the file.
+      return at(path.length === 0 ? "not valid JSON" : "invalid value");
+    case "Forbidden":
+    case "OneOf":
+      return at("invalid value");
+  }
+}
+
+/** A located, bounded reason for a schema failure, e.g. `projects[0].commands[0].resultFiles: missing`. */
+export function describeConfigIssue(issue: SchemaIssue.Issue): string {
+  const lines: string[] = [];
+  locatedIssues(issue, [], lines);
+  const unique = [...new Set(lines)];
+  const text = unique.length ? unique.join("; ") : "does not match the verification schema";
+  const chars = Array.from(text);
+  return chars.length <= MAX_REASON_LENGTH
+    ? text
+    : chars.slice(0, MAX_REASON_LENGTH - 1).join("") + "…";
+}
+
 export type LoadedVerificationConfig =
   | { readonly status: "absent" }
   | { readonly status: "invalid"; readonly reason: string }
@@ -256,10 +375,18 @@ export function loadVerificationConfig(stateDir: string): LoadedVerificationConf
   if (!NodeFS.existsSync(path)) return { status: "absent" };
   const data = readBoundedFile(path, MAX_CONFIG_BYTES);
   if (!data) return { status: "invalid", reason: "unreadable or larger than 256 KiB" };
-  const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error" });
+  const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error", errors: "all" });
   return decoded._tag === "Success"
     ? { status: "ok", config: decoded.value }
-    : { status: "invalid", reason: "does not match the verification schema" };
+    : {
+        status: "invalid",
+        reason: Cause.findErrorOption(decoded.cause).pipe(
+          Option.match({
+            onNone: () => "does not match the verification schema",
+            onSome: (error) => describeConfigIssue(error.issue),
+          }),
+        ),
+      };
 }
 
 const comparePath = (path: string) => (isWindows ? path.toLowerCase() : path);

@@ -82,6 +82,54 @@ describe("VibeVerification gate", () => {
     }),
   );
 
+  it.effect("names the failing setting in the blocker and the reviewer's listing", () =>
+    Effect.gen(function* () {
+      const broken = project();
+      writeConfig({
+        version: 1,
+        projects: [
+          {
+            ...broken,
+            env: { EXAMPLE_TOKEN: "do-not-print-me" },
+            commands: [{ ...broken.commands[0]!, timeoutSeconds: "soon" }],
+          },
+        ],
+      });
+      const expected = "projects[0].commands[0].timeoutSeconds: expected a number";
+      const blocker = (yield* gate({ repositoryRoot: repo, commit })).blockers[0] ?? "";
+      NodeAssert.ok(blocker.includes(expected), blocker);
+      NodeAssert.ok(!blocker.includes("do-not-print-me"));
+      const layer = VibeVerificationLive.pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () =>
+                Effect.succeed(
+                  Option.some({
+                    reviewId: "r1",
+                    itemId: "i1",
+                    status: "running",
+                    reviewedCommit: commit,
+                  }),
+                ),
+              getItem: () =>
+                Effect.succeed(
+                  Option.some({ itemId: "i1", activeReviewId: "r1", repositoryRoot: repo }),
+                ),
+            } as never),
+          ),
+        ),
+      );
+      const listing = yield* Effect.flatMap(VibeVerification, (verification) =>
+        verification.list("thread-1" as never),
+      ).pipe(Effect.provide(layer));
+      NodeAssert.equal(listing.enabled, false);
+      NodeAssert.equal(listing.reason, `The owner's runner configuration is invalid: ${expected}.`);
+    }),
+  );
+
   it.effect("ignores repositories the owner did not configure", () =>
     Effect.gen(function* () {
       writeConfig({ version: 1, projects: [project()] });

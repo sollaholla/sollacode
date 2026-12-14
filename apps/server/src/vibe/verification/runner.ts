@@ -91,6 +91,38 @@ export async function collectResults(
   return { files, missing };
 }
 
+/**
+ * Runs the pinned Codex with only `--version`, from a private directory and
+ * with a system-only PATH. Callers check its hash first. Undefined when it
+ * fails or prints anything but a known version line.
+ */
+export async function readCodexVersion(
+  codexPath: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const version = await runProcess({
+    program: codexPath,
+    args: ["--version"],
+    cwd,
+    env: isWindows
+      ? {
+          PATH: "C:\\Windows\\System32;C:\\Windows",
+          SystemRoot: systemRoot(),
+          SystemDrive: systemRoot().slice(0, 2),
+        }
+      : { PATH: "/usr/bin:/bin" },
+    timeoutMs: 15_000,
+    maxOutputBytes: 4096,
+    ...(signal ? { signal } : {}),
+  });
+  // The exact sandbox version goes on the receipt; an unknown one is refused.
+  const codexVersion = /^codex-cli \d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.exec(
+    version.stdout.toString("utf8").trim(),
+  )?.[0];
+  return version.exitCode === 0 ? codexVersion : undefined;
+}
+
 export interface RunRequest {
   readonly store: ReceiptStore;
   /** Where run directories are created; private to this user. */
@@ -191,27 +223,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
     return finish("unsupported", "the sandbox executable does not match the owner's pinned hash");
   const runsRoot = ensurePrivateDirectory(request.runsDirectory);
   if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
-  const version = await runProcess({
-    program: project.codex.path,
-    args: ["--version"],
-    cwd: runsRoot,
-    env: isWindows
-      ? {
-          PATH: "C:\\Windows\\System32;C:\\Windows",
-          SystemRoot: systemRoot(),
-          SystemDrive: systemRoot().slice(0, 2),
-        }
-      : { PATH: "/usr/bin:/bin" },
-    timeoutMs: 15_000,
-    maxOutputBytes: 4096,
-    ...(signal ? { signal } : {}),
-  });
+  const codexVersion = await readCodexVersion(project.codex.path, runsRoot, signal);
   if (stopped()) return interrupted();
-  // The exact sandbox version goes on the receipt; an unknown one is refused.
-  const codexVersion = /^codex-cli \d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.exec(
-    version.stdout.toString("utf8").trim(),
-  )?.[0];
-  if (version.exitCode !== 0 || !codexVersion)
+  if (!codexVersion)
     return finish("unsupported", "the sandbox executable did not report its version");
   receipt = { ...receipt, adapter: { ...receipt.adapter, codexVersion } };
 

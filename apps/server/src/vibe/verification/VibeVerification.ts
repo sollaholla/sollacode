@@ -31,6 +31,7 @@ import {
   receiptProves,
   saveReceipt,
 } from "./receipts.ts";
+import { type VerificationConfigReport, checkVerificationConfig, hostCheck } from "./check.ts";
 import { removeRunFolder } from "./removal.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
@@ -105,6 +106,8 @@ export interface VibeVerificationShape {
     { readonly receipt: ReceiptSummary; readonly reused: boolean },
     VibeVerificationError
   >;
+  /** The owner's check of their runner settings. Callers must be owner chats. */
+  readonly check: Effect.Effect<VerificationConfigReport>;
   readonly gate: (input: {
     readonly repositoryRoot: string | null | undefined;
     /** The item's checkout; runner state inside it is never trusted. */
@@ -518,7 +521,19 @@ export const makeWith = (options: VerificationOptions = {}) =>
       return { provenReceipts: proven, blockers };
     };
 
-    return VibeVerification.of({ list, get, run, gate });
+    const check: VibeVerificationShape["check"] = Effect.promise((signal) =>
+      checkVerificationConfig({ stateDir, runsDirectory, signal }).catch(
+        (): VerificationConfigReport => ({
+          file: "error",
+          host: hostCheck(),
+          projects: [],
+          problems: 1,
+          reason: "The check could not complete; try again.",
+        }),
+      ),
+    );
+
+    return VibeVerification.of({ list, get, run, check, gate });
   });
 
 export const make = makeWith();
