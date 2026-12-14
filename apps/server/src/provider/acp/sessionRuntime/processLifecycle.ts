@@ -1,5 +1,6 @@
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { ownedCommand } from "../../../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -76,7 +77,7 @@ export function spawnAcpChildProcess(deps: {
       ...options.spawn.env,
       ...(options.sollaThreadId ? { [SOLLA_THREAD_ENV]: options.sollaThreadId } : {}),
     };
-    const spawnCommand = yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
+    const resolvedLaunch = yield* resolveSpawnCommand(options.spawn.command, options.spawn.args, {
       env: spawnEnv,
       extendEnv: false,
     }).pipe(
@@ -88,6 +89,7 @@ export function spawnAcpChildProcess(deps: {
           }),
       ),
     );
+    const spawnCommand = ownedCommand(resolvedLaunch, spawnEnv);
     return yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {

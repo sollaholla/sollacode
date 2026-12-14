@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   isVibeDeployThreadId,
   NonNegativeInt,
   ProjectId,
@@ -43,6 +44,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { VibeToolkitHandlersLive } from "../mcp/toolkits/vibe/handlers.ts";
+import { VibeToolkit } from "../mcp/toolkits/vibe/tools.ts";
+import type { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -1077,6 +1083,8 @@ describe("interrupted reviewer", () => {
         assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
         assert.include(lastTurnStart(world).message.text, "Never control the desktop");
         assert.include(lastTurnStart(world).message.text, "vibe_submit_review");
+        assert.include(lastTurnStart(world).message.text, "resubmit in the same turn");
+        assert.include(lastTurnStart(world).message.text, "passed|failed|skipped|unavailable");
       }
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -2234,6 +2242,77 @@ describe("VibeScheduler in a folder project", () => {
           assert.strictEqual(gitOutput(world.workspaceRoot, "show", "HEAD:app.txt"), "base");
         }),
       ),
+  );
+
+  it.effect(
+    "corrects rejected MCP review formats and records only the first valid submission",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const item = yield* startItem(world);
+        const { reviewerThreadId: threadId } = yield* handInAndOpenReview(world, item.itemId);
+        const evidence = yield* passingEvidence(threadId);
+        const input = { grades: passingGrades, summary: "Good.", evidence };
+        const toolkit = yield* VibeToolkit.pipe(Effect.provide(VibeToolkitHandlersLive));
+        const submit = (payload: unknown) =>
+          toolkit.handle("vibe_submit_review", payload as VibeSubmitReviewInput).pipe(
+            Stream.unwrap,
+            Stream.runLast,
+            Effect.provideService(McpInvocationContext, {
+              environmentId: EnvironmentId.make("test"),
+              threadId,
+              providerInstanceId: ProviderInstanceId.make("mock"),
+              providerSessionId: "test",
+              capabilities: new Set(["vibe"] as const),
+              issuedAt: 1,
+            }),
+          );
+        const check = evidence.checks[0]!;
+        const invalid = (value: unknown) => ({
+          ...input,
+          evidence: { ...evidence, checks: [value] },
+        });
+        for (const [payload, field, allowed] of [
+          [invalid({ criterionId: "C1" }), "evidence.checks[0].criterion", "listed criterion ID"],
+          [
+            invalid({ ...check, status: "blocked" }),
+            "evidence.checks[0].status",
+            "passed|failed|skipped|unavailable",
+          ],
+          [
+            invalid({ ...check, source: "private".repeat(10000) }),
+            "evidence.checks[0].source",
+            "reviewer|builder|runner|attested-ci",
+          ],
+          [invalid(null), "evidence.checks[0]", "criterion"],
+          [{ ...input, summary: null }, "summary", "string"],
+          [{ ...input, grades: [] }, "grades", "discipline"],
+          [
+            { ...input, grades: [{ ...passingGrades[0], grade: "S" }] },
+            "grades[0].grade",
+            "A+|A|A-",
+          ],
+        ] as const) {
+          const error = yield* submit(payload).pipe(Effect.flip);
+          assert.strictEqual(error._tag, "AiError");
+          assert.include(error.message, field);
+          assert.include(error.message, allowed);
+          assert.notInclude(error.message, "private");
+          assert.isBelow(error.message.length, 700);
+        }
+        const store = yield* VibeStore;
+        const saved = store.getReviewByThread(threadId).pipe(Effect.map(Option.getOrThrow));
+        assert.deepStrictEqual((yield* saved).grades, []);
+        const { result } = Option.getOrThrow(yield* submit(input));
+        assert.ok("status" in result);
+        assert.strictEqual(result.status, "recorded");
+        const twice = yield* submit({ ...input, grades: failingGrades }).pipe(Effect.flip);
+        assert.include(twice.message, "already submitted");
+        assert.deepStrictEqual((yield* saved).grades, passingGrades);
+        assert.deepStrictEqual((yield* saved).evidence, evidence);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
   );
 
   it.effect("stores CI provenance in item detail and keeps envelopes off the board stream", () =>

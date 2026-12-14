@@ -281,7 +281,7 @@ function makeHarness(config?: {
     },
     ...(config?.forkSession ? { forkSession: config.forkSession } : {}),
     ...(config?.createMcpProxy ? { createMcpProxy: config.createMcpProxy } : {}),
-    ...(config?.environment ? { environment: config.environment } : {}),
+    environment: config?.environment ?? {},
     ...(config?.nativeEventLogger
       ? {
           nativeEventLogger: config.nativeEventLogger,

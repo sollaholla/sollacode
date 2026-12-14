@@ -1,3 +1,4 @@
+import type { makeProcessRegistry } from "../../vibe/processRegistry.ts";
 import type * as PubSub from "effect/PubSub";
 import {
   type ChatImageAttachment,
@@ -279,6 +280,7 @@ export interface VibeReleaseVersionRow {
 }
 
 export interface VibeStoreShape {
+  readonly processes?: ReturnType<typeof makeProcessRegistry>;
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;

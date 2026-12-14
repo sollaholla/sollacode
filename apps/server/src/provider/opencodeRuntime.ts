@@ -34,6 +34,7 @@ import { collectStreamAsString } from "./providerSnapshot.ts";
 import * as NetService from "@t3tools/shared/Net";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
+import { ownedCommand } from "../vibe/processHost.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { SOLLA_THREAD_ENV } from "./sollaThreadTag.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.UnknownFromJsonString);
@@ -496,7 +497,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(input.environment),
         ...(input.sollaThreadId ? { [SOLLA_THREAD_ENV]: input.sollaThreadId } : {}),
       };
-      const spawnCommand = yield* resolveCommand(input.binaryPath, args, serverEnv).pipe(
+      const resolvedLaunch = yield* resolveCommand(input.binaryPath, args, serverEnv).pipe(
         Effect.mapError(
           (cause) =>
             new OpenCodeRuntimeError({
@@ -507,6 +508,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         ),
       );
 
+      const spawnCommand = ownedCommand(resolvedLaunch, serverEnv);
       const child = yield* spawner
         .spawn(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
