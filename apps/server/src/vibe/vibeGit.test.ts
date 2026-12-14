@@ -17,9 +17,11 @@ import {
   cleanUpPartialVibeWorktree,
   cleanUpVibeItem,
   cleanUpVibeItemDetailed,
+  commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   countOrphanedVibeWorktreeDirs,
   detectVibeWorkspace,
+  ensureVibeScratchExcluded,
   fastForwardTargetToWorktree,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
@@ -34,6 +36,7 @@ import {
   normalizeWorktreePathKey,
   parseWorktreeList,
   restoreMissingVibeWorktree,
+  snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
   vibeBranchName,
   vibeItemIdSuffix,
@@ -141,6 +144,11 @@ describe("missing builder checkout", () => {
         );
         expect(git(path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
         expect(git(path, "branch", "--show-current")).toBe(branch);
+        // The restored builder's own `git add -A` already skips agent scratch.
+        NodeFS.mkdirSync(NodePath.join(path, ".solla-cache"));
+        write(path, ".solla-cache/capture.tar", "scratch\n");
+        git(path, "add", "-A");
+        expect(git(path, "diff", "--cached", "--name-only")).toBe("");
       }),
   );
   it.effect("refuses an existing destination or a branch already attached elsewhere", () =>
@@ -676,6 +684,131 @@ describe("workspaceFingerprint", () => {
       expect(result._tag).toBe("Failure");
     }),
   );
+
+  describe("agent scratch under .solla-cache/", () => {
+    const writeScratch = (dir: string) => {
+      NodeFS.mkdirSync(NodePath.join(dir, ".solla-cache", "task"), { recursive: true });
+      write(dir, ".solla-cache/task/capture.tar", "tar header with a local account name\n");
+      NodeFS.mkdirSync(NodePath.join(dir, "apps", ".solla-cache"), { recursive: true });
+      write(dir, "apps/.solla-cache/log.txt", "nested scratch\n");
+    };
+    const committedPaths = (dir: string) => git(dir, "ls-tree", "-r", "--name-only", "HEAD");
+    const excludeFile = () => NodePath.join(repo, ".git", "info", "exclude");
+
+    it.effect("leaves scratch out of the leftover commit without a .gitignore rule", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        expect(NodeFS.existsSync(NodePath.join(worktree, ".gitignore"))).toBe(false);
+        writeScratch(worktree);
+        write(worktree, "feature.txt", "real work\n");
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Scratch test",
+        });
+
+        expect(result).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree).split("\n").toSorted()).toEqual(["app.txt", "feature.txt"]);
+        // The scratch stays on disk for the agent; only the commit skips it.
+        expect(read(worktree, ".solla-cache/task/capture.tar")).toContain("tar header");
+        expect(git(worktree, "status", "--porcelain=v1", "--untracked-files=all")).toBe("");
+      }),
+    );
+
+    it.effect("does not commit when scratch is the only leftover", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        const head = git(worktree, "rev-parse", "HEAD");
+        writeScratch(worktree);
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Scratch only",
+        });
+
+        expect(result).toEqual({ ok: true, committed: false });
+        expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+      }),
+    );
+
+    it.effect("keeps the checkout fingerprint unchanged when scratch appears", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const before = yield* workspaceFingerprint(runner, repo);
+        writeScratch(repo);
+        expect(yield* workspaceFingerprint(runner, repo)).toBe(before);
+      }),
+    );
+
+    it.effect("commits an accepted snapshot while scratch is present", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "feature.txt", "accepted work\n");
+        writeScratch(worktree);
+        const accepted = yield* snapshotVibeCheckout(runner, worktree);
+
+        const outcome = yield* commitAcknowledgedVibeCheckout(runner, {
+          worktree,
+          title: "Accepted with scratch",
+          accepted,
+        });
+
+        expect(outcome.kind).toBe("committed");
+        expect(committedPaths(worktree)).not.toContain(".solla-cache");
+        expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+      }),
+    );
+
+    it.effect("keeps scratch out of a builder's own git add -A once excluded", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        yield* ensureVibeScratchExcluded(runner, worktree);
+        writeScratch(worktree);
+        write(worktree, "feature.txt", "real work\n");
+        git(worktree, "add", "-A");
+        expect(git(worktree, "diff", "--cached", "--name-only")).toBe("feature.txt");
+      }),
+    );
+
+    it.effect("adds the exclude rule once, after any existing rules", () =>
+      Effect.gen(function* () {
+        initRepo();
+        NodeFS.mkdirSync(NodePath.dirname(excludeFile()), { recursive: true });
+        NodeFS.writeFileSync(excludeFile(), "# local\n*.swp");
+
+        yield* ensureVibeScratchExcluded(runner, repo);
+        yield* ensureVibeScratchExcluded(runner, makeItemWorktree());
+
+        const lines = NodeFS.readFileSync(excludeFile(), "utf8").split("\n");
+        expect(lines.slice(0, 2)).toEqual(["# local", "*.swp"]);
+        expect(lines.filter((line) => line === ".solla-cache/")).toHaveLength(1);
+        expect(runGit(repo, ["check-ignore", "-q", ".solla-cache/x"]).exitCode).toBe(0);
+      }),
+    );
+
+    it.effect("still commits leftovers when the exclude file cannot be written", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        NodeFS.rmSync(NodePath.dirname(excludeFile()), { recursive: true, force: true });
+        // A file where the info directory belongs makes the write fail.
+        NodeFS.writeFileSync(NodePath.dirname(excludeFile()), "not a directory");
+        write(worktree, "feature.txt", "real work\n");
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Unwritable exclude",
+        });
+
+        expect(result).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:feature.txt")).toBe("real work");
+      }),
+    );
+  });
 
   it.effect("commits untracked files even when status.showUntrackedFiles is no", () =>
     Effect.gen(function* () {

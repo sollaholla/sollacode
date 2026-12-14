@@ -144,6 +144,7 @@ import {
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
+  ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
   resolveVibeDeployCommit,
@@ -1958,6 +1959,8 @@ export const make = Effect.gen(function* () {
                   });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
+                // Before the builder starts, so even its own `git add -A` skips scratch.
+                yield* ensureVibeScratchExcluded(boards.git, created.success);
                 const baseBranch = effectiveBaseBranch;
                 const saved = yield* patchItem(current, (latest, now) => ({
                   ...latest,
