@@ -1,12 +1,17 @@
 import {
   ApprovalRequestId,
   EventId,
+  isVibeReviewThreadId,
   RuntimeItemId,
   RuntimeRequestId,
   type ProviderApprovalDecision,
   type ProviderRuntimeEvent,
   type ProviderUserInputAnswers,
 } from "@t3tools/contracts";
+import {
+  isAllowedVibeReviewerShellCommand,
+  isReadOnlyVibeReviewerTool,
+} from "../../../vibe/reviewerPolicy.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -203,6 +208,20 @@ export function makeEventTranslation(
 
       if (context.session.runtimeMode === "full-access") {
         yield* replyWithDecision("acceptForSession");
+        return;
+      }
+
+      if (isVibeReviewThreadId(context.session.threadId)) {
+        const toolRecord = asRecord(parsed.toolCall);
+        const toolKind = typeof toolRecord?.kind === "string" ? toolRecord.kind : undefined;
+        const toolName = typeof toolRecord?.name === "string" ? toolRecord.name : undefined;
+        const allowed =
+          parsed.requestType === "file_read_approval" ||
+          (parsed.requestType === "exec_command_approval" &&
+            isAllowedVibeReviewerShellCommand(parsed.detail, context.session.threadId)) ||
+          (parsed.requestType === "dynamic_tool_call" &&
+            isReadOnlyVibeReviewerTool(toolKind, toolName));
+        yield* replyWithDecision(allowed ? "accept" : "decline");
         return;
       }
 

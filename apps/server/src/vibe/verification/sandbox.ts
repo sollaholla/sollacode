@@ -80,6 +80,11 @@ export function sandboxArgs(
   windows: boolean = isWindows,
   cwdOverride?: string,
 ): string[] {
+  const effectiveCwd = cwdOverride ?? spec.layout.work;
+  // When running in a subdirectory of the snapshot, keep the whole snapshot
+  // root writable so runner directories (`.solla-verify/tmp`, `home`, `output`)
+  // and workspace-level caches remain accessible.
+  const workRootWrite = effectiveCwd !== spec.layout.work ? `,'${spec.layout.work}'='write'` : "";
   const reads = spec.readRoots.map((root) => `,'${root}'='read'`).join("");
   // Codex's write mode also opens the shared /tmp; commands get their own temp instead.
   const sharedTmp = windows ? "" : `,':slash_tmp'='none'`;
@@ -90,11 +95,11 @@ export function sandboxArgs(
     // have the snapshot as its current directory, which Windows searches for
     // DLLs. The command runs in the snapshot.
     "-C",
-    cwdOverride ?? spec.layout.work,
+    effectiveCwd,
     "-P",
     profile,
     "-c",
-    `permissions.${profile}.filesystem={':minimal'='read',':workspace_roots'={'.'='write'}${sharedTmp}${reads}}`,
+    `permissions.${profile}.filesystem={':minimal'='read',':workspace_roots'={'.'='write'}${workRootWrite}${sharedTmp}${reads}}`,
     "-c",
     `permissions.${profile}.network.enabled=false`,
     "--",

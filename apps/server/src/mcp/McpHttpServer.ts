@@ -9,7 +9,9 @@ import type * as Types from "effect/Types";
 import { McpSchema, McpServer, Tool } from "effect/unstable/ai";
 import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
+import { isVibeReviewThreadId } from "@t3tools/contracts";
 import packageJson from "../../package.json" with { type: "json" };
+import { reviewerTools } from "../vibe/reviewerPolicy.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -125,6 +127,19 @@ function removeInvalidStructuredContent(value: unknown): boolean {
   return true;
 }
 
+function filterReviewerToolList(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.result) || !Array.isArray(value.result.tools)) {
+    return false;
+  }
+  const filtered = value.result.tools.filter(
+    (entry) =>
+      isRecord(entry) && typeof entry.name === "string" && reviewerTools.includes(entry.name),
+  );
+  if (filtered.length === value.result.tools.length) return false;
+  value.result.tools = filtered;
+  return true;
+}
+
 function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
@@ -142,17 +157,24 @@ function normalizeMcpJsonResponse(
     const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
     const instructions =
       invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
+    const isReviewer = invocation !== undefined && isVibeReviewThreadId(invocation.threadId);
     let changed = false;
     if (Array.isArray(payload)) {
       for (const entry of payload) {
         if (instructions !== undefined) {
           changed = injectInitializeInstructions(entry, instructions) || changed;
         }
+        if (isReviewer) {
+          changed = filterReviewerToolList(entry) || changed;
+        }
         changed = removeInvalidStructuredContent(entry) || changed;
       }
     } else {
       if (instructions !== undefined) {
         changed = injectInitializeInstructions(payload, instructions);
+      }
+      if (isReviewer) {
+        changed = filterReviewerToolList(payload) || changed;
       }
       changed = removeInvalidStructuredContent(payload) || changed;
     }
