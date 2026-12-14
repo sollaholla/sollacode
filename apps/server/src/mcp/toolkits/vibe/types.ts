@@ -405,7 +405,7 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: "Legacy optional field; review rounds are unlimited.",
+    description: `For update_board: review rounds per item before pausing in Needs you (1-${VIBE_MAX_REVIEW_ROUNDS_LIMIT}). Applies to items created afterwards and to each Retry from the limit.`,
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:

@@ -6623,6 +6623,8 @@ export const make = Effect.gen(function* () {
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
+          // Room for the rework's review and the release's re-review.
+          reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 2),
           ...(invalidatedByConflictOrBlocker
             ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item) }
             : {}),
@@ -6966,6 +6968,7 @@ export const make = Effect.gen(function* () {
       "Deployment metadata for the latest failure",
       "```json\n" + evidence + "\n```",
     ].join("\n\n");
+    const roundBudget = Math.max(1, board.maxReviewRounds);
     const item = newQueuedItem({
       itemId,
       keepWorktree: prior?.keepWorktree ?? (yield* defaultRetention(board)),
@@ -6976,7 +6979,7 @@ export const make = Effect.gen(function* () {
       ),
       description,
       position: paused.firstPosition - 1,
-      reviewRoundLimit: board.maxReviewRounds,
+      reviewRoundLimit: roundBudget,
       mergePriority: blocksBoard,
       deployRecovery,
       itemType: "bug",
@@ -6991,6 +6994,11 @@ export const make = Effect.gen(function* () {
       prior && prior.status !== "done" && !overflow
         ? Option.getOrUndefined(yield* store.getItem(itemId))
         : undefined;
+    // Recovery keeps the prior round count, so it needs its own budget past it.
+    const nextReviewRoundLimit =
+      prior?.status === "done"
+        ? prior.reviewRound + roundBudget
+        : (retained?.reviewRoundLimit ?? roundBudget);
     const next: VibeItemRecord = {
       ...(retained ?? item),
       repositoryRoot:
@@ -7002,6 +7010,7 @@ export const make = Effect.gen(function* () {
       mergePriority: blocksBoard,
       priority: blocksBoard ? "blocker" : "high",
       reviewRound: prior?.reviewRound ?? 0,
+      reviewRoundLimit: nextReviewRoundLimit,
       reviewInvalidatedThroughRound: prior ? nextInvalidatedReviewRound(prior) : null,
       ...(retained?.status === "queued" ? { position: item.position } : {}),
       ...(!manual && retained?.status === "needs-you" && prior?.mergePriority === false
@@ -7020,6 +7029,14 @@ export const make = Effect.gen(function* () {
             advisorPromptAttempts: 0,
             advisorReason: null,
             submittedAt: null,
+            ...(retained.attention?.kind === "review-cap"
+              ? {
+                  reviewRoundLimit: Math.max(
+                    retained.reviewRoundLimit,
+                    retained.reviewRound + roundBudget,
+                  ),
+                }
+              : {}),
           }
         : {}),
       ...(manual

@@ -29,8 +29,15 @@ import {
   type VibeError,
 } from "@t3tools/contracts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
-import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import {
+  attestedCiAvailable,
+  evidencePrompt,
+  releaseBlockers,
+  reviewBlockers,
+  reviewIssues,
+  verificationOnlyGaps,
+} from "./reviewEvidence.ts";
+import { type RunnerGate, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -904,6 +911,124 @@ export const make = Effect.gen(function* () {
       );
       if (saved) yield* note(saved, `Needs you: ${message}`);
     });
+
+  /** The item has used every review round it was given. `0` is a legacy unlimited limit. */
+  const reviewRoundCapReached = (item: VibeItemRecord) =>
+    item.reviewRoundLimit > 0 && item.reviewRound >= item.reviewRoundLimit;
+
+  const roundCapMessage = (item: VibeItemRecord, board: VibeBoard, detail: string) => {
+    const budget = Math.max(1, board.maxReviewRounds);
+    return `Reached the ${item.reviewRoundLimit}-round review limit${detail}. Accept a reviewed snapshot, adjust the item or Builder model, or retry for another ${budget} ${budget === 1 ? "round" : "rounds"}.`;
+  };
+
+  /**
+   * Why no further review round should start automatically after this graded
+   * review, or null to continue the loop. Never approves anything: the gate
+   * still decides what passes.
+   */
+  const reviewLoopStop = Effect.fn("VibeScheduler.reviewLoopStop")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    board: VibeBoard,
+    runner: RunnerGate,
+  ) {
+    const lowest = lowestVibeGrade(review.grades) ?? "no grade";
+    if (reviewRoundCapReached(item))
+      return roundCapMessage(
+        item,
+        board,
+        ` (lowest grade ${lowest}, target ${review.targetGrade})`,
+      );
+    // An acknowledged reviewer edit has its own resume path.
+    if (item.reviewAcknowledgment) return null;
+    const gaps = verificationOnlyGaps(reviewIssues(item, review, runner), review, {
+      runner: runner.available === true,
+      ci: attestedCiAvailable(item, review),
+    });
+    if (gaps === null) return null;
+    const missing = gaps.runtimeCriteria.length
+      ? `Criteria still lacking Solla-attested execution: ${gaps.runtimeCriteria.join(", ")}.`
+      : "";
+    const options =
+      "Accept the work manually, supply owner-side evidence, or review it on a host with a verification runner or attested CI.";
+    const detail = (lead: string) =>
+      [lead, missing, options, `Remaining: ${gaps.issues.join(". ")}`]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 1500);
+    if (gaps.unattestable)
+      return detail(
+        `Review round ${review.round} (lowest grade ${lowest}) is blocked only by runtime evidence that no verification runner or attested CI on this host can provide.`,
+      );
+    const previous = yield* store.listReviews(item.projectId).pipe(
+      Effect.map((reviews) =>
+        reviews
+          .filter(
+            (entry) =>
+              entry.itemId === item.itemId &&
+              entry.round < review.round &&
+              entry.round > (item.reviewInvalidatedThroughRound ?? 0) &&
+              entry.grades.length > 0 &&
+              entry.status !== "running" &&
+              entry.status !== "paused",
+          )
+          .toSorted((left, right) => left.round - right.round)
+          .at(-1),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const unchanged =
+      previous !== undefined &&
+      (item.workspaceKind === "worktree"
+        ? review.reviewedCommit !== null && previous.reviewedCommit === review.reviewedCommit
+        : review.workspaceFingerprint !== null &&
+          previous.workspaceFingerprint === review.workspaceFingerprint);
+    if (!unchanged) return null;
+    return detail(
+      `Rounds ${previous.round} and ${review.round} graded the same revision and only verification findings remain, so another round cannot change the result.`,
+    );
+  });
+
+  /** Ends the automatic loop on a graded review: the round is kept as failed so it can be accepted. */
+  const stopReviewLoop = Effect.fn("VibeScheduler.stopReviewLoop")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    message: string,
+  ) {
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (current?.status !== "reviewing" || current.activeReviewId !== review.reviewId)
+              return null;
+            const now = yield* nowIso;
+            const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
+            if (latest !== null && (latest.status === "running" || latest.status === "paused"))
+              yield* store.saveReview({
+                ...latest,
+                status: "failed",
+                completedAt: latest.completedAt ?? now,
+              });
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              activeReviewId: null,
+              reviewAcknowledgment: null,
+              attention: { kind: "review-cap", message, at: now },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("stopping the review loop")));
+    if (saved) {
+      yield* boards.changed(item.projectId);
+      yield* note(saved, `Needs you: ${message}`);
+    }
+  });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
     item: VibeItemRecord,
@@ -1915,6 +2040,10 @@ export const make = Effect.gen(function* () {
 
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (reviewRoundCapReached(item)) {
+        yield* needsYou(item, "review-cap", roundCapMessage(item, board, ""));
+        return;
+      }
       const round = item.reviewRound + 1;
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
       let reviewerThreadId: ThreadId;
@@ -1995,6 +2124,12 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const latest = yield* store.getItem(item.itemId);
             if (Option.isNone(latest) || latest.value.status !== "working") return null;
+            // Every start path re-checks the limit on the current row.
+            if (
+              latest.value.reviewRound !== item.reviewRound ||
+              reviewRoundCapReached(latest.value)
+            )
+              return null;
             yield* store.insertReview(review);
             const next: VibeItemRecord = {
               ...latest.value,
@@ -3166,6 +3301,11 @@ export const make = Effect.gen(function* () {
         });
         const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
+          const stop = yield* reviewLoopStop(item, review, board, runner);
+          if (stop !== null) {
+            yield* stopReviewLoop(item, review, stop);
+            return;
+          }
           yield* invalidateVerdict(
             item,
             review,
@@ -3439,6 +3579,20 @@ export const make = Effect.gen(function* () {
           )
           .pipe(Effect.orElseSucceed(() => null));
 
+      const stop = yield* reviewLoopStop(
+        item,
+        review,
+        board,
+        yield* runnerGateFor({
+          repositoryRoot: item.repositoryRoot,
+          worktreePath: item.worktreePath,
+          commit: review.reviewedCommit,
+        }),
+      );
+      if (stop !== null) {
+        yield* stopReviewLoop(item, review, stop);
+        return;
+      }
       const latestLowest = lowestVibeGrade(review.grades);
       const allItemReviews = yield* store.listReviews(item.projectId).pipe(
         Effect.map((reviews) =>
@@ -4359,6 +4513,7 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   activeReviewId: null,
+                  reviewRoundLimit: Math.max(latest.reviewRoundLimit, latest.reviewRound + 2),
                   reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
                   releaseDecision: null,
                   releaseThreadId: null,
@@ -5576,6 +5731,14 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
+                  // Resuming from the round limit grants another set of rounds.
+                  reviewRoundLimit:
+                    latest.attention?.kind === "review-cap"
+                      ? Math.max(
+                          latest.reviewRoundLimit,
+                          latest.reviewRound + Math.max(1, board.maxReviewRounds),
+                        )
+                      : latest.reviewRoundLimit,
                   promptDispatchedAt: builderDispatch ? latest.promptDispatchedAt : now,
                   updatedAt: now,
                 }

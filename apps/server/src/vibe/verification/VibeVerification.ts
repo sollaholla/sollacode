@@ -31,6 +31,7 @@ import {
   receiptProves,
   saveReceipt,
 } from "./receipts.ts";
+import { isWindows } from "./files.ts";
 import { removeRunFolder } from "./removal.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
@@ -83,6 +84,12 @@ export interface RunnerGate {
   readonly provenReceipts: ReadonlySet<string>;
   /** Required commands without such a receipt. */
   readonly blockers: ReadonlyArray<string>;
+  /**
+   * Whether this host can produce new receipts for the repository: the owner
+   * configured runner commands for it and the host can contain every process
+   * a command starts. Absent means no runner path.
+   */
+  readonly available?: boolean;
 }
 
 export interface VibeVerificationShape {
@@ -161,11 +168,15 @@ export interface VerificationOptions {
   readonly runner?: typeof runVerification;
   /** Tests only: called once a run has settled and released its command. */
   readonly onSettled?: (receiptId: string) => void;
+  /** Tests only: whether the host can contain runs. Defaults to the runner's own rule. */
+  readonly containedHost?: boolean;
 }
 
 export const makeWith = (options: VerificationOptions = {}) =>
   Effect.gen(function* () {
     const runner = options.runner ?? runVerification;
+    // Mirrors the runner's refusal: only Windows can contain every process a command starts.
+    const containedHost = options.containedHost ?? isWindows;
     const vibeStore = yield* VibeStore;
     const { stateDir } = yield* ServerConfig;
     const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
@@ -488,6 +499,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           ),
         };
       const { project } = setup;
+      const available = containedHost && project.commands.length > 0;
       const proven = new Set<string>();
       const blockers: string[] = [];
       const receipts = (await listReceipts(setup.store)).filter(
@@ -515,7 +527,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           );
         }
       }
-      return { provenReceipts: proven, blockers };
+      return { provenReceipts: proven, blockers, available };
     };
 
     return VibeVerification.of({ list, get, run, gate });

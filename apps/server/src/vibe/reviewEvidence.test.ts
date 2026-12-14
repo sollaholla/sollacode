@@ -6,8 +6,10 @@ import {
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
+  reviewIssues,
   reviewRevision,
   reviewCriteria,
+  verificationOnlyGaps,
 } from "./reviewEvidence.ts";
 
 const item = {
@@ -532,5 +534,70 @@ describe("runtime evidence", () => {
       reviewCriteria({ title: "Saved changes survive a power cycle", description: "" })[0]
         ?.required,
     ).toBe("execution");
+  });
+});
+
+describe("verification-only classification", () => {
+  const brief = {
+    title: "Typed settings",
+    description: "## Acceptance\n- [execution] Targeted typecheck and lint pass",
+  };
+  const review = (
+    check: Partial<VibeReviewEvidence["checks"][number]>,
+    findings = "[blocker] C1 unavailable: no runner receipt for this commit",
+  ) => ({
+    ...round,
+    targetGrade: "A" as const,
+    grades: [{ discipline: "Programming", grade: "A-" as const, findings }],
+    evidence: {
+      revision: reviewRevision(brief, { ...round, targetGrade: "A" }),
+      checks: [
+        {
+          criterion: "C1",
+          source: "reviewer" as const,
+          kind: "execution" as const,
+          status: "unavailable" as const,
+          steps: "Listed runner commands",
+          result: "No runner on this host",
+          artifact: "vibe_verification listing",
+          ...check,
+        },
+      ],
+    },
+  });
+  const none = { runner: false, ci: false };
+  const classify = (submission: ReturnType<typeof review>, paths = none) =>
+    verificationOnlyGaps(reviewIssues(brief, submission), submission, paths);
+
+  it("keeps every gate text unchanged", () => {
+    const submission = review({});
+    expect(reviewIssues(brief, submission).map((issue) => issue.text)).toEqual(
+      reviewBlockers(brief, submission),
+    );
+  });
+
+  it("names unattestable runtime criteria when no runner or CI path exists", () => {
+    expect(classify(review({}))).toMatchObject({ runtimeCriteria: ["C1"], unattestable: true });
+    // An inspection the reviewer reported passing still cannot prove runtime behaviour.
+    expect(classify(review({ kind: "inspection", status: "passed" }), none)).toMatchObject({
+      unattestable: true,
+    });
+  });
+
+  it("is attestable when a runner or attested CI path is available", () => {
+    expect(classify(review({}), { runner: true, ci: false })?.unattestable).toBe(false);
+    expect(classify(review({}), { runner: false, ci: true })?.unattestable).toBe(false);
+  });
+
+  it("treats failed checks and code findings as code, never as verification", () => {
+    expect(classify(review({ status: "failed" }))).toBeNull();
+    expect(classify(review({}, "[blocker] The save handler drops the last field."))).toBeNull();
+    expect(classify(review({}, "The save button has no label."))).toBeNull();
+    expect(classify(review({}, ""))).toBeNull();
+  });
+
+  it("treats stale evidence as something another round can fix", () => {
+    const stale = review({});
+    expect(classify({ ...stale, evidence: { ...stale.evidence, revision: "stale" } })).toBeNull();
   });
 });
