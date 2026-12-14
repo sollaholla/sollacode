@@ -28,6 +28,7 @@ function statusLabel(row: Row) {
     return "Ignored files only";
   if (detail.reason === "uncommitted-changes") return "Uncommitted changes";
   if (detail.reason === "unregistered") return "Unregistered";
+  if (detail.reason === "remove-failed") return "Cleanup deferred";
   return "Needs inspection";
 }
 

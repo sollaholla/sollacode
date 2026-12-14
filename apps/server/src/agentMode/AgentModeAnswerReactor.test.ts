@@ -458,3 +458,21 @@ it.effect("still approves a waiting approval card at once when its chat enters A
     });
   }).pipe(Effect.scoped),
 );
+
+it.effect(
+  "never auto-answers owner questions raised in Vibe worker, reviewer, or advisor chats",
+  () =>
+    Effect.gen(function* () {
+      const vibeWorker = ThreadId.make("vibe-item:item-1:abcd");
+      const vibeReview = ThreadId.make("vibe-review:item-1");
+      const vibeAdvisor = ThreadId.make("vibe-advisor:item-1");
+      const world = yield* harness({});
+      for (const threadId of [vibeWorker, vibeReview, vibeAdvisor]) {
+        yield* world.setMode(threadId, "agent");
+        yield* world.ask(threadId, `q-${threadId}`);
+      }
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* Queue.size(world.answered)).toBe(0);
+      expect(yield* world.service.snapshot).toMatchObject({ entries: [] });
+    }).pipe(Effect.scoped),
+);

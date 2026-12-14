@@ -5,12 +5,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { cacheIdentity, cacheReason, reviewCache } from "../project/ProjectCache.ts";
 
-// Git collapses ignored directories. Only expand a recognized cache container,
-// never a dependency tree or an arbitrary output folder. Keep the work bounded
-// because storage inspection shares the worktree lock with release operations.
+// Git collapses ignored directories. Recognize known cache containers and
+// reproducible dependency/build directories on shipped worktrees (never .env,
+// credentials, or arbitrary user data). Keep the work bounded because storage
+// inspection shares the worktree lock with release operations.
 const container =
   /^(?:(?:apps|packages)\/[\w-]+\/)?(?:\.cache|node_modules\/\.cache|\.solla-cache\/[\w-]+\/cache)\/$/u;
-const limit = 24;
+const reproducibleDirectory =
+  /^(?:(?:[\w.-]+\/)*)?(?:node_modules|\.turbo|\.vite|\.vite-temp|\.solla-cache|dist|build|coverage|\.next|\.nuxt|out|\.pytest_cache|__pycache__)\/$/u;
+const limit = 64;
 
 // lsof exits 1 without diagnostics when none of the named files are open.
 // Any output, launch error, truncation or timeout leaves the checkout intact.
@@ -34,11 +37,12 @@ function allClosed(paths: string[]) {
 
 export async function reviewWorktreeCaches(worktree: string, lines: readonly string[]) {
   const unknown =
-    "Automatic cleanup kept unverified ignored data. Only recognized TypeScript and ESLint caches qualify.";
+    "Automatic cleanup kept unverified ignored data. Only recognized caches and reproducible dependency/build folders qualify.";
   if (lines.length > limit) return "Too many ignored paths to verify automatically.";
   const root = await NodeFSP.realpath(worktree);
   const directories = new Map<string, string>();
   const files = new Map<string, string>();
+  let matchedReproducibleDir = false;
   const remember = async (path: string) => {
     if (!cacheReason(path) || files.size >= limit || files.has(path)) return false;
     const info = await NodeFSP.lstat(NodePath.join(root, path));
@@ -49,16 +53,22 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
   for (const line of lines) {
     // Quoted names, whitespace, escapes and unexpected porcelain records fail closed.
     const path = line.slice(3);
-    if (!container.test(path) && !cacheReason(path)) return unknown;
+    const isContainer = container.test(path);
+    const isReproducible = !isContainer && reproducibleDirectory.test(path);
+    if (!isContainer && !isReproducible && !cacheReason(path)) return unknown;
     let dir = root;
     for (const part of path.split("/").slice(0, -1)) {
       dir = NodePath.join(dir, part);
       if (directories.has(dir)) continue;
       const info = await NodeFSP.lstat(dir);
-      if (!info.isDirectory()) return unknown;
+      if (!info.isDirectory() || info.isSymbolicLink()) return unknown;
       directories.set(dir, cacheIdentity(info));
     }
-    if (!container.test(path)) {
+    if (isReproducible) {
+      matchedReproducibleDir = true;
+      continue;
+    }
+    if (!isContainer) {
       if (!(await remember(path))) return unknown;
       continue;
     }
@@ -76,7 +86,8 @@ export async function reviewWorktreeCaches(worktree: string, lines: readonly str
   // under an ignored directory. Check both after the final ownership lookup.
   const paths = [...files.keys()].map((path) => NodePath.join(root, path));
   return async () => {
-    if (!paths.length || !(await allClosed(paths))) return false;
+    if (paths.length === 0 && !matchedReproducibleDir) return false;
+    if (paths.length > 0 && !(await allClosed(paths))) return false;
     for (const [dir, identity] of directories) {
       if (cacheIdentity(await NodeFSP.lstat(dir)) !== identity) return false;
     }

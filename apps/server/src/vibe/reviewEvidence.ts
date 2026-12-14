@@ -102,8 +102,26 @@ export function reviewCriteria(item: Brief) {
   let acceptanceDepth = 0;
   // An empty section or leaf cannot safely be replaced by the title or a sibling.
   let awaitingContent = false;
+  let fence: { char: "`" | "~"; length: number } | null = null;
   for (const raw of item.description.split(/\r?\n/u)) {
     const line = raw.trim();
+    if (fence) {
+      const close = /^(`{3,}|~{3,})\s*$/u.exec(line);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) {
+        fence = null;
+      }
+      continue;
+    }
+    const open = /^(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (open) {
+      const marker = open[1]!;
+      const char = marker[0] as "`" | "~";
+      // Backtick info strings cannot contain backticks (CommonMark fenced code block).
+      if (char === "~" || !open[2]!.includes("`")) {
+        fence = { char, length: marker.length };
+        continue;
+      }
+    }
     if (!line) continue;
     const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
     const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
@@ -218,7 +236,7 @@ export function evidencePrompt(item: Brief, review: Round) {
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
     ...reviewCriteria(item).map(({ id, text, required }) => `${id} [requires ${required}] ${text}`),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla runs commands in an isolated snapshot of the exact reviewed commit without touching the worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
   ].join("\n");
 }
@@ -408,4 +426,126 @@ export function reviewBlockers(
   }
   for (const asset of expected) issues.push(`${asset} is unreviewed`);
   return [...new Set(issues)];
+}
+
+export interface VerificationOnlyStop {
+  readonly kind: "unattestable-host" | "unchanged-commit";
+  readonly criteriaIds: ReadonlyArray<string>;
+  readonly message: string;
+}
+
+const sameReviewedRevision = (
+  current: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+  previous: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+) => {
+  if (current.reviewedCommit !== null && previous.reviewedCommit !== null) {
+    return (
+      current.reviewedCommit === previous.reviewedCommit &&
+      (current.workspaceFingerprint === null ||
+        previous.workspaceFingerprint === null ||
+        current.workspaceFingerprint === previous.workspaceFingerprint)
+    );
+  }
+  return (
+    current.workspaceFingerprint !== null &&
+    current.workspaceFingerprint === previous.workspaceFingerprint
+  );
+};
+
+const verificationOnlyTagPattern =
+  /\[(?:blocker|major)[^\]]*(?:verification|evidence|runner|unavailable|attested|untested|runtime proof)[^\]]*\]/iu;
+
+const hasCodeDefectFinding = (
+  grades: VibeReview["grades"],
+  targetGrade: VibeReview["targetGrade"],
+) =>
+  grades.some((entry) => {
+    if (vibeGradeMeetsTarget(entry.grade, targetGrade)) return false;
+    for (const line of entry.findings.split(/\r?\n/u)) {
+      if (!/\[(?:blocker|major)\b/iu.test(line)) continue;
+      if (verificationOnlyTagPattern.test(line)) continue;
+      return true;
+    }
+    return false;
+  });
+
+export function attestedCiAvailableFor(item: Brief, review: Round): boolean {
+  return !("error" in inspectCi(item, review));
+}
+
+/**
+ * Detects failed reviews that cannot be fixed by another Builder/Reviewer loop:
+ * 1) Unchanged reviewed commit/fingerprint with zero failed checks (only
+ *    unavailable/unverified execution evidence or verification-only findings).
+ * 2) Unattestable host: execution criteria marked unavailable while neither
+ *    the verification runner nor attested CI is available, and no code defects remain.
+ */
+export function classifyVerificationOnlyFailure(input: {
+  readonly item: Brief;
+  readonly review: Submission;
+  readonly previousFailed: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint"> | null;
+  readonly attestationAvailable: boolean;
+}): VerificationOnlyStop | null {
+  const { item, review, previousFailed, attestationAvailable } = input;
+  const criteria = reviewCriteria(item);
+  const executionIds = new Set(
+    criteria.filter((criterion) => criterion.required === "execution").map((c) => c.id),
+  );
+  const checks = review.evidence?.checks ?? [];
+  if (checks.some((check) => check.status === "failed")) return null;
+
+  const unavailableExecutionIds = checks
+    .filter(
+      (check) =>
+        executionIds.has(check.criterion) &&
+        (check.status === "unavailable" ||
+          check.status === "skipped" ||
+          (check.source === "reviewer" && check.kind === "execution")),
+    )
+    .map((check) => check.criterion);
+  const missingExecutionIds = criteria
+    .filter(
+      (criterion) =>
+        criterion.required === "execution" &&
+        !checks.some((check) => check.criterion === criterion.id && check.status === "passed"),
+    )
+    .map((criterion) => criterion.id);
+  const unresolvedIds = [
+    ...new Set(unavailableExecutionIds.length ? unavailableExecutionIds : missingExecutionIds),
+  ];
+
+  const unchanged = previousFailed !== null && sameReviewedRevision(review, previousFailed);
+  const codeDefects = hasCodeDefectFinding(review.grades, review.targetGrade);
+  const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
+
+  if (
+    !attestationAvailable &&
+    executionIds.size > 0 &&
+    unavailableExecutionIds.length > 0 &&
+    !codeDefects
+  ) {
+    return {
+      kind: "unattestable-host",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: ${criteriaLabel} require execution proof, but neither the verification runner nor attested CI is available on this host. ` +
+        `Accept as-is, enable verification on this host, or review on a host with a verification runner.`,
+    };
+  }
+
+  if (
+    unchanged &&
+    !codeDefects &&
+    (unavailableExecutionIds.length > 0 || checks.some((c) => c.status === "unavailable"))
+  ) {
+    return {
+      kind: "unchanged-commit",
+      criteriaIds: unresolvedIds,
+      message:
+        `Review stopped: commit is unchanged since the previous round and only verification findings remain (${criteriaLabel}). ` +
+        `Accept as-is, supply verification evidence, or retry after pushing new changes.`,
+    };
+  }
+
+  return null;
 }

@@ -101,7 +101,9 @@ export function vibeWorkerStartPrompt(
     "",
     "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
     "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
-    "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an empty diff or unverified fix.",
+    item.workspace.kind === "worktree" && item.workspace.baseBranch
+      ? `- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied on \`${item.workspace.baseBranch}\` with no changes needed, verify that with targeted checks and call \`vibe_submit_work\` explaining the existing commits/files instead of inventing churn edits — Solla will review and close it cleanly without triggering a deploy.`
+      : "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an unverified fix. If every acceptance criterion is already satisfied with no changes needed, verify that with targeted checks and call `vibe_submit_work` explaining what already satisfies it instead of inventing churn edits.",
     "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
     "- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots before calling `vibe_submit_work`.",
     item.workspace.kind === "worktree" && item.workspace.baseBranch
@@ -282,6 +284,11 @@ export function vibeReviewerPrompt(input: {
     `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
     "",
     "Grade every discipline from A+ down to F. Use authorized background evidence for visual and test checks. Name the exact file, line, and reproduction or code path for every finding.",
+    ...(input.item.workspace.kind === "worktree" && input.item.workspace.baseBranch
+      ? [
+          `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout (running \`vibe_verification\` for execution criteria when available). If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
+        ]
+      : []),
     "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
     "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",

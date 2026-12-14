@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  classifyVerificationOnlyFailure,
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
@@ -532,5 +533,113 @@ describe("runtime evidence", () => {
       reviewCriteria({ title: "Saved changes survive a power cycle", description: "" })[0]
         ?.required,
     ).toBe("execution");
+  });
+
+  it("ignores fenced code blocks so embedded metadata never becomes acceptance criteria", () => {
+    const criteria = reviewCriteria({
+      title: "Resolve failed deploy for v1.2.3",
+      description: [
+        "The release build failed.",
+        "Deployment metadata for the latest failure",
+        "```json",
+        "{",
+        '  "releaseId": "rel-1",',
+        '  "status": "failed"',
+        "}",
+        "```",
+        "~~~bash",
+        "echo ignored",
+        "~~~",
+      ].join("\n"),
+    });
+    const texts = criteria.map((entry) => entry.text).join("\n");
+    expect(texts).not.toContain("releaseId");
+    expect(texts).not.toContain("echo ignored");
+    expect(texts).not.toContain("```");
+  });
+
+  it("classifies verification-only failures on unattestable hosts or unchanged commits while preserving real defects", () => {
+    const brief = {
+      title: "Fix widget",
+      description: "## Acceptance\n- [execution] Widget test passes",
+    };
+    const baseReview = {
+      ...round,
+      round: 1,
+      status: "failed" as const,
+      reviewedCommit: "1".repeat(40),
+      grades: [
+        {
+          discipline: "Testing",
+          grade: "B" as const,
+          findings:
+            "[Blocker - verification only] C1 requires Solla-attested execution; no runner available on this host.",
+        },
+      ],
+      evidence: {
+        revision: reviewRevision(brief, { ...round, reviewedCommit: "1".repeat(40) }),
+        checks: [
+          {
+            criterion: "C1",
+            source: "reviewer" as const,
+            kind: "execution" as const,
+            status: "unavailable" as const,
+            steps: "vibe_verification",
+            result: "Runner unavailable",
+            artifact: "n/a",
+          },
+        ],
+      },
+    };
+    const hostStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: null,
+      attestationAvailable: false,
+    });
+    expect(hostStop?.kind).toBe("unattestable-host");
+
+    const unchangedStop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: baseReview,
+      previousFailed: baseReview,
+      attestationAvailable: true,
+    });
+    expect(unchangedStop?.kind).toBe("unchanged-commit");
+
+    // Real code defect must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          grades: [
+            {
+              discipline: "Programming",
+              grade: "B" as const,
+              findings: "[Major] Missing null check in widget handler.",
+            },
+          ],
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+
+    // A genuinely failing test check must still loop back to Builder.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          evidence: {
+            ...baseReview.evidence,
+            checks: [{ ...baseReview.evidence.checks[0]!, status: "failed" as const }],
+          },
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
   });
 });

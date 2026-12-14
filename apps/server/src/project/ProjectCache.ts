@@ -13,7 +13,7 @@ export function cacheReason(relative: string) {
   if (/(?:credential|secret|password|private|token|deliverable|release|final)/i.test(relative))
     return null;
   if (
-    !/^(?:(?:packages|apps)\/[\w-]+\/)?(?:\.solla-cache\/[\w-]+\/cache\/|\.cache\/|node_modules\/\.cache\/)?(?:[\w.-]+\.tsbuildinfo|\.eslintcache)$/.test(
+    !/^(?:(?:packages|apps)\/[\w-]+\/|scripts\/|oxlint-plugin-[\w-]+\/)?(?:\.solla-cache\/[\w-]+\/cache\/|\.cache\/|node_modules\/\.cache\/)?(?:[\w.-]+\.tsbuildinfo|\.eslintcache)$/.test(
       relative,
     )
   )
@@ -93,19 +93,30 @@ def unique(pairs):
     return obj
 
 def digest(value):
-    return type(value) is str and re.fullmatch('[0-9a-f]{64}',value)
+    return type(value) is str and re.fullmatch(r'(?:[0-9a-f]{32}|[0-9a-f]{64}|-?[0-9]{1,20})',value)
 
 def source(value):
     return type(value) is str and re.fullmatch(r'[\w@./+ -]{1,1024}\.(?:[cm]?[jt]sx?|json)',value)
 
 def compiler(data):
     allowed = {'version','fileNames','fileInfos','root','options','affectedFilesPendingEmit',
-               'semanticDiagnosticsPerFile','fileIdsList','referencedMap'}
+               'semanticDiagnosticsPerFile','fileIdsList','referencedMap','emitSignatures',
+               'latestChangedDtsFile','changeFileSet'}
     if type(data) is not dict or not data.keys() <= allowed:
         return False
-    if not re.fullmatch(r'[56]\.[0-9]{1,2}\.[0-9]{1,2}',data['version']):
+    if 'version' not in data or type(data['version']) is not str:
         return False
-    names, infos = data['fileNames'], data['fileInfos']
+    if not re.fullmatch(r'[567]\.[0-9]{1,2}\.[0-9]{1,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?',data['version']):
+        return False
+    if 'fileNames' not in data and 'fileInfos' not in data:
+        root_entries = data.get('root')
+        return (
+            data.keys() <= {'version','root','options'}
+            and type(root_entries) is list
+            and bool(root_entries)
+            and all(map(source,root_entries))
+        )
+    names, infos = data.get('fileNames'), data.get('fileInfos')
     if type(names) is not list or type(infos) is not list or not names or len(names)!=len(infos):
         return False
     if not all(map(source,names)):
@@ -113,32 +124,47 @@ def compiler(data):
     for item in infos:
         if digest(item):
             continue
-        if type(item) is not dict or not item.keys() <= {'version','signature','affectsGlobalScope','impliedFormat'}:
+        if type(item) is not dict or not item.keys() <= {'version','signature','affectsGlobalScope','impliedFormat','impliedNodeFormat'}:
             return False
-        if not digest(item['version']) or ('signature' in item and item['signature'] is not False and not digest(item['signature'])):
+        if not digest(item.get('version')) or ('signature' in item and item['signature'] is not False and not digest(item['signature'])):
             return False
         if type(item.get('affectsGlobalScope',False)) is not bool:
             return False
-        fmt = item.get('impliedFormat',1)
-        if type(fmt) is not int or fmt not in (1,99):
-            return False
+        for fmt_key in ('impliedFormat','impliedNodeFormat'):
+            if fmt_key in item:
+                fmt = item[fmt_key]
+                if type(fmt) is not int or fmt not in (1,99,100,199):
+                    return False
+    bool_options = {
+        'strict','skipLibCheck','composite','declaration','declarationMap','sourceMap','noEmit','allowJs',
+        'esModuleInterop','isolatedModules','resolveJsonModule','noImplicitAny','noUncheckedIndexedAccess',
+        'allowImportingTsExtensions','erasableSyntaxOnly','exactOptionalPropertyTypes','noImplicitOverride',
+        'rewriteRelativeImportExtensions','useDefineForClassFields','verbatimModuleSyntax',
+        'allowSyntheticDefaultImports','checkJs','emitDeclarationOnly','incremental','noEmitOnError',
+        'noFallthroughCasesInSwitch','noImplicitReturns','noUnusedLocals','noUnusedParameters',
+        'preserveConstEnums','removeComments','strictNullChecks','stripInternal','isolatedDeclarations',
+    }
+    int_options = {'module','target','jsx','moduleResolution','moduleDetection'}
     options = data.get('options',{})
+    if type(options) is not dict:
+        return False
     for key,val in options.items():
-        if key in ('strict','skipLibCheck','composite','declaration','declarationMap','sourceMap','noEmit','allowJs',
-                   'esModuleInterop','isolatedModules','resolveJsonModule','noImplicitAny','noUncheckedIndexedAccess'):
+        if key in bool_options:
             if type(val) is not bool:
                 return False
-        elif key in ('module','target','jsx','moduleResolution'):
+        elif key in int_options:
             if type(val) is not int or not 0<=val<=255:
                 return False
         elif key=='tsBuildInfoFile':
-            if not re.fullmatch(r'[\w@./+ -]{1,1024}\.tsbuildinfo',val):
+            if type(val) is not str or not re.fullmatch(r'[\w@./+ -]{1,1024}\.tsbuildinfo',val):
                 return False
         else:
             return False
+    if 'latestChangedDtsFile' in data and not source(data['latestChangedDtsFile']):
+        return False
     def index(i):
         return type(i) is int and 1<=i<=len(names)
-    for key in ('root','affectedFilesPendingEmit','semanticDiagnosticsPerFile','fileIdsList','referencedMap'):
+    for key in ('root','affectedFilesPendingEmit','semanticDiagnosticsPerFile','fileIdsList','referencedMap','changeFileSet'):
         rows = data.get(key,[])
         if type(rows) is not list:
             return False
@@ -154,6 +180,13 @@ def compiler(data):
                     return False
             elif not index(row):
                 return False
+    for sig in data.get('emitSignatures',[]):
+        if index(sig):
+            continue
+        if type(sig) is list and len(sig)==2 and index(sig[0]):
+            if digest(sig[1]) or (type(sig[1]) is list and len(sig[1])==1 and digest(sig[1][0])):
+                continue
+        return False
     return True
 
 # ESLint uses a table of string references. Only support clean results, and

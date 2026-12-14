@@ -4,7 +4,13 @@ import { describe, it } from "vite-plus/test";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
-import { VerificationConfig, commandHash, fullyQualified, programProblem } from "./config.ts";
+import {
+  VerificationConfig,
+  commandHash,
+  formatVerificationSchemaError,
+  fullyQualified,
+  programProblem,
+} from "./config.ts";
 import { parseUnittestSummary, runProcess } from "./execute.ts";
 import { systemRoot } from "./files.ts";
 import { PathCollisions, repoPathProblem } from "./repoPaths.ts";
@@ -373,5 +379,75 @@ describe("running processes", () => {
     });
     NodeAssert.equal(outcome.stoppedBy, "free disk space fell below the reserve");
     NodeAssert.ok(outcome.durationMs < 15_000);
+  });
+});
+
+describe("verification config ergonomics", () => {
+  it("normalizes uppercase sha256 pins to lowercase and treats omitted resultFiles identically to []", () => {
+    const withUpper = decode({
+      version: 1,
+      projects: [
+        {
+          repositoryRoot: "/work/example",
+          codex: { path: "/opt/example/codex", sha256: "A".repeat(64) },
+          git: { path: "/opt/example/git", sha256: "B".repeat(64) },
+          commands: [
+            {
+              id: "smoke",
+              argv: ["/usr/bin/true"],
+              timeoutSeconds: 60,
+            },
+          ],
+        },
+      ],
+    });
+    NodeAssert.equal(withUpper._tag, "Success");
+    if (withUpper._tag !== "Success") return;
+    const p1 = withUpper.value.projects[0]!;
+    NodeAssert.equal(p1.codex.sha256, "a".repeat(64));
+    NodeAssert.equal(p1.git.sha256, "b".repeat(64));
+    const withEmpty = decode({
+      version: 1,
+      projects: [
+        {
+          repositoryRoot: "/work/example",
+          codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+          git: { path: "/opt/example/git", sha256: "b".repeat(64) },
+          commands: [
+            {
+              id: "smoke",
+              argv: ["/usr/bin/true"],
+              timeoutSeconds: 60,
+              resultFiles: [],
+            },
+          ],
+        },
+      ],
+    });
+    NodeAssert.equal(withEmpty._tag, "Success");
+    if (withEmpty._tag !== "Success") return;
+    const p2 = withEmpty.value.projects[0]!;
+    NodeAssert.equal(commandHash(p1, p1.commands[0]!), commandHash(p2, p2.commands[0]!));
+  });
+
+  it("formats schema errors with the offending path cleanly", () => {
+    const bad = decode({
+      version: 1,
+      projects: [
+        {
+          repositoryRoot: "/work/example",
+          codex: { path: "/opt/example/codex", sha256: "not-hex" },
+          git: { path: "/opt/example/git", sha256: "b".repeat(64) },
+          commands: [],
+        },
+      ],
+    });
+    NodeAssert.equal(bad._tag, "Failure");
+    if (bad._tag !== "Failure") return;
+    const fail = bad.cause.reasons.find((reason) => reason._tag === "Fail");
+    NodeAssert.ok(fail && fail._tag === "Fail");
+    const formatted = formatVerificationSchemaError(fail.error.issue);
+    NodeAssert.match(formatted, /projects\[0\]\.codex\.sha256/u);
+    NodeAssert.ok(formatted.length <= 320);
   });
 });

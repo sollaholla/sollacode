@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, describe } from "vite-plus/test";
 
+import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import { isWindows } from "./files.ts";
@@ -399,5 +400,123 @@ describe("VibeVerification runs", () => {
         finish();
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "runs ad-hoc reviewer checks without vibe-verification.json when the worker has full-access, waits for settlement, and satisfies gate()",
+    () =>
+      Effect.gen(function* () {
+        if (!isWindows && NodeOS.type() !== "Darwin") return;
+        const fakeBinDir = NodePath.join(stateDir, "fake-bin");
+        NodeFS.mkdirSync(fakeBinDir, { recursive: true });
+        const fakeCodex = NodePath.join(fakeBinDir, isWindows ? "codex.exe" : "codex");
+        NodeFS.writeFileSync(fakeCodex, "#!/bin/sh\nexit 0\n");
+        NodeFS.chmodSync(fakeCodex, 0o755);
+        const previousPath = process.env.PATH;
+        process.env.PATH = `${fakeBinDir}${NodePath.delimiter}${previousPath ?? ""}`;
+
+        const review = {
+          reviewId: "r-adhoc",
+          itemId: "i-adhoc",
+          status: "running",
+          reviewedCommit: commit,
+        };
+        const item = {
+          itemId: "i-adhoc",
+          activeReviewId: "r-adhoc",
+          repositoryRoot: repo,
+          workerThreadId: "vibe-item:i-adhoc:builder",
+        };
+        let runtimeMode: "full-access" | "approval-required" = "full-access";
+        const layer = Layer.effect(
+          VibeVerification,
+          makeWith({
+            runner: async (request) => {
+              const finished = {
+                ...startingReceipt(request),
+                status: "passed" as const,
+                selfTest: { passed: true, checks: [] },
+                process: {
+                  exitCode: 0,
+                  signal: null,
+                  timedOut: false,
+                  outputLimit: false,
+                  survivors: false,
+                  durationMs: 12,
+                },
+                stdoutTail: "ok 1 passed",
+                finishedAt: request.now(),
+              };
+              saveReceipt(request.store, finished);
+              return finished;
+            },
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(
+              VibeStore,
+              VibeStore.of({
+                getReviewByThread: () => Effect.succeed(Option.some(review)),
+                getItem: () => Effect.succeed(Option.some(item)),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionSnapshotQuery,
+              ProjectionSnapshotQuery.of({
+                getThreadShellById: () => Effect.succeed(Option.some({ runtimeMode } as never)),
+              } as never),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          const listed = yield* verification.list("vibe-review:i-adhoc" as never);
+          NodeAssert.equal(listed.enabled, true);
+          NodeAssert.equal(listed.adHocSupported, true);
+
+          // Shells are still banned in ad-hoc mode.
+          const shellErr = yield* Effect.flip(
+            verification.runAdHoc("vibe-review:i-adhoc" as never, {
+              argv: ["/bin/sh", "-c", "true"],
+            }),
+          );
+          NodeAssert.match(shellErr.detail, /shell/iu);
+
+          // Approved direct command runs, waits for settlement, and proves the commit in gate().
+          const outcome = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(outcome.reused, false);
+          NodeAssert.equal(outcome.receipt.status, "passed");
+          NodeAssert.equal(outcome.receipt.provesCommit, true);
+          NodeAssert.equal(outcome.receipt.stdoutTail, "ok 1 passed");
+
+          const gateResult = yield* verification.gate({ repositoryRoot: repo, commit });
+          NodeAssert.equal(gateResult.available, true);
+          NodeAssert.equal(gateResult.provenReceipts.has(outcome.receipt.receiptId), true);
+
+          // Without full-access, ad-hoc execution is refused.
+          runtimeMode = "approval-required";
+          const denied = yield* Effect.flip(
+            verification.runAdHoc("vibe-review:i-adhoc" as never, {
+              argv: [process.execPath, "--version"],
+            }),
+          );
+          NodeAssert.match(denied.detail, /Full access/iu);
+        }).pipe(
+          Effect.provide(layer),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (previousPath === undefined) delete process.env.PATH;
+              else process.env.PATH = previousPath;
+            }),
+          ),
+        );
+      }),
   );
 });
