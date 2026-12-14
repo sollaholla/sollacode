@@ -289,7 +289,7 @@ it.skipIf(!codex)(
           },
           {
             id: "hostile-test-suite",
-            argv: [nodeBinary, "--test", "hostile.test.mjs"],
+            argv: [nodeBinary, "--test", "--test-reporter=tap", "hostile.test.mjs"],
             timeoutSeconds: 60,
             resultFiles: [],
             captureStdout: true,
@@ -334,6 +334,9 @@ it.skipIf(!codex)(
       const hostileTest = await run("hostile-test-suite");
       NodeAssert.equal(hostileTest.status, "failed");
       NodeAssert.match(hostileTest.stdoutTail ?? "", /hostile-test-started/u);
+      NodeAssert.match(hostileTest.stdoutTail ?? "", /^# tests 3$/mu);
+      NodeAssert.match(hostileTest.stdoutTail ?? "", /^# pass 0$/mu);
+      NodeAssert.match(hostileTest.stdoutTail ?? "", /^# fail 3$/mu);
       NodeAssert.equal(NodeFS.existsSync(canaryWrite), false);
       NodeAssert.equal((hostileTest.stdoutTail ?? "").includes(secretToken), false);
       NodeAssert.equal((hostileTest.stderrTail ?? "").includes(secretToken), false);

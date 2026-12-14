@@ -106,6 +106,10 @@ jobs:
         if: always()
         shell: bash
         run: |
+          REASON_LINES=""
+          if [ -f sandbox.log ]; then
+            REASON_LINES="$(grep 'LINUX_SANDBOX_SELF_TEST_REASON:' sandbox.log || true)"
+          fi
           {
             echo "### Vibe verification sandbox — ${{ matrix.label }}"
             echo ""
@@ -121,20 +125,19 @@ jobs:
               cat sandbox-host.log
               echo '```'
             fi
-            if [ -f sandbox.log ]; then
-              REASON_LINES="$(grep 'LINUX_SANDBOX_SELF_TEST_REASON:' sandbox.log || true)"
-              if [ -n "${REASON_LINES}" ]; then
-                echo ""
-                echo "#### Recorded Linux self-test failure reason"
-                echo '```'
-                printf '%s\n' "${REASON_LINES}"
-                echo '```'
-                while IFS= read -r line; do
-                  echo "::error title=Linux sandbox self-test failed on hosted runner::${line}"
-                done <<< "${REASON_LINES}"
-              fi
+            if [ -n "${REASON_LINES}" ]; then
+              echo ""
+              echo "#### Recorded Linux self-test failure reason"
+              echo '```'
+              printf '%s\n' "${REASON_LINES}"
+              echo '```'
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
+          if [ -n "${REASON_LINES}" ]; then
+            while IFS= read -r line; do
+              echo "::error title=Linux sandbox self-test failed on hosted runner::${line}"
+            done <<< "${REASON_LINES}"
+          fi
 
       - name: Upload sandbox verification log
         if: always()

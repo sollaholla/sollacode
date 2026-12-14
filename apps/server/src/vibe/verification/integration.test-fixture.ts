@@ -30,7 +30,8 @@ export function runGit(cwd: string, ...args: string[]): string {
           }
         : {}),
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: NodeOS.devNull,
+      // Git for Windows refuses `\\.\nul` (os.devNull there) but accepts `NUL`.
+      GIT_CONFIG_GLOBAL: isWindows ? "NUL" : NodeOS.devNull,
       GIT_AUTHOR_NAME: "Example",
       GIT_AUTHOR_EMAIL: "dev@example.com",
       GIT_COMMITTER_NAME: "Example",
@@ -43,9 +44,14 @@ export function runGit(cwd: string, ...args: string[]): string {
 
 export function resolveGitBinary(repo: string): string {
   const execPath = runGit(repo, "--exec-path");
-  const candidate = NodePath.join(execPath, isWindows ? "git.exe" : "git");
-  if (NodeFS.existsSync(candidate)) {
-    return NodeFS.realpathSync.native(candidate);
+  // Git for Windows keeps its DLLs beside mingw64\bin\git.exe, not libexec\git-core\git.exe.
+  const candidates = isWindows
+    ? [NodePath.resolve(execPath, "..", "..", "bin", "git.exe"), NodePath.join(execPath, "git.exe")]
+    : [NodePath.join(execPath, "git")];
+  for (const candidate of candidates) {
+    if (NodeFS.existsSync(candidate)) {
+      return NodeFS.realpathSync.native(candidate);
+    }
   }
   const located = NodeChildProcess.execFileSync(isWindows ? "where" : "which", ["git"], {
     encoding: "utf8",

@@ -111,6 +111,8 @@ export async function verifyChecksumOrRemove(
   return actual;
 }
 
+const DOWNLOAD_ATTEMPT_TIMEOUT_MS = 120_000;
+
 async function downloadFile(url: string, destination: string): Promise<void> {
   const maxAttempts = 3;
   let lastError: unknown;
@@ -119,6 +121,7 @@ async function downloadFile(url: string, destination: string): Promise<void> {
       const response = await fetch(url, {
         redirect: "follow",
         headers: { "User-Agent": "solla-code-ci-pinned-codex" },
+        signal: AbortSignal.timeout(DOWNLOAD_ATTEMPT_TIMEOUT_MS),
       });
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status} ${response.statusText} fetching ${url}`);
@@ -261,9 +264,15 @@ function parseCliArgs(argv: ReadonlyArray<string>): InstallPinnedCodexOptions {
   };
 }
 
+function normalizeScriptPath(filePath: string): string {
+  const resolved = NodePath.resolve(filePath);
+  return isWindows ? resolved.toLowerCase() : resolved;
+}
+
 const isMain =
   process.argv[1] !== undefined &&
-  NodePath.resolve(process.argv[1]) === NodePath.resolve(NodeURL.fileURLToPath(import.meta.url));
+  normalizeScriptPath(process.argv[1]) ===
+    normalizeScriptPath(NodeURL.fileURLToPath(import.meta.url));
 
 if (isMain) {
   const options = parseCliArgs(process.argv.slice(2));

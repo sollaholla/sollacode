@@ -133,5 +133,9 @@ describe("install-pinned-codex", () => {
     expect(yaml).toContain("T3_TEST_CODEX_BINARY");
     expect(yaml).toContain("LINUX_SANDBOX_SELF_TEST_REASON:");
     expect(yaml).not.toMatch(/releases\/latest/u);
+    const summaryRedirectIndex = yaml.indexOf('} >> "${GITHUB_STEP_SUMMARY}"');
+    const errorAnnotationIndex = yaml.indexOf('echo "::error title=');
+    expect(summaryRedirectIndex).toBeGreaterThan(-1);
+    expect(errorAnnotationIndex).toBeGreaterThan(summaryRedirectIndex);
   });
 });
