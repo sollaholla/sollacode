@@ -7009,7 +7009,7 @@ export const make = Effect.gen(function* () {
           }
           if (release.deploySupersededBy) {
             return yield* new VibeInvalidRequestError({
-              detail: `This release was superseded by ${release.deploySupersededBy}, whose deploy already contains its commits. Deploy the newest release instead.`,
+              detail: `This release was superseded by ${release.deploySupersededBy}. Deploy the newest release instead.`,
             });
           }
           if (release.deployStatus === "queued" || release.deployStatus === "running") {
