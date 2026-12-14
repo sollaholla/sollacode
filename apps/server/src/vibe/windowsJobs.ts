@@ -78,26 +78,37 @@ public static class VibeJob {
   static extern int NtResumeProcess(IntPtr process);
   // Durable jobs pause every member. Re-read the member list until a pass
   // finds none new, so a child started mid-pause is held too. Membership is
-  // checked on the opened handle, never trusted from a PID.
+  // checked on the opened handle, never trusted from a PID. Suspension is
+  // counted, so a failure undoes this call's changes before it is retried.
   public static void Hold(IntPtr job, bool pause) {
     var seen = new System.Collections.Generic.HashSet<int>();
-    for (int pass = 0; pass < 8; pass++) {
-      bool changed = false;
-      foreach (int id in Members(job)) {
-        if (!seen.Add(id)) continue;
-        changed = true;
-        IntPtr p = OpenProcess(0x1800u, false, id);
-        if (p == IntPtr.Zero) continue;
-        try {
-          bool member;
-          if (IsProcessInJob(p, job, out member) && member &&
-              (pause ? NtSuspendProcess(p) : NtResumeProcess(p)) < 0)
-            throw new InvalidOperationException("Cannot change job state");
-        } finally { CloseHandle(p); }
+    var done = new System.Collections.Generic.List<int>();
+    try {
+      for (int pass = 0; pass < 8; pass++) {
+        bool changed = false;
+        foreach (int id in Members(job)) {
+          if (!seen.Add(id)) continue;
+          changed = true;
+          if (Change(job, id, pause)) done.Add(id);
+        }
+        if (!changed) return;
       }
-      if (!changed) return;
+      throw new InvalidOperationException("Job membership kept changing");
+    } catch {
+      foreach (int id in done) { try { Change(job, id, !pause); } catch {} }
+      throw;
     }
-    throw new InvalidOperationException("Job membership kept changing");
+  }
+  static bool Change(IntPtr job, int id, bool pause) {
+    IntPtr p = OpenProcess(0x1800u, false, id);
+    if (p == IntPtr.Zero) return false;
+    try {
+      bool member;
+      if (!IsProcessInJob(p, job, out member) || !member) return false;
+      if ((pause ? NtSuspendProcess(p) : NtResumeProcess(p)) < 0)
+        throw new InvalidOperationException("Cannot change job state");
+      return true;
+    } finally { CloseHandle(p); }
   }
 }
 '@

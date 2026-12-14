@@ -4,10 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect, it } from "vite-plus/test";
+import { runMigrations } from "../persistence/Migrations.ts";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
+import { makeProcessRegistry } from "./processRegistry.ts";
 import { durableJobs, recoverDurableJobs, reservedItems } from "./durableJobs.ts";
 import { ledger } from "./durableJobStore.ts";
-import { processHost } from "./processHost.ts";
 import { windowsJobCommand } from "./windowsJobs.ts";
 
 async function fixture() {
@@ -206,7 +211,7 @@ it("joins a named Windows job before executing any command without breakaway", (
   expect(cmd.args.every((arg) => /^[A-Za-z0-9+/=-]+$/u.test(arg))).toBe(true);
 });
 
-it("keeps a running job when a process scan fails, and Vibe agent sessions never reach it", async () => {
+it("keeps a running job when a process scan fails", async () => {
   const f = await fixture();
   try {
     await durableJobs(f.scope, { action: "enable" });
@@ -214,18 +219,44 @@ it("keeps a running job when a process scan fails, and Vibe agent sessions never
     await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
     await recoverDurableJobs(f.root, () => Promise.reject(Error("scan failed")));
     expect((await f.list()).jobs[0]).toMatchObject({ status: "running" });
-    // An agent session for the same item (46df0397's pause and restart stop)
-    // has its own token and finds nothing of the durable job.
-    const session = { token: "c".repeat(32), thread_id: "vibe-item:build:abcd" };
-    expect((await processHost.inspect([session])).get(session.token) ?? []).toEqual([]);
-    await processHost.stop(session, [
-      { pid: process.pid, started: "x", executable: "x", group: 0 },
-    ]);
-    await recoverDurableJobs(f.root);
-    expect((await f.list()).jobs[0]).toMatchObject({ status: "running" });
   } finally {
     await f.cleanup();
   }
+});
+
+// 46df0397 stops an item's agent processes on pause and reaps a previous
+// server's sessions on restart. Drive that real registry on the real host
+// while a durable job of the same item runs.
+layer(NodeSqliteClient.layerMemory())("Vibe process registry", (it) => {
+  it.effect("pausing and restarting the item's agent session leaves its durable job running", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const f = yield* Effect.promise(fixture);
+      const thread = "vibe-item:" + f.scope.item;
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES(${f.scope.project},'running',2,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+        VALUES(${f.scope.item},${f.scope.project},'Example','','working',1,${thread},${f.checkout},4,'now','now')`;
+      yield* Effect.promise(async () => {
+        await durableJobs(f.scope, { action: "enable" });
+        await durableJobs(f.scope, f.launch);
+        await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+      });
+      const first = makeProcessRegistry(sql, "first");
+      yield* first.start(thread, f.checkout);
+      yield* first.finishLaunch(thread);
+      yield* first.stop(thread);
+      yield* first.sweep;
+      yield* makeProcessRegistry(sql, "second").sweep;
+      const after = yield* Effect.promise(async () => {
+        await recoverDurableJobs(f.root);
+        return (await f.list()).jobs;
+      });
+      expect(after).toMatchObject([{ id: f.jobId, status: "running" }]);
+      yield* Effect.promise(f.cleanup);
+    }),
+  );
 });
 
 it("atomically refuses racing launch attempts and records nonzero failure", async () => {

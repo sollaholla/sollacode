@@ -153,21 +153,41 @@ export async function spawnOwned(
     }
     if (job.args.some((arg) => !/^[A-Za-z0-9+/=-]+$/u.test(arg)))
       throw Error("Unexpected job wrapper arguments");
-    const { stdout } = await new Promise<{ stdout: string }>((resolve, reject) =>
-      NodeChildProcess.execFile(
+    // The wrapper inherits the hop's handles, so the pipe never closes while
+    // the job runs. Read the PID line and stop listening; never wait for EOF.
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const hopChild = NodeChildProcess.spawn(
         powershell,
         ["-NoProfile", "-NonInteractive", "-EncodedCommand", hop],
         {
           cwd: options.cwd,
           env: { ...env, SOLLA_HOP_FILE: job.command, SOLLA_HOP_ARGS: job.args.join(" ") },
           windowsHide: true,
-          timeout: 15000,
-          maxBuffer: 1024,
-          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
         },
-        (error, out) => (error ? reject(error) : resolve({ stdout: out })),
-      ),
-    );
+      );
+      let text = "";
+      const timer = setTimeout(() => {
+        hopChild.kill();
+        finish(Error("Job launcher timed out"));
+      }, 15000);
+      function finish(error: Error | null, line?: string) {
+        clearTimeout(timer);
+        hopChild.stdout.destroy();
+        if (error) reject(error);
+        else resolve(line ?? "");
+      }
+      hopChild.once("error", (error) => finish(error));
+      hopChild.stdout.on("data", (chunk: Buffer) => {
+        text += chunk.toString("latin1");
+        const end = text.indexOf("\n");
+        if (end >= 0) finish(null, text.slice(0, end));
+        else if (text.length > 64) finish(Error("Unexpected job launcher output"));
+      });
+      hopChild.once("exit", (code) => {
+        if (code !== 0) finish(Error("Job launcher failed"));
+      });
+    });
     const pid = Number(stdout.trim());
     if (!Number.isSafeInteger(pid) || pid <= 1) throw Error("Job wrapper did not start");
     expected(pid);

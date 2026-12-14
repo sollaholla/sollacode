@@ -1,0 +1,159 @@
+// Run directly with node --test on each kernel (Linux, macOS, Windows), without a build.
+// Deterministic fake commands only: Node scripts that wait for a file.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+import { durableJobs, recoverDurableJobs } from "./durableJobs.ts";
+import { ledger } from "./durableJobStore.ts";
+
+// eslint-disable-next-line t3code/no-global-process-runtime -- Native kernel test outside Effect.
+const windows = process.platform === "win32";
+const job = String.raw`
+const fs = require("node:fs");
+if (process.argv[1] === "tree") {
+  const child = require("node:child_process").spawn(process.execPath, ["-e", "fs=require('node:fs');fs.writeFileSync('grandchild',String(process.pid));setInterval(()=>{},1000)"], { stdio: "ignore" });
+}
+const watcher = fs.watch(".", () => { if (fs.existsSync("finish")) watcher.close(); });
+fs.writeFileSync("ready", String(process.pid));
+process.stdout.write("done-" + "x".repeat(70 * 1024) + "-tail");
+`;
+
+async function fixture(t: NodeTest.TestContext) {
+  const root = await NodeFSP.realpath(
+    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "durable-jobs-")),
+  );
+  const checkout = NodePath.join(root, "checkout");
+  await NodeFSP.mkdir(checkout);
+  const scope = { root, checkout, project: "studio", item: "build" };
+  const path = NodePath.join(root, "durable-jobs", "jobs.sqlite");
+  const until = (folder: string, ready: () => boolean) =>
+    new Promise<void>((resolve, reject) => {
+      const watcher = NodeFS.watch(folder, check);
+      function check() {
+        try {
+          if (!ready()) return;
+          watcher.close();
+          resolve();
+        } catch (error) {
+          watcher.close();
+          reject(error);
+        }
+      }
+      check();
+    });
+  const status = (jobId: string, value: string) =>
+    until(NodePath.dirname(path), () => {
+      const db = ledger(path);
+      try {
+        return db.prepare("SELECT status FROM jobs WHERE id=?").get(jobId)?.status === value;
+      } finally {
+        db.close();
+      }
+    });
+  const file = (name: string) => NodePath.join(checkout, name);
+  t.after(async () => {
+    for (const j of (await durableJobs(scope, { action: "list" })).jobs) {
+      if (["starting", "running", "paused"].includes(j.status)) {
+        await durableJobs(scope, { action: "cancel", jobId: j.id });
+        await status(j.id, "cancelled");
+      }
+    }
+    await NodeFSP.rm(root, { recursive: true, force: true });
+  });
+  await durableJobs(scope, { action: "enable" });
+  return {
+    scope,
+    checkout,
+    file,
+    status,
+    until,
+    ready: () => until(checkout, () => NodeFS.existsSync(file("ready"))),
+  };
+}
+
+// The desktop stops the server with a group signal on POSIX and with
+// `taskkill /T /F` on Windows. Do exactly that to the launching process.
+function killLikeAnUpdate(pid: number) {
+  if (windows)
+    NodeChildProcess.execFileSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+    });
+  else process.kill(-pid, "SIGKILL");
+}
+
+NodeTest.test(
+  "a job outlives the server's tree kill, re-attaches with the same ID and records one result",
+  { timeout: 90000 },
+  async (t) => {
+    const f = await fixture(t);
+    const launch = {
+      action: "launch" as const,
+      jobId: "suite",
+      argv: [process.execPath, "-e", job],
+    };
+    const server = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { durableJobs } from ${JSON.stringify(new URL("./durableJobs.ts", import.meta.url).href)};
+         await durableJobs(${JSON.stringify(f.scope)}, ${JSON.stringify(launch)});
+         process.stdout.write("launched");
+         setInterval(() => {}, 1000);`,
+      ],
+      { detached: !windows, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] },
+    );
+    await new Promise<void>((resolve, reject) => {
+      server.once("exit", (code) => reject(Error("launcher exited " + code)));
+      server.stdout.once("data", () => resolve());
+    });
+    await f.ready();
+    killLikeAnUpdate(server.pid!);
+    await new Promise((resolve) =>
+      server.exitCode === null ? server.once("exit", resolve) : resolve(null),
+    );
+
+    // The "restarted server" reconciles and finds the same job alive.
+    await recoverDurableJobs(f.scope.root);
+    const live = (await durableJobs(f.scope, { action: "list" })).jobs;
+    NodeAssert.equal(live.length, 1);
+    NodeAssert.equal(live[0]!.id, "suite");
+    NodeAssert.equal(live[0]!.status, "running");
+    await NodeAssert.rejects(durableJobs(f.scope, launch), /ID/u);
+
+    await durableJobs(f.scope, { action: "pause", jobId: "suite" });
+    await f.status("suite", "paused");
+    await durableJobs(f.scope, { action: "resume", jobId: "suite" });
+    await f.status("suite", "running");
+    await NodeFSP.writeFile(f.file("finish"), "");
+    await f.status("suite", "passed");
+    const done = (await durableJobs(f.scope, { action: "list" })).jobs;
+    NodeAssert.equal(done.length, 1);
+    NodeAssert.equal(done[0]!.exitCode, 0);
+    NodeAssert.ok(done[0]!.output.endsWith("-tail"), "keeps the newest output");
+  },
+);
+
+NodeTest.test("cancel ends every descendant of the job", { timeout: 90000 }, async (t) => {
+  const f = await fixture(t);
+  await durableJobs(f.scope, {
+    action: "launch",
+    jobId: "tree",
+    argv: [process.execPath, "-e", job, "tree"],
+  });
+  await f.ready();
+  await f.until(f.checkout, () => NodeFS.existsSync(f.file("grandchild")));
+  const pids = await Promise.all(
+    ["ready", "grandchild"].map(async (name) =>
+      Number(await NodeFSP.readFile(f.file(name), "utf8")),
+    ),
+  );
+  await durableJobs(f.scope, { action: "cancel", jobId: "tree" });
+  await f.status("tree", "cancelled");
+  for (const pid of pids)
+    NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
+});
