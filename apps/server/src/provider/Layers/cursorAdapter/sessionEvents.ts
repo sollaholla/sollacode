@@ -7,6 +7,7 @@
 import {
   ApprovalRequestId,
   type EventId,
+  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   type ProviderRuntimeEvent,
   type ProviderUserInputAnswers,
@@ -15,6 +16,10 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  isAllowedVibeReviewerShellCommand,
+  isReadOnlyVibeReviewerTool,
+} from "../../../vibe/reviewerPolicy.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
@@ -203,6 +208,23 @@ export const registerCursorAcpHandlers = Effect.fn("registerCursorAcpHandlers")(
         }
       }
       const permissionRequest = parsePermissionRequest(params);
+      if (isVibeReviewThreadId(threadId)) {
+        const allowed =
+          permissionRequest.kind === "read" ||
+          permissionRequest.kind === "search" ||
+          ((permissionRequest.kind === "execute" || permissionRequest.kind === "command") &&
+            isAllowedVibeReviewerShellCommand(
+              permissionRequest.toolCall?.command ?? permissionRequest.detail ?? "",
+              threadId,
+            )) ||
+          isReadOnlyVibeReviewerTool(permissionRequest.kind, permissionRequest.detail);
+        return {
+          outcome: {
+            outcome: "selected" as const,
+            optionId: acpPermissionOutcome(allowed ? "accept" : "decline"),
+          },
+        };
+      }
       const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
       const runtimeRequestId = RuntimeRequestId.make(requestId);
       const decision = yield* Deferred.make<ProviderApprovalDecision>();

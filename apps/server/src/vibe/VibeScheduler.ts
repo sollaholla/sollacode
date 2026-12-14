@@ -370,6 +370,8 @@ function reviewerStartProblem(reason: string | null): string | null {
     return "The reviewer hit a usage or credit limit. Check the account limits or switch accounts.";
   if (pause === "model-unavailable" || detail.startsWith("Provider switch failed"))
     return "The reviewer model is unavailable. Select another model or account.";
+  if (detail.includes("cannot enforce background-only Vibe reviews"))
+    return "This provider cannot enforce background-only Vibe reviews. Switch the Reviewer model.";
   if (detail.startsWith("Provider rejected the request as invalid"))
     return "The provider rejected the review request. Check the model and attachments.";
   if (isTerminalProviderRefusal(detail) || pause === "access-refused")
@@ -5780,11 +5782,17 @@ export const make = Effect.gen(function* () {
             shell.value.session?.status !== "interrupted" &&
             liveBackgroundTasks(shell.value, nowMs) !== null) ||
           (yield* providerHasLiveBackgroundTasks(item.workerThreadId));
+        const ownerQuestionSessionAlive =
+          shell.value.session?.status !== "stopped" &&
+          shell.value.session?.status !== "error" &&
+          shell.value.session?.status !== "interrupted";
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
           : ownerQuestion
             ? active ||
-              (item.attention?.at !== undefined && shell.value.updatedAt > item.attention.at)
+              (ownerQuestionSessionAlive &&
+                item.attention?.at !== undefined &&
+                shell.value.updatedAt > item.attention.at)
             : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
