@@ -214,10 +214,10 @@ import {
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
+  isManagedVibeWorktreePath,
   isValidVibeBranchName,
   isMissingPathError,
   listLocalBranches,
-  expectedVibeWorktreePath,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
   resetVibeWorktreeToCommit,
@@ -232,10 +232,17 @@ import {
   resolveVibeDirectory,
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
 import { manageSparse, journalPath, readJournal, pendingSparseItems } from "./vibeSparse.ts";
-import { measureWorktrees, withWorktreeDisk } from "./vibeStorage.ts";
+import {
+  listExistingManagedWorktreesDirs,
+  matchingWorktreesDir,
+  measureWorktrees,
+  resolveBackupWorktreesDir,
+  withWorktreeDisk,
+} from "./vibeStorage.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
   vibeAutoIntakePrompt,
@@ -1052,6 +1059,42 @@ export const make = Effect.gen(function* () {
   const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const retentionSettings = yield* Effect.serviceOption(ServerSettingsService);
+  const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
+  const hostPlatform = Option.getOrUndefined(hostPlatformOption);
+  const configuredBackupWorktreesDir =
+    Option.isSome(serverConfig) && Option.isSome(retentionSettings)
+      ? retentionSettings.value.getSettings.pipe(
+          Effect.map((settings) =>
+            resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+              primaryWorktreesDir: serverConfig.value.worktreesDir,
+              stateDir: serverConfig.value.stateDir,
+              baseDir: serverConfig.value.baseDir,
+              ...(hostPlatform ? { platform: hostPlatform } : {}),
+            }),
+          ),
+          Effect.orElseSucceed(() => null),
+        )
+      : Effect.succeed<string | null>(null);
+  const loadManagedWorktreesDirs = Option.isSome(serverConfig)
+    ? configuredBackupWorktreesDir.pipe(
+        Effect.map((backup) =>
+          backup
+            ? ([serverConfig.value.worktreesDir, backup] as const)
+            : ([serverConfig.value.worktreesDir] as const),
+        ),
+      )
+    : Effect.succeed<ReadonlyArray<string>>([]);
+  const loadExistingManagedWorktreesDirs = Option.isSome(serverConfig)
+    ? configuredBackupWorktreesDir.pipe(
+        Effect.flatMap((backup) =>
+          listExistingManagedWorktreesDirs(serverConfig.value.worktreesDir, backup, {
+            stateDir: serverConfig.value.stateDir,
+            baseDir: serverConfig.value.baseDir,
+            ...(hostPlatform ? { platform: hostPlatform } : {}),
+          }),
+        ),
+      )
+    : Effect.succeed<ReadonlyArray<string>>([]);
   const defaultRetention = (board: VibeStoredBoard) =>
     board.keepWorktreeDefault != null
       ? Effect.succeed(board.keepWorktreeDefault)
@@ -1268,21 +1311,19 @@ export const make = Effect.gen(function* () {
   };
 
   type CleanupCandidate = VibeItemRecord | DeletedWorktree;
-  const managedCheckout = (item: CleanupCandidate) =>
+  const isManagedCheckout = (item: CleanupCandidate, managedDirs: ReadonlyArray<string>) =>
     ("checkoutId" in item || item.workspaceKind === "worktree") &&
     !!item.repositoryRoot &&
     !!item.worktreePath &&
     !!item.baseBranch &&
     item.branch?.startsWith("vibe/") &&
     (Option.isNone(serverConfig) ||
-      sameVibeWorkspacePath(
-        item.worktreePath,
-        expectedVibeWorktreePath({
-          root: item.repositoryRoot,
-          worktreesDir: serverConfig.value.worktreesDir,
-          branch: item.branch,
-        }),
-      ));
+      isManagedVibeWorktreePath({
+        root: item.repositoryRoot,
+        worktreesDirs: managedDirs,
+        branch: item.branch,
+        worktreePath: item.worktreePath,
+      }));
 
   // The linked checkout's .git file survives edits, but replacing the
   // checkout at the same path must invalidate the deletion record.
@@ -1310,7 +1351,14 @@ export const make = Effect.gen(function* () {
 
   const deletionRecord = Effect.fn("vibe.deletionRecord")(function* (item: VibeItemRecord) {
     const { itemId, projectId, repositoryRoot, branch, worktreePath, baseBranch } = item;
-    if (!managedCheckout(item) || !repositoryRoot || !branch || !worktreePath || !baseBranch)
+    const managedDirs = yield* loadManagedWorktreesDirs;
+    if (
+      !isManagedCheckout(item, managedDirs) ||
+      !repositoryRoot ||
+      !branch ||
+      !worktreePath ||
+      !baseBranch
+    )
       return null;
     const checkoutId = yield* checkoutIdAt(worktreePath);
     return checkoutId
@@ -1393,8 +1441,9 @@ export const make = Effect.gen(function* () {
         branchDeleted: false,
         notes: ["Kept the worktree because ownership or inactivity could not be verified."],
       };
+      const managedDirs = yield* loadManagedWorktreesDirs;
       if (
-        !managedCheckout(item) ||
+        !isManagedCheckout(item, managedDirs) ||
         !root ||
         !worktree ||
         !branch ||
@@ -1429,7 +1478,8 @@ export const make = Effect.gen(function* () {
         Option.isSome(serverConfig) &&
         serverConfig.value.stateDir
       ) {
-        const { stateDir, worktreesDir } = serverConfig.value;
+        const { stateDir } = serverConfig.value;
+        const worktreesDir = matchingWorktreesDir(worktree, managedDirs, hostPlatform === "win32");
         const configured = storagePolicy(item.projectId);
         const policy = configured === "invalid" ? null : configured;
         if (configured === "invalid") sparseNote = "Invalid owner storage policy.";
@@ -2570,13 +2620,18 @@ export const make = Effect.gen(function* () {
               for (const entry of items) {
                 if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
               }
-              return yield* countOrphanedVibeWorktreeDirs({
-                root: context.value.workspaceRoot,
-                worktreesDir: serverConfig.value.worktreesDir,
-                trackedWorktreePaths: trackedPaths,
-                protectedBranches: ownership.protectedBranches,
-                protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
-              });
+              const existingDirs = yield* loadExistingManagedWorktreesDirs;
+              let orphanCount = 0;
+              for (const worktreesDir of existingDirs) {
+                orphanCount += yield* countOrphanedVibeWorktreeDirs({
+                  root: context.value.workspaceRoot,
+                  worktreesDir,
+                  trackedWorktreePaths: trackedPaths,
+                  protectedBranches: ownership.protectedBranches,
+                  protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
+                });
+              }
+              return orphanCount;
             }).pipe(Effect.orElseSucceed(() => 0))
           : 0;
       const keptWorktreeCount = NonNegativeInt.make(trackedKeptDoneCount + orphanedWorktreeCount);
@@ -5668,7 +5723,7 @@ export const make = Effect.gen(function* () {
       // once settled for 5 minutes) so they never accumulate on disk.
       const ORPHAN_AUTO_REAP_MIN_AGE_MS = 5 * 60_000;
       if (Option.isSome(serverConfig) && serverConfig.value.worktreesDir) {
-        const worktreesDir = serverConfig.value.worktreesDir;
+        const existingDirs = yield* loadExistingManagedWorktreesDirs;
         const boardsList = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
         let orphanAttempts = 0;
         for (const storedBoard of boardsList) {
@@ -5682,16 +5737,20 @@ export const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => null),
           );
           if (!ownership) continue;
-          const orphanDetails = yield* withWorktreeDisk(
-            inspectOrphanedVibeWorktrees(git, {
-              root: contextOpt.value.workspaceRoot,
-              worktreesDir,
-              baseBranch,
-              trackedWorktreePaths: ownership.orphanScanExcludedPaths,
-              protectedBranches: ownership.orphanScanProtectedBranches,
-              protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
-            }),
-          ).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+          const orphanDetails: Array<VibeKeptWorktreeDetail> = [];
+          for (const worktreesDir of existingDirs) {
+            const found = yield* withWorktreeDisk(
+              inspectOrphanedVibeWorktrees(git, {
+                root: contextOpt.value.workspaceRoot,
+                worktreesDir,
+                baseBranch,
+                trackedWorktreePaths: ownership.orphanScanExcludedPaths,
+                protectedBranches: ownership.orphanScanProtectedBranches,
+                protectedItemIdPrefixes: ownership.protectedItemIdPrefixes,
+              }),
+            ).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+            orphanDetails.push(...found);
+          }
           for (const orphan of orphanDetails) {
             if (!orphan.removableCleanly) continue;
             if (orphan.branch !== null) {
@@ -5829,6 +5888,7 @@ export const make = Effect.gen(function* () {
       const cleanupRoots = yield* buildWorktreePathMatcher(
         new Set(Option.isSome(contextOpt) ? [contextOpt.value.workspaceRoot] : []),
       );
+      const managedDirsForCleanup = yield* loadManagedWorktreesDirs;
       const currentDeleted = Effect.gen(function* () {
         const records = yield* deletedRecords;
         if (!records.length) return [];
@@ -5841,7 +5901,7 @@ export const make = Effect.gen(function* () {
             Option.isNone(contextOpt) ||
             contextOpt.value.detection.kind !== "worktree" ||
             !(yield* cleanupRoots.matches(record.repositoryRoot)) ||
-            !managedCheckout(record) ||
+            !isManagedCheckout(record, managedDirsForCleanup) ||
             ownership.protectedBranches.has(record.branch) ||
             [...ownership.protectedItemIdPrefixes].some((prefix) =>
               record.branch.endsWith(`-${prefix}`),
@@ -5863,6 +5923,7 @@ export const make = Effect.gen(function* () {
           )
             return null;
           const deleted = "checkoutId" in item;
+          const isManaged = isManagedCheckout(item, managedDirsForCleanup);
           const inspection = item.repositoryRoot
             ? yield* inspectVibeWorktreeCleanupStatus(git, {
                 root: item.repositoryRoot,
@@ -5871,15 +5932,15 @@ export const make = Effect.gen(function* () {
                 requireMergedAncestor: true,
                 branch: item.branch,
                 ownerId: item.itemId,
-                ...(!deleted && !item.keepWorktree && managedCheckout(item) && item.mergedCommit
+                ...(!deleted && !item.keepWorktree && isManaged && item.mergedCommit
                   ? { shippedCommit: item.mergedCommit, stillInactive: stillInactive(item, true) }
-                  : deleted && !item.keepWorktree && managedCheckout(item)
+                  : deleted && !item.keepWorktree && isManaged
                     ? { allowIgnoredCaches: true, stillInactive: stillInactive(item, false) }
                     : {}),
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
           const verified =
-            managedCheckout(item) &&
+            isManaged &&
             item.branch &&
             !ownership.protectedBranches.has(item.branch) &&
             inspection !== null &&
@@ -5958,14 +6019,19 @@ export const make = Effect.gen(function* () {
               if (item.worktreePath !== null) trackedPaths.add(item.worktreePath);
             }
             for (const detail of details) trackedPaths.add(detail.worktreePath);
-            const orphanDetails = yield* inspectOrphanedVibeWorktrees(git, {
-              root: contextOpt.value.workspaceRoot,
-              worktreesDir: serverConfig.value.worktreesDir,
-              baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
-              trackedWorktreePaths: trackedPaths,
-              protectedBranches: latestOwnership.orphanScanProtectedBranches,
-              protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
-            }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+            const existingDirs = yield* loadExistingManagedWorktreesDirs;
+            const orphanDetails: Array<VibeKeptWorktreeDetail> = [];
+            for (const worktreesDir of existingDirs) {
+              const found = yield* inspectOrphanedVibeWorktrees(git, {
+                root: contextOpt.value.workspaceRoot,
+                worktreesDir,
+                baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
+                trackedWorktreePaths: trackedPaths,
+                protectedBranches: latestOwnership.orphanScanProtectedBranches,
+                protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
+              }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+              orphanDetails.push(...found);
+            }
             const owners = orphanDetails.length
               ? yield* store
                   .listDoneBranchOwners(projectId)
@@ -6072,14 +6138,19 @@ export const make = Effect.gen(function* () {
         if (latestOwnership) {
           const orphanBaseBranch =
             storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch;
-          const orphanDetails = yield* inspectOrphanedVibeWorktrees(git, {
-            root: contextOpt.value.workspaceRoot,
-            worktreesDir: serverConfig.value.worktreesDir,
-            baseBranch: orphanBaseBranch,
-            trackedWorktreePaths: latestOwnership.orphanScanExcludedPaths,
-            protectedBranches: latestOwnership.orphanScanProtectedBranches,
-            protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
-          }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+          const existingDirs = yield* loadExistingManagedWorktreesDirs;
+          const orphanDetails: Array<VibeKeptWorktreeDetail> = [];
+          for (const worktreesDir of existingDirs) {
+            const found = yield* inspectOrphanedVibeWorktrees(git, {
+              root: contextOpt.value.workspaceRoot,
+              worktreesDir,
+              baseBranch: orphanBaseBranch,
+              trackedWorktreePaths: latestOwnership.orphanScanExcludedPaths,
+              protectedBranches: latestOwnership.orphanScanProtectedBranches,
+              protectedItemIdPrefixes: latestOwnership.protectedItemIdPrefixes,
+            }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+            orphanDetails.push(...found);
+          }
           for (const orphan of orphanDetails) {
             if (!orphan.removableCleanly) continue;
             if (
@@ -6173,8 +6244,9 @@ export const make = Effect.gen(function* () {
           state: detail.removableCleanly ? "clean" : detail.discardable ? "review" : "unverified",
         });
       }
+      const managedDirs = yield* loadManagedWorktreesDirs;
       for (const item of [...done, ...active]) {
-        if (!item.worktreePath || !managedCheckout(item)) continue;
+        if (!item.worktreePath || !isManagedCheckout(item, managedDirs)) continue;
         if (item.status === "done" && rows.has(item.worktreePath)) continue;
         rows.set(item.worktreePath, {
           worktreePath: item.worktreePath,

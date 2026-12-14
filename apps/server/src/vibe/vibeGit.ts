@@ -15,7 +15,7 @@ import {
   type VibeReviewerEditDiff,
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
-import { normalizeVibePathForCompare } from "@t3tools/shared/vibe";
+import { normalizeVibePathForCompare, sameVibeWorkspacePath } from "@t3tools/shared/vibe";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -65,6 +65,7 @@ export interface VibeGitRunner {
     readonly startCommit?: string;
     readonly baseBranch: string;
     readonly branch: string;
+    readonly path?: string;
   }) => Effect.Effect<string, VibeGitError>;
   /** Opens a locked Git ref transaction for atomic checked-out branch updates. */
   readonly openRefTransaction?: (input: {
@@ -255,6 +256,25 @@ export function expectedVibeWorktreePath(input: {
     input.worktreesDir,
     NodePath.basename(input.root),
     vibeWorktreeDirNameForBranch(input.branch),
+  );
+}
+
+/** Whether `worktreePath` matches the derived managed path under any configured worktrees root. */
+export function isManagedVibeWorktreePath(input: {
+  readonly root: string;
+  readonly branch: string;
+  readonly worktreePath: string;
+  readonly worktreesDirs: ReadonlyArray<string>;
+}): boolean {
+  return input.worktreesDirs.some((worktreesDir) =>
+    sameVibeWorkspacePath(
+      input.worktreePath,
+      expectedVibeWorktreePath({
+        root: input.root,
+        worktreesDir,
+        branch: input.branch,
+      }),
+    ),
   );
 }
 
@@ -3113,6 +3133,7 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     readonly root: string;
     readonly branch: string;
     readonly baseBranch: string;
+    readonly worktreePath?: string | null;
   },
 ): Effect.fn.Return<void, never> {
   if (!input.branch.startsWith("vibe/")) return;
@@ -3135,16 +3156,17 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
       }
     }
   }
-  if (partialPath !== null) {
+  const targetCleanupPath = partialPath ?? input.worktreePath ?? null;
+  if (targetCleanupPath !== null) {
     yield* git
-      .run(input.root, ["worktree", "unlock", "--", partialPath])
+      .run(input.root, ["worktree", "unlock", "--", targetCleanupPath])
       .pipe(Effect.ignoreCause({ log: false }));
     yield* git
-      .run(input.root, ["worktree", "remove", "--force", "--force", "--", partialPath])
+      .run(input.root, ["worktree", "remove", "--force", "--force", "--", targetCleanupPath])
       .pipe(Effect.ignoreCause({ log: false }));
-    yield* Effect.tryPromise(() => NodeFSP.rm(partialPath, { recursive: true, force: true })).pipe(
-      Effect.ignoreCause({ log: false }),
-    );
+    yield* Effect.tryPromise(() =>
+      NodeFSP.rm(targetCleanupPath, { recursive: true, force: true }),
+    ).pipe(Effect.ignoreCause({ log: false }));
   }
   yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
   const ahead = yield* git

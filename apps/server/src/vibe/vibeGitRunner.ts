@@ -43,7 +43,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
               new VibeGitError({ operation: `git ${args[0] ?? ""}`, detail: error.message }),
           ),
         ),
-    createWorktree: ({ cwd, baseBranch, branch, startCommit }) =>
+    createWorktree: ({ cwd, baseBranch, branch, startCommit, path }) =>
       Effect.gen(function* () {
         const refName = yield* decodeRef(baseBranch);
         const newRefName = yield* decodeRef(branch);
@@ -53,7 +53,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
             refName: startCommit ? yield* decodeRef(startCommit) : refName,
             newRefName,
             baseRefName: refName,
-            path: null,
+            path: path ?? null,
           })
           .pipe(
             Effect.timeoutOrElse({

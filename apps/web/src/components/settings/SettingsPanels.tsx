@@ -93,6 +93,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory
         ? ["Add project base directory"]
         : []),
+      ...(settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir
+        ? ["Backup worktrees folder"]
+        : []),
       ...(settings.agentModeAnswers !== DEFAULT_UNIFIED_SETTINGS.agentModeAnswers
         ? ["Agent mode answers for you"]
         : []),
@@ -121,6 +124,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
       settings.addProjectBaseDirectory,
+      settings.backupWorktreesDir,
       settings.defaultThreadEnvMode,
       settings.newWorktreesStartFromOrigin,
       settings.diffIgnoreWhitespace,
@@ -175,6 +179,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
+      backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,
       agentModeAnswers: DEFAULT_UNIFIED_SETTINGS.agentModeAnswers,
       agentModeAutoShip: DEFAULT_UNIFIED_SETTINGS.agentModeAutoShip,
       startChatsInAgentMode: DEFAULT_UNIFIED_SETTINGS.startChatsInAgentMode,

@@ -360,6 +360,7 @@ export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPa
     patch.shareConnectedComputers !== undefined ||
     patch.observability !== undefined ||
     patch.addProjectBaseDirectory !== undefined ||
+    patch.backupWorktreesDir !== undefined ||
     patch.agentModeAnswers !== undefined ||
     patch.agentModeAutoShip !== undefined ||
     patch.startChatsInAgentMode !== undefined

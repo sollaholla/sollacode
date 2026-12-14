@@ -45,7 +45,11 @@ import { AgentModeAutoShipRow } from "./AgentModeAutoShipRow";
 import { PasskeyApprovalRow, RemoteElevationApprovalRow } from "./HostApprovalSettingsRows";
 import { IdleCompactionRow } from "./IdleCompactionRow";
 import { SollaSkillsRow } from "./SollaSkillsRow";
-import { AskProjectChatsToCleanUp, StorageCleanupRow } from "./StorageCleanupRow";
+import {
+  AskProjectChatsToCleanUp,
+  BackupWorktreesDirRow,
+  StorageCleanupRow,
+} from "./StorageCleanupRow";
 import { DatabaseStorageRow } from "./DatabaseStorageRow";
 import { ChatHistoryCleanupRow } from "./ChatHistoryCleanupRow";
 
@@ -301,7 +305,16 @@ function LocalSettingsRouteScreen() {
     {
       id: "storage-cleanup",
       category: "System",
-      terms: ["automatic storage cleanup", "disk", "space", "cache"],
+      terms: [
+        "automatic storage cleanup",
+        "disk",
+        "space",
+        "cache",
+        "backup",
+        "worktrees",
+        "external",
+        "overflow",
+      ],
       content: (
         <SettingsSection title="Automatic storage cleanup">
           {[...configs.keys()].map((environmentId) => (
@@ -315,6 +328,13 @@ function LocalSettingsRouteScreen() {
             Clears inactive desktop browser caches and obsolete update files on each computer.
             Cookies, logins, site data, chats, and projects are kept.
           </Text>
+          {[...configs.keys()].map((environmentId) => (
+            <BackupWorktreesDirRow
+              key={`backup-${environmentId}`}
+              environmentId={environmentId}
+              label={savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"}
+            />
+          ))}
           {[...configs].map(([environmentId, config]) =>
             config.storageCleanupAskChats ? (
               <AskProjectChatsToCleanUp

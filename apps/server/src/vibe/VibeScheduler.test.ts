@@ -238,12 +238,14 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
       }),
     createWorktree: (input) =>
       Effect.sync(() => {
-        const path = NodePath.join(
-          worktreesDir
-            ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
-            : NodePath.dirname(input.cwd),
-          `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
-        );
+        const path =
+          input.path ??
+          NodePath.join(
+            worktreesDir
+              ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
+              : NodePath.dirname(input.cwd),
+            `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
+          );
         const result = runGit(input.cwd, [
           "worktree",
           "add",
@@ -15965,6 +15967,106 @@ describe("review loop stops", () => {
         const afterDeploy = yield* boards.snapshot(projectId);
         assert.strictEqual(afterDeploy.keptWorktreeCount, 1);
       }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "manages, inspects, and cleans up worktrees and orphans located under backupWorktreesDir",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-backup-wt-")),
+      );
+      const repo = NodePath.join(scratch, "acme");
+      const stateDir = NodePath.join(scratch, "state");
+      const primaryWorktreesDir = NodePath.join(scratch, "primary-worktrees");
+      const backupWorktreesDir = NodePath.join(scratch, "backup-worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(stateDir, { recursive: true });
+      NodeFS.mkdirSync(primaryWorktreesDir, { recursive: true });
+      NodeFS.mkdirSync(backupWorktreesDir, { recursive: true });
+
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "hello\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir: NodePath.join(stateDir, "attachments"),
+        worktreesDir: primaryWorktreesDir,
+        stateDir,
+        baseDir: scratch,
+      } as never);
+      const testSettings = Layer.mock(ServerSettingsService)({
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          backupWorktreesDir,
+        }),
+      });
+      const layer = makeLayer(world, { realGit: true, worktreesDir: primaryWorktreesDir }).pipe(
+        Layer.provideMerge(testServerConfig),
+        Layer.provideMerge(testSettings),
+      );
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Backup drive worktree",
+          description: "Lives on backupWorktreesDir and should clean up cleanly.",
+        });
+        const branch = `vibe/backup-drive-worktree-${item.itemId.slice(0, 8)}`;
+        const backupCheckout = NodePath.join(
+          backupWorktreesDir,
+          "acme",
+          branch.replaceAll("/", "-"),
+        );
+        NodeFS.mkdirSync(NodePath.dirname(backupCheckout), { recursive: true });
+        git(repo, "worktree", "add", "-b", branch, backupCheckout, "main");
+        const headSha = git(repo, "rev-parse", "main");
+        const saved = Option.getOrThrow(yield* store.getItem(item.itemId));
+        yield* store.saveItem({
+          ...saved,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch,
+          baseBranch: "main",
+          worktreePath: backupCheckout,
+          mergedCommit: headSha,
+          completedAt: "2026-12-10T12:00:00.000Z",
+        });
+
+        // Also place a clean orphan directory in backupWorktreesDir to prove orphan scanning covers both roots.
+        const backupOrphan = NodePath.join(backupWorktreesDir, "acme", "vibe-stale-empty-12345678");
+        NodeFS.mkdirSync(backupOrphan, { recursive: true });
+
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.keptWorktreeCount, 2);
+
+        const dry = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dry.cleanRemovableCount, 2);
+
+        const cleaned = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(cleaned.removedWorktrees, 2);
+        assert.isFalse(NodeFS.existsSync(backupCheckout));
+        assert.isFalse(NodeFS.existsSync(backupOrphan));
+      }).pipe(
+        Effect.provide(layer),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
     },
   );
 });
