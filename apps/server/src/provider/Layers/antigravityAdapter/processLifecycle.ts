@@ -1,3 +1,4 @@
+import { spawnTurnProcess } from "../../../vibe/processRegistry.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -157,25 +158,27 @@ export function makeProcessLifecycle(
     const closedDone = yield* Deferred.make<void>();
 
     const handle = yield* Effect.gen(function* () {
-      const command = yield* resolveSpawnCommand(config.binaryPath, args, {
+      const resolvedLaunch = yield* resolveSpawnCommand(config.binaryPath, args, {
         env: turnEnvironment,
       });
-      return yield* spawner
-        .spawn(
-          ChildProcess.make(command.command, command.args, {
-            shell: command.shell,
-            cwd: launchConfig.cwd,
-            env: turnEnvironment,
-            extendEnv: false,
-            stdin: "pipe",
-            stdout: "pipe",
-            stderr: "pipe",
-            // Keep force-kill strictly below ProviderCommandReactor's 2-second
-            // interruptTurn timeout when escalating an unresponsive child.
-            forceKillAfter: "1 second",
-          }),
-        )
-        .pipe(Effect.provideService(Scope.Scope, procScope));
+      return yield* spawnTurnProcess(resolvedLaunch, turnEnvironment, (command) =>
+        spawner
+          .spawn(
+            ChildProcess.make(command.command, command.args, {
+              shell: command.shell,
+              cwd: launchConfig.cwd,
+              env: turnEnvironment,
+              extendEnv: false,
+              stdin: "pipe",
+              stdout: "pipe",
+              stderr: "pipe",
+              // Keep force-kill strictly below ProviderCommandReactor's 2-second
+              // interruptTurn timeout when escalating an unresponsive child.
+              forceKillAfter: "1 second",
+            }),
+          )
+          .pipe(Effect.provideService(Scope.Scope, procScope)),
+      );
     }).pipe(
       Effect.tapError(() =>
         Effect.all([Queue.shutdown(stdinQueue), Scope.close(procScope, Exit.void)], {

@@ -634,6 +634,10 @@ The patch difference between two checkpoints. Query logic lives in [CheckpointDi
 
 The file patch and changed-file summary for one turn. It is usually computed in [CheckpointDiffQuery.ts][20], represented in [the contracts][1], and recorded into thread state by [projector.ts][4].
 
+#### Durable verification job
+
+An owner-launched command for one Vibe item that keeps running across an orderly app restart. The project setting and the launch come only from an administrative RPC (`vibe.durableJobs`); the item's builder can list, pause, resume and cancel its own jobs through `vibe_board` `durable_jobs`. Each job runs under [durableJobSupervisor.ts](../../apps/server/src/durableJobSupervisor.ts), outside the server's process tree. On POSIX that is a separate session; on Windows the job is started through a launcher that exits at once and runs in a named job object. Its record and output live in a ledger in the state directory, described in [durableJobStore.ts](../../apps/server/src/vibe/durableJobStore.ts). After a restart, [durableJobs.ts](../../apps/server/src/vibe/durableJobs.ts) re-attaches each job by PID, start time and job marker, and marks any job it cannot verify as lost. It reuses the Vibe process helpers but none of their sessions, so pausing an item's agent never stops a durable job. It is unrelated to the reviewer's sandboxed `vibe_verification` runner. See [vibe.md](../user/vibe.md#keep-a-verification-job-running-during-updates).
+
 ## Practical Shortcuts
 
 - If you see `requested`, think "intent recorded".

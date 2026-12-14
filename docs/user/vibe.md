@@ -77,6 +77,74 @@ Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree
 
 If the Release Agent sends an item back for changes, approving it again for the same repository and branch reuses its open release. Omit the version or enter the same one. A conflicting version leaves the batch staged. Cancelling the automatic deploy stays in effect. Release History keeps older duplicate entries and their attempts. A queued duplicate shows which newer release superseded it, even if that newer deploy fails.
 
+## Verification runner
+
+Reviewers have no shell, so they cannot run your tests themselves. The verification runner lets them run commands **you** approve, in a sandbox, on the exact commit under review. It is off until you configure it, and nothing a builder, reviewer or item brief writes can add or change a command.
+
+Create `vibe-verification.json` in the Solla state directory (`~/.solla-code/userdata` for the desktop app, `%USERPROFILE%\.solla-code\userdata` on Windows). Example for a Windows project:
+
+```json
+{
+  "version": 1,
+  "projects": [
+    {
+      "repositoryRoot": "D:/Projects/Example",
+      "codex": {
+        "path": "C:/Users/me/.codex/packages/standalone/current/codex.exe",
+        "sha256": "<sha256 of that file>"
+      },
+      "git": {
+        "path": "C:/Program Files/Git/mingw64/bin/git.exe",
+        "sha256": "<sha256 of that file>"
+      },
+      "readRoots": ["C:/ProgramData/miniconda3"],
+      "commands": [
+        {
+          "id": "planner-tests",
+          "argv": [
+            "C:/ProgramData/miniconda3/python.exe",
+            "-I",
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "Tools/Tests"
+          ],
+          "includeRoots": ["Tools"],
+          "timeoutSeconds": 900,
+          "resultFiles": [],
+          "captureStdout": true,
+          "summary": "python-unittest",
+          "required": true
+        },
+        {
+          "id": "editor-playmode",
+          "argv": ["D:/Editor/Example/Editor.exe"],
+          "timeoutSeconds": 60,
+          "resultFiles": [],
+          "unsupported": "Needs a licensed GPU editor"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` on Windows or `shasum -a 256 <path>` on macOS.
+- `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and it never reads the repository's own Git config, hooks or refs.
+- `argv[0]` must be an absolute program. Shells and script hosts (`cmd`, PowerShell, `sh`, `bash`, `.bat`, `.ps1`, …) are refused. `{output}` and `{tmp}` (whole arguments, or followed by `/name`) become the run's output and temp directories. Result files are read from `{output}`.
+- `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
+- `readRoots` are folders commands may read, such as an interpreter. `env` sets the only extra environment variables commands get; your own environment, tokens and credentials are not passed. It cannot set, in any letter case, the variables the runner sets itself: `PATH`, `SystemRoot`, `windir`, `SystemDrive`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `CODEX_HOME` and `LOCALAPPDATA`.
+- `required: true` blocks approval until a passed receipt for that command exists at the reviewed commit. A reviewer's description can never replace it.
+- `unsupported` declares a command that cannot run in the sandbox, such as one needing a licensed GPU editor. It always reports **unsupported**.
+
+Each run copies the commit from Git objects (never your working tree). Git reads only the repository's `.git/objects` store, never its config, hooks or refs, and an object store containing links or alternate stores is refused. Git's memory is capped while it reads objects, so a repository may need `git repack` if a small file is stored as a change to a much larger one. The store is checked before every run and listing; one holding more than 500,000 files needs `git gc` first. Every commit, tree and file is checked against its object id. The run refuses links, submodules and unsafe or colliding names (including names that differ only in case and `~1`-style short names), then proves the sandbox before running: the command can read and write its own directory but not a canary outside it or the shared temp folder, and has no network. Commands run only on Windows, in Codex's unelevated MXC sandbox, which stops every process a command starts. Each run gets its own empty `LOCALAPPDATA`, temp and home folders; your profile is never used. There is no elevated fallback. On macOS a process can detach itself and outlive Codex's sandbox, so commands there report **unsupported**. The command runs with a time limit and bounded output, and anything it started is stopped when it ends. Disk and memory are guarded, not capped: twice a second Solla checks free disk space and free memory (default reserves 8 GiB and 2 GiB) and stops the run if either falls below its reserve. Neither Codex's sandbox nor Solla limits how much memory or how many processes a command uses before that.
+
+The runner treats everything stored in the repository, and everything a command does inside the sandbox, as hostile. It does not defend against another program already running as your user on the host, which could change Solla's own state directly. If Solla's state folder is inside the reviewed repository or an item's checkout (for example a development server started there), approvals for that repository wait, because nothing in that folder can be trusted. Result files may not be named `stdout.txt` or `stderr.txt`, or differ only in letter case.
+
+The receipt records the commit and tree, snapshot kind, sandbox version and hash, the program's hash, the self-test, exit status, unit test counts, and a hash of every result file. A receipt only counts for its exact commit and the current command definition, and only with exit 0. Skipped, failing or uncounted unit tests do not count. A passed receipt for the same commit is reused instead of rerunning. The reviewer's tool also shows which paths changed since the command last passed, so a docs-only follow-up is easy to see, but an older commit's receipt never satisfies a newer one. Runs in progress when Solla stops are marked **interrupted**. After every run Solla keeps the newest 500 finished receipts and at most 2 GiB of their result files, and removes older ones. Runs in progress are never removed.
+
 ## Active deployments
 
 The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled.
@@ -111,6 +179,12 @@ Open **Release → Deploy** to find failures that still need attention, includin
 
 Open **History** and use **Older releases** to browse past releases. **Retry Deploy** starts a new attempt for the latest deployed release or newer releases in the same repository/workspace and branch; releases older than a deployed release in that same workspace and branch are superseded and cannot be deployed or retried, though their historical status stays visible. Select **Previous deploy attempts** on that release to see the earlier result. If the new attempt fails, Vibe raises a fresh alert.
 
+## Interrupted jobs
+
+Updates install immediately. When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
+
+Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. Windows tracks every process in the session's job. On macOS, a detached process that clears its environment is found only through a launcher or an intermediate process that Vibe recorded while it was running, so a tool started through a short-lived shell with a cleared environment may be missed. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.
+
 ## Storage, worktrees & cleanup
 
 - **Host storage indicator**: Both the Vibe overview header and each Vibe project board header display the connected host's free disk space (scoped to that board's or environment's machine) and open the interactive **Free up storage space** popover to start a cleanup thread or ask active project chats to clean up. When multiple Vibe-capable environments are connected on the Vibe overview, each host's indicator is labeled by machine so you can check and clean storage on the right computer.
@@ -129,12 +203,14 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 
 ## Keep a verification job running during updates
 
-Open an item in the web or desktop board, expand **Supervised verification**, and choose **Enable**. This setting starts off for each project. An administrative connection with terminal access is required. On Windows desktop, install Node.js 24 or newer system-wide in the standard Program Files location so the supervisor can run independently of the installed app.
+Durable verification jobs are long commands, such as a test suite, that keep running while Solla restarts for an update. They are separate from the reviewer's sandboxed `vibe_verification` runner. Durable jobs run in the item's checkout under the host account and never count as review evidence.
 
-While the builder is working, enter a JSON array such as `["/usr/bin/make","test"]` and select **Start verification**. Use an absolute executable path followed by individual arguments. Solla runs it directly in the item's checkout under the host account. Review the code it will run. Leave secrets out of arguments and output. There is no automatic conversion of existing agent commands into supervised jobs.
+Open an item in the web or desktop board, expand **Durable verification jobs**, and choose **Enable**. The setting is off for every project until a person turns it on, and it needs an administrative connection with terminal access. On Windows desktop, install Node.js 22.13 or newer system-wide in the standard Program Files location. The supervisor then runs on that Node.js instead of the installed app, so it never holds the app open during an update.
 
-Reopen the section after an update to see the same job ID. Up to four jobs per project can run or pause at once. **Pause**, **Resume** and **Cancel job** apply to the job tree. Disabling the project setting prevents new jobs. Existing jobs remain under supervision until they finish or you cancel them. Wait for the requested status to be confirmed before clearing a checkout.
+While the builder is working, enter a JSON array such as `["/usr/bin/make","test"]` and select **Start job**. Give an absolute executable path followed by individual arguments. Review the code it will run, and keep secrets out of arguments and output. Agents cannot launch jobs, and existing agent commands are not converted into durable jobs.
 
-The assigned builder can use `vibe_board` with `{"action":"verification","verification":{"action":"list"}}`. For a control request use `pause`, `resume` or `cancel` and include `jobId` inside `verification`. MCP cannot enable the feature or launch commands.
+Each job runs under a small supervisor outside Solla's server: a separate session on macOS and Linux, and a named job object on Windows. An update or orderly restart goes ahead at once. Afterwards, reopen the section to see the same job ID, re-attached by process ID and start time. Up to four jobs per project can run or be paused at once. **Pause**, **Resume** and **Cancel job** act on the whole job tree, and **Cancel job** ends every descendant. Disabling the setting blocks new jobs, but existing jobs stay supervised until they finish or you cancel them. While a job is active, Solla keeps the item's checkout and will not delete the item.
 
-**Lost** means Solla could not verify the supervisor. Check the work before starting another job. **Passed** requires the supervisor to record exit zero and an output artifact together. This is local evidence and does not approve a review or release. Solla keeps the first 64 KiB of combined output for up to 32 jobs per project in its state directory. Item details show up to 12 jobs and the last 2 KiB of each retained capture. Files written by the command itself follow that tool's settings.
+The assigned builder can use `vibe_board` with `{"action":"durable_jobs","durableJobs":{"action":"list"}}`. To control a job, use `pause`, `resume` or `cancel` and include `jobId` inside `durableJobs`. MCP cannot enable the feature or launch commands.
+
+**Lost** means Solla could not verify the supervisor after a restart or crash, for example because the computer rebooted. Check the work before you start another job. A failed process scan is retried and never marks a job lost. **Passed** requires the supervisor itself to record exit code zero together with the output. Solla keeps the last 64 KiB of combined output for up to 32 jobs per project in its own state directory, outside every checkout. Item details show up to 12 jobs and the last 2 KiB of each retained capture. Files the command writes itself follow that tool's settings.

@@ -100,10 +100,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
-      [WS_METHODS.vibeVerification]: (input) =>
+      [WS_METHODS.vibeDurableJobs]: (input) =>
         observeRpcEffect(
-          WS_METHODS.vibeVerification,
-          ctx.authorizeEffect(AuthTerminalOperateScope, boards.verification(input)),
+          WS_METHODS.vibeDurableJobs,
+          ctx.authorizeEffect(AuthTerminalOperateScope, boards.durableJobs(input)),
           {
             "rpc.aggregate": "vibe-item",
           },

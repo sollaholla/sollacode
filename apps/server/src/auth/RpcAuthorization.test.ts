@@ -28,7 +28,7 @@ describe("RPC authorization scopes", () => {
   });
 
   it("reserves supervised verification for administrative sessions", () => {
-    expect(requiredScopeForRpcMethod(WS_METHODS.vibeVerification)).toBe(AuthAccessWriteScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.vibeDurableJobs)).toBe(AuthAccessWriteScope);
   });
 
   it("authorizes background policy reporting and observation deliberately", () => {

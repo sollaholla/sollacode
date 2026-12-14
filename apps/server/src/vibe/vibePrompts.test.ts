@@ -1,3 +1,6 @@
+import { VibeDisciplineGrade, VibeReviewSubmission } from "@t3tools/contracts";
+import { Tool } from "effect/unstable/ai";
+import { VibeSubmitReviewTool } from "../mcp/toolkits/vibe/tools.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +11,7 @@ import {
   vibeReleaseAgentPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerPrompt,
+  vibeReviewerNudgePrompt,
   vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
   withVibeWorkerQuestionGuidance,
@@ -88,6 +92,44 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
 });
 
 describe("vibeReviewerPrompt & vibeReviewerFollowUpPrompt", () => {
+  it("describes the MCP submission and format recovery even when tools are deferred", () => {
+    const schema = Tool.getJsonSchema(VibeSubmitReviewTool);
+    expect(schema.type).toBe("object");
+    expect(Object.keys(schema.properties ?? {})).toEqual(
+      expect.arrayContaining(["grades", "summary", "evidence"]),
+    );
+    expect(JSON.stringify(schema)).not.toContain('"attestations"');
+    const check = VibeReviewSubmission.fields.checks.value.fields;
+    const input = { item: sampleItem, workerSummary: null };
+    for (const prompt of [
+      vibeReviewerPrompt(input),
+      vibeReviewerFollowUpPrompt({
+        ...input,
+        round: 2,
+        previousReviewedCommit: null,
+        lockedDisciplines: ["Testing"],
+      }),
+      vibeReviewerNudgePrompt(),
+    ]) {
+      for (const name of [
+        ...Object.keys(schema.properties ?? {}),
+        ...Object.keys(VibeDisciplineGrade.fields),
+        ...Object.keys(check),
+        "revision",
+        "checks",
+      ]) {
+        expect(prompt).toMatch(new RegExp(`\\b${name}\\b`, "u"));
+      }
+      for (const values of [check.status, check.source, VibeDisciplineGrade.fields.grade]) {
+        expect(prompt).toContain(values.literals.join("|"));
+      }
+      expect(prompt).toContain("was not recorded");
+      expect(prompt).toContain("resubmit in the same turn");
+      expect(prompt).toContain("After confirmation, never resubmit");
+      expect(prompt).not.toContain("exactly once");
+    }
+  });
+
   it("uses the calibrated pragmatic reviewer persona and severity-tiered rubric", () => {
     const prompt = vibeReviewerPrompt({
       item: sampleItem,

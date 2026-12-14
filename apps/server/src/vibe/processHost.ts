@@ -1,5 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Inspect kernel processes outside the provider's scope.
-import { jobMarker, posixJobs, type JobOwner, type ScanMetrics } from "./posixJobs.ts";
+import { openLaunchGate, type AdmitLaunch } from "./launchGate.ts";
+import {
+  darwinJobCommand,
+  jobMarker,
+  posixJobs,
+  type JobOwner,
+  type ScanMetrics,
+} from "./posixJobs.ts";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";
 import { windowsJobCommand, windowsJobs } from "./windowsJobs.ts";
 
@@ -12,18 +19,40 @@ export interface JobProcess {
   executable: string;
   group: number;
   session?: number;
+  darwinId?: string;
 }
 
 export const validToken = (value: string) => /^[a-f0-9]{32}$/u.test(value);
-const sessions = new Map<string, string>();
-export function bindProcessSession(thread: string, token: string) {
-  sessions.set(thread, token);
+// eslint-disable-next-line t3code/no-global-process-runtime -- Must match the actual launch kernel.
+export const darwinJobHost = process.platform === "darwin";
+const sessions = new Map<
+  string,
+  { token: string; gate: Awaited<ReturnType<typeof openLaunchGate>> | undefined }
+>();
+export async function prepareProcessSession(thread: string, token: string, admit: AdmitLaunch) {
+  const gate = windowsJobHost || darwinJobHost ? await openLaunchGate(admit) : undefined;
+  return {
+    bind() {
+      sessions.get(thread)?.gate?.close();
+      sessions.set(thread, { token, gate });
+    },
+    close() {
+      gate?.close();
+    },
+  };
+}
+export async function bindProcessSession(thread: string, token: string, admit: AdmitLaunch) {
+  (await prepareProcessSession(thread, token, admit)).bind();
 }
 export function forgetProcessSession(thread: string, token: string) {
-  if (sessions.get(thread) === token) sessions.delete(thread);
+  const session = sessions.get(thread);
+  if (session?.token === token) {
+    session.gate?.close();
+    sessions.delete(thread);
+  }
 }
 export function currentSession(thread: string) {
-  return sessions.get(thread);
+  return sessions.get(thread)?.token;
 }
 export function ownsProcessSession(thread: string) {
   return sessions.has(thread);
@@ -32,13 +61,21 @@ export function ownsProcessSession(thread: string) {
 // The Effect Node spawner and Claude hook launch isolated POSIX process
 // groups. A random session capability follows tools that create new groups.
 export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessEnv) {
-  const token = sessions.get(env.SOLLA_THREAD_ID ?? "");
-  delete env.SOLLA_JOB;
-  if (!token) return command;
+  const session = sessions.get(env.SOLLA_THREAD_ID ?? "");
+  for (const key of Object.keys(env)) {
+    if (/^SOLLA_(?:JOB(?:_FILE|_ARGS)?|GATE_(?:PORT|KEY|GRANT))$/iu.test(key)) delete env[key];
+  }
+  if (!session) return command;
+  const { token, gate } = session;
+  if (gate) Object.assign(env, gate.env);
   env.SOLLA_JOB = windowsJobHost
     ? token
     : jobMarker({ token, thread_id: env.SOLLA_THREAD_ID ?? "" });
-  return windowsJobHost ? windowsJobCommand(command, env) : command;
+  return windowsJobHost
+    ? windowsJobCommand(command, env)
+    : darwinJobHost
+      ? darwinJobCommand(command)
+      : command;
 }
 
 export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>, includeSelf = false) {
@@ -76,6 +113,7 @@ export function parseWindowsJobs(raw: string, tokens: ReadonlySet<string>, inclu
 export const sameProcess = (a: JobProcess, b: JobProcess) =>
   a.pid === b.pid &&
   a.started === b.started &&
+  a.darwinId === b.darwinId &&
   a.executable === b.executable &&
   a.group === b.group &&
   a.session === b.session;
@@ -113,12 +151,12 @@ async function inspect(
   if (!owners.length) return new Map<string, JobProcess[]>();
   if (
     owners.length > 256 ||
-    owners.some((o) => !validToken(o.token) || !o.thread_id || o.thread_id.length > 512)
+    owners.some((o) => !validToken(o.token) || !o.thread_id || Buffer.byteLength(o.thread_id) > 512)
   )
     throw Error("Invalid job set");
   if (!windowsJobHost) return posixJobs(owners, onlyPids, metrics);
   const tokens = owners.map((o) => o.token);
-  const listing = await windowsJobs(tokens);
+  const listing = await windowsJobs(tokens, undefined, owners);
   if (metrics) {
     metrics.scans++;
     metrics.bytes += Buffer.byteLength(listing);

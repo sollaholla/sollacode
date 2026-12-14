@@ -4,20 +4,50 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import type { VerificationInput, VerificationSnapshot } from "@t3tools/contracts";
+import * as NodeUtil from "node:util";
+import type { DurableJobInput, DurableJobSnapshot } from "@t3tools/contracts";
 import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 import { checkoutIdentity } from "./processEvidence.ts";
 import { jobMarker } from "./posixJobs.ts";
 import { processHost, sameProcess, windowsJobHost, type JobProcess } from "./processHost.ts";
-import { windowsJobCommand } from "./windowsJobs.ts";
-import { ledger, initialize, controlTree } from "./verificationStore.ts";
+import { ledger, initialize, controlTree, spawnOwned } from "./durableJobStore.ts";
 
 type Scope = { root: string; project: string; item: string; checkout: string | null };
 const token = () => NodeCrypto.randomBytes(16).toString("hex");
 const active = "status IN ('starting','running','paused')";
-export class VerificationError extends Error {}
+export class DurableJobError extends Error {}
 function reject(message: string): never {
-  throw new VerificationError(message);
+  throw new DurableJobError(message);
+}
+
+// node:sqlite is unflagged from Node.js 22.13. Probe a foreign runtime once.
+const probed = new Map<string, Promise<boolean>>();
+function supportedNode(executable: string) {
+  if (executable === process.execPath) return Promise.resolve(true);
+  let ok = probed.get(executable);
+  if (!ok) {
+    ok = NodeUtil.promisify(NodeChildProcess.execFile)(
+      executable,
+      ["-p", "process.versions.node"],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        windowsHide: true,
+        maxBuffer: 64,
+        env: { SystemRoot: process.env.SystemRoot ?? "C:\\Windows" },
+      },
+    ).then(
+      ({ stdout }) => {
+        const [major = 0, minor = 0] = stdout.trim().split(".").map(Number);
+        return major > 22 || (major === 22 && minor >= 13);
+      },
+      () => false,
+    );
+    probed.set(executable, ok);
+    // Retry a failed probe next time; only a supported runtime is remembered.
+    void ok.then((good) => good || probed.delete(executable));
+  }
+  return ok;
 }
 
 async function launchJob(scope: Scope, path: string, jobId: string, argv: readonly string[]) {
@@ -54,8 +84,8 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
   env.SOLLA_JOB = windowsJobHost ? secret : jobMarker({ token: secret, thread_id: jobId });
   env.SOLLA_THREAD_ID = jobId;
   const entry = import.meta.filename.endsWith(".ts")
-    ? NodePath.join(import.meta.dirname, "../verificationSupervisor.ts")
-    : NodePath.join(import.meta.dirname, "verificationSupervisor.mjs");
+    ? NodePath.join(import.meta.dirname, "../durableJobSupervisor.ts")
+    : NodePath.join(import.meta.dirname, "durableJobSupervisor.mjs");
   // An Electron process would keep the install locked on Windows. Only
   // use the machine-wide Node runtime, never resolve it via the checkout.
   const standalone = windowsJobHost && !!process.versions.electron;
@@ -67,9 +97,13 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
       )
     : process.execPath;
   const script = standalone ? entry.replace("\\app.asar\\", "\\app.asar.unpacked\\") : entry;
-  if (!NodeFS.existsSync(executable) || !NodeFS.existsSync(script))
+  if (
+    !NodeFS.existsSync(executable) ||
+    !NodeFS.existsSync(script) ||
+    !(await supportedNode(executable))
+  )
     reject(
-      "Verification requires the supervisor bundle and a system installation of Node.js 24 or newer on Windows.",
+      "Durable jobs require the supervisor bundle and, on Windows, a system installation of Node.js 22.13 or newer.",
     );
   const direct = {
     command: executable,
@@ -77,7 +111,6 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
     shell: false,
   };
   if (!standalone && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
-  const cmd = windowsJobHost ? windowsJobCommand(direct, env) : direct;
   const db = ledger(path);
   try {
     const claim = db
@@ -96,23 +129,14 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
         project,
       );
     if (!claim.changes)
-      reject("Verification is off, the ID was used, or four jobs are already active.");
-    await new Promise<void>((resolve, rejectSpawn) => {
-      const child = NodeChildProcess.spawn(cmd.command, cmd.args, {
-        cwd: NodePath.dirname(path),
-        env,
-        stdio: "ignore",
-        windowsHide: true,
-        detached: true,
-      });
-      child.once("error", rejectSpawn);
-      child.once("spawn", () => {
-        child.unref();
-        resolve();
-      });
+      reject("Durable jobs are off, the ID was used, or four jobs are already active.");
+    const child = await spawnOwned(direct, env, {
+      cwd: NodePath.dirname(path),
+      outsideTree: true,
     });
+    child?.unref();
   } catch (error) {
-    if (!(error instanceof VerificationError))
+    if (!(error instanceof DurableJobError))
       db.prepare("UPDATE jobs SET status='lost' WHERE token=? AND status='starting'").run(secret);
     throw error;
   } finally {
@@ -120,17 +144,17 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
   }
 }
 
-export async function verification(
+export async function durableJobs(
   scope: Scope,
-  request: VerificationInput["request"],
-): Promise<VerificationSnapshot> {
+  request: DurableJobInput["request"],
+): Promise<DurableJobSnapshot> {
   const { root, project, item } = scope;
-  const dir = NodePath.join(root, "verification");
+  const dir = NodePath.join(root, "durable-jobs");
   const path = NodePath.join(dir, "jobs.sqlite");
   if (!NodeFS.existsSync(path) && request.action !== "enable") {
     if (request.action === "list" || request.action === "disable")
       return { enabled: false, jobs: [] };
-    reject("Verification is off.");
+    reject("Durable jobs are off.");
   }
   await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
   if (
@@ -172,7 +196,7 @@ export async function verification(
         id: String(r.id),
         started: String(r.started),
         command: String(r.command),
-        status: r.status as VerificationSnapshot["jobs"][number]["status"],
+        status: r.status as DurableJobSnapshot["jobs"][number]["status"],
         pending: typeof r.pending === "string" ? r.pending : null,
         exitCode: typeof r.exitCode === "number" ? r.exitCode : null,
         output: r.output instanceof Uint8Array ? Buffer.from(r.output).toString("utf8") : "",
@@ -200,7 +224,11 @@ function readIdentity(value: unknown): JobProcess | null {
   }
 }
 
-async function reconcile(db: ReturnType<typeof ledger>, project: string) {
+async function reconcile(
+  db: ReturnType<typeof ledger>,
+  project: string,
+  inspect: typeof processHost.inspect = processHost.inspect,
+) {
   const rows = db
     .prepare(
       `SELECT id,token,worker,identity,started FROM jobs WHERE project=? AND ${active} LIMIT 4`,
@@ -213,16 +241,20 @@ async function reconcile(db: ReturnType<typeof ledger>, project: string) {
       thread_id: String(r.id),
       identity: readIdentity(r.identity),
     }));
-  const live = await processHost
-    .inspect(
+  let live: Map<string, JobProcess[]>;
+  try {
+    live = await inspect(
       owners,
       owners.flatMap((o) => (o.identity ? [o.identity.pid] : [])),
-    )
-    .catch(() => null);
+    );
+  } catch {
+    // A failed scan proves nothing. Keep every job for the next pass.
+    return;
+  }
   for (const row of rows) {
     const owner = owners.find((o) => o.token === row.token);
     const saved = owner?.identity;
-    if (owner && saved && live?.get(owner.token)?.some((p) => sameProcess(p, saved))) continue;
+    if (owner && saved && live.get(owner.token)?.some((p) => sameProcess(p, saved))) continue;
     if (!owner && Date.now() - Date.parse(String(row.started)) < 30000) continue;
     const lost = db
       .prepare(
@@ -235,7 +267,7 @@ async function reconcile(db: ReturnType<typeof ledger>, project: string) {
 }
 
 function activeItems(root: string, project?: string) {
-  const path = NodePath.join(root, "verification", "jobs.sqlite");
+  const path = NodePath.join(root, "durable-jobs", "jobs.sqlite");
   if (!NodeFS.existsSync(path)) return [];
   if (NodeFS.realpathSync(path) !== path) throw Error("Invalid verification path");
   const db = ledger(path);
@@ -253,11 +285,11 @@ export function reservedItems(root: string, project: string) {
 }
 
 // One background pass on startup. No shutdown hook or update barrier.
-export async function recoverVerification(root: string) {
+export async function recoverDurableJobs(root: string, inspect = processHost.inspect) {
   for (const row of activeItems(root)) {
-    const db = ledger(NodePath.join(root, "verification", "jobs.sqlite"));
+    const db = ledger(NodePath.join(root, "durable-jobs", "jobs.sqlite"));
     try {
-      await reconcile(db, String(row.project));
+      await reconcile(db, String(row.project), inspect);
     } finally {
       db.close();
     }

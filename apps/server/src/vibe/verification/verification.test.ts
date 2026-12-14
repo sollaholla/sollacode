@@ -1,0 +1,377 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Paths, argv and real child processes.
+import * as NodeAssert from "node:assert/strict";
+import { describe, it } from "vite-plus/test";
+import * as NodePath from "node:path";
+import * as Schema from "effect/Schema";
+
+import { VerificationConfig, commandHash, fullyQualified, programProblem } from "./config.ts";
+import { parseUnittestSummary, runProcess } from "./execute.ts";
+import { systemRoot } from "./files.ts";
+import { PathCollisions, repoPathProblem } from "./repoPaths.ts";
+import { expandArgv, runLayout, sandboxArgs, sandboxEnv } from "./sandbox.ts";
+
+const decodeConfig = Schema.decodeUnknownExit(VerificationConfig);
+const decode = (value: unknown) => decodeConfig(value, { onExcessProperty: "error" });
+
+const project = {
+  repositoryRoot: "/work/example",
+  codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+  git: { path: "/opt/example/git", sha256: "b".repeat(64) },
+  commands: [
+    {
+      id: "unit-tests",
+      argv: ["/usr/bin/python3", "-I", "-B", "-m", "unittest", "{output}"],
+      timeoutSeconds: 600,
+      resultFiles: ["summary.json"],
+      summary: "python-unittest" as const,
+      required: true,
+    },
+  ],
+};
+
+describe("repository paths", () => {
+  it("accepts ordinary paths", () => {
+    for (const path of ["a", "src/main.py", "Assets/Example Scene.unity", "docs/v1.2/readme.md"])
+      NodeAssert.equal(repoPathProblem(path), undefined, path);
+  });
+
+  it("refuses traversal, git metadata, devices, streams and runner-owned names", () => {
+    // Letters that fold onto reserved names on a case-insensitive filesystem.
+    NodeAssert.equal(repoPathProblem(".\u017Folla-verify/output/report.json"), "reserved");
+    NodeAssert.equal(repoPathProblem(".g\u0131t/config"), "git");
+    // Names that make libuv before 1.52 abort the process on Windows.
+    for (const name of ["src/\u{10FFFF}.txt", "a\uFFFF", "b\uFDD0", "\u{F0000}/x", "c\u{1FFFE}"])
+      NodeAssert.equal(repoPathProblem(name), "character", JSON.stringify(name));
+    NodeAssert.equal(repoPathProblem("caf\u00e9/\u{1F600}.txt"), undefined);
+    // NTFS 8.3 aliases could name a long sibling directory.
+    for (const alias of ["LONGDI~1/b.py", "src/progra~2", "docs~9.md"])
+      NodeAssert.equal(repoPathProblem(alias), "short-name", alias);
+    for (const path of [
+      "",
+      "/abs",
+      "a//b",
+      "a/./b",
+      "../x",
+      "a/../b",
+      ".git/config",
+      "sub/.GIT/hooks/x",
+      "GIT~1/config",
+      "a/CON",
+      "a/nul.txt",
+      "COM1.log",
+      "file:stream",
+      "a\\b",
+      "trailing.",
+      "trailing ",
+      "a\u0000b",
+      "line\nbreak",
+      ".solla-verify/output/x",
+      ".SOLLA-VERIFY",
+      "x".repeat(256),
+    ])
+      NodeAssert.notEqual(repoPathProblem(path), undefined, JSON.stringify(path));
+  });
+
+  it("refuses names that collide on case-insensitive filesystems", () => {
+    const seen = new PathCollisions();
+    NodeAssert.equal(seen.add("src/Main.py"), true);
+    NodeAssert.equal(seen.add("SRC/main.py"), false);
+    NodeAssert.equal(seen.add("src/main.PY/inner"), false);
+    NodeAssert.equal(seen.add("docs"), true);
+    NodeAssert.equal(seen.add("Docs/x"), false);
+    // NTFS uppercases both sigmas to the same letter.
+    NodeAssert.equal(seen.add("\u03a3/test_one.py"), true);
+    NodeAssert.equal(seen.add("\u03c2/__init__.py"), false);
+    NodeAssert.equal(seen.add("Tests/test_one.py"), true);
+    NodeAssert.equal(seen.add("tests/__init__.py"), false);
+    NodeAssert.equal(seen.add("Tests/inner/a.py"), true);
+    NodeAssert.equal(seen.add("Tests/Inner/b.py"), false);
+    NodeAssert.equal(seen.add("caf\u00e9"), true);
+    NodeAssert.equal(seen.add("cafe\u0301"), false);
+  });
+});
+
+describe("owner configuration", () => {
+  it("accepts a bounded project and hashes everything that changes a result", () => {
+    const decoded = decode({ version: 1, projects: [project] });
+    NodeAssert.equal(decoded._tag, "Success");
+    const base = commandHash(project, project.commands[0]!);
+    NodeAssert.match(base, /^[0-9a-f]{64}$/u);
+    NodeAssert.equal(commandHash({ ...project }, { ...project.commands[0]! }), base);
+    for (const changed of [
+      { ...project, env: { EXAMPLE: "1" } },
+      { ...project, readRoots: ["/opt/example"] },
+      { ...project, codex: { ...project.codex, sha256: "b".repeat(64) } },
+      { ...project, limits: { maxFiles: 10 } },
+    ])
+      NodeAssert.notEqual(commandHash(changed, project.commands[0]!), base);
+    NodeAssert.notEqual(
+      commandHash(project, { ...project.commands[0]!, includeRoots: ["src"] }),
+      base,
+    );
+  });
+
+  it("refuses unknown keys, shells, scripts, relative programs and unsafe roots", () => {
+    const command = project.commands[0]!;
+    for (const bad of [
+      { ...project, extra: true },
+      { ...project, commands: [{ ...command, shell: true }] },
+      { ...project, commands: [{ ...command, argv: ["python3", "x.py"] }] },
+      { ...project, commands: [{ ...command, argv: ["/bin/sh", "-c", "x"] }] },
+      {
+        ...project,
+        commands: [{ ...command, argv: ["C:\\Windows\\System32\\cmd.exe", "/c", "x"] }],
+      },
+      { ...project, commands: [{ ...command, argv: ["/opt/example/run.sh"] }] },
+      { ...project, commands: [{ ...command, argv: ["/opt/example/run.ps1"] }] },
+      { ...project, commands: [{ ...command, argv: ["/usr/bin/env", "python3"] }] },
+      { ...project, commands: [{ ...command, argv: ["/usr/bin/python3", "a\nb"] }] },
+      { ...project, commands: [{ ...command, includeRoots: ["../outside"] }] },
+      { ...project, commands: [{ ...command, includeRoots: [".git"] }] },
+      { ...project, commands: [{ ...command, resultFiles: ["../escape"] }] },
+      { ...project, commands: [{ ...command, resultFiles: ["stdout.txt"] }] },
+      { ...project, commands: [{ ...command, resultFiles: ["Stderr.TXT"] }] },
+      { ...project, commands: [{ ...command, resultFiles: ["a.json", "A.json"] }] },
+      { ...project, commands: [{ ...command, resultFiles: ["con.txt"] }] },
+      { ...project, commands: [{ ...command, id: "Bad Id" }] },
+      { ...project, commands: [command, command] },
+      { ...project, env: { Path: "/x" } },
+      { ...project, env: { systemroot: "/x" } },
+      { ...project, env: { LocalAppData: "/x" } },
+      { ...project, env: { EXAMPLE: "1", example: "2" } },
+      { ...project, readRoots: ["relative/path"] },
+      { ...project, readRoots: ["/opt/it's"] },
+      { ...project, codex: { ...project.codex, sha256: "short" } },
+    ])
+      NodeAssert.equal(
+        decode({ version: 1, projects: [bad] })._tag,
+        "Failure",
+        JSON.stringify(bad),
+      );
+    NodeAssert.equal(programProblem("/usr/bin/python3"), undefined);
+    // Windows paths must carry a drive: `\\Tools` follows whichever drive a process starts on.
+    for (const path of ["C:/Tools/codex.exe", "d:\\Tools\\git.exe"])
+      NodeAssert.equal(fullyQualified(path, true), true, path);
+    for (const path of [
+      "/Tools/codex.exe",
+      "\\Tools\\codex.exe",
+      "C:Tools\\codex.exe",
+      "\\\\server\\share\\codex.exe",
+      "//server/share/codex.exe",
+      "\\\\?\\C:\\codex.exe",
+      "C://server/codex.exe",
+    ])
+      NodeAssert.equal(fullyQualified(path, true), false, path);
+    const saved = process.env.SystemRoot;
+    try {
+      for (const [value, expected] of [
+        ["D:\\Windows", "D:\\Windows"],
+        ["\\Windows", "C:\\Windows"],
+        ["\\\\server\\share", "C:\\Windows"],
+        ["C:\\Windows;D:\\x", "C:\\Windows"],
+      ]) {
+        process.env.SystemRoot = value;
+        NodeAssert.equal(systemRoot(), expected, value);
+      }
+    } finally {
+      if (saved === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = saved;
+    }
+    NodeAssert.equal(fullyQualified("/usr/bin/git", false), true);
+    NodeAssert.equal(fullyQualified("usr/bin/git", false), false);
+    NodeAssert.notEqual(programProblem("C:\\Tools\\PowerShell.EXE"), undefined);
+  });
+});
+
+describe("sandbox arguments", () => {
+  const layout = runLayout("/runs/r1");
+
+  it("pins the POSIX profile: minimal reads, the work root writable, no shared /tmp, no network", () => {
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["/opt/example"], layout },
+        "solla_verify_p1",
+        ["/usr/bin/python3", "-V"],
+        false,
+      ),
+      [
+        "sandbox",
+        "-C",
+        layout.work,
+        "-P",
+        "solla_verify_p1",
+        "-c",
+        "permissions.solla_verify_p1.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},':slash_tmp'='none','/opt/example'='read'}",
+        "-c",
+        "permissions.solla_verify_p1.network.enabled=false",
+        "--",
+        "/usr/bin/python3",
+        "-V",
+      ],
+    );
+  });
+
+  it("pins the Windows profile to the unelevated MXC sandbox", () => {
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["C:/ProgramData/miniconda3"], layout },
+        "solla_verify_p2",
+        ["C:/Python/python.exe"],
+        true,
+      ),
+      [
+        "sandbox",
+        "--enable",
+        "prefer_mxc",
+        "-C",
+        layout.work,
+        "-P",
+        "solla_verify_p2",
+        "-c",
+        "permissions.solla_verify_p2.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},'C:/ProgramData/miniconda3'='read'}",
+        "-c",
+        "permissions.solla_verify_p2.network.enabled=false",
+        "--",
+        "C:/Python/python.exe",
+      ],
+    );
+  });
+
+  it("gives commands only the run directories and the owner's variables", () => {
+    const env = sandboxEnv(layout, { EXAMPLE: "1", HOME: "/owner-home" });
+    NodeAssert.equal(env.EXAMPLE, "1");
+    NodeAssert.equal(env.HOME, layout.home);
+    NodeAssert.equal(env.TMPDIR, layout.tmp);
+    NodeAssert.equal(env.CODEX_HOME, layout.codexHome);
+    NodeAssert.equal(env.T3_MCP_BEARER_TOKEN, undefined);
+    // MXC needs a nonempty LOCALAPPDATA: a fresh run directory beside `work`, never the host's.
+    const windows = sandboxEnv(layout, { LOCALAPPDATA: "C:/Users/me/AppData/Local" }, true);
+    NodeAssert.equal(windows.LOCALAPPDATA, layout.localAppData);
+    NodeAssert.match(windows.SystemDrive ?? "", /^[A-Za-z]:$/u);
+    // Owner variables cannot replace the runner's in any letter case.
+    const shadowed = sandboxEnv(
+      layout,
+      {
+        Path: "D:/evil",
+        systemroot: "D:/evil",
+        WinDir: "D:/evil",
+        SYSTEMDRIVE: "D:",
+        temp: "D:/t",
+      },
+      true,
+    );
+    for (const [name, value] of Object.entries(shadowed))
+      NodeAssert.ok(!String(value).startsWith("D:"), name);
+    NodeAssert.equal(NodePath.dirname(layout.localAppData), NodePath.dirname(layout.work));
+    NodeAssert.equal(env.LOCALAPPDATA, undefined);
+    NodeAssert.deepEqual(
+      expandArgv(["--out", "{output}", "{output}/report.json", "{tmp}/t", "x{output}"], layout),
+      [
+        "--out",
+        layout.output,
+        NodePath.join(layout.output, "report.json"),
+        NodePath.join(layout.tmp, "t"),
+        "x{output}",
+      ],
+    );
+  });
+});
+
+describe("unittest summaries", () => {
+  const summary = (text: string) => parseUnittestSummary(Buffer.from(text));
+
+  it("reads counts from the closing lines", () => {
+    NodeAssert.deepEqual(summary("..\n------\nRan 2 tests in 0.010s\n\nOK\n"), {
+      ran: 2,
+      failures: 0,
+      errors: 0,
+      skipped: 0,
+      expectedFailures: 0,
+      unexpectedSuccesses: 0,
+      ok: true,
+    });
+    NodeAssert.equal(summary("Ran 5 tests in 1.2s\n\nOK (skipped=2)")?.skipped, 2);
+    // Counts a command could inflate past a safe integer are refused, not rounded.
+    NodeAssert.equal(summary(`Ran ${"9".repeat(400)} tests in 0.1s\n\nOK`), undefined);
+    NodeAssert.equal(summary(`Ran 3 tests in 0.1s\n\nOK (skipped=${"9".repeat(20)})`), undefined);
+    NodeAssert.deepEqual(
+      summary("Ran 1 test in 0.1s\n\nFAILED (failures=1, errors=2, skipped=3)\n"),
+      {
+        ran: 1,
+        failures: 1,
+        errors: 2,
+        skipped: 3,
+        expectedFailures: 0,
+        unexpectedSuccesses: 0,
+        ok: false,
+      },
+    );
+  });
+
+  it("refuses output that does not end like unittest", () => {
+    for (const text of ["", "OK", "Ran 2 tests in 0.1s\n\nOK\nextra line", "Ran x tests\nOK"])
+      NodeAssert.equal(summary(text), undefined, text);
+  });
+});
+
+describe("running processes", () => {
+  const posix = NodePath.sep === "/";
+  const base = {
+    cwd: "/",
+    env: { PATH: "/usr/bin:/bin" },
+    timeoutMs: 20_000,
+    maxOutputBytes: 64 * 1024,
+  };
+
+  it("never starts a process once the run is stopped", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const outcome = await runProcess({
+      ...base,
+      program: "/bin/echo",
+      args: ["started"],
+      signal: controller.signal,
+    });
+    NodeAssert.equal(outcome.signal, "aborted");
+    NodeAssert.equal(outcome.stdout.length, 0);
+  });
+
+  it.skipIf(!posix)(
+    "ends with the process even when a descendant keeps its output open",
+    async () => {
+      // The trusted test argv uses a shell; owner commands never may.
+      const outcome = await runProcess({
+        ...base,
+        program: "/bin/sh",
+        args: ["-c", "/bin/sleep 30 & echo $!"],
+      });
+      NodeAssert.equal(outcome.exitCode, 0);
+      NodeAssert.ok(outcome.durationMs < 15_000, String(outcome.durationMs));
+      NodeAssert.equal(outcome.survivors, true);
+      const child = Number(outcome.stdout.toString("utf8").trim());
+      // SIGKILL is already sent; the OS reaps the orphan asynchronously.
+      const alive = () => {
+        try {
+          process.kill(child, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let attempt = 0; attempt < 50 && alive(); attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      NodeAssert.equal(alive(), false);
+    },
+  );
+
+  it.skipIf(!posix)("stops a run when its guard reports a problem", async () => {
+    const outcome = await runProcess({
+      ...base,
+      program: "/bin/sleep",
+      args: ["30"],
+      guard: () => "free disk space fell below the reserve",
+    });
+    NodeAssert.equal(outcome.stoppedBy, "free disk space fell below the reserve");
+    NodeAssert.ok(outcome.durationMs < 15_000);
+  });
+});

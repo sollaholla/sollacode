@@ -280,7 +280,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
-  [WS_METHODS.vibeVerification]: AuthAccessWriteScope,
+  [WS_METHODS.vibeDurableJobs]: AuthAccessWriteScope,
   [WS_METHODS.vibeItemDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeClearDone]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeSetWorktreeRetention]: AuthOrchestrationOperateScope,

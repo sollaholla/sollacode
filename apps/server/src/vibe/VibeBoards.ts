@@ -1,9 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
-import {
-  verification as runVerification,
-  VerificationError,
-  reservedItems,
-} from "./verification.ts";
+import { durableJobs as runDurableJobs, DurableJobError, reservedItems } from "./durableJobs.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -70,9 +66,9 @@ import {
   type VibeItem,
   type VibeItemAcceptInput,
   type VibeItemCreateInput,
-  type VerificationInput,
-  type VerificationSnapshot,
-  type VerificationControl,
+  type DurableJobInput,
+  type DurableJobSnapshot,
+  type DurableJobControl,
   type VibeItemDetailResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
@@ -155,6 +151,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { expandHomePath } from "../pathExpansion.ts";
@@ -411,13 +408,11 @@ export interface VibeBoardsShape {
     options?: { readonly replaceItemId?: VibeItemId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
-  readonly verification: (
-    input: VerificationInput,
-  ) => Effect.Effect<VerificationSnapshot, VibeError>;
-  readonly workerVerification: (
+  readonly durableJobs: (input: DurableJobInput) => Effect.Effect<DurableJobSnapshot, VibeError>;
+  readonly workerDurableJobs: (
     threadId: ThreadId,
-    request: VerificationControl,
-  ) => Effect.Effect<VerificationSnapshot, VibeError>;
+    request: DurableJobControl,
+  ) => Effect.Effect<DurableJobSnapshot, VibeError>;
   readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
   readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
   readonly retireDoneWorktrees: (landed?: {
@@ -1258,14 +1253,14 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
-  const verificationHolds = (project: ProjectId) =>
+  const durableJobHolds = (project: ProjectId) =>
     Effect.try({
       try: () =>
         Option.isSome(serverConfig)
           ? reservedItems(serverConfig.value.stateDir, project)
           : new Set<string>(),
       catch: () =>
-        new VibeInvalidRequestError({ detail: "Could not verify active verification jobs." }),
+        new VibeInvalidRequestError({ detail: "Could not check durable verification jobs." }),
     });
   const cleanUpItemWorktreeBestEffort = (
     item: CleanupCandidate,
@@ -1295,7 +1290,7 @@ export const make = Effect.gen(function* () {
         if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
       }
       if (
-        yield* verificationHolds(item.projectId).pipe(
+        yield* durableJobHolds(item.projectId).pipe(
           Effect.map((ids) => ids.has(item.itemId)),
           Effect.orElseSucceed(() => true),
         )
@@ -2623,7 +2618,16 @@ export const make = Effect.gen(function* () {
           const latest = yield* store
             .latestReview(item.itemId)
             .pipe(Effect.mapError(storeFailure("checking staged review")));
-          const blockers = releaseBlockers(item, Option.getOrNull(latest));
+          const review = Option.getOrNull(latest);
+          const blockers = releaseBlockers(
+            item,
+            review,
+            yield* runnerGateFor({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: review?.reviewedCommit,
+            }),
+          );
           if (blockers.length)
             return yield* new VibeInvalidRequestError({
               detail: clip(
@@ -4113,9 +4117,9 @@ export const make = Effect.gen(function* () {
             detail: "Resolve the deploy hold before deleting this item.",
           });
         }
-        if ((yield* verificationHolds(item.projectId)).has(itemId))
+        if ((yield* durableJobHolds(item.projectId)).has(itemId))
           return yield* new VibeInvalidRequestError({
-            detail: "Cancel the active verification job before deleting this item.",
+            detail: "Cancel the active durable verification job before deleting this item.",
           });
         const record = yield* deletionRecord(item);
         const itemReviews = yield* store
@@ -4822,41 +4826,41 @@ export const make = Effect.gen(function* () {
       };
     });
 
-  const dispatchVerification: VibeBoardsShape["verification"] = ({ itemId, request }) =>
+  const dispatchDurableJobs: VibeBoardsShape["durableJobs"] = ({ itemId, request }) =>
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       if (Option.isNone(serverConfig))
         return yield* new VibeInvalidRequestError({
-          detail: "Verification storage is unavailable.",
+          detail: "Durable job storage is unavailable.",
         });
       const root = serverConfig.value.stateDir;
       let checkout = item.worktreePath;
       if (request.action === "launch") {
         if (item.status !== "working")
           return yield* new VibeInvalidRequestError({
-            detail: "Start the item before launching verification.",
+            detail: "Start the item before launching a durable verification job.",
           });
         if (item.workspaceKind === "folder")
           checkout = (yield* requireProject(item.projectId)).workspaceRoot;
       }
       return yield* Effect.tryPromise({
         try: () =>
-          runVerification({ root, project: item.projectId, item: itemId, checkout }, request),
+          runDurableJobs({ root, project: item.projectId, item: itemId, checkout }, request),
         catch: (error) =>
           new VibeOperationError({
-            operation: "Verification",
+            operation: "Durable verification jobs",
             detail:
-              error instanceof VerificationError ? error.message : "Unable to verify job state.",
+              error instanceof DurableJobError ? error.message : "Unable to verify job state.",
           }),
       });
     });
 
-  const verification: VibeBoardsShape["verification"] = (input) =>
+  const durableJobs: VibeBoardsShape["durableJobs"] = (input) =>
     input.request.action === "launch"
-      ? withLock(dispatchVerification(input))
-      : dispatchVerification(input);
+      ? withLock(dispatchDurableJobs(input))
+      : dispatchDurableJobs(input);
 
-  const workerVerification: VibeBoardsShape["workerVerification"] = (threadId, request) =>
+  const workerDurableJobs: VibeBoardsShape["workerDurableJobs"] = (threadId, request) =>
     Effect.gen(function* () {
       const item = yield* store
         .getItemByWorkerThread(threadId)
@@ -4868,7 +4872,7 @@ export const make = Effect.gen(function* () {
         !["list", "cancel", "pause", "resume"].includes(request.action)
       )
         return yield* notVibeChat();
-      const snapshot = yield* verification({ itemId: item.value.itemId, request });
+      const snapshot = yield* durableJobs({ itemId: item.value.itemId, request });
       return {
         ...snapshot,
         jobs: snapshot.jobs.map((job) => ({ ...job, command: "", output: "" })),
@@ -4909,7 +4913,7 @@ export const make = Effect.gen(function* () {
                 DateTime.makeUnsafe(nowMs - input.olderThanDays * 24 * 60 * 60 * 1_000),
               )
             : undefined;
-        const holds = yield* verificationHolds(input.projectId);
+        const holds = yield* durableJobHolds(input.projectId);
         const doneItems = yield* store
           .listDoneItemsForClear(input.projectId, completedBeforeIso)
           .pipe(
@@ -6333,7 +6337,12 @@ export const make = Effect.gen(function* () {
           summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
         };
         if (vibeReviewPasses(grades, next.targetGrade)) {
-          const blockers = reviewBlockers(item, next);
+          const runner = yield* runnerGateFor({
+            repositoryRoot: item.repositoryRoot,
+            worktreePath: item.worktreePath,
+            commit: next.reviewedCommit,
+          });
+          const blockers = reviewBlockers(item, next, runner);
           if (blockers.length) {
             const detail = clip("Retest before approval. " + blockers.join(". "), 1800);
             yield* addNote({ item, kind: "system", text: clip(detail, VIBE_NOTE_MAX_LENGTH) });
@@ -7508,8 +7517,8 @@ export const make = Effect.gen(function* () {
     startItem,
     acceptItem,
     itemImages,
-    verification,
-    workerVerification,
+    durableJobs,
+    workerDurableJobs,
     itemDetail,
     clearDone,
     retireDoneWorktrees,

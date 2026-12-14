@@ -796,6 +796,7 @@ export const makeAntigravityAdapter = Effect.fn("makeAntigravityAdapter")(functi
   return {
     provider: ANTIGRAVITY_DRIVER_KIND,
     capabilities: {
+      reusesExistingSession: true,
       sessionModelSwitch: "in-session",
       // `agy acp --stdio` supports concurrent `session/prompt` mid-turn and
       // in-process `session/cancel` without killing or restarting the server.

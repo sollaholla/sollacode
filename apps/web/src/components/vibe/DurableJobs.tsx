@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   EnvironmentId,
-  VerificationInput,
-  VerificationSnapshot,
+  DurableJobInput,
+  DurableJobSnapshot,
   VibeItem,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -11,18 +11,18 @@ import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 
-type Request = VerificationInput["request"];
+type Request = DurableJobInput["request"];
 
-export function VerificationJobs({
+export function DurableJobs({
   environmentId,
   item,
 }: {
   environmentId: EnvironmentId;
   item: VibeItem;
 }) {
-  const send = useAtomCommand(vibeEnvironment.verification, { reportFailure: false });
+  const send = useAtomCommand(vibeEnvironment.durableJobs, { reportFailure: false });
   const [open, setOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState<VerificationSnapshot>();
+  const [snapshot, setSnapshot] = useState<DurableJobSnapshot>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inflight = useRef(false);
@@ -46,7 +46,7 @@ export function VerificationJobs({
         setError(
           cause instanceof Error
             ? cause.message
-            : "Could not load verification jobs. Check administrator access.",
+            : "Could not load durable verification jobs. Check administrator access.",
         );
       } finally {
         inflight.current = false;
@@ -90,7 +90,7 @@ export function VerificationJobs({
         if (event.currentTarget.open) void run({ action: "list" });
       }}
     >
-      <summary className="cursor-pointer font-medium">Supervised verification</summary>
+      <summary className="cursor-pointer font-medium">Durable verification jobs</summary>
       <div className="mt-3 flex min-w-0 flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span role="status">
@@ -159,14 +159,14 @@ export function VerificationJobs({
                 disabled={!command.trim() || busy}
                 onClick={launch}
               >
-                Start verification
+                Start job
               </Button>
             </div>
           ) : (
             <p>Start the item to launch a job.</p>
           ))}
         {snapshot?.jobs.length === 0 && (
-          <p className="text-muted-foreground">No verification jobs for this item.</p>
+          <p className="text-muted-foreground">No durable verification jobs for this item.</p>
         )}
         {snapshot?.jobs.map((job) => (
           <div key={job.id} className="min-w-0 space-y-2 border-t pt-2">

@@ -96,7 +96,7 @@ import {
 import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
-import { VerificationJobs } from "./VerificationJobs";
+import { DurableJobs } from "./DurableJobs";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -2782,7 +2782,7 @@ export function VibeItemDetailPanel({
             )}
           </section>
 
-          <VerificationJobs
+          <DurableJobs
             key={JSON.stringify([environmentId, item.itemId])}
             environmentId={environmentId}
             item={item}

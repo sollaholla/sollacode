@@ -5,16 +5,17 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { expect, it } from "vite-plus/test";
-import { verification, recoverVerification, reservedItems } from "./verification.ts";
-import { ledger } from "./verificationStore.ts";
+import { durableJobs, recoverDurableJobs, reservedItems } from "./durableJobs.ts";
+import { ledger } from "./durableJobStore.ts";
+import { processHost } from "./processHost.ts";
 import { windowsJobCommand } from "./windowsJobs.ts";
 
 async function fixture() {
-  const root = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".verification-"));
+  const root = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".durable-jobs-"));
   const checkout = NodePath.join(root, "checkout");
   await NodeFSP.mkdir(checkout);
   const scope = { root, checkout, project: "studio", item: "build" };
-  const dir = NodePath.join(root, "verification");
+  const dir = NodePath.join(root, "durable-jobs");
   const path = NodePath.join(dir, "jobs.sqlite");
   const jobId = "test";
   const launch = {
@@ -31,7 +32,7 @@ async function fixture() {
  `,
     ],
   };
-  const list = () => verification(scope, { action: "list" });
+  const list = () => durableJobs(scope, { action: "list" });
   function wait(folder: string, ready: () => boolean) {
     return new Promise<void>((resolve, reject) => {
       const watcher = NodeFS.watch(folder, check);
@@ -72,7 +73,7 @@ async function fixture() {
       if (NodeFS.existsSync(path)) {
         const snapshot = await list();
         if (snapshot.jobs.some((j) => ["running", "starting", "paused"].includes(j.status))) {
-          await verification(scope, { action: "cancel", jobId });
+          await durableJobs(scope, { action: "cancel", jobId });
           await status("cancelled");
         }
       }
@@ -84,12 +85,12 @@ async function fixture() {
 it("leaves default restarts untouched and isolates opt-in per project", async () => {
   const f = await fixture();
   try {
-    await recoverVerification(f.root);
+    await recoverDurableJobs(f.root);
     expect(await f.list()).toEqual({ enabled: false, jobs: [] });
-    await expect(verification(f.scope, f.launch)).rejects.toThrow("off");
+    await expect(durableJobs(f.scope, f.launch)).rejects.toThrow("off");
     expect(NodeFS.existsSync(f.dir)).toBe(false);
-    await verification({ ...f.scope, project: "other" }, { action: "enable" });
-    await expect(verification(f.scope, f.launch)).rejects.toThrow("off");
+    await durableJobs({ ...f.scope, project: "other" }, { action: "enable" });
+    await expect(durableJobs(f.scope, f.launch)).rejects.toThrow("off");
     expect((await f.list()).jobs).toEqual([]);
   } finally {
     await f.cleanup();
@@ -99,26 +100,26 @@ it("leaves default restarts untouched and isolates opt-in per project", async ()
 it("survives launcher exit, verifies live identity, pauses, resumes and records one bounded result", async () => {
   const f = await fixture();
   try {
-    await verification(f.scope, { action: "enable" });
+    await durableJobs(f.scope, { action: "enable" });
     await NodeUtil.promisify(NodeChildProcess.execFile)(process.execPath, [
       "--input-type=module",
       "-e",
       `
-    import {verification} from ${JSON.stringify(new URL("./verification.ts", import.meta.url).href)};
-    await verification(${JSON.stringify(f.scope)},${JSON.stringify(f.launch)});
+    import {durableJobs} from ${JSON.stringify(new URL("./durableJobs.ts", import.meta.url).href)};
+    await durableJobs(${JSON.stringify(f.scope)},${JSON.stringify(f.launch)});
    `,
     ]);
     await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
-    await recoverVerification(f.root);
+    await recoverDurableJobs(f.root);
     expect(reservedItems(f.root, f.scope.project).has(f.scope.item)).toBe(true);
     await expect(
-      verification({ ...f.scope, item: "another" }, { action: "cancel", jobId: f.jobId }),
+      durableJobs({ ...f.scope, item: "another" }, { action: "cancel", jobId: f.jobId }),
     ).rejects.toThrow("cannot be controlled");
     expect((await f.list()).jobs[0]).toMatchObject({ id: f.jobId, status: "running" });
-    await expect(verification(f.scope, f.launch)).rejects.toThrow("ID");
-    await verification(f.scope, { action: "pause", jobId: f.jobId });
+    await expect(durableJobs(f.scope, f.launch)).rejects.toThrow("ID");
+    await durableJobs(f.scope, { action: "pause", jobId: f.jobId });
     await f.status("paused");
-    await verification(f.scope, { action: "resume", jobId: f.jobId });
+    await durableJobs(f.scope, { action: "resume", jobId: f.jobId });
     await f.status("running");
     await NodeFSP.writeFile(NodePath.join(f.checkout, "finish"), "");
     await f.status("passed");
@@ -132,7 +133,7 @@ it("survives launcher exit, verifies live identity, pauses, resumes and records 
       output: "a".repeat(2048),
     });
     expect(await f.list()).toEqual(result);
-    await expect(verification(f.scope, f.launch)).rejects.toThrow("ID");
+    await expect(durableJobs(f.scope, f.launch)).rejects.toThrow("ID");
   } finally {
     await f.cleanup();
   }
@@ -141,8 +142,8 @@ it("survives launcher exit, verifies live identity, pauses, resumes and records 
 it("cancels the group including the grandchild while paused", async () => {
   const f = await fixture();
   try {
-    await verification(f.scope, { action: "enable" });
-    await verification(f.scope, {
+    await durableJobs(f.scope, { action: "enable" });
+    await durableJobs(f.scope, {
       ...f.launch,
       argv: [
         process.execPath,
@@ -154,9 +155,9 @@ it("cancels the group including the grandchild while paused", async () => {
     });
     await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
     const pid = Number(await NodeFSP.readFile(NodePath.join(f.checkout, "ready"), "utf8"));
-    await verification(f.scope, { action: "pause", jobId: f.jobId });
+    await durableJobs(f.scope, { action: "pause", jobId: f.jobId });
     await f.status("paused");
-    await verification(f.scope, { action: "cancel", jobId: f.jobId });
+    await durableJobs(f.scope, { action: "cancel", jobId: f.jobId });
     await f.status("cancelled");
     expect(() => process.kill(pid, 0)).toThrow();
   } finally {
@@ -167,7 +168,7 @@ it("cancels the group including the grandchild while paused", async () => {
 it("never infers success after a missing supervisor", async () => {
   const f = await fixture();
   try {
-    await verification(f.scope, { action: "enable" });
+    await durableJobs(f.scope, { action: "enable" });
     const db = ledger(f.path);
     db.prepare(
       "INSERT INTO jobs(id,project,item,command,started,token,worker,identity,status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -183,7 +184,7 @@ it("never infers success after a missing supervisor", async () => {
       "running",
     );
     db.close();
-    await recoverVerification(f.root);
+    await recoverDurableJobs(f.root);
     expect((await f.list()).jobs[0]).toMatchObject({ status: "lost", exitCode: null });
   } finally {
     await f.cleanup();
@@ -195,18 +196,46 @@ it("joins a named Windows job before executing any command without breakaway", (
   const cmd = windowsJobCommand({ command: "tool.exe", args: ["a b"], shell: false }, env);
   const script = Buffer.from(cmd.args.at(-1)!, "base64").toString("utf16le");
   expect(script).toContain("Local\\SollaVibe-");
-  expect(script.indexOf("::AssignProcessToJobObject")).toBeLessThan(script.indexOf("::Start("));
+  expect(script.indexOf("::Join(")).toBeLessThan(script.indexOf("::Start("));
+  expect(script.indexOf("Request-Admission assigned")).toBeLessThan(script.indexOf("::Start("));
+  // Pause holds every verified job member; nothing asks to leave the job.
+  expect(script).toContain("public static void Hold(IntPtr job, bool pause)");
+  expect(script).toContain("IsProcessInJob(p, job, out member)");
   expect(script).not.toMatch(/breakaway/iu);
+  // Every wrapper argument is a plain token, so the Windows hop can pass them verbatim.
+  expect(cmd.args.every((arg) => /^[A-Za-z0-9+/=-]+$/u.test(arg))).toBe(true);
+});
+
+it("keeps a running job when a process scan fails, and Vibe agent sessions never reach it", async () => {
+  const f = await fixture();
+  try {
+    await durableJobs(f.scope, { action: "enable" });
+    await durableJobs(f.scope, f.launch);
+    await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+    await recoverDurableJobs(f.root, () => Promise.reject(Error("scan failed")));
+    expect((await f.list()).jobs[0]).toMatchObject({ status: "running" });
+    // An agent session for the same item (46df0397's pause and restart stop)
+    // has its own token and finds nothing of the durable job.
+    const session = { token: "c".repeat(32), thread_id: "vibe-item:build:abcd" };
+    expect((await processHost.inspect([session])).get(session.token) ?? []).toEqual([]);
+    await processHost.stop(session, [
+      { pid: process.pid, started: "x", executable: "x", group: 0 },
+    ]);
+    await recoverDurableJobs(f.root);
+    expect((await f.list()).jobs[0]).toMatchObject({ status: "running" });
+  } finally {
+    await f.cleanup();
+  }
 });
 
 it("atomically refuses racing launch attempts and records nonzero failure", async () => {
   const f = await fixture();
   try {
-    await verification(f.scope, { action: "enable" });
+    await durableJobs(f.scope, { action: "enable" });
     const request = { ...f.launch, argv: [process.execPath, "-e", "process.exitCode=7"] };
     const attempts = await Promise.allSettled([
-      verification(f.scope, request),
-      verification(f.scope, request),
+      durableJobs(f.scope, request),
+      durableJobs(f.scope, request),
     ]);
     expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
     await f.status("failed");
@@ -219,15 +248,15 @@ it("atomically refuses racing launch attempts and records nonzero failure", asyn
 it("refuses relative executables and keeps cancellation available after disabling", async () => {
   const f = await fixture();
   try {
-    await verification(f.scope, { action: "enable" });
-    await expect(verification(f.scope, { ...f.launch, argv: ["./test"] })).rejects.toThrow(
+    await durableJobs(f.scope, { action: "enable" });
+    await expect(durableJobs(f.scope, { ...f.launch, argv: ["./test"] })).rejects.toThrow(
       "absolute",
     );
-    await verification(f.scope, f.launch);
+    await durableJobs(f.scope, f.launch);
     await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
-    await verification(f.scope, { action: "disable" });
-    await expect(verification(f.scope, { ...f.launch, jobId: "another" })).rejects.toThrow("off");
-    await verification(f.scope, { action: "cancel", jobId: f.jobId });
+    await durableJobs(f.scope, { action: "disable" });
+    await expect(durableJobs(f.scope, { ...f.launch, jobId: "another" })).rejects.toThrow("off");
+    await durableJobs(f.scope, { action: "cancel", jobId: f.jobId });
     await f.status("cancelled");
   } finally {
     await f.cleanup();

@@ -57,9 +57,9 @@ export function createVibeEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
-    verification: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:vibe:verification",
-      tag: WS_METHODS.vibeVerification,
+    durableJobs: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:durableJobs",
+      tag: WS_METHODS.vibeDurableJobs,
       scheduler: mutationScheduler,
     }),
     updateBoard: createEnvironmentRpcCommand(runtime, {

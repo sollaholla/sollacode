@@ -36,7 +36,7 @@ const fixture = vi.hoisted(() => ({
     readonly reviews: ReadonlyArray<VibeReview>;
   },
   narrow: false,
-  verification: vi.fn(),
+  durableJobs: vi.fn(),
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
@@ -113,7 +113,7 @@ vi.mock("../../state/vibe", () => ({
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
     inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
-    verification: { _tag: "verification" },
+    durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -124,8 +124,8 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "verification"
-      ? fixture.verification
+    command._tag === "durableJobs"
+      ? fixture.durableJobs
       : command._tag === "decideReviewerEdit"
         ? fixture.decideReviewerEdit
         : command._tag === "inspectReviewerEdit"
@@ -391,7 +391,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
 
   it("loads jobs only on expansion and targets the displayed job", async () => {
     const item = makeItem({ status: "working" });
-    fixture.verification.mockResolvedValue({
+    fixture.durableJobs.mockResolvedValue({
       _tag: "Success",
       value: {
         enabled: true,
@@ -410,9 +410,9 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     });
     const { container, unmount } = await renderPanel({ item });
     try {
-      expect(fixture.verification).not.toHaveBeenCalled();
+      expect(fixture.durableJobs).not.toHaveBeenCalled();
       const panel = [...container.querySelectorAll("details")].find(
-        (node) => node.querySelector("summary")?.textContent === "Supervised verification",
+        (node) => node.querySelector("summary")?.textContent === "Durable verification jobs",
       )!;
       await act(async () => {
         panel.open = true;
@@ -420,7 +420,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       });
       expect(panel.textContent).toContain("On for this project");
       await act(async () => button(container, "Pause").click());
-      expect(fixture.verification).toHaveBeenLastCalledWith(
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
         expect.objectContaining({
           input: { itemId: item.itemId, request: { action: "pause", jobId: "job-a" } },
         }),

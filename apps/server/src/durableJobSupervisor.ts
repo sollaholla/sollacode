@@ -1,12 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Independent Node entry point, no server lifetime or provider credentials.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { jobMarker } from "./vibe/posixJobs.ts";
 import { processHost, windowsJobHost, validToken } from "./vibe/processHost.ts";
-import { windowsJobCommand } from "./vibe/windowsJobs.ts";
 import { checkoutIdentity } from "./vibe/processEvidence.ts";
-import { ledger, controlTree } from "./vibe/verificationStore.ts";
+import { ledger, controlTree, spawnOwned } from "./vibe/durableJobStore.ts";
 
 async function supervise(path: string, id: string, checkout: string, expected: string) {
   const db = ledger(path);
@@ -36,7 +34,6 @@ async function supervise(path: string, id: string, checkout: string, expected: s
   env.SOLLA_JOB = windowsJobHost ? worker.token : jobMarker(worker);
   env.SOLLA_THREAD_ID = id;
   const direct = { command: file, args, shell: false };
-  const launch = windowsJobHost ? windowsJobCommand(direct, env) : direct;
   // Only this transition grants permission to spawn. A second helper or a
   // late startup after a lost claim cannot execute the command.
   if (
@@ -47,20 +44,34 @@ async function supervise(path: string, id: string, checkout: string, expected: s
       .run(JSON.stringify(self), id).changes
   )
     return;
-  const child = NodeChildProcess.spawn(launch.command, launch.args, {
-    cwd: checkout,
-    env,
-    detached: true,
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const log = Buffer.alloc(65536);
+  const spawned = await spawnOwned(direct, env, { cwd: checkout, output: true }).catch(() => null);
+  if (!spawned?.stdout || !spawned.stderr) {
+    db.prepare(
+      "UPDATE jobs SET status='failed',pending=NULL,output=? WHERE id=? AND status IN ('running','paused')",
+    ).run(Buffer.from("The command could not be started."), id);
+    db.close();
+    return;
+  }
+  const child = spawned;
+  const { stdout, stderr } = spawned;
+  // Keep the newest 64 KiB: failures are usually reported last.
+  const limit = 65536;
+  const ring = Buffer.alloc(limit * 2);
   let size = 0;
   function append(chunk: Buffer) {
-    size += chunk.copy(log, size, 0, log.length - size);
+    if (chunk.length >= limit) {
+      chunk.copy(ring, 0, chunk.length - limit);
+      size = limit;
+      return;
+    }
+    if (size + chunk.length > ring.length) {
+      ring.copyWithin(0, size - limit + chunk.length, size);
+      size = limit - chunk.length;
+    }
+    size += chunk.copy(ring, size);
   }
-  child.stdout.on("data", append);
-  child.stderr.on("data", append);
+  stdout.on("data", append);
+  stderr.on("data", append);
   let exited = false;
   let applying: Promise<void> | undefined;
   let cancelled = false;
@@ -103,7 +114,7 @@ async function supervise(path: string, id: string, checkout: string, expected: s
   await controlTree(worker, "cancel");
   if ((child.pid && child.exitCode !== null) || child.signalCode !== null) {
     await Promise.all(
-      [child.stdout, child.stderr].map((stream) =>
+      [stdout, stderr].map((stream) =>
         stream.closed ? undefined : new Promise<void>((resolve) => stream.once("close", resolve)),
       ),
     );
@@ -115,7 +126,7 @@ async function supervise(path: string, id: string, checkout: string, expected: s
     Number(cancelled),
     code,
     code,
-    log.subarray(0, size),
+    ring.subarray(Math.max(0, size - limit), size),
     id,
   );
   db.close();

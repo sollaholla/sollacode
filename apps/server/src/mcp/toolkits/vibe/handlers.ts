@@ -34,14 +34,19 @@ import {
   type VibeSubmitReleaseDecisionInput,
   type VibeSubmitReviewInput,
   type VibeSubmitWorkInput,
+  type VibeVerificationInput,
 } from "./types.ts";
+import {
+  VibeVerification,
+  type VibeVerificationError,
+} from "../../../vibe/verification/VibeVerification.ts";
 
 /** Actions a Vibe worker thread is allowed to call (inspect or file a separate follow-up bug). */
 const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
   "list_boards",
   "get_board",
   "get_item_detail",
-  "verification",
+  "durable_jobs",
   "create_item",
 ]);
 
@@ -166,6 +171,51 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
   };
 });
 
+export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(function* (
+  input: VibeVerificationInput,
+) {
+  const invocation = yield* McpInvocationContext.McpInvocationContext;
+  const threadId = invocation.threadId;
+  if (!isVibeReviewThreadId(threadId))
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only a Vibe reviewer can use the verification runner.",
+    });
+  const service = yield* Effect.serviceOption(VibeVerification);
+  if (Option.isNone(service))
+    return {
+      action: input.action,
+      result: { enabled: false, reason: "The runner is not available." },
+    };
+  const toToolError = (error: VibeVerificationError) =>
+    new VibeToolError({ threadId, detail: error.detail });
+  switch (input.action) {
+    case "list":
+      return {
+        action: "list",
+        result: yield* service.value.list(threadId).pipe(Effect.mapError(toToolError)),
+      };
+    case "get":
+      if (!input.receiptId)
+        return yield* new VibeToolError({ threadId, detail: "receiptId is required for get." });
+      return {
+        action: "get",
+        result: yield* service.value
+          .get(threadId, input.receiptId)
+          .pipe(Effect.mapError(toToolError)),
+      };
+    case "run":
+      if (!input.commandId)
+        return yield* new VibeToolError({ threadId, detail: "commandId is required for run." });
+      return {
+        action: "run",
+        result: yield* service.value
+          .run(threadId, input.commandId)
+          .pipe(Effect.mapError(toToolError)),
+      };
+  }
+});
+
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_ci_receipts: Effect.fn("VibeToolkit.ciReceipts")(function* (input: CiLookup) {
     const { threadId, boards } = yield* invokingVibeChat;
@@ -180,6 +230,7 @@ export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_submit_review: handleVibeSubmitReview,
   vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
   vibe_submit_deploy_result: handleVibeSubmitDeployResult,
+  vibe_verification: handleVibeVerification,
 } satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
 
 const requireItemId = (
@@ -292,23 +343,23 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         board,
       };
     }
-    case "verification": {
+    case "durable_jobs": {
       if (
         !isVibeWorkerThreadId(threadId) ||
         !invocation.capabilities.has("vibe") ||
-        !input.verification
+        !input.durableJobs
       )
         return yield* new VibeToolError({
           threadId,
-          detail: "Only the assigned builder can control its verification jobs.",
+          detail: "Only the assigned builder can control its durable verification jobs.",
         });
-      const verification = yield* boards
-        .workerVerification(threadId, input.verification)
+      const durableJobs = yield* boards
+        .workerDurableJobs(threadId, input.durableJobs)
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: "Current verification jobs for this item.",
-        verification,
+        detail: "Current durable verification jobs for this item.",
+        durableJobs,
       };
     }
     case "get_item_detail": {

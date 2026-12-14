@@ -425,6 +425,7 @@ export type VibeReviewStatus = typeof VibeReviewStatus.Type;
 const EvidenceText = TrimmedNonEmptyString.check(Schema.isMaxLength(1200));
 const EvidenceLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
 const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128));
+/** Who captured a graphics view. */
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
 
@@ -433,7 +434,8 @@ export const VibeReviewSubmission = Schema.Struct({
   checks: Schema.Array(
     Schema.Struct({
       criterion: EvidenceLabel,
-      source: Schema.Literals([...EvidenceSource.literals, "attested-ci"]),
+      // `runner` checks name a verification runner receipt that Solla itself checks.
+      source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
       status: EvidenceStatus,
       steps: EvidenceText,
       result: EvidenceText,
@@ -739,15 +741,15 @@ const VibeItemDescription = Schema.String.check(
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
 
-export const VerificationControl = Schema.Struct({
+export const DurableJobControl = Schema.Struct({
   action: Schema.Literals(["list", "cancel", "pause", "resume"]),
   jobId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
-export type VerificationControl = typeof VerificationControl.Type;
-export const VerificationInput = Schema.Struct({
+export type DurableJobControl = typeof DurableJobControl.Type;
+export const DurableJobInput = Schema.Struct({
   itemId: VibeItemId,
   request: Schema.Union([
-    VerificationControl,
+    DurableJobControl,
     Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
     Schema.Struct({
       action: Schema.Literal("launch"),
@@ -758,8 +760,8 @@ export const VerificationInput = Schema.Struct({
     }),
   ]),
 });
-export type VerificationInput = typeof VerificationInput.Type;
-export const VerificationSnapshot = Schema.Struct({
+export type DurableJobInput = typeof DurableJobInput.Type;
+export const DurableJobSnapshot = Schema.Struct({
   enabled: Schema.Boolean,
   jobs: Schema.Array(
     Schema.Struct({
@@ -781,7 +783,7 @@ export const VerificationSnapshot = Schema.Struct({
     }),
   ),
 });
-export type VerificationSnapshot = typeof VerificationSnapshot.Type;
+export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;

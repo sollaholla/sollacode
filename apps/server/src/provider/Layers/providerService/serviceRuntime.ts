@@ -809,6 +809,38 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     withSessionLifecycleLock,
     removeSessionShellBridge,
     boundAgentRules,
+    startProcesses: (
+      thread: ThreadId,
+      cwd: string | undefined,
+      adapter: ProviderAdapterShape<ProviderAdapterError> | undefined,
+    ) =>
+      vibeStore?.processes
+        ?.start(
+          thread,
+          cwd,
+          adapter?.capabilities.reusesExistingSession
+            ? adapter.hasSession(thread)
+            : Effect.succeed(false),
+        )
+        .pipe(
+          Effect.mapError(() =>
+            toValidationError(
+              "ProviderService.startSession",
+              "Cannot verify Vibe process ownership.",
+            ),
+          ),
+        ) ?? Effect.void,
+    finishProcessLaunch: (thread: ThreadId) =>
+      vibeStore?.processes?.finishLaunch(thread) ?? Effect.void,
+    stopProcesses: (thread: ThreadId) => vibeStore?.processes?.stop(thread) ?? Effect.void,
+    processRecovery: (thread: ThreadId, turn?: { cwd: string | undefined }) =>
+      vibeStore?.processes
+        ?.recovery(thread, turn)
+        .pipe(
+          Effect.mapError(() =>
+            toValidationError("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
+          ),
+        ) ?? Effect.succeed(undefined),
     validateDeployAdmission,
     prepareMcpSession,
     prepareSessionAgentContext,
