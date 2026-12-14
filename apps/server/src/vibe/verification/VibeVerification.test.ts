@@ -24,6 +24,7 @@ import {
   isBroadWindowsReadRoot,
   isWindowsAppAliasStub,
   makeWith,
+  resolveVerificationRunsDirectory,
   windowsNpmCliCandidates,
   windowsNpmCodexCandidates,
   windowsPnpmCandidates,
@@ -749,5 +750,26 @@ describe("VibeVerification runs", () => {
     );
     NodeAssert.equal(isBroadWindowsReadRoot("C:\\Program Files\\nodejs", "C:\\Users\\me"), false);
     NodeAssert.equal(isBroadWindowsReadRoot("C:\\ProgramData\\miniconda3", "C:\\Users\\me"), false);
+
+    NodeAssert.equal(
+      resolveVerificationRunsDirectory(
+        "C:\\Users\\me\\.solla-code\\userdata",
+        "C:\\Users\\me\\.solla-code",
+        true,
+      ),
+      "C:\\Users\\me\\.solla-code\\vr",
+    );
+    NodeAssert.equal(
+      resolveVerificationRunsDirectory("C:\\Users\\me\\.solla-code\\userdata", undefined, true),
+      "C:\\Users\\me\\.solla-code\\userdata\\vibe-verification\\runs",
+    );
+    NodeAssert.equal(
+      resolveVerificationRunsDirectory(
+        "/Users/me/.solla-code/userdata",
+        "/Users/me/.solla-code",
+        false,
+      ),
+      "/Users/me/.solla-code/userdata/vibe-verification/runs",
+    );
   });
 });

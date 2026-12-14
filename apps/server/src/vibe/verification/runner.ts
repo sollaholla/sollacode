@@ -33,6 +33,7 @@ import {
   expandArgv,
   hostVerificationEnv,
   prepareRunDirectories,
+  runDirectoryCandidates,
   runLayout,
   sandboxArgs,
   sandboxEnv,
@@ -375,6 +376,28 @@ async function inspectWorktreeState(
   };
 }
 
+function createRunRootDirectory(
+  runsRoot: string,
+  receiptId: string,
+  windows: boolean = isWindows,
+): string {
+  const candidates = runDirectoryCandidates(receiptId, windows);
+  let lastError: unknown;
+  for (const name of candidates) {
+    const candidate = NodePath.join(runsRoot, name);
+    try {
+      NodeFS.mkdirSync(candidate, { mode: 0o700 });
+      return candidate;
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
 /**
  * Runs one owner-approved command against one commit and returns its final
  * receipt. Every refusal is explicit: `unsupported` when this host cannot run
@@ -420,13 +443,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
     const runsRoot = ensurePrivateDirectory(request.runsDirectory);
     if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
 
-    const runRoot = NodePath.join(runsRoot, receipt.receiptId);
     // Place TMPDIR under the host OS temp directory rather than inside Solla's
     // stateDir/baseDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
     // are not rejected by `isForbiddenWorkspaceRootPath`.
     let hostTmp: string | null = null;
-    const layoutBase = runLayout(runRoot);
-    const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
+    let layoutBase: RunLayout | null = null;
     let worktreeCreated = false;
     try {
       const identity = await resolveCommit(project, request.commit, signal);
@@ -435,7 +456,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
         return finish("unsupported", "free disk space is below the reserve");
       }
-      NodeFS.mkdirSync(layoutBase.root, { mode: 0o700 });
+      const runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
+      layoutBase = runLayout(runRoot);
+      const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
       hostTmp =
         createRunTempDirectory(runsRoot, {
           stateDir: request.stateDir,
@@ -656,7 +679,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
-      if (worktreeCreated) {
+      if (worktreeCreated && layoutBase) {
         await runProcess({
           program: project.git.path,
           args: [
@@ -678,7 +701,9 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (hostTmp) {
         await removeRunFolder(hostTmp);
       }
-      await removeRunFolder(layoutBase.root);
+      if (layoutBase) {
+        await removeRunFolder(layoutBase.root);
+      }
     }
   }
 
@@ -708,7 +733,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
     return finish("unsupported", "the sandbox executable did not report its version");
   receipt = { ...receipt, adapter: { ...receipt.adapter, codexVersion } };
 
-  const runRoot = NodePath.join(runsRoot, receipt.receiptId);
+  let runRoot: string | null = null;
   let runTmp: string | null = null;
   try {
     const identity = await resolveCommit(project, request.commit, signal);
@@ -720,7 +745,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       signal,
       request.adHoc ? { skipSubmodules: true } : undefined,
     );
-    NodeFS.mkdirSync(runRoot, { mode: 0o700 });
+    runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
     checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
     runTmp =
       createRunTempDirectory(runsRoot, {
@@ -871,6 +896,8 @@ export async function runVerification(request: RunRequest): Promise<Verification
     if (runTmp) {
       await removeRunFolder(runTmp);
     }
-    await removeRunFolder(runRoot);
+    if (runRoot) {
+      await removeRunFolder(runRoot);
+    }
   }
 }

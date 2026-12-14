@@ -27,6 +27,7 @@ import {
   expandArgv,
   hostVerificationEnv,
   isSensitiveVerificationEnvKey,
+  runDirectoryCandidates,
   runLayout,
   runTempPrefix,
   sandboxArgs,
@@ -1047,5 +1048,25 @@ describe("verification run temp placement outside Solla userdata", () => {
     } finally {
       NodeFS.rmSync(scratch, { recursive: true, force: true });
     }
+  });
+
+  it("uses short per-run and work folder names on Windows to avoid MAX_PATH overflows", () => {
+    const receiptId = "48bb8332419e502fbd2f23321b997ac0";
+    NodeAssert.deepEqual(runDirectoryCandidates(receiptId, false), [receiptId]);
+    NodeAssert.deepEqual(runDirectoryCandidates(receiptId, true), [
+      "48bb8332",
+      "48bb8332419e",
+      receiptId,
+    ]);
+
+    const posixLayout = runLayout("/runs/r1", undefined, false);
+    NodeAssert.equal(NodePath.basename(posixLayout.work), "work");
+
+    const winLayout = runLayout("C:\\Users\\me\\.solla-code\\vr\\48bb8332", undefined, true);
+    NodeAssert.equal(NodePath.basename(winLayout.work), "w");
+    NodeAssert.ok(
+      winLayout.work.length < 50,
+      `expected compact Windows work path, got ${winLayout.work} (${winLayout.work.length} chars)`,
+    );
   });
 });

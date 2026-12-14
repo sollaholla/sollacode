@@ -874,13 +874,37 @@ export interface VerificationOptions {
   readonly onSettled?: (receiptId: string) => void;
 }
 
+/**
+ * Returns the directory holding ephemeral per-run verification checkouts.
+ * On Windows, place runs directly under `<baseDir>/vr` rather than
+ * `<stateDir>/vibe-verification/runs` so deep native-asset build trees
+ * (e.g. MSBuild FileTracker / CMake `.tlog` files) stay well below Windows'
+ * legacy 260-character MAX_PATH limit.
+ */
+export function resolveVerificationRunsDirectory(
+  stateDir: string,
+  baseDir: string | undefined,
+  windows: boolean = isWindows,
+): string {
+  const pathApi = windows ? NodePath.win32 : NodePath.posix;
+  const legacy = pathApi.join(stateDir, "vibe-verification", "runs");
+  if (!windows || !baseDir) return legacy;
+  const compact = pathApi.join(baseDir, "vr");
+  return compact.length < legacy.length ? compact : legacy;
+}
+
 export const makeWith = (options: VerificationOptions = {}) =>
   Effect.gen(function* () {
     const runner = options.runner ?? runVerification;
     const vibeStore = yield* VibeStore;
     const projections = yield* Effect.serviceOption(ProjectionSnapshotQuery);
     const { stateDir, baseDir } = yield* ServerConfig;
-    const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
+    const runsDirectory = resolveVerificationRunsDirectory(stateDir, baseDir);
+    const legacyRunsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
+    const startupSweepDirectories =
+      legacyRunsDirectory !== runsDirectory
+        ? [runsDirectory, legacyRunsDirectory]
+        : [runsDirectory];
     const now = () => DateTime.formatIso(DateTime.nowUnsafe());
 
     const store = openReceiptStore(stateDir);
@@ -890,8 +914,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
       yield* Effect.promise(async () => {
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
         await pruneReceipts(receipts).catch(() => undefined);
-        await removeRunFolder(runsDirectory);
-        await sweepRunTempDirectories(runsDirectory, { stateDir, baseDir }).catch(() => undefined);
+        for (const directory of startupSweepDirectories) {
+          await removeRunFolder(directory);
+          await sweepRunTempDirectories(directory, { stateDir, baseDir }).catch(() => undefined);
+        }
       });
     }
     // One reservation per command and commit, held from the moment a run is

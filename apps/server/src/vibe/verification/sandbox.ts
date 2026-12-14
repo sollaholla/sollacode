@@ -215,8 +215,24 @@ export interface RunLayout {
   readonly canary: string;
 }
 
-export function runLayout(root: string, tmp?: string): RunLayout {
-  const work = NodePath.join(root, "work");
+/**
+ * Candidate per-run folder names under `runsDirectory`, tried in order until
+ * `mkdirSync` succeeds without `EEXIST`. On Windows, prefer an 8-char prefix
+ * so deep native-asset build paths stay under the legacy 260-char MAX_PATH.
+ */
+export function runDirectoryCandidates(
+  receiptId: string,
+  windows: boolean = isWindows,
+): ReadonlyArray<string> {
+  if (!windows) return [receiptId];
+  const short = receiptId.slice(0, 8);
+  if (!short || short === receiptId) return [receiptId];
+  const medium = receiptId.slice(0, 12);
+  return medium !== short && medium !== receiptId ? [short, medium, receiptId] : [short, receiptId];
+}
+
+export function runLayout(root: string, tmp?: string, windows: boolean = isWindows): RunLayout {
+  const work = NodePath.join(root, windows ? "w" : "work");
   const runner = NodePath.join(work, RUNNER_DIRECTORY);
   return {
     root,
