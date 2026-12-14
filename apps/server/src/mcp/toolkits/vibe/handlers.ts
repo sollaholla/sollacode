@@ -577,21 +577,29 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const holdNote =
         item.status === "merging"
           ? yield* boards.activationGate(item.projectId).pipe(
-              Effect.map((gate) =>
-                !vibeCanActivate(gate, item.itemId)
-                  ? formatVibeQueuedBehindBlocker(
-                      gate.blockerId !== null && gate.blockerTitle !== null
-                        ? {
-                            itemId: gate.blockerId,
-                            title: gate.blockerTitle,
-                            isDeployRecovery: gate.blockerIsDeployRecovery,
-                            isCapacityHold: gate.blockerIsCapacityHold,
-                          }
-                        : null,
-                      item.baseBranch ?? "base branch",
-                    )
-                  : null,
-              ),
+              Effect.flatMap((gate) => {
+                if (vibeCanActivate(gate, item.itemId)) return Effect.succeed(null);
+                const readTargetBranch =
+                  typeof boards.store?.getItem === "function"
+                    ? boards.store.getItem(item.itemId).pipe(
+                        Effect.map((opt) => Option.getOrNull(opt)?.releaseTargetBranch ?? null),
+                        Effect.catchCause(() => Effect.succeed(null)),
+                      )
+                    : Effect.succeed(null);
+                return Effect.map(readTargetBranch, (releaseTargetBranch) =>
+                  formatVibeQueuedBehindBlocker(
+                    gate.blockerId !== null && gate.blockerTitle !== null
+                      ? {
+                          itemId: gate.blockerId,
+                          title: gate.blockerTitle,
+                          isDeployRecovery: gate.blockerIsDeployRecovery,
+                          isCapacityHold: gate.blockerIsCapacityHold,
+                        }
+                      : null,
+                    releaseTargetBranch ?? item.baseBranch ?? "base branch",
+                  ),
+                );
+              }),
               Effect.catchCause(() => Effect.succeed(null)),
             )
           : null;

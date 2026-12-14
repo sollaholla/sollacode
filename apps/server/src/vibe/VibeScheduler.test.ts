@@ -13984,6 +13984,101 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
   );
 
   it.effect(
+    "moveItem preserves mergePriority and open release on a kicked-back deploy-recovery item",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-recovery-move-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 2,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const recovery = yield* startItem(world, "Fix staging deploy");
+        NodeFS.writeFileSync(NodePath.join(recovery.worktreePath!, "fix.txt"), "v1\n");
+
+        // Pass review -> stage -> attach deployRecovery + mergePriority -> ship -> Release Agent kicks back.
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, recovery.itemId),
+          passingGrades,
+        );
+        const stagedRecovery = yield* getItem(recovery.itemId);
+        assert.strictEqual(stagedRecovery.status, "ready-to-release");
+        yield* store.saveItem({
+          ...stagedRecovery,
+          mergePriority: true,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("failed-rel-1"),
+            targetBranch: "main",
+            deployThreadId: ThreadId.make("vibe-deploy:failed-rel-1"),
+            failedAt: stagedRecovery.createdAt,
+            manual: false,
+          },
+        });
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          itemIds: [recovery.itemId],
+          releaseVersion: "v3.2.0",
+        });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(recovery.itemId);
+        assert.ok(auditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Verify deploy script.",
+        });
+        assert.strictEqual((yield* getItem(recovery.itemId)).releaseDecision, "changes-requested");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        const queuedOther = yield* boards.createItem({
+          projectId,
+          title: "Unrelated queued item",
+          description: "",
+        });
+
+        // Moving the kicked-back deploy-recovery item to Queue must NOT clear mergePriority
+        // or cancel its release; the deploy-recovery board hold stays active.
+        const moved = yield* boards.moveItem({
+          itemId: recovery.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+        assert.strictEqual(moved.status, "queued");
+        assert.strictEqual(moved.mergePriority, true);
+        assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
+        assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
+        assert.include(startErr.message, `Fix staging deploy (${recovery.itemId})`);
+        assert.include(startErr.message, "priority deploy recovery item");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "stops immediately in Needs you (review-cap) when a review fails only on unavailable verification evidence",
     () => {
       const world = newWorld();

@@ -1150,7 +1150,15 @@ it.effect(
           getProviders: Effect.succeed([]),
         }),
         Layer.mock(VibeBoards)({
-          store: {} as VibeBoardsShape["store"],
+          store: {
+            getItem: () =>
+              Effect.succeed(
+                Option.some({
+                  itemId: otherId,
+                  releaseTargetBranch: "release/stable",
+                } as never),
+              ),
+          } as unknown as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
           activationGate: () =>
             Effect.succeed({
@@ -1185,6 +1193,7 @@ it.effect(
         itemId: otherId,
         shipImmediately: true,
       }).pipe(Effect.provide(layer));
+      assert.include(accepted.detail, "release/stable");
       assert.include(accepted.detail, `Fix auth race (${blockerId})`);
       assert.include(accepted.detail, "move it to the queue to release the hold");
     }),

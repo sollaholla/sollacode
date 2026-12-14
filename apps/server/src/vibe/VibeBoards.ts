@@ -1878,7 +1878,7 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
     resumedItemIds: ReadonlySet<VibeItemId>,
   ) {
-    if (resumedItemIds.size === 0) return;
+    if (resumedItemIds.size === 0) return new Set<VibeReleaseId>();
     const openReleases = yield* store.listShippingReleases(projectId);
     const candidates = openReleases.filter(
       (release) =>
@@ -1889,7 +1889,8 @@ export const make = Effect.gen(function* () {
             !release.memberOutcomes?.some((member) => member.itemId === id),
         ),
     );
-    if (candidates.length === 0) return;
+    const resumedReleaseIds = new Set<VibeReleaseId>();
+    if (candidates.length === 0) return resumedReleaseIds;
     const itemsById = new Map(
       (yield* store.listItems(projectId)).map((entry) => [entry.itemId, entry]),
     );
@@ -1902,24 +1903,27 @@ export const make = Effect.gen(function* () {
       });
       if (!stillWaitingForRevision) {
         yield* store.saveRelease({ ...release, status: "shipping" });
+        resumedReleaseIds.add(release.releaseId);
       }
     }
+    return resumedReleaseIds;
   });
 
   const resumeItemReleases: VibeBoardsShape["resumeItemReleases"] = (projectId, itemId) =>
-    resumeOpenReleasesForItems(projectId, new Set([itemId]));
+    resumeOpenReleasesForItems(projectId, new Set([itemId])).pipe(Effect.asVoid);
 
   const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
     release: VibeReleaseRecord,
     plan?: Effect.Success<ReturnType<typeof planRelease>>,
   ) {
     const { pending, reused } = plan ?? (yield* planRelease(release));
-    if (reused.size > 0) {
-      yield* resumeOpenReleasesForItems(release.projectId, new Set(reused.keys()));
-    }
+    const resumedReleaseIds =
+      reused.size > 0
+        ? yield* resumeOpenReleasesForItems(release.projectId, new Set(reused.keys()))
+        : new Set<VibeReleaseId>();
     const first = reused.values().next().value;
     if (first && !pending.size) {
-      return first.status === "changes-requested"
+      return resumedReleaseIds.has(first.releaseId)
         ? { ...first, status: "shipping" as const }
         : first;
     }
@@ -3655,11 +3659,10 @@ export const make = Effect.gen(function* () {
                 }
               }
 
-              const releasingPriorityMerge =
-                returningToQueue && item.mergePriority && !item.deployRecovery;
               const cancellingRelease =
-                releasingPriorityMerge ||
-                (returningToQueue && item.releaseDecision === "changes-requested");
+                returningToQueue &&
+                !item.deployRecovery &&
+                (item.mergePriority || item.releaseDecision === "changes-requested");
               const next: VibeItemRecord = returningToQueue
                 ? {
                     ...item,
