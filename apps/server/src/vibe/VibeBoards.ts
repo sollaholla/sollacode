@@ -1278,6 +1278,10 @@ export const make = Effect.gen(function* () {
       }
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
+      // Sparse retention only ever shrinks a checkout that main's removal keeps.
+      // An interrupted operation is finished first; otherwise removal runs as on main.
+      let retainSparse: Effect.Effect<{ kind: string; message: string }> | null = null;
+      let sparseNote: string | null = null;
       if (
         !options?.discardTokens &&
         "status" in item &&
@@ -1286,59 +1290,63 @@ export const make = Effect.gen(function* () {
         serverConfig.value.stateDir
       ) {
         const { stateDir, worktreesDir } = serverConfig.value;
-        const policy = storagePolicy(item.projectId);
-        if (policy === "invalid") return { ...kept, notes: ["Invalid owner storage policy."] };
+        const configured = storagePolicy(item.projectId);
+        const policy = configured === "invalid" ? null : configured;
+        if (configured === "invalid") sparseNote = "Invalid owner storage policy.";
         const journal = yield* Effect.tryPromise(() =>
           readJournal(journalPath(stateDir, item.itemId, worktree)),
         ).pipe(Effect.orElseSucceed(() => "invalid" as const));
-        if (journal === "invalid")
-          return { ...kept, notes: ["Unreadable sparse recovery journal."] };
-        if (options?.recoverOnly && !journal) return kept;
-        if (journal || policy?.sparse) {
-          if (journal?.phase === "retained") return { ...kept, notes: ["Already sparse."] };
-          const check = Effect.gen(function* () {
-            if (!(yield* stillInactive(item, true))) return false;
-            const holds = yield* store.listDeployHolds(item.projectId);
-            return !holds.some((hold) => hold.itemId === item.itemId);
-          }).pipe(Effect.orElseSucceed(() => false));
-          const outcome = yield* withLock(
-            Effect.gen(function* () {
-              if (!(yield* check))
-                return { kind: "blocked", message: "Active, kept or deploy-held worktree." };
-              if (!journal && item.reviewRound > 64)
-                return { kind: "blocked", message: "Too many reviews to verify evidence." };
-              const reviews = journal ? [] : yield* store.listItemReviews(item.itemId);
-              const notes = yield* store.listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
-              const evidence = JSON.stringify([
-                item.submittedSummary,
-                item.releaseSummary,
-                notes.map((n) => n.text),
-                reviews.map((r) => [r.evidence, r.summary, r.grades]),
-              ]);
-              return yield* manageSparse(
-                git,
-                {
-                  stateDir,
-                  worktreesDir,
-                  itemId: item.itemId,
-                  root,
-                  path: worktree,
-                  branch,
-                  base: baseBranch,
-                  merged: item.mergedCommit,
-                },
-                policy,
-                Math.max(policy?.reserveBytes ?? 0, minWorktreeFreeDiskBytes()),
-                "retain",
-                evidence,
-                check,
-              );
-            }),
-          ).pipe(
-            Effect.orElseSucceed(() => ({ kind: "blocked", message: "Cannot verify evidence." })),
-          );
-          if (outcome.kind !== "small") return { ...kept, notes: [outcome.message] };
-        }
+        if (options?.recoverOnly && (!journal || journal === "invalid")) return kept;
+        // Removal still refuses any index with skip-worktree entries.
+        if (journal === "invalid") sparseNote = "Unreadable sparse recovery journal.";
+        else if (journal?.phase === "retained") return { ...kept, notes: ["Already sparse."] };
+        const recovering = journal !== "invalid" && journal !== null;
+        const check = Effect.gen(function* () {
+          if (!(yield* stillInactive(item, true))) return false;
+          const holds = yield* store.listDeployHolds(item.projectId);
+          return !holds.some((hold) => hold.itemId === item.itemId);
+        }).pipe(Effect.orElseSucceed(() => false));
+        const manage = withLock(
+          Effect.gen(function* () {
+            if (!(yield* check))
+              return { kind: "blocked", message: "Active, kept or deploy-held worktree." };
+            if (!recovering && item.reviewRound > 64)
+              return { kind: "blocked", message: "Too many reviews to verify evidence." };
+            const reviews = recovering ? [] : yield* store.listItemReviews(item.itemId);
+            const notes = yield* store.listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
+            const evidence = JSON.stringify([
+              item.submittedSummary,
+              item.releaseSummary,
+              notes.map((n) => n.text),
+              reviews.map((r) => [r.evidence, r.summary, r.grades]),
+            ]);
+            return yield* manageSparse(
+              git,
+              {
+                stateDir,
+                worktreesDir,
+                itemId: item.itemId,
+                root,
+                path: worktree,
+                branch,
+                base: baseBranch,
+                merged: item.mergedCommit,
+              },
+              policy,
+              Math.max(policy?.reserveBytes ?? 0, minWorktreeFreeDiskBytes()),
+              "retain",
+              evidence,
+              check,
+            );
+          }),
+        ).pipe(
+          Effect.orElseSucceed(() => ({ kind: "blocked", message: "Cannot verify evidence." })),
+        );
+        if (recovering) {
+          const outcome = yield* manage;
+          if (outcome.kind !== "full" || options?.recoverOnly)
+            return { ...kept, notes: [outcome.message] };
+        } else if (policy?.sparse && !options?.recoverOnly) retainSparse = manage;
       }
       const input = {
         root,
@@ -1360,6 +1368,11 @@ export const make = Effect.gen(function* () {
                   : null,
             })
       ).pipe(Effect.orElseSucceed(() => kept));
+      if (!result.worktreeRemoved && (retainSparse || sparseNote)) {
+        const outcome = retainSparse ? yield* retainSparse : null;
+        const message = outcome?.message || sparseNote;
+        return message ? { ...result, notes: [...result.notes, message] } : result;
+      }
       if (result.worktreeRemoved) {
         if ("checkoutId" in item) {
           yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));

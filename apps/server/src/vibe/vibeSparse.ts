@@ -45,9 +45,14 @@ export function managedPath(root: string, path: string) {
   );
 }
 
-// lstat exposes junctions, but not every Windows reparse tag.
-export async function rejectReparse(paths: string[]) {
-  if (NodePath.sep !== "\\" || !paths.length) return;
+// lstat exposes junctions, but not every Windows reparse tag. Large cones go
+// in sequential chunks so no single PowerShell pass nears its timeout.
+export async function rejectReparse(paths: string[], chunk = 4096) {
+  if (NodePath.sep !== "\\") return;
+  for (let i = 0; i < paths.length; i += chunk) await reparseChunk(paths.slice(i, i + chunk));
+}
+
+async function reparseChunk(paths: string[]) {
   await new Promise<void>((resolve, reject) => {
     const child = NodeChildProcess.execFile(
       NodePath.join(

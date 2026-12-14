@@ -10975,9 +10975,31 @@ describe("VibeBoards", () => {
         assert.strictEqual(landed.status, "done");
         const path = item2.worktreePath!;
         const branch = item2.branch!;
+        const asset = NodePath.join(path, "app.txt");
+        const dropApp = { thresholdBytes: 1, drop: ["app.txt"] };
+        // A misconfigured opt-in never stops main's removal of a clean merged checkout.
+        for (const [label, sparse] of [
+          ["other repository", { ...dropApp, repository: NodePath.join(repo, "..", "elsewhere") }],
+          ["worktreeConfig unset", { ...dropApp, repository: repo }],
+        ] as const) {
+          git(repo, "worktree", "add", "-B", branch, path, "main");
+          process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+            [projectId]: { reserveBytes: 1, sparse },
+          });
+          const removable = { ...landed, worktreePath: path, branch, keepWorktree: false };
+          yield* store.saveItem(removable);
+          const removedNotes = yield* boards.retireDoneWorktrees({
+            done: removable,
+            autoDeployQueued: false,
+          });
+          assert.isFalse(NodeFS.existsSync(path), `${label}: ${removedNotes.join(" ")}`);
+          assert.notInclude(removedNotes.join(" "), "sparse", label);
+        }
+        // Retention only shrinks a checkout that main keeps, here for an untracked file.
         git(repo, "config", "extensions.worktreeConfig", "true");
         git(repo, "worktree", "add", "-B", branch, path, "main");
-        const asset = NodePath.join(path, "app.txt");
+        const untracked = NodePath.join(path, "capture.log");
+        NodeFS.writeFileSync(untracked, "local capture\n");
         const retained = { ...landed, worktreePath: path, branch, keepWorktree: true };
         yield* store.saveItem(retained);
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
@@ -11007,6 +11029,7 @@ describe("VibeBoards", () => {
         });
         assert.include(notes.join(" "), "Retained sparse");
         assert.isFalse(NodeFS.existsSync(asset));
+        assert.strictEqual(NodeFS.readFileSync(untracked, "utf8"), "local capture\n");
         process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
           [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
         });
