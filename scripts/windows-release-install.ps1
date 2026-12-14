@@ -631,15 +631,20 @@ try {
 # A transient listener is not release proof. Let startup settle, then require
 # several consecutive healthy samples. A single missed HTTP sample or one
 # backend handoff should not fail an otherwise durable interactive launch.
+# Each sample takes about a second, and up to five while a first launch after
+# an install is still loading, so the window leaves room to recover from a
+# missed sample late in it (a 30 s window failed a healthy launch that way).
 Start-Sleep -Seconds 10
-$stableDeadline = (Get-Date).AddSeconds(30)
+$stableDeadline = (Get-Date).AddSeconds(60)
 $consecutiveStableChecks = 0
+$missedStableChecks = 0
 do {
   $stableState = Get-ReadyState
   if ($stableState.Ready) {
     $consecutiveStableChecks++
   } else {
     $consecutiveStableChecks = 0
+    $missedStableChecks++
   }
   if ($consecutiveStableChecks -lt 6) {
     Start-Sleep -Milliseconds 500
@@ -647,7 +652,7 @@ do {
 } while ($consecutiveStableChecks -lt 6 -and (Get-Date) -lt $stableDeadline)
 if ($consecutiveStableChecks -lt 6) {
   $rootSummary = @($stableState.Roots | ForEach-Object { "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)" }) -join '; '
-  throw "Windows release lost its durable --auto-resume process or health check. Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
+  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed). Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
 }
 
 [pscustomobject]@{

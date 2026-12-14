@@ -169,7 +169,7 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("--auto-resume");
     expect(installer).toContain("ResponseHeadersRead");
     expect(installer).toContain("Start-Sleep -Seconds 10");
-    expect(installer).toContain("$stableDeadline = (Get-Date).AddSeconds(30)");
+    expect(installer).toContain("$stableDeadline = (Get-Date).AddSeconds(60)");
     // A failed stop or install relaunches what is installed instead of
     // leaving the machine with nothing running.
     expect(installer).toMatch(/\} catch \{\s+Restore-InstalledApp\s+throw\s+\}/);
