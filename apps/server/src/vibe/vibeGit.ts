@@ -1864,6 +1864,7 @@ export const restoreMissingVibeWorktree = Effect.fn("restoreMissingVibeWorktree"
     head ? branch : start,
   ]);
   if (added.exitCode !== 0 || !(yield* isVibeWorktreeOfRepository(git, root, path))) return false;
+  yield* ensureVibeScratchExcluded(git, path);
   const ref = yield* git.run(path, ["symbolic-ref", "--quiet", "HEAD"]);
   return (
     ref.exitCode === 0 &&

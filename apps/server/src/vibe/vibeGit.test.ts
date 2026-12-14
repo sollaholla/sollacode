@@ -142,6 +142,11 @@ describe("missing builder checkout", () => {
         );
         expect(git(path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
         expect(git(path, "branch", "--show-current")).toBe(branch);
+        // The restored builder's own `git add -A` already skips agent scratch.
+        NodeFS.mkdirSync(NodePath.join(path, ".solla-cache"));
+        write(path, ".solla-cache/capture.tar", "scratch\n");
+        git(path, "add", "-A");
+        expect(git(path, "diff", "--cached", "--name-only")).toBe("");
       }),
   );
   it.effect("refuses an existing destination or a branch already attached elsewhere", () =>
@@ -752,6 +757,18 @@ describe("workspaceFingerprint", () => {
         expect(outcome.kind).toBe("committed");
         expect(committedPaths(worktree)).not.toContain(".solla-cache");
         expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+      }),
+    );
+
+    it.effect("keeps scratch out of a builder's own git add -A once excluded", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        yield* ensureVibeScratchExcluded(runner, worktree);
+        writeScratch(worktree);
+        write(worktree, "feature.txt", "real work\n");
+        git(worktree, "add", "-A");
+        expect(git(worktree, "diff", "--cached", "--name-only")).toBe("feature.txt");
       }),
     );
 
