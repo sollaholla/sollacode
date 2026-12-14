@@ -3,6 +3,7 @@ import { Tool, Toolkit } from "effect/unstable/ai";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
+import { reviewRetry } from "../../../vibe/reviewSubmission.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   CiLookup,
@@ -16,6 +17,8 @@ import {
   VibeSubmitWorkInput,
   VibeToolError,
   VibeToolResult,
+  VibeVerificationInput,
+  VibeVerificationResult,
 } from "./types.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, VibeBoards];
@@ -55,8 +58,7 @@ export const VibeSubmitWorkTool = Tool.make("vibe_submit_work", {
   .annotate(Tool.OpenWorld, false);
 
 export const VibeSubmitReviewTool = Tool.make("vibe_submit_review", {
-  description:
-    "Submit your grades for the Vibe board item this chat is reviewing. Only the reviewer of the open review can submit, and only once; then end your turn with AGENT_STOP.",
+  description: `Only the reviewer of the open Vibe review can submit grades. ${reviewRetry}`,
   parameters: VibeSubmitReviewInput,
   success: VibeToolResult,
   failure: VibeToolError,
@@ -107,7 +109,20 @@ const CiReceiptsTool = Tool.make("vibe_ci_receipts", {
   .annotate(Tool.Title, "Inspect attested CI")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, true);
+
+export const VibeVerificationTool = Tool.make("vibe_verification", {
+  description:
+    "Owner-approved verification commands for the Vibe item this chat is reviewing, run by Solla in a sandbox on the review's exact commit. Use list to see commands and receipts, run to start one (a passed receipt for the same commit is reused), and get to read a receipt and its result files. Cite a passed receipt in evidence as source runner with artifact receipt:<id>. Reports unsupported when the owner has not enabled the runner.",
+  parameters: VibeVerificationInput,
+  success: VibeVerificationResult,
+  failure: VibeToolError,
+  dependencies: [McpInvocationContext.McpInvocationContext],
+})
+  .annotate(Tool.Title, "Vibe verification runner")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
 export const VibeToolkit = Toolkit.make(
@@ -117,6 +132,7 @@ export const VibeToolkit = Toolkit.make(
   VibeSubmitReviewTool,
   VibeSubmitReleaseDecisionTool,
   VibeSubmitDeployResultTool,
+  VibeVerificationTool,
 );
 
 export const VibeBoardTool = Tool.make("vibe_board", {

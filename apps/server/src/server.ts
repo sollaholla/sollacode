@@ -99,6 +99,7 @@ import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
 import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
 import { VibeBoardsLive } from "./vibe/VibeBoards.ts";
+import { VibeVerificationLive } from "./vibe/verification/VibeVerification.ts";
 import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
@@ -473,6 +474,7 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
 // stays small enough for the compiler to resolve.
 const VibeLayerLive = VibeSchedulerLive.pipe(
   Layer.provideMerge(VibeBoardsLive),
+  Layer.provideMerge(VibeVerificationLive),
   Layer.provideMerge(VibePersistenceLive),
   Layer.provide(
     Layer.mergeAll(

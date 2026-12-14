@@ -46,7 +46,11 @@ import {
   VibeTag,
   VibeTagColor,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
+import { graphicsSources, reviewChoices, reviewShape } from "../../../vibe/reviewSubmission.ts";
 
 import { ProviderUsageSummary } from "../workspace/types.ts";
 
@@ -74,6 +78,44 @@ export const CiLookup = Schema.Struct({
 export type CiLookup = typeof CiLookup.Type;
 export const CiLookupResult = Schema.Struct({ detail: Schema.String });
 
+const reviewFieldValues = new Map([
+  ...Object.entries(reviewChoices),
+  ["criterion", "a listed criterion ID such as C1"],
+]);
+
+// MCP returns the decoder message verbatim. Keep the first field path without
+// rendering the submitted value, which may contain an entire artifact or log.
+function reviewFormatError(issue: SchemaIssue.Issue) {
+  const path: PropertyKey[] = [];
+  while (issue._tag === "Composite" || issue._tag === "Pointer" || issue._tag === "Encoding") {
+    if (issue._tag === "Pointer") path.push(...issue.path);
+    issue = issue._tag === "Composite" ? issue.issues[0] : issue.issue;
+  }
+  const field = path.at(-1);
+  const location =
+    path
+      .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
+      .join("")
+      .replace(/^\./, "") || "arguments";
+  let expected =
+    field === "source" && path.includes("views")
+      ? graphicsSources
+      : reviewFieldValues.get(String(field));
+  if (issue._tag === "Filter") expected = issue.filter.annotations?.expected;
+  if (!expected && issue._tag === "MissingKey") expected = "a required field";
+  if (!expected && issue._tag === "InvalidType") {
+    const type = issue.ast._tag;
+    expected = type === "Objects" ? "object" : type === "Arrays" ? "array" : type.toLowerCase();
+  }
+  return new SchemaIssue.InvalidValue(Option.none(), {
+    message:
+      `Invalid ${location}${expected ? `: expected ${expected}` : ""}. Use ${reviewShape}. Nothing recorded. Correct and resubmit in the same turn.`.slice(
+        0,
+        600,
+      ),
+  });
+}
+
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
@@ -88,7 +130,7 @@ export const VibeSubmitReviewInput = Schema.Struct({
   summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
     description: "A short overall verdict.",
   }),
-});
+}).pipe(Schema.middlewareDecoding(Effect.mapError(reviewFormatError)));
 export type VibeSubmitReviewInput = typeof VibeSubmitReviewInput.Type;
 
 export const VibeSubmitReleaseDecisionInput = Schema.Struct({
@@ -141,6 +183,28 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
   }),
 });
 export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
+
+export const VibeVerificationInput = Schema.Struct({
+  action: Schema.Literals(["list", "get", "run"]).annotate({
+    description:
+      "list: owner-approved commands, this review's commit and receipts. get: one receipt with its result files. run: start a command on this review's exact commit, or reuse a passed receipt.",
+  }),
+  commandId: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(64)).annotate({
+      description: "For run: a command id from list.",
+    }),
+  ),
+  receiptId: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(64)).annotate({ description: "For get: a receipt id." }),
+  ),
+});
+export type VibeVerificationInput = typeof VibeVerificationInput.Type;
+
+export const VibeVerificationResult = Schema.Struct({
+  action: Schema.String,
+  result: Schema.Unknown,
+});
+export type VibeVerificationResult = typeof VibeVerificationResult.Type;
 
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
