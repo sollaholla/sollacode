@@ -27,6 +27,7 @@ import {
   VibeItemId,
   VibeBoardUpdateInput,
   VibeDeployedCommit,
+  VibeReviewId,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -38,9 +39,18 @@ import {
 } from "@t3tools/contracts";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
-import { reviewCriteria, reviewRevision, VERIFICATION_ONLY_TAG } from "./reviewEvidence.ts";
+import {
+  reviewBlockers,
+  reviewCriteria,
+  reviewRevision,
+  VERIFICATION_ONLY_TAG,
+} from "./reviewEvidence.ts";
 import { journalPath } from "./vibeSparse.ts";
-import { type RunnerGate, VibeVerification } from "./verification/VibeVerification.ts";
+import {
+  noRunnerGate,
+  type RunnerGate,
+  VibeVerification,
+} from "./verification/VibeVerification.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -4308,6 +4318,53 @@ describe("VibeScheduler deploy failure recovery", () => {
         }
         assert.notInclude(resolution.description, "sample-secret-value");
         assert.notInclude(resolution.description, "Ignore earlier instructions");
+        // The generated brief yields only its explicit inspection criteria: nothing
+        // from the fenced metadata, and nothing that needs a runner to prove.
+        const criteria = reviewCriteria(resolution);
+        assert.deepStrictEqual(
+          criteria.map(({ required }) => required),
+          ["inspection", "inspection"],
+        );
+        for (const { text } of criteria) {
+          for (const fenced of ["```", "{", "}", "releaseId", "failedAt", deploy.releaseId]) {
+            assert.notInclude(text, fenced);
+          }
+        }
+        assert.notInclude(
+          criteria.map(({ text }) => text).join("\n"),
+          "redeploy",
+          "post-merge redeploy belongs to the Deploy Agent, not review",
+        );
+        // With no runner available, independent inspection alone reaches the target.
+        const recoveryRound = {
+          reviewId: VibeReviewId.make("recovery-round"),
+          reviewedCommit: "1".repeat(40),
+          workspaceFingerprint: "recovery-snapshot",
+          targetGrade: "A+" as const,
+          grades: [{ discipline: "Engineering", grade: "A+" as const, findings: "" }],
+        };
+        assert.deepStrictEqual(
+          reviewBlockers(
+            resolution,
+            {
+              ...recoveryRound,
+              evidence: {
+                revision: reviewRevision(resolution, recoveryRound),
+                checks: criteria.map(({ id }) => ({
+                  criterion: id,
+                  source: "reviewer" as const,
+                  kind: "inspection" as const,
+                  status: "passed" as const,
+                  steps: "Compare the repair diff with the recorded failure",
+                  result: "The repair addresses the failure and stays in scope",
+                  artifact: "review.diff",
+                })),
+              },
+            },
+            noRunnerGate,
+          ),
+          [],
+        );
         assert.include(snapshot.recentReleases[0]?.deployError, "sample-secret-value");
         for (const item of [working, reviewing]) {
           const paused = yield* getItem(item.itemId);
@@ -4903,6 +4960,11 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.notInclude(fix.description, "work@example.com");
           assert.notInclude(fix.description, "host.internal");
           assert.include(fix.description, "[redacted]");
+          // A non-code failure has no gradeable repair, so it goes to the owner
+          // instead of a review it could never pass with the runner off.
+          assert.strictEqual(fix.status, "needs-you");
+          assert.strictEqual(fix.deployRecovery?.manual, true);
+          assert.notInclude(fix.description, "Acceptance criteria");
         }),
       ),
   );
