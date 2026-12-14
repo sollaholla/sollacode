@@ -852,7 +852,12 @@ const makeVibeStore = Effect.gen(function* () {
             WHERE t.deleted_at IS NULL
               AND t.is_side_chat = 0
               AND t.archived_at IS NULL
-              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+              AND (
+                t.settled_override IS NULL
+                OR t.settled_override != 'settled'
+                OR t.settled_at IS NULL
+                OR t.pending_user_input_count > 0
+              )
               AND (
                 t.thread_id = item.worker_thread_id
                 OR t.thread_id = item.advisor_thread_id
@@ -870,7 +875,12 @@ const makeVibeStore = Effect.gen(function* () {
               AND t.deleted_at IS NULL
               AND t.is_side_chat = 0
               AND t.archived_at IS NULL
-              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+              AND (
+                t.settled_override IS NULL
+                OR t.settled_override != 'settled'
+                OR t.settled_at IS NULL
+                OR t.pending_user_input_count > 0
+              )
           )
         )
       ORDER BY item.completed_at DESC, item.updated_at DESC
@@ -1587,7 +1597,7 @@ const makeVibeStore = Effect.gen(function* () {
     }),
     execute: () => sql`
       SELECT project_id AS "projectId", status,
-        CASE WHEN status = 'done' THEN workspace_kind END AS "workspaceKind",
+        workspace_kind AS "workspaceKind",
         CASE WHEN status = 'done' AND NULLIF(merged_commit, '') IS NOT NULL THEN 'landed' END AS "mergedCommit",
         COUNT(*) AS count
       FROM vibe_items

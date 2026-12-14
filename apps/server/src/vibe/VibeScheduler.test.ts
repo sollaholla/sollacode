@@ -8562,6 +8562,11 @@ describe("VibeBoards", () => {
           title: "Merged folder",
           description: "",
         });
+        const archivedNoCheckoutItem = yield* boards.createItem({
+          projectId,
+          title: "Resolved deploy recovery without checkout",
+          description: "",
+        });
 
         const saveStatus = (
           itemId: VibeItemId,
@@ -8580,6 +8585,7 @@ describe("VibeBoards", () => {
         yield* saveStatus(shippedWorktreeItem.itemId, "done", "worktree");
         yield* saveStatus(doneFolderItem.itemId, "done", "folder");
         yield* saveStatus(mergedFolderItem.itemId, "done", "folder", "deadbeef");
+        yield* saveStatus(archivedNoCheckoutItem.itemId, "done", null, null);
 
         const baseRelease = {
           projectId,
@@ -13357,6 +13363,68 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       world.commands.filter(
         (command) => command.type === "thread.turn.start" && command.threadId === threadId,
       ).length;
+
+    it.effect(
+      "dismisses orphaned pending user-input requests when settling a Done Vibe item's idle thread",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const sql = yield* SqlClient.SqlClient;
+          const item = yield* startItem(world, "Accepted with open question");
+          const threadId = item.workerThreadId!;
+          const reqId = "req-stale-done-item";
+          yield* askOwner(world, threadId, reqId, "Accept this item on the board?");
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO projection_threads
+              (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode,
+               is_side_chat, pending_approval_count, pending_user_input_count)
+            VALUES (${threadId}, ${projectId}, 'Worker', ${now}, ${now}, 'full-access', 'agent', 0, 0, 1)
+            ON CONFLICT(thread_id) DO UPDATE SET pending_user_input_count = 1, settled_override = NULL, settled_at = NULL
+          `;
+          const shell = world.shells.get(threadId)!;
+          world.shells.set(threadId, {
+            ...shell,
+            session: {
+              threadId,
+              status: "stopped",
+              providerName: "mock",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: now,
+            } as never,
+            hasPendingUserInput: true,
+          });
+          const record = yield* getItem(item.itemId);
+          yield* store.saveItem({
+            ...record,
+            status: "done",
+            completedAt: now,
+            updatedAt: now,
+          });
+          yield* scheduler.drain;
+          const dismissed = world.commands.find(
+            (command) =>
+              command.type === "thread.activity.append" &&
+              command.threadId === threadId &&
+              command.activity.kind === "user-input.resolved" &&
+              (command.activity.payload as Record<string, unknown>)?.requestId === reqId,
+          );
+          assert.ok(
+            dismissed,
+            "expected stale user-input request to be dismissed when settling Done item",
+          );
+          const settled = world.commands.find(
+            (command) => command.type === "thread.settle" && command.threadId === threadId,
+          );
+          assert.ok(settled, "expected Done item thread to settle cleanly");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
 
     it.effect(
       "moves a Builder to Needs you with its question once the card outlasts the bound, frees the slot, and resumes the same turn when answered",

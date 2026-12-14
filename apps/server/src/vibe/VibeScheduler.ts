@@ -739,20 +739,55 @@ export const make = Effect.gen(function* () {
       addBounded(summarizedSettledThreads, input.threadId);
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  const dismissPendingUserInputsOnSettledThread = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const openRequests = yield* loadOpenUserInputRequestsForThread(threadId).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.orElseSucceed(() => []),
+      );
+      if (openRequests.length === 0) return;
+      const createdAt = yield* nowIso;
+      for (const open of openRequests) {
+        yield* engine
+          .dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make(`vibe-done-dismiss-user-input:${open.requestId}`),
+            threadId,
+            activity: {
+              id: EventId.make(`vibe-done-dismiss-user-input:${open.requestId}`),
+              tone: "info",
+              kind: "user-input.resolved",
+              summary: "Dismissed (Vibe item completed)",
+              payload: {
+                requestId: open.requestId,
+                answers: {},
+              },
+              turnId: null,
+              createdAt,
+            },
+            createdAt,
+          })
+          .pipe(Effect.ignoreCause({ log: false }));
+      }
+    }).pipe(Effect.ignoreCause({ log: false }));
+
   const settleSingleThreadIfReady = (threadId: ThreadId, prefix: string) =>
     Effect.gen(function* () {
       const shell = yield* getShell(threadId);
       if (Option.isNone(shell)) return true;
       if (shell.value.isSideChat === true) return true;
       if (shell.value.archivedAt !== null) return true;
-      if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
-      if (
+      const isBusy =
         shell.value.session?.status === "starting" ||
         shell.value.session?.status === "running" ||
-        shell.value.hasPendingApprovals
-      ) {
+        shell.value.hasPendingApprovals;
+      if (isBusy) {
         return false;
       }
+      if (shell.value.hasPendingUserInput) {
+        yield* dismissPendingUserInputsOnSettledThread(threadId);
+      }
+      if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
       const attempts = settleThreadAttempts.get(threadId) ?? 0;
       if (attempts >= MAX_DONE_SETTLE_ATTEMPTS) return true;
       setBounded(settleThreadAttempts, threadId, attempts + 1);

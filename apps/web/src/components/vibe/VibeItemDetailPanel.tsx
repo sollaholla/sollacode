@@ -158,7 +158,10 @@ function VibeDoneItemDetailHydrator({
   return null;
 }
 
-function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
+function statusMeta(
+  item: VibeItem,
+  mergeHeld = false,
+): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
     return {
       label: "Consulting advisor",
@@ -184,10 +187,15 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "merging":
-      return {
-        label: "Shipping",
-        className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-      };
+      return mergeHeld
+        ? {
+            label: "Waiting to merge",
+            className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          }
+        : {
+            label: "Shipping",
+            className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+          };
     case "done":
       return {
         label: "Done",
@@ -1187,7 +1195,7 @@ export function VibeItemDetailPanel({
     }
   }
   const isDirty = title.trim() !== item.title || description !== item.description;
-  const badge = statusMeta(item);
+  const badge = statusMeta(item, Boolean(activationHold));
   const itemAttachments = item.attachments ?? [];
   const itemTags = item.tags ?? [];
   const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
@@ -2000,7 +2008,10 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {activationHold &&
-          (canStartNow || canAcceptAsIs || item.attention?.kind === "merge-blocked") ? (
+          (canStartNow ||
+            canAcceptAsIs ||
+            item.status === "merging" ||
+            item.attention?.kind === "merge-blocked") ? (
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
