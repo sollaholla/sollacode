@@ -1,9 +1,12 @@
 import { VibeReviewId, VibeReviewSubmission, type VibeReviewEvidence } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+import * as attestedCi from "./attestedCi.ts";
 import {
+  attestedCiAvailableFor,
   classifyVerificationOnlyFailure,
+  VERIFICATION_ONLY_TAG,
   evidencePrompt,
   releaseBlockers,
   reviewBlockers,
@@ -641,5 +644,150 @@ describe("runtime evidence", () => {
         attestationAvailable: false,
       }),
     ).toBeNull();
+  });
+});
+
+describe("verification-only findings as reviewers write them", () => {
+  const brief = {
+    title: "Typed settings",
+    description:
+      "## Acceptance\n- [execution] Targeted typecheck and lint pass\n- [inspection] Inspect the settings source",
+  };
+  const commit = "2".repeat(40);
+  const graded = (findings: string) => ({
+    ...round,
+    targetGrade: "A" as const,
+    reviewedCommit: commit,
+    grades: [
+      { discipline: "Programming", grade: "A" as const, findings: "" },
+      { discipline: "Testing", grade: "A-" as const, findings },
+    ],
+    evidence: {
+      revision: reviewRevision(brief, { ...round, targetGrade: "A", reviewedCommit: commit }),
+      checks: [
+        {
+          criterion: "C1",
+          source: "reviewer" as const,
+          kind: "execution" as const,
+          status: "unavailable" as const,
+          steps: "Listed runner commands",
+          result: "The sandbox refused the snapshot",
+          artifact: "vibe_verification listing",
+        },
+        {
+          criterion: "C2",
+          source: "reviewer" as const,
+          kind: "inspection" as const,
+          status: "passed" as const,
+          steps: "Read the settings source",
+          result: "Matches the brief",
+          artifact: "review.diff",
+        },
+      ],
+    },
+  });
+  const classify = (findings: string, attestationAvailable: boolean, previous: boolean) =>
+    classifyVerificationOnlyFailure({
+      item: brief,
+      review: graded(findings),
+      previousFailed: previous ? graded(findings) : null,
+      attestationAvailable,
+    })?.kind ?? null;
+
+  const stops: ReadonlyArray<[string, string]> = [
+    [
+      "the tag with multi-line retest steps",
+      `${VERIFICATION_ONLY_TAG} C1: the sandbox refused the snapshot, so typecheck has no receipt.\nRetest:\n1. Fix the snapshot on this host.\n2. Run the typecheck command and cite its receipt.`,
+    ],
+    ["the Major form", "[Major - verification only] C1: no attested run was possible."],
+    ["a bulleted tag", `- ${VERIFICATION_ONLY_TAG} C1: no attested run was possible.`],
+    [
+      "a continuation line that mentions an earlier [Major]",
+      `${VERIFICATION_ONLY_TAG} C1: still no attested run.\nThe case my previous [Major] asked for now has a test.`,
+    ],
+    [
+      "a tag next to nits",
+      `${VERIFICATION_ONLY_TAG} C1: still no attested run.\n[Nit] Rename the helper.`,
+    ],
+  ];
+  for (const [name, findings] of stops)
+    it(`stops for ${name}`, () => {
+      expect(classify(findings, false, false)).toBe("unattestable-host");
+      // A host with a runner path still stops when the commit did not change (case 2).
+      expect(classify(findings, true, true)).toBe("unchanged-commit");
+      expect(classify(findings, true, false)).toBeNull();
+    });
+
+  const keeps: ReadonlyArray<[string, string]> = [
+    [
+      "a defect that says the host has no runner path",
+      "[Major] The availability check reports no runner path on hosts where ad-hoc runs work.",
+    ],
+    [
+      "a defect that accepts unverified receipts",
+      "[Blocker] The gate accepts unverified runner receipts.",
+    ],
+    ["an untested retry path", "[Major] The retry path is not tested and drops the last round."],
+    [
+      "a wrong unavailable result",
+      "[Blocker] attestedCiAvailable returns true when the attester is unavailable.",
+    ],
+    ["a crash on missing evidence", "[Major] Missing evidence handling crashes the scheduler."],
+    [
+      "a verification gap written as a plain [Blocker]",
+      "[Blocker] C1 still has no Solla-attested execution because every sandbox run was refused.",
+    ],
+    [
+      "another plain verification gap",
+      "[Blocker] C1 is still not independently verifiable on this host.",
+    ],
+    ["a tag without a criterion", `${VERIFICATION_ONLY_TAG} The typecheck could not run here.`],
+    [
+      "a tag citing a criterion that is not an unavailable execution check",
+      `${VERIFICATION_ONLY_TAG} C2: could not run the inspection.`,
+    ],
+    [
+      "a tag next to a plain [Major]",
+      `${VERIFICATION_ONLY_TAG} C1: no attested run.\n[Major] The save handler drops the last field.`,
+    ],
+    ["a below-target grade with only prose", "C1 unavailable here."],
+    ["an empty below-target grade", ""],
+    ["a tag that is not at the start of a line", `See ${VERIFICATION_ONLY_TAG} C1 above.`],
+  ];
+  for (const [name, findings] of keeps)
+    it(`keeps the loop for ${name}`, () => {
+      expect(classify(findings, false, true)).toBeNull();
+    });
+
+  it("names all three owner options", () => {
+    const stop = classifyVerificationOnlyFailure({
+      item: brief,
+      review: graded(`${VERIFICATION_ONLY_TAG} C1: no attested run.`),
+      previousFailed: null,
+      attestationAvailable: false,
+    });
+    for (const option of [
+      "Accept the work manually",
+      "supply owner-side evidence",
+      "host with a verification runner or attested CI",
+    ])
+      expect(stop?.message).toContain(option);
+  });
+
+  it("teaches reviewers the tag the classifier reads", () => {
+    expect(evidencePrompt(brief, graded(""))).toContain(`${VERIFICATION_ONLY_TAG} C<n>`);
+  });
+
+  it("treats a configured CI server without a receipt yet as an available path", () => {
+    const review = graded("");
+    const read = vi.spyOn(attestedCi, "readCi");
+    try {
+      read.mockReturnValue({ error: "missing or unreadable CI receipt bundle (check UTF-8)" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(true);
+      read.mockReturnValue({ error: "unsupported: attested CI requires a Linux server" });
+      expect(attestedCiAvailableFor(brief, review)).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
   });
 });

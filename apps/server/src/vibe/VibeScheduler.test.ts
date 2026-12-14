@@ -9,6 +9,7 @@ import {
   EnvironmentId,
   isVibeDeployThreadId,
   NonNegativeInt,
+  VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   ProjectId,
   MessageId,
   VibeReleaseId,
@@ -36,8 +37,9 @@ import {
 } from "@t3tools/contracts";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
-import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
+import { reviewCriteria, reviewRevision, VERIFICATION_ONLY_TAG } from "./reviewEvidence.ts";
 import { journalPath } from "./vibeSparse.ts";
+import { type RunnerGate, VibeVerification } from "./verification/VibeVerification.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -236,6 +238,8 @@ const makeLayer = (
     readonly worktreesDir?: string;
     readonly realGit?: boolean;
     readonly beforeStatus?: Effect.Effect<void>;
+    /** Provides a verification runner that answers every gate with this result. */
+    readonly runnerGate?: RunnerGate;
   } = {},
 ) => {
   const projections = Layer.mock(ProjectionSnapshotQuery)({
@@ -433,6 +437,9 @@ const makeLayer = (
     }),
     engine,
     gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus),
+    options.runnerGate
+      ? Layer.mock(VibeVerification)({ gate: () => Effect.succeed(options.runnerGate!) })
+      : Layer.empty,
   ).pipe(Layer.provideMerge(storeLayer));
   return VibeSchedulerLive.pipe(Layer.provideMerge(VibeBoardsLive), Layer.provideMerge(hostLayer));
 };
@@ -5374,7 +5381,10 @@ function gitOutput(cwd: string, ...args: Array<string>): string {
   return result.stdout.trim();
 }
 
-const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, E, R>) => {
+const withReviewerEditRepo = <A, E, R>(
+  test: (world: World) => Effect.Effect<A, E, R>,
+  layerOptions: Parameters<typeof makeLayer>[1] = {},
+) => {
   const world = newWorld();
   return Effect.acquireUseRelease(
     Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-reviewer-edit-"))),
@@ -5390,7 +5400,9 @@ const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, 
         gitOutput(repo, "add", "--all");
         gitOutput(repo, "commit", "--message", "initial");
         world.workspaceRoot = repo;
-        return yield* test(world).pipe(Effect.provide(makeLayer(world, { realGit: true })));
+        return yield* test(world).pipe(
+          Effect.provide(makeLayer(world, { ...layerOptions, realGit: true })),
+        );
       }),
     (scratch) => Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
   );
@@ -13332,6 +13344,63 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       }).pipe(Effect.provide(makeLayer(world)));
     });
 
+    it.effect(
+      "refuses a Builder hand-in while a review is parked on the Reviewer's question",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          const { item, review } = yield* parkReviewerQuestion(world, "Builder talks", "q-b");
+          const refused = yield* boards
+            .submitWork({ threadId: item.workerThreadId!, summary: "Done again." })
+            .pipe(Effect.flip);
+          assert.include(refused.message, "waiting on the owner's answer to the Reviewer");
+          const still = yield* getItem(item.itemId);
+          assert.strictEqual(still.status, "needs-you");
+          assert.strictEqual(still.attention?.kind, "owner-question");
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "paused",
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "keeps a hand-in made while the Builder's card is open in Needs you until answered",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Hand in while asking");
+          yield* askOwner(world, item.workerThreadId!, "q-h");
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId!,
+            messageId: item.promptMessageId!,
+            state: "completed",
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+
+          yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Built." });
+          const held = yield* getItem(item.itemId);
+          assert.strictEqual(held.status, "needs-you");
+          assert.strictEqual(held.attention?.kind, "owner-question");
+          assert.ok(held.submittedAt);
+
+          yield* answerOwner(world, item.workerThreadId!, "q-h");
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+          yield* drainSettled;
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
     it.effect("keeps a parked review closed to grades while its question is still open", () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -13439,6 +13508,148 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       },
     );
   });
+
+  it.effect(
+    "reconciles answered owner questions and accepts vibe_submit_work even while another item holds mergePriority",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-owner-q-priority-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+        const priorityBlocker = yield* startItem(world, "Priority merge blocker");
+        const askingItem = yield* startItem(world, "Item paused on owner question");
+        const blockerRecord = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({ ...blockerRecord, mergePriority: true });
+
+        // Pause askingItem on an owner question while priorityBlocker owns the activation gate.
+        const askingRecord = yield* getItem(askingItem.itemId);
+        yield* store.saveItem({
+          ...askingRecord,
+          status: "needs-you",
+          attention: {
+            kind: "owner-question",
+            message: "Waiting for your answer to a question in the Builder chat.",
+            at: "2026-12-14T18:01:25.000Z",
+          },
+        });
+
+        // 1. Calling vibe_submit_work right after the owner answers must succeed even before
+        //    reconcileNeedsYou runs and while priorityBlocker holds mergePriority.
+        yield* boards.submitWork({
+          threadId: askingItem.workerThreadId!,
+          summary: "Owner approved proceeding as-is.",
+        });
+        const afterSubmit = yield* getItem(askingItem.itemId);
+        assert.strictEqual(afterSubmit.status, "working");
+        assert.strictEqual(afterSubmit.attention, null);
+        assert.strictEqual(afterSubmit.submittedSummary, "Owner approved proceeding as-is.");
+
+        // 2. If the owner answers and the Builder has not yet submitted, reconcileNeedsYou
+        //    must still clear owner-question back to working despite priorityBlocker.
+        yield* store.saveItem({
+          ...afterSubmit,
+          status: "needs-you",
+          submittedSummary: null,
+          submittedAt: null,
+          attention: {
+            kind: "owner-question",
+            message: "Waiting for your answer to a question in the Builder chat.",
+            at: "2026-12-14T18:02:00.000Z",
+          },
+        });
+        const turnId = TurnId.make("turn-q-priority");
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${askingItem.workerThreadId!}, ${turnId}, ${askingItem.promptMessageId!}, 'running', ${now}, '[]')
+        `;
+        const shell = world.shells.get(askingItem.workerThreadId!)!;
+        world.shells.set(askingItem.workerThreadId!, {
+          ...shell,
+          hasPendingUserInput: false,
+          session: { ...shell.session!, status: "running", activeTurnId: turnId },
+          updatedAt: "2099-01-01T00:00:00.000Z",
+        });
+
+        yield* scheduler.drain;
+        const reconciled = yield* getItem(askingItem.itemId);
+        assert.strictEqual(reconciled.status, "working");
+        assert.strictEqual(reconciled.attention, null);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "acceptItem succeeds while another item holds mergePriority and queues the merge behind the priority blocker",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-priority-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 2,
+          releaseApproval: "auto",
+          autoReleaseReview: false,
+        });
+
+        const priorityBlocker = yield* startItem(world, "Priority merge blocker");
+        const second = yield* startItem(world, "Second worktree item");
+        NodeFS.writeFileSync(NodePath.join(second.worktreePath!, "accepted-change.txt"), "ok\n");
+        const blockerRecord = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({ ...blockerRecord, mergePriority: true });
+
+        // Accept second while priorityBlocker owns mergePriority: must succeed immediately
+        // instead of failing with "Resolve the priority blocker".
+        const accepted = yield* boards.acceptItem({
+          itemId: second.itemId,
+          shipImmediately: true,
+        });
+        assert.strictEqual(accepted.status, "merging");
+
+        // While priorityBlocker holds mergePriority, stepMerging must wait instead of
+        // merging second ahead of the priority blocker.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(second.itemId)).status, "merging");
+        assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), false);
+
+        // Once priorityBlocker clears, the next drain merges second automatically.
+        const latestBlocker = yield* getItem(priorityBlocker.itemId);
+        yield* store.saveItem({
+          ...latestBlocker,
+          status: "done",
+          mergePriority: false,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(second.itemId)).status, "done");
+        assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), true);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "stops immediately in Needs you (review-cap) when a review fails only on unavailable verification evidence",
@@ -13805,6 +14016,405 @@ describe("scheduler stall", () => {
       assert.isNotNull(yield* boards.schedulerStall);
       yield* Fiber.interrupt(pass);
       assert.isNull(yield* boards.schedulerStall);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+});
+
+describe("review loop stops", () => {
+  const runtimeBrief = "## Acceptance\n- [execution] Targeted typecheck and lint pass";
+  const runnerReady: RunnerGate = { provenReceipts: new Set(), blockers: [], available: true };
+  // What a reviewer submits when the only gap is runtime proof it cannot obtain.
+  const verificationGrades: ReadonlyArray<VibeDisciplineGrade> = [
+    { discipline: "Programming", grade: "A", findings: "" },
+    {
+      discipline: "Verification",
+      grade: "A-",
+      findings: `${VERIFICATION_ONLY_TAG} C1: no runner receipt or attested CI for this commit.`,
+    },
+  ];
+
+  const useRuntimeBrief = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      yield* store.saveItem({ ...(yield* getItem(itemId)), description: runtimeBrief });
+    });
+
+  const gradeVerificationOnly = (
+    world: World,
+    review: { readonly reviewerThreadId: ThreadId; readonly promptMessageId: string },
+  ) =>
+    Effect.gen(function* () {
+      const boards = yield* VibeBoards;
+      const evidence = yield* passingEvidence(review.reviewerThreadId);
+      yield* boards.submitReview({
+        threadId: review.reviewerThreadId,
+        grades: verificationGrades,
+        summary: "Only runtime proof is missing.",
+        evidence: {
+          ...evidence,
+          checks: evidence.checks.map((check) => ({
+            ...check,
+            kind: "execution" as const,
+            status: "unavailable" as const,
+            steps: "Listed runner commands with vibe_verification",
+            result: "No runner or attested CI path can run them here",
+            artifact: "vibe_verification listing",
+          })),
+        },
+      });
+      yield* settleTurn(world, {
+        threadId: review.reviewerThreadId,
+        messageId: review.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+    });
+
+  const reviewsOf = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      return yield* store.listItemReviews(itemId);
+    });
+
+  it.effect(
+    "stops at Needs you when no runner or attested CI can prove a runtime criterion",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world);
+        yield* useRuntimeBrief(item.itemId);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const starts = turnStarts(world).length;
+        yield* gradeVerificationOnly(world, review);
+        yield* (yield* VibeScheduler).drain;
+
+        const stopped = yield* getItem(item.itemId);
+        assert.strictEqual(stopped.status, "needs-you");
+        assert.strictEqual(stopped.attention?.kind, "review-cap");
+        const message = stopped.attention?.message ?? "";
+        assert.include(message, "neither the verification runner nor attested CI is available");
+        assert.include(message, "C1 require execution proof");
+        assert.include(message, "Accept the work manually, supply owner-side evidence");
+        // No Builder round and no second review.
+        assert.strictEqual(turnStarts(world).length, starts);
+        const reviews = yield* reviewsOf(item.itemId);
+        assert.deepStrictEqual(
+          reviews.map((entry) => [entry.round, entry.status]),
+          [[1, "failed"]],
+        );
+        // The gate still refused it, and the named way out works.
+        assert.strictEqual((yield* boards.acceptItem({ itemId: item.itemId })).status, "done");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  // An ad-hoc runner reports available with no configured commands and no blockers.
+  it.effect("keeps the loop when an ad-hoc runner with no configured commands can prove it", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      yield* useRuntimeBrief(item.itemId);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* gradeVerificationOnly(world, review);
+      const back = yield* getItem(item.itemId);
+      assert.strictEqual(back.status, "working");
+      assert.isNull(back.attention);
+    }).pipe(Effect.provide(makeLayer(world, { runnerGate: runnerReady })));
+  });
+
+  it.effect("keeps the loop for a code finding even without a runner path", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      yield* useRuntimeBrief(item.itemId);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      const boards = yield* VibeBoards;
+      const evidence = yield* passingEvidence(review.reviewerThreadId);
+      // The fixture's untagged accessibility finding is a defect, not a verification gap.
+      yield* boards.submitReview({
+        threadId: review.reviewerThreadId,
+        grades: failingGrades,
+        summary: "Needs a label.",
+        evidence,
+      });
+      yield* settleTurn(world, {
+        threadId: review.reviewerThreadId,
+        messageId: review.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "stops when two graded rounds on the same commit leave only verification findings",
+    () =>
+      withReviewerEditRepo(
+        (world) =>
+          Effect.gen(function* () {
+            yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            const item = yield* startItem(world);
+            assert.ok(item.worktreePath);
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "built");
+            yield* useRuntimeBrief(item.itemId);
+            const first = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeVerificationOnly(world, first);
+            // A runner path exists, so round 1 goes back to the Builder as before.
+            assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+            yield* scheduler.drain;
+            // The Builder holds and hands the same commit in again.
+            const second = yield* handInAndOpenReview(world, item.itemId);
+            assert.strictEqual(second.round, 2);
+            assert.strictEqual(second.reviewedCommit, first.reviewedCommit);
+            const starts = turnStarts(world).length;
+            yield* gradeVerificationOnly(world, second);
+            yield* scheduler.drain;
+
+            const stopped = yield* getItem(item.itemId);
+            assert.strictEqual(stopped.status, "needs-you");
+            assert.strictEqual(stopped.attention?.kind, "review-cap");
+            assert.include(
+              stopped.attention?.message ?? "",
+              "commit is unchanged since the previous round",
+            );
+            assert.include(stopped.attention?.message ?? "", "C1");
+            assert.strictEqual(turnStarts(world).length, starts);
+            assert.lengthOf(yield* reviewsOf(item.itemId), 2);
+            // Accepting by hand, one of the named options, lands the worktree.
+            const accepted = yield* (yield* VibeBoards).acceptItem({ itemId: item.itemId });
+            assert.include(["merging", "ready-to-release"], accepted.status);
+          }),
+        { runnerGate: runnerReady },
+      ),
+  );
+
+  it.effect("keeps the loop when the Builder pushes a new commit between rounds", () =>
+    withReviewerEditRepo(
+      (world) =>
+        Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath);
+          const file = NodePath.join(item.worktreePath, "app.txt");
+          NodeFS.writeFileSync(file, "built");
+          yield* useRuntimeBrief(item.itemId);
+          const first = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeVerificationOnly(world, first);
+          yield* scheduler.drain;
+          NodeFS.writeFileSync(file, "revised");
+          const second = yield* handInAndOpenReview(world, item.itemId);
+          assert.notStrictEqual(second.reviewedCommit, first.reviewedCommit);
+          yield* gradeVerificationOnly(world, second);
+          const back = yield* getItem(item.itemId);
+          assert.strictEqual(back.status, "working");
+          assert.isNull(back.attention);
+        }),
+      { runnerGate: runnerReady },
+    ),
+  );
+
+  const capReached = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const capped = yield* getItem(itemId);
+      assert.strictEqual(capped.status, "needs-you");
+      assert.strictEqual(capped.attention?.kind, "review-cap");
+      assert.include(capped.attention?.message ?? "", "Review round limit (1) reached");
+      return capped;
+    });
+
+  /** Puts a working item at the end of a one-round budget, as if round 1 already ran. */
+  const exhaustRounds = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const item = yield* getItem(itemId);
+      yield* store.saveItem({
+        ...item,
+        reviewRound: NonNegativeInt.make(1),
+        reviewRoundLimit: NonNegativeInt.make(1),
+      });
+    });
+
+  it.effect("stops at the round limit when the last allowed round fails", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world);
+      yield* store.saveItem({ ...item, reviewRoundLimit: NonNegativeInt.make(1) });
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      const starts = turnStarts(world).length;
+      yield* gradeAndSettle(world, review, failingGrades);
+      yield* (yield* VibeScheduler).drain;
+      yield* capReached(item.itemId);
+      // No revision prompt for a round that would be refused.
+      assert.strictEqual(turnStarts(world).length, starts);
+      assert.lengthOf(yield* reviewsOf(item.itemId), 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("starts no review past the limit from a normal hand-in", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* exhaustRounds(item.itemId);
+      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+      yield* capReached(item.itemId);
+      assert.isEmpty(yield* reviewsOf(item.itemId));
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("starts no review past the limit from an AGENT_STOP hand-in", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* exhaustRounds(item.itemId);
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        reply: "Holding as told.\n\nAGENT_STOP",
+      });
+      yield* drainSettled;
+      yield* capReached(item.itemId);
+      assert.isEmpty(yield* reviewsOf(item.itemId));
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("starts no review past the limit after a restart", () => {
+    const world = newWorld();
+    return Effect.acquireUseRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-round-cap-"))),
+      (scratch) => {
+        const databasePath = NodePath.join(scratch, "board.sqlite");
+        return Effect.gen(function* () {
+          // Before the restart: the work was handed in.
+          const itemId = yield* Effect.gen(function* () {
+            const boards = yield* setUp;
+            const item = yield* startItem(world);
+            assert.ok(item.workerThreadId && item.promptMessageId);
+            yield* exhaustRounds(item.itemId);
+            yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+            yield* settleTurn(world, {
+              threadId: item.workerThreadId,
+              messageId: item.promptMessageId,
+              state: "completed",
+            });
+            return item.itemId;
+          }).pipe(Effect.provide(makeLayer(world, { databasePath })));
+          // A fresh scheduler over the same database recovers the hand-in.
+          yield* Effect.gen(function* () {
+            yield* drainSettled;
+            yield* capReached(itemId);
+            assert.isEmpty(yield* reviewsOf(itemId));
+          }).pipe(Effect.provide(makeLayer(world, { databasePath })));
+        });
+      },
+      (scratch) => Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+    );
+  });
+
+  it.effect("starts no review past the limit after a Retry for another reason", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world);
+      yield* exhaustRounds(item.itemId);
+      yield* store.saveItem({
+        ...(yield* getItem(item.itemId)),
+        status: "needs-you",
+        attention: { kind: "no-submit", message: "Stopped early.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+      yield* scheduler.drain; // claim
+      yield* scheduler.drain; // resume prompt
+      const resumed = yield* getItem(item.itemId);
+      assert.strictEqual(resumed.status, "working");
+      assert.strictEqual(resumed.reviewRoundLimit, 1, "only a review-cap Retry adds rounds");
+      assert.ok(resumed.workerThreadId && resumed.promptMessageId);
+      yield* boards.submitWork({ threadId: resumed.workerThreadId, summary: "Done." });
+      yield* settleTurn(world, {
+        threadId: resumed.workerThreadId,
+        messageId: resumed.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+      yield* capReached(item.itemId);
+      assert.isEmpty(yield* reviewsOf(item.itemId));
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("pauses at the limit instead of re-reviewing a verdict that needs a retest", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "built");
+        yield* store.saveItem({
+          ...(yield* getItem(item.itemId)),
+          reviewRoundLimit: NonNegativeInt.make(1),
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "Looks good.",
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+        });
+        // Its evidence goes stale before the verdict lands, which normally means a retest round.
+        const graded = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        yield* store.saveReview({ ...graded, evidence: null });
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+        yield* (yield* VibeScheduler).drain;
+        yield* capReached(item.itemId);
+        assert.lengthOf(yield* reviewsOf(item.itemId), 1);
+      }),
+    ),
+  );
+
+  it.effect("Retry from the limit grants another set of rounds", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* exhaustRounds(item.itemId);
+      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+      yield* capReached(item.itemId);
+      const retried = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(retried.status, "queued");
+      const budget = yield* getItem(item.itemId);
+      assert.strictEqual(budget.reviewRoundLimit, 1 + VIBE_DEFAULT_MAX_REVIEW_ROUNDS);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 });

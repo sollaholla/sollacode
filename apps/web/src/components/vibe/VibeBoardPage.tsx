@@ -2459,15 +2459,20 @@ export function VibeBoardPage({
 
   const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
   const heldByBlocker = useCallback(
     (item: VibeItem) =>
       !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId),
     [blocker?.itemId, pendingInterrupts],
   );
+  const acceptHoldMessage = pendingInterrupts
+    ? interruptStopUnconfirmed
+      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
+      : "Waiting for the interrupted chats to stop."
+    : null;
   const canAcceptBoardItem = useCallback(
-    (item: VibeItem) =>
-      canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, heldByBlocker(item) ? "held" : null),
-    [heldByBlocker],
+    (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldMessage),
+    [acceptHoldMessage],
   );
 
   const draggingItem = useMemo(
@@ -3394,7 +3399,6 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
   const isPriorityMergeBlocker =
     blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
@@ -3652,15 +3656,13 @@ export function VibeBoardPage({
       setClearingInterruptHold(false);
     }
   };
-  const queueHoldMessage = pendingInterrupts
-    ? interruptStopUnconfirmed
-      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
-      : "Waiting for the interrupted chats to stop."
-    : blocker?.status === "needs-you"
+  const queueHoldMessage =
+    acceptHoldMessage ??
+    (blocker?.status === "needs-you"
       ? "The blocker needs your input."
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
-        : "Other board work is paused until the blocker is resolved.";
+        : "Other board work is paused until the blocker is resolved.");
   const handleStartQueuedItem = async (
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
@@ -6250,6 +6252,7 @@ export function VibeBoardPage({
               : undefined
           }
           activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
+          acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}
           activeMergeCount={shippingItemsCount}
@@ -6910,10 +6913,7 @@ export function VibeBoardPage({
               activeDeployCount,
             });
             const needsCaution = outcome.willStopActiveTurn || outcome.willResetWorktree;
-            const dropAcceptHeld = isVibeItemAcceptHeld(
-              targetItem,
-              heldByBlocker(targetItem) ? queueHoldMessage : null,
-            );
+            const dropAcceptHeld = isVibeItemAcceptHeld(targetItem, acceptHoldMessage);
             return (
               <>
                 <DialogHeader>

@@ -952,7 +952,14 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            if (!vibeCanActivate(gate, item.itemId)) return null;
+            const resumingAnsweredOwnerQuestion =
+              current.value.attention?.kind === "owner-question" && next.status === "working";
+            if (
+              gate.pendingInterrupts ||
+              (!resumingAnsweredOwnerQuestion && !vibeCanActivate(gate, item.itemId))
+            ) {
+              return null;
+            }
           }
           if (admit && !(yield* admit(current.value))) return null;
           yield* (
@@ -972,6 +979,9 @@ export const make = Effect.gen(function* () {
 
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
+
+  const roundLimitMessage = (limit: number) =>
+    `Review round limit (${limit}) reached. Choose Retry for more rounds or Accept as-is.`;
 
   const needsYou = (
     item: VibeItemRecord,
@@ -2115,11 +2125,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
       if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
-        yield* needsYou(
-          item,
-          "review-cap",
-          `Review round limit (${item.reviewRoundLimit}) reached. Choose Retry for more rounds or Accept as-is.`,
-        );
+        yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit));
         return;
       }
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
@@ -2201,6 +2207,24 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const latest = yield* store.getItem(item.itemId);
             if (Option.isNone(latest) || latest.value.status !== "working") return null;
+            const current = latest.value;
+            if (current.reviewRound !== item.reviewRound) return null;
+            // The limit may have been reached since this tick read the item.
+            if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
+              const capped: VibeItemRecord = {
+                ...current,
+                status: "needs-you",
+                reviewAcknowledgment: null,
+                attention: {
+                  kind: "review-cap",
+                  message: roundLimitMessage(current.reviewRoundLimit),
+                  at: now,
+                },
+                updatedAt: now,
+              };
+              yield* store.saveItem(capped);
+              return capped;
+            }
             yield* store.insertReview(review);
             const next: VibeItemRecord = {
               ...latest.value,
@@ -2217,6 +2241,10 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
       yield* boards.changed(item.projectId);
+      if (saved.status === "needs-you") {
+        yield* note(saved, `Needs you: ${saved.attention?.message ?? ""}`);
+        return;
+      }
       yield* note(
         saved,
         reusingWarmReviewer
@@ -4446,6 +4474,10 @@ export const make = Effect.gen(function* () {
 
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (item.workspaceKind === "worktree") {
+        const gate = yield* boards.activationGate(item.projectId);
+        if (!vibeCanActivate(gate, item.itemId)) return;
+      }
       if (
         item.deployRecovery &&
         (item.workspaceKind !== "worktree" ||
@@ -4603,7 +4635,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(storeFailure("recording the landed release")));
           if (saved !== null) {
             yield* boards.changed(item.projectId);
-            if (saved.autoDeployQueued) yield* boards.wake;
+            if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
           }
           yield* note(
             item,
@@ -5778,9 +5810,10 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           !item.deployRecovery?.manual &&
-          // Ordinary cards can return to the queue behind an exclusive blocker.
-          // Dequeue still checks the gate before creating a checkout or starting a chat.
+          // Answered owner questions already have a live Builder session running, and
+          // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
+            item.attention?.kind === "owner-question" ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;

@@ -240,6 +240,7 @@ async function renderPanel({
   onOpenRelease,
   onOpenDeployHistory,
   activationHold,
+  acceptHold,
   releaseApproval,
   targetBranch,
   activeMergeCount,
@@ -260,6 +261,7 @@ async function renderPanel({
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
   readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
   readonly activationHold?: string | null;
+  readonly acceptHold?: string | null;
   readonly releaseApproval?: ComponentProps<typeof VibeItemDetailPanel>["releaseApproval"];
   readonly targetBranch?: string | null;
   readonly activeMergeCount?: number;
@@ -296,6 +298,7 @@ async function renderPanel({
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
             activationHold={activationHold ?? null}
+            {...(acceptHold !== undefined ? { acceptHold } : {})}
             releaseApproval={releaseApproval}
             targetBranch={targetBranch}
             activeMergeCount={activeMergeCount}
@@ -3461,6 +3464,39 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       );
     } finally {
       await heldPanel.unmount();
+    }
+
+    // When only another priority blocker holds activation (acceptHold=null, no pending interrupts),
+    // both top-level Accept and review-card Accept stay enabled while the activation hold message remains shown.
+    const blockerOnlyPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      }),
+      reviews: [gradedReview],
+      activationHold: "Other board work is paused until the blocker is resolved.",
+      acceptHold: null,
+    });
+    try {
+      const topAccept = Array.from(
+        blockerOnlyPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept Round 1"));
+      const reviewCardAccept = Array.from(
+        findReviewsSection(blockerOnlyPanel.container).querySelectorAll<HTMLButtonElement>(
+          "button",
+        ),
+      ).find((btn) => btn.textContent?.trim() === "Accept");
+      expect(topAccept?.disabled).toBe(false);
+      expect(reviewCardAccept?.disabled).toBe(false);
+      expect(blockerOnlyPanel.container.textContent).toContain(
+        "Other board work is paused until the blocker is resolved.",
+      );
+    } finally {
+      await blockerOnlyPanel.unmount();
     }
   });
 

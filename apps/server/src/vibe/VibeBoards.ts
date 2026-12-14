@@ -4814,9 +4814,13 @@ export const make = Effect.gen(function* () {
           item.baseBranch;
         const now = yield* nowIso;
 
-        if (!vibeItemHoldsAgentSlot(item.status) || item.workspaceKind === "worktree") {
-          yield* requireActivation(item.projectId, item.itemId);
+        const gate = yield* activationGate(item.projectId);
+        if (gate.pendingInterrupts) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Wait for the interrupted Vibe chats to stop before starting more work.",
+          });
         }
+        const waitingOnPriorityBlocker = !vibeCanActivate(gate, item.itemId);
 
         // Resolve and validate the target graded review before interrupting any active work.
         const itemReviews = yield* store
@@ -4961,7 +4965,9 @@ export const make = Effect.gen(function* () {
         const destinationNote = !isWorktree
           ? " Marked Done."
           : shouldMergeNow
-            ? ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
+            ? waitingOnPriorityBlocker
+              ? ` Queued to merge into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"} automatically once the priority blocker finishes.`
+              : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
           item: accepted,
@@ -6461,14 +6467,35 @@ export const make = Effect.gen(function* () {
           .getItemByWorkerThread(threadId)
           .pipe(Effect.mapError(storeFailure("finding this chat's item")));
         if (Option.isNone(item)) return yield* notVibeChat();
-        if (item.value.status !== "working") {
+        const isAnsweredOwnerQuestion =
+          item.value.status === "needs-you" && item.value.attention?.kind === "owner-question";
+        if (item.value.status !== "working" && !isAnsweredOwnerQuestion) {
           return yield* new VibeInvalidRequestError({
             detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
           });
         }
+        // A review parked on its Reviewer's question is still in progress:
+        // leaving Needs you here would orphan that Reviewer and its card.
+        if (isAnsweredOwnerQuestion && item.value.activeReviewId !== null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "This item is in review, waiting on the owner's answer to the Reviewer. Hand in again only if the review sends it back.",
+          });
+        }
+        // The hand-in is kept, but while the asking chat's card is open the
+        // item stays in Needs you: no review round starts on a pending question.
+        const stillAsking =
+          isAnsweredOwnerQuestion &&
+          (yield* projections
+            .getThreadShellById(item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId)
+            .pipe(
+              Effect.map((shell) => Option.isSome(shell) && shell.value.hasPendingUserInput),
+              Effect.orElseSucceed(() => true),
+            ));
         const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item.value,
+          ...(stillAsking ? {} : { status: "working" as const, attention: null }),
           submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
           submittedAt: now,
           updatedAt: now,
@@ -6477,7 +6504,9 @@ export const make = Effect.gen(function* () {
         yield* addNote({
           item: next,
           kind: "system",
-          text: "Handed in for review. The reviewer starts once this chat finishes its turn.",
+          text: stillAsking
+            ? "Handed in. The review starts once the open question is answered and this chat finishes its turn."
+            : "Handed in for review. The reviewer starts once this chat finishes its turn.",
         });
         return next;
       }),
