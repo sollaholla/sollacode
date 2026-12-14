@@ -174,6 +174,7 @@ const ReleaseDbRow = Schema.Struct({
   deployNotBefore: Schema.NullOr(IsoDateTime),
   duplicateOf: Schema.NullOr(VibeReleaseId),
   carriedBy: NullableString,
+  deploySupersededBy: NullableString,
   deployExecution: Schema.NullOr(Schema.fromJsonString(VibeDeployExecution)),
   releaseId: VibeReleaseId,
   projectId: ProjectId,
@@ -210,6 +211,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployDrain: deployDrainOrNull(row.deployDrain),
   ...(row.duplicateOf ? { duplicateOf: row.duplicateOf } : {}),
   carriedBy: row.carriedBy,
+  deploySupersededBy: row.deploySupersededBy,
   deployExecution: row.deployExecution,
   workspaceIdentity: row.workspaceIdentity,
   projectId: row.projectId,
@@ -537,6 +539,7 @@ const RELEASE_COLUMNS = `
   workspace_root AS "workspaceRoot",
   deployed_commit AS "deployedCommit", deploy_not_before AS "deployNotBefore", carried_by AS "carriedBy",
   deploy_drain_json AS "deployDrain",
+  deploy_superseded_by AS "deploySupersededBy",
   deploy_execution_json AS "deployExecution",
   workspace_identity AS "workspaceIdentity",
   release_id AS "releaseId",
@@ -2931,6 +2934,23 @@ const makeVibeStore = Effect.gen(function* () {
       UPDATE vibe_releases SET carried_by = ${label}
       WHERE project_id = ${projectId} AND release_id = ${releaseId} AND ever_deployed = 0 AND carried_by IS NULL
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordCarrier"))),
+    supersedeQueuedDeploy: (releaseId, label) =>
+      sql<{ releaseId: string }>`
+      UPDATE vibe_releases SET deploy_superseded_by = ${label.slice(0, 160)},
+        deploy_status = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
+        deploy_drain_json = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_drain_json END,
+        deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
+        deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
+        deploy_started_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_started_at END,
+        deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
+        deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
+        deploy_prompt_attempts = 0, deploy_nudged_at = NULL
+      WHERE release_id = ${releaseId} AND status = 'shipped' AND deploy_status = 'queued'
+      RETURNING release_id AS "releaseId"
+    `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.supersedeQueuedDeploy")),
+      ),
     listProjectActiveDeploys: (projectId) =>
       listProjectActiveDeployRows(projectId).pipe(
         Effect.map((rows) =>

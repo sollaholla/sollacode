@@ -52,7 +52,7 @@ export function DurableJobs({
         setError(
           cause instanceof Error
             ? cause.message
-            : "Could not load durable verification jobs. Check administrator access.",
+            : "Could not load durable verification jobs. Check terminal access.",
         );
       } finally {
         inflight.current = false;

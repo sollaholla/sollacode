@@ -722,6 +722,15 @@ export interface VibeStoreShape {
   readonly holdQueuedDeploy: (
     releaseId: VibeReleaseId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Retires a still-queued deploy whose commits a newer started or successful deploy already
+   * contains. Keeps an existing Deploy Agent thread link. Returns false when the row was no
+   * longer queued, so a deploy that started meanwhile is never touched.
+   */
+  readonly supersedeQueuedDeploy: (
+    releaseId: VibeReleaseId,
+    label: string,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly recordCarrier: (
     projectId: ProjectId,
     releaseId: VibeReleaseId,
