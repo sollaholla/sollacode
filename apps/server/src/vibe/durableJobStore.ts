@@ -7,9 +7,12 @@ import { processHost, windowsJobHost } from "./processHost.ts";
 import type { JobOwner } from "./posixJobs.ts";
 import { powershell, windowsJobCommand, windowsJobs } from "./windowsJobs.ts";
 
-export function ledger(path: string) {
+// Rollback journal on purpose: every commit changes the directory, which
+// the supervisor and tests watch as their wake-up receipt. Server calls are
+// synchronous, so keep their wait short; the supervisor retries its result.
+export function ledger(path: string, busyMs = 1000) {
   const db = new NodeSqlite.DatabaseSync(path);
-  db.exec("PRAGMA busy_timeout=1000");
+  db.exec(`PRAGMA busy_timeout=${Math.trunc(busyMs)}`);
   return db;
 }
 
@@ -32,6 +35,21 @@ export function initialize(db: NodeSqlite.DatabaseSync) {
         ORDER BY started DESC LIMIT -1 OFFSET 32
       );
     END;
+    -- Finished jobs beyond the newest 200 per project are forgotten, and
+    -- their IDs become usable again. Active jobs are never pruned.
+    CREATE TRIGGER IF NOT EXISTS bound_jobs AFTER UPDATE OF status ON jobs
+    WHEN NEW.status NOT IN ('starting','running','paused') BEGIN
+      DELETE FROM jobs WHERE rowid IN (
+        SELECT rowid FROM jobs WHERE project=NEW.project AND rowid != NEW.rowid
+          AND status NOT IN ('starting','running','paused')
+        ORDER BY started DESC LIMIT -1 OFFSET 199
+      );
+    END;
+    -- Launches the item's builder asked for. Only a person turns one into a job.
+    CREATE TABLE IF NOT EXISTS requests(
+      project TEXT NOT NULL, item TEXT NOT NULL, id TEXT NOT NULL, command TEXT NOT NULL,
+      requested TEXT NOT NULL, PRIMARY KEY(project,id)
+    );
   `);
 }
 

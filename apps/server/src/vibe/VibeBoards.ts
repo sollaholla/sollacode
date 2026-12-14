@@ -1,5 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
-import { durableJobs as runDurableJobs, DurableJobError, reservedItems } from "./durableJobs.ts";
+import {
+  claimLaunch,
+  durableJobs as runDurableJobs,
+  DurableJobError,
+  prepareLaunch,
+  reservedItems,
+  startLaunch,
+} from "./durableJobs.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -4826,7 +4833,15 @@ export const make = Effect.gen(function* () {
       };
     });
 
-  const dispatchDurableJobs: VibeBoardsShape["durableJobs"] = ({ itemId, request }) =>
+  const durableJobFailure = (error: unknown) =>
+    new VibeOperationError({
+      operation: "Durable verification jobs",
+      detail: error instanceof DurableJobError ? error.message : "Unable to verify job state.",
+    });
+  // Launch and approval check the item and claim the job under the board lock.
+  // The runtime probe and supervisor start (which can take seconds on
+  // Windows) run outside it, so other board changes never wait on them.
+  const durableJobs: VibeBoardsShape["durableJobs"] = ({ itemId, request }) =>
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       if (Option.isNone(serverConfig))
@@ -4834,31 +4849,41 @@ export const make = Effect.gen(function* () {
           detail: "Durable job storage is unavailable.",
         });
       const root = serverConfig.value.stateDir;
-      let checkout = item.worktreePath;
-      if (request.action === "launch") {
-        if (item.status !== "working")
+      const scope = { root, project: item.projectId, item: itemId, checkout: item.worktreePath };
+      if (request.action !== "launch" && request.action !== "approve")
+        return yield* Effect.tryPromise({
+          try: () => runDurableJobs(scope, request),
+          catch: durableJobFailure,
+        });
+      const working = Effect.gen(function* () {
+        const current = yield* requireItem(itemId);
+        if (current.status !== "working")
           return yield* new VibeInvalidRequestError({
             detail: "Start the item before launching a durable verification job.",
           });
-        if (item.workspaceKind === "folder")
-          checkout = (yield* requireProject(item.projectId)).workspaceRoot;
-      }
-      return yield* Effect.tryPromise({
+        return current;
+      });
+      yield* working;
+      if (item.workspaceKind === "folder")
+        scope.checkout = (yield* requireProject(item.projectId)).workspaceRoot;
+      const launch = yield* Effect.tryPromise({
         try: () =>
-          runDurableJobs({ root, project: item.projectId, item: itemId, checkout }, request),
-        catch: (error) =>
-          new VibeOperationError({
-            operation: "Durable verification jobs",
-            detail:
-              error instanceof DurableJobError ? error.message : "Unable to verify job state.",
-          }),
+          prepareLaunch(scope, request.jobId, "argv" in request ? request.argv : "request"),
+        catch: durableJobFailure,
+      });
+      yield* withLock(
+        working.pipe(
+          Effect.andThen(Effect.try({ try: () => claimLaunch(launch), catch: durableJobFailure })),
+        ),
+      );
+      return yield* Effect.tryPromise({
+        try: async () => {
+          await startLaunch(launch);
+          return runDurableJobs(scope, { action: "list" });
+        },
+        catch: durableJobFailure,
       });
     });
-
-  const durableJobs: VibeBoardsShape["durableJobs"] = (input) =>
-    input.request.action === "launch"
-      ? withLock(dispatchDurableJobs(input))
-      : dispatchDurableJobs(input);
 
   const workerDurableJobs: VibeBoardsShape["workerDurableJobs"] = (threadId, request) =>
     Effect.gen(function* () {
@@ -4869,7 +4894,7 @@ export const make = Effect.gen(function* () {
         Option.isNone(item) ||
         item.value.status !== "working" ||
         item.value.workerThreadId !== threadId ||
-        !["list", "cancel", "pause", "resume"].includes(request.action)
+        !["list", "cancel", "pause", "resume", "request"].includes(request.action)
       )
         return yield* notVibeChat();
       const snapshot = yield* durableJobs({ itemId: item.value.itemId, request });

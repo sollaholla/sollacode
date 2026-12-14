@@ -12,6 +12,8 @@ import { ledger } from "./durableJobStore.ts";
 
 // eslint-disable-next-line t3code/no-global-process-runtime -- Native kernel test outside Effect.
 const windows = process.platform === "win32";
+// eslint-disable-next-line t3code/no-global-process-runtime -- Native kernel test outside Effect.
+const linux = process.platform === "linux";
 const job = String.raw`
 const fs = require("node:fs");
 if (process.argv[1] === "tree") {
@@ -55,6 +57,9 @@ async function fixture(t: NodeTest.TestContext) {
       }
     });
   const file = (name: string) => NodePath.join(checkout, name);
+  // A PID file counts once its content is written, not when it appears.
+  const written = (name: string) =>
+    NodeFS.existsSync(file(name)) && NodeFS.readFileSync(file(name), "utf8").length > 0;
   t.after(async () => {
     for (const j of (await durableJobs(scope, { action: "list" })).jobs) {
       if (["starting", "running", "paused"].includes(j.status)) {
@@ -69,9 +74,10 @@ async function fixture(t: NodeTest.TestContext) {
     scope,
     checkout,
     file,
+    written,
     status,
     until,
-    ready: () => until(checkout, () => NodeFS.existsSync(file("ready"))),
+    ready: () => until(checkout, () => written("ready")),
   };
 }
 
@@ -95,8 +101,14 @@ NodeTest.test(
       jobId: "suite",
       argv: [process.execPath, "-e", job],
     };
+    // On Linux the "server" runs a copy of Node that is deleted after launch,
+    // as a package update replaces the runtime: the kernel then reports
+    // "<path> (deleted)". Re-attach must not depend on the executable path.
+    // (macOS refuses to run a copied signed binary; Windows locks it.)
+    const runtime = linux ? NodePath.join(f.scope.root, "node-runtime") : process.execPath;
+    if (linux) await NodeFSP.copyFile(process.execPath, runtime);
     const server = NodeChildProcess.spawn(
-      process.execPath,
+      runtime,
       [
         "--input-type=module",
         "-e",
@@ -112,10 +124,11 @@ NodeTest.test(
       server.stdout.once("data", () => resolve());
     });
     await f.ready();
+    // Listen before killing: a signalled exit leaves exitCode null.
+    const gone = new Promise((resolve) => server.once("exit", resolve));
     killLikeAnUpdate(server.pid!);
-    await new Promise((resolve) =>
-      server.exitCode === null ? server.once("exit", resolve) : resolve(null),
-    );
+    await gone;
+    if (linux) await NodeFSP.rm(runtime);
 
     // The "restarted server" reconciles and finds the same job alive.
     await recoverDurableJobs(f.scope.root);
@@ -146,7 +159,7 @@ NodeTest.test("cancel ends every descendant of the job", { timeout: 90000 }, asy
     argv: [process.execPath, "-e", job, "tree"],
   });
   await f.ready();
-  await f.until(f.checkout, () => NodeFS.existsSync(f.file("grandchild")));
+  await f.until(f.checkout, () => f.written("grandchild"));
   const pids = await Promise.all(
     ["ready", "grandchild"].map(async (name) =>
       Number(await NodeFSP.readFile(f.file(name), "utf8")),
@@ -154,6 +167,7 @@ NodeTest.test("cancel ends every descendant of the job", { timeout: 90000 }, asy
   );
   await durableJobs(f.scope, { action: "cancel", jobId: "tree" });
   await f.status("tree", "cancelled");
+  NodeAssert.ok(pids.every((pid) => pid > 1));
   for (const pid of pids)
     NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
 });

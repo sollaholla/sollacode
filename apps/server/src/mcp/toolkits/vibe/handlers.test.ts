@@ -253,6 +253,7 @@ it.effect(
     Effect.gen(function* () {
       const projectId = ProjectId.make("project-acme");
       const workerThreadId = ThreadId.make("vibe-item:item-1:abcd");
+      const received: unknown[] = [];
       const baseLayer = Layer.mergeAll(
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("env-test"),
@@ -273,8 +274,8 @@ it.effect(
           git: {} as VibeBoardsShape["git"],
           workerDurableJobs: (thread, request) => {
             assert.strictEqual(thread, workerThreadId);
-            assert.deepStrictEqual(request, { action: "pause", jobId: "test" });
-            return Effect.succeed({ enabled: true, jobs: [] });
+            received.push(request);
+            return Effect.succeed({ enabled: true, requests: [], jobs: [] });
           },
           createItem: (input) =>
             Effect.succeed({
@@ -314,6 +315,15 @@ it.effect(
         durableJobs: { action: "pause", jobId: "test" },
       }).pipe(Effect.provide(baseLayer));
       assert.strictEqual(controlled.durableJobs?.enabled, true);
+      // The builder may ask a person to launch an exact command, never launch it.
+      yield* handleVibeBoard({
+        action: "durable_jobs",
+        durableJobs: { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      }).pipe(Effect.provide(baseLayer));
+      assert.deepStrictEqual(received, [
+        { action: "pause", jobId: "test" },
+        { action: "request", jobId: "suite", argv: ["/usr/bin/make", "test"] },
+      ]);
 
       // Filing a separate follow-up bug is allowed.
       const created = yield* handleVibeBoard({

@@ -9,7 +9,8 @@ import type { DurableJobInput, DurableJobSnapshot } from "@t3tools/contracts";
 import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 import { checkoutIdentity } from "./processEvidence.ts";
 import { jobMarker } from "./posixJobs.ts";
-import { processHost, sameProcess, windowsJobHost, type JobProcess } from "./processHost.ts";
+import { processHost, windowsJobHost, type JobProcess } from "./processHost.ts";
+import * as NodeSqlite from "node:sqlite";
 import { ledger, initialize, controlTree, spawnOwned } from "./durableJobStore.ts";
 
 type Scope = { root: string; project: string; item: string; checkout: string | null };
@@ -50,8 +51,30 @@ function supportedNode(executable: string) {
   return ok;
 }
 
-async function launchJob(scope: Scope, path: string, jobId: string, argv: readonly string[]) {
-  const { checkout, project, item } = scope;
+const ledgerPath = (root: string) => NodePath.join(root, "durable-jobs", "jobs.sqlite");
+
+// The ledger lives in Solla's state directory, never behind a link.
+async function openLedger(root: string, create: boolean) {
+  const path = ledgerPath(root);
+  const dir = NodePath.dirname(path);
+  if (!create && !NodeFS.existsSync(path)) return null;
+  await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (
+    (await NodeFSP.realpath(dir)) !== dir ||
+    (NodeFS.existsSync(path) && (await NodeFSP.realpath(path)) !== path)
+  )
+    reject("Invalid durable job directory.");
+  const db = ledger(path);
+  try {
+    initialize(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
+function checkCommand(jobId: string, argv: readonly string[]) {
   const command = JSON.stringify(argv);
   if (
     !/^[a-zA-Z0-9_-]{1,64}$/u.test(jobId) ||
@@ -62,6 +85,61 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
     argv.some((arg) => arg.includes("\0") || arg.length > 4096)
   )
     reject("Use an absolute executable path and up to 63 arguments (8 KiB total).");
+  return command;
+}
+
+/**
+ * A durable job's process is the same one when its secret marker, PID and
+ * boot-qualified start time match. The executable path is not compared: a
+ * package update may replace the runtime binary (Linux then reports
+ * "<path> (deleted)") while the supervisor keeps running.
+ */
+export const sameJobProcess = (saved: JobProcess, live: JobProcess) =>
+  saved.pid === live.pid &&
+  saved.started === live.started &&
+  saved.darwinId === live.darwinId &&
+  saved.group === live.group &&
+  saved.session === live.session;
+
+export interface PreparedLaunch {
+  readonly scope: Scope;
+  readonly jobId: string;
+  readonly command: string;
+  readonly approving: boolean;
+  readonly secret: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly direct: { command: string; args: string[]; shell: false };
+}
+
+/**
+ * Checks a launch without touching the ledger's jobs: the command (or the
+ * builder's stored request when approving), the checkout and the runtime.
+ * Slow work (a runtime probe) happens here, outside any board lock.
+ */
+export async function prepareLaunch(
+  scope: Scope,
+  jobId: string,
+  argv: readonly string[] | "request",
+): Promise<PreparedLaunch> {
+  const { checkout, root } = scope;
+  const path = ledgerPath(root);
+  let command: string;
+  if (argv === "request") {
+    const db = await openLedger(root, false);
+    if (!db) return reject("Durable jobs are off.");
+    try {
+      const row = db
+        .prepare("SELECT command FROM requests WHERE project=? AND item=? AND id=?")
+        .get(scope.project, scope.item, jobId);
+      if (typeof row?.command !== "string") reject("That request is no longer waiting.");
+      const parsed: unknown = JSON.parse(row.command);
+      if (!Array.isArray(parsed) || !parsed.every((arg) => typeof arg === "string"))
+        reject("That request is invalid.");
+      command = checkCommand(jobId, parsed);
+    } finally {
+      db.close();
+    }
+  } else command = checkCommand(jobId, argv);
   if (!checkout) reject("This item has no active checkout.");
   const identity = await checkoutIdentity(checkout);
   const rel = NodePath.relative(checkout, NodePath.dirname(path));
@@ -105,43 +183,120 @@ async function launchJob(scope: Scope, path: string, jobId: string, argv: readon
     reject(
       "Durable jobs require the supervisor bundle and, on Windows, a system installation of Node.js 22.13 or newer.",
     );
-  const direct = {
-    command: executable,
-    args: [script, path, jobId, checkout, identity],
-    shell: false,
-  };
   if (!standalone && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+  return {
+    scope,
+    jobId,
+    command,
+    approving: argv === "request",
+    secret,
+    env,
+    direct: { command: executable, args: [script, path, jobId, checkout, identity], shell: false },
+  };
+}
+
+/**
+ * Atomically records the job, refusing a used ID, a disabled project or a
+ * fifth active job. Approving also consumes the exact stored request.
+ * Synchronous and quick, so a caller may hold a board lock around it.
+ */
+export function claimLaunch(launch: PreparedLaunch) {
+  const { scope, jobId, command, secret } = launch;
+  const path = ledgerPath(scope.root);
+  if (!NodeFS.existsSync(path)) reject("Durable jobs are off.");
   const db = ledger(path);
   try {
-    const claim = db
-      .prepare(`INSERT OR IGNORE INTO jobs(id,project,item,command,started,token,worker)
-      SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM enabled WHERE project=?)
-      AND (SELECT count(*) FROM jobs WHERE project=? AND ${active})<4`)
-      .run(
-        jobId,
-        project,
-        item,
-        command,
-        new Date().toISOString(),
-        secret,
-        token(),
-        project,
-        project,
-      );
-    if (!claim.changes)
-      reject("Durable jobs are off, the ID was used, or four jobs are already active.");
-    const child = await spawnOwned(direct, env, {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (
+        launch.approving &&
+        !db
+          .prepare("DELETE FROM requests WHERE project=? AND item=? AND id=? AND command=?")
+          .run(scope.project, scope.item, jobId, command).changes
+      )
+        reject("That request is no longer waiting.");
+      const claim = db
+        .prepare(`INSERT OR IGNORE INTO jobs(id,project,item,command,started,token,worker)
+        SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM enabled WHERE project=?)
+        AND (SELECT count(*) FROM jobs WHERE project=? AND ${active})<4`)
+        .run(
+          jobId,
+          scope.project,
+          scope.item,
+          command,
+          new Date().toISOString(),
+          secret,
+          token(),
+          scope.project,
+          scope.project,
+        );
+      if (!claim.changes)
+        reject("Durable jobs are off, the ID was used, or four jobs are already active.");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** Starts the supervisor for a claimed job. A failed start is recorded as lost. */
+export async function startLaunch(launch: PreparedLaunch) {
+  const path = ledgerPath(launch.scope.root);
+  try {
+    const child = await spawnOwned(launch.direct, launch.env, {
       cwd: NodePath.dirname(path),
       outsideTree: true,
     });
     child?.unref();
   } catch (error) {
-    if (!(error instanceof DurableJobError))
-      db.prepare("UPDATE jobs SET status='lost' WHERE token=? AND status='starting'").run(secret);
+    const db = ledger(path);
+    try {
+      db.prepare("UPDATE jobs SET status='lost' WHERE token=? AND status='starting'").run(
+        launch.secret,
+      );
+    } finally {
+      db.close();
+    }
     throw error;
-  } finally {
-    db.close();
   }
+}
+
+// Listing reconciles at most this often per project; startup always does.
+const reconcileEvery = 15000;
+const reconciled = new Map<string, number>();
+
+function snapshot(db: NodeSqlite.DatabaseSync, scope: Scope): DurableJobSnapshot {
+  const { project, item } = scope;
+  const jobs = db
+    .prepare(
+      `SELECT id,started,command,status,pending,exitCode,substr(output,-2048) AS output FROM jobs WHERE project=? AND item=? ORDER BY (${active}) DESC,started DESC LIMIT 12`,
+    )
+    .all(project, item);
+  const requests = db
+    .prepare(
+      "SELECT id,requested,command FROM requests WHERE project=? AND item=? ORDER BY requested LIMIT 4",
+    )
+    .all(project, item);
+  return {
+    enabled: !!db.prepare("SELECT 1 FROM enabled WHERE project=?").get(project),
+    requests: requests.map((r) => ({
+      id: String(r.id),
+      requested: String(r.requested),
+      command: String(r.command),
+    })),
+    jobs: jobs.map((r) => ({
+      id: String(r.id),
+      started: String(r.started),
+      command: String(r.command),
+      status: r.status as DurableJobSnapshot["jobs"][number]["status"],
+      pending: typeof r.pending === "string" ? r.pending : null,
+      exitCode: typeof r.exitCode === "number" ? r.exitCode : null,
+      output: r.output instanceof Uint8Array ? Buffer.from(r.output).toString("utf8") : "",
+    })),
+  };
 }
 
 export async function durableJobs(
@@ -149,29 +304,65 @@ export async function durableJobs(
   request: DurableJobInput["request"],
 ): Promise<DurableJobSnapshot> {
   const { root, project, item } = scope;
-  const dir = NodePath.join(root, "durable-jobs");
-  const path = NodePath.join(dir, "jobs.sqlite");
-  if (!NodeFS.existsSync(path) && request.action !== "enable") {
-    if (request.action === "list" || request.action === "disable")
-      return { enabled: false, jobs: [] };
-    reject("Durable jobs are off.");
+  const action = request.action;
+  if (request.action === "launch" || request.action === "approve") {
+    const launch = await prepareLaunch(
+      scope,
+      request.jobId,
+      "argv" in request ? request.argv : "request",
+    );
+    claimLaunch(launch);
+    await startLaunch(launch);
   }
-  await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
-  if (
-    (await NodeFSP.realpath(dir)) !== dir ||
-    (NodeFS.existsSync(path) && (await NodeFSP.realpath(path)) !== path)
-  )
-    reject("Invalid verification directory.");
-  const db = ledger(path);
+  const db = await openLedger(root, action === "enable");
+  if (!db) {
+    if (action === "list" || action === "disable")
+      return { enabled: false, requests: [], jobs: [] };
+    return reject("Durable jobs are off.");
+  }
   try {
-    initialize(db);
-    if (request.action === "enable")
-      db.prepare("INSERT OR IGNORE INTO enabled VALUES(?)").run(project);
-    if (request.action === "disable")
-      db.prepare("DELETE FROM enabled WHERE project=?").run(project);
-    if (request.action !== "launch") await reconcile(db, project);
-    if (request.action === "launch") await launchJob(scope, path, request.jobId, request.argv);
-    const action = request.action;
+    if (action === "enable") db.prepare("INSERT OR IGNORE INTO enabled VALUES(?)").run(project);
+    if (action === "disable") db.prepare("DELETE FROM enabled WHERE project=?").run(project);
+    if (action === "list") {
+      const key = root + "\0" + project;
+      if (Date.now() - (reconciled.get(key) ?? 0) >= reconcileEvery) {
+        reconciled.set(key, Date.now());
+        await reconcile(db, project);
+      }
+    }
+    if (action === "request") {
+      const command = checkCommand(request.jobId, request.argv);
+      const added = db
+        .prepare(`INSERT INTO requests(project,item,id,command,requested)
+          SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM enabled WHERE project=?)
+          AND NOT EXISTS(SELECT 1 FROM jobs WHERE id=?)
+          AND NOT EXISTS(SELECT 1 FROM requests WHERE project=? AND id=?)
+          AND (SELECT count(*) FROM requests WHERE project=? AND item=?)<4
+          AND (SELECT count(*) FROM requests WHERE project=?)<32`)
+        .run(
+          project,
+          item,
+          request.jobId,
+          command,
+          new Date().toISOString(),
+          project,
+          request.jobId,
+          project,
+          request.jobId,
+          project,
+          item,
+          project,
+        );
+      if (!added.changes)
+        reject("Durable jobs are off, the ID was used, or too many requests are waiting.");
+    }
+    if (
+      action === "dismiss" &&
+      !db
+        .prepare("DELETE FROM requests WHERE project=? AND item=? AND id=?")
+        .run(project, item, request.jobId).changes
+    )
+      reject("That request is no longer waiting.");
     if (action === "cancel" || action === "pause" || action === "resume") {
       const status = action === "pause" ? "running" : "paused";
       if (
@@ -185,23 +376,7 @@ export async function durableJobs(
       )
         reject("That job cannot be controlled in its current state.");
     }
-    const jobs = db
-      .prepare(
-        `SELECT id,started,command,status,pending,exitCode,substr(output,-2048) AS output FROM jobs WHERE project=? AND item=? ORDER BY (${active}) DESC,started DESC LIMIT 12`,
-      )
-      .all(project, item);
-    return {
-      enabled: !!db.prepare("SELECT 1 FROM enabled WHERE project=?").get(project),
-      jobs: jobs.map((r) => ({
-        id: String(r.id),
-        started: String(r.started),
-        command: String(r.command),
-        status: r.status as DurableJobSnapshot["jobs"][number]["status"],
-        pending: typeof r.pending === "string" ? r.pending : null,
-        exitCode: typeof r.exitCode === "number" ? r.exitCode : null,
-        output: r.output instanceof Uint8Array ? Buffer.from(r.output).toString("utf8") : "",
-      })),
-    };
+    return snapshot(db, scope);
   } finally {
     db.close();
   }
@@ -254,7 +429,7 @@ async function reconcile(
   for (const row of rows) {
     const owner = owners.find((o) => o.token === row.token);
     const saved = owner?.identity;
-    if (owner && saved && live.get(owner.token)?.some((p) => sameProcess(p, saved))) continue;
+    if (owner && saved && live.get(owner.token)?.some((p) => sameJobProcess(saved, p))) continue;
     if (!owner && Date.now() - Date.parse(String(row.started)) < 30000) continue;
     const lost = db
       .prepare(
@@ -267,9 +442,9 @@ async function reconcile(
 }
 
 function activeItems(root: string, project?: string) {
-  const path = NodePath.join(root, "durable-jobs", "jobs.sqlite");
+  const path = ledgerPath(root);
   if (!NodeFS.existsSync(path)) return [];
-  if (NodeFS.realpathSync(path) !== path) throw Error("Invalid verification path");
+  if (NodeFS.realpathSync(path) !== path) throw Error("Invalid durable job path");
   const db = ledger(path);
   try {
     return project === undefined
@@ -287,8 +462,9 @@ export function reservedItems(root: string, project: string) {
 // One background pass on startup. No shutdown hook or update barrier.
 export async function recoverDurableJobs(root: string, inspect = processHost.inspect) {
   for (const row of activeItems(root)) {
-    const db = ledger(NodePath.join(root, "durable-jobs", "jobs.sqlite"));
+    const db = ledger(ledgerPath(root));
     try {
+      reconciled.set(root + "\0" + String(row.project), Date.now());
       await reconcile(db, String(row.project), inspect);
     } finally {
       db.close();

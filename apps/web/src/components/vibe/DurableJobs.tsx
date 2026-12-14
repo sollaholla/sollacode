@@ -28,6 +28,9 @@ export function DurableJobs({
   const inflight = useRef(false);
   const [command, setCommand] = useState("");
   const [jobId, setJobId] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState<string>();
+  // Consecutive failed loads; polling slows down instead of stopping.
+  const [failures, setFailures] = useState(0);
   const run = useCallback(
     async (request: Request) => {
       if (inflight.current) return;
@@ -38,11 +41,14 @@ export function DurableJobs({
         const result = await send({ environmentId, input: { itemId: item.itemId, request } });
         if (result._tag === "Failure") throw squashAtomCommandFailure(result);
         setSnapshot(result.value);
+        setFailures(0);
+        if (request.action === "cancel") setConfirmCancel(undefined);
         if (request.action === "launch") {
           setCommand("");
           setJobId("");
         }
       } catch (cause) {
+        if (request.action === "list") setFailures((count) => count + 1);
         setError(
           cause instanceof Error
             ? cause.message
@@ -59,15 +65,17 @@ export function DurableJobs({
     ["starting", "running", "paused"].includes(job.status),
   );
   useEffect(() => {
-    if (!open || !active || busy || error) return;
-    const timer = window.setTimeout(
-      () => {
-        void run({ action: "list" });
-      },
-      snapshot?.jobs.some((job) => job.pending) ? 1000 : 5000,
-    );
+    if (!open || !active || busy) return;
+    const delay = failures
+      ? Math.min(60000, 5000 * 2 ** failures)
+      : snapshot?.jobs.some((job) => job.pending)
+        ? 1000
+        : 5000;
+    const timer = window.setTimeout(() => {
+      void run({ action: "list" });
+    }, delay);
     return () => window.clearTimeout(timer);
-  }, [open, active, busy, error, snapshot, run]);
+  }, [open, active, busy, failures, snapshot, run]);
   function launch() {
     try {
       const argv: unknown = JSON.parse(command);
@@ -165,6 +173,39 @@ export function DurableJobs({
           ) : (
             <p>Start the item to launch a job.</p>
           ))}
+        {snapshot?.requests.map((request) => (
+          <div key={request.id} className="min-w-0 space-y-2 border-t pt-2">
+            <strong role="status">Builder asks to start a job</strong>
+            <p className="wrap-anywhere text-muted-foreground">
+              {new Date(request.requested).toLocaleString()} · {request.id}
+            </p>
+            <code className="block wrap-anywhere">
+              <RedactedInlineText text={request.command} />
+            </code>
+            <p className="text-muted-foreground">
+              Approving runs exactly this command in the item’s checkout with your host account.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy || item.status !== "working"}
+                onClick={() => void run({ action: "approve", jobId: request.id })}
+              >
+                Approve and start
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run({ action: "dismiss", jobId: request.id })}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </div>
+        ))}
         {snapshot?.jobs.length === 0 && (
           <p className="text-muted-foreground">No durable verification jobs for this item.</p>
         )}
@@ -193,17 +234,39 @@ export function DurableJobs({
                 </Button>
               )}
               {job.pending !== "cancel" &&
-                ["running", "paused", "starting"].includes(job.status) && (
+                ["running", "paused", "starting"].includes(job.status) &&
+                (confirmCancel === job.id ? (
+                  <>
+                    <span>Stop this job and everything it started?</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="destructive"
+                      disabled={busy}
+                      onClick={() => void run({ action: "cancel", jobId: job.id })}
+                    >
+                      Cancel job
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setConfirmCancel(undefined)}
+                    >
+                      Keep running
+                    </Button>
+                  </>
+                ) : (
                   <Button
                     type="button"
                     size="xs"
                     variant="destructive-outline"
                     disabled={busy}
-                    onClick={() => void run({ action: "cancel", jobId: job.id })}
+                    onClick={() => setConfirmCancel(job.id)}
                   >
-                    Cancel job
+                    Cancel job…
                   </Button>
-                )}
+                ))}
             </div>
             <p className="wrap-anywhere text-muted-foreground">
               {new Date(job.started).toLocaleString()} · {job.id}

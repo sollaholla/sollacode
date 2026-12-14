@@ -11,9 +11,13 @@ import { expect, it } from "vite-plus/test";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { makeProcessRegistry } from "./processRegistry.ts";
-import { durableJobs, recoverDurableJobs, reservedItems } from "./durableJobs.ts";
+import { durableJobs, recoverDurableJobs, reservedItems, sameJobProcess } from "./durableJobs.ts";
 import { ledger } from "./durableJobStore.ts";
 import { windowsJobCommand } from "./windowsJobs.ts";
+
+// A PID file counts once its content is written, not when it appears.
+const written = (file: string) =>
+  NodeFS.existsSync(file) && NodeFS.readFileSync(file, "utf8").length > 0;
 
 async function fixture() {
   const root = await NodeFSP.mkdtemp(NodePath.join(process.cwd(), ".durable-jobs-"));
@@ -91,7 +95,7 @@ it("leaves default restarts untouched and isolates opt-in per project", async ()
   const f = await fixture();
   try {
     await recoverDurableJobs(f.root);
-    expect(await f.list()).toEqual({ enabled: false, jobs: [] });
+    expect(await f.list()).toEqual({ enabled: false, requests: [], jobs: [] });
     await expect(durableJobs(f.scope, f.launch)).rejects.toThrow("off");
     expect(NodeFS.existsSync(f.dir)).toBe(false);
     await durableJobs({ ...f.scope, project: "other" }, { action: "enable" });
@@ -114,7 +118,7 @@ it("survives launcher exit, verifies live identity, pauses, resumes and records 
     await durableJobs(${JSON.stringify(f.scope)},${JSON.stringify(f.launch)});
    `,
     ]);
-    await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
     await recoverDurableJobs(f.root);
     expect(reservedItems(f.root, f.scope.project).has(f.scope.item)).toBe(true);
     await expect(
@@ -158,7 +162,7 @@ it("cancels the group including the grandchild while paused", async () => {
    `,
       ],
     });
-    await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
     const pid = Number(await NodeFSP.readFile(NodePath.join(f.checkout, "ready"), "utf8"));
     await durableJobs(f.scope, { action: "pause", jobId: f.jobId });
     await f.status("paused");
@@ -170,10 +174,12 @@ it("cancels the group including the grandchild while paused", async () => {
   }
 });
 
-it("never infers success after a missing supervisor", async () => {
+it("never infers success when a well-formed saved identity names a dead process", async () => {
   const f = await fixture();
   try {
     await durableJobs(f.scope, { action: "enable" });
+    // A real process that has exited: its PID and start time no longer exist.
+    const dead = NodeChildProcess.spawnSync(process.execPath, ["-e", "0"]).pid;
     const db = ledger(f.path);
     db.prepare(
       "INSERT INTO jobs(id,project,item,command,started,token,worker,identity,status) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -185,12 +191,134 @@ it("never infers success after a missing supervisor", async () => {
       new Date().toISOString(),
       "a".repeat(32),
       "b".repeat(32),
-      JSON.stringify({ pid: process.pid, started: "stale" }),
+      JSON.stringify({ pid: dead, started: "1", executable: process.execPath, group: dead }),
       "running",
     );
     db.close();
     await recoverDurableJobs(f.root);
     expect((await f.list()).jobs[0]).toMatchObject({ status: "lost", exitCode: null });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+it("treats a live supervisor with a different start time as lost and stops its command", async () => {
+  const f = await fixture();
+  try {
+    await durableJobs(f.scope, { action: "enable" });
+    await durableJobs(f.scope, f.launch);
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
+    const pid = Number(await NodeFSP.readFile(NodePath.join(f.checkout, "ready"), "utf8"));
+    const db = ledger(f.path);
+    const row = db.prepare("SELECT identity FROM jobs WHERE id=?").get(f.jobId);
+    const identity = JSON.parse(String(row?.identity)) as { started: string };
+    db.prepare("UPDATE jobs SET identity=? WHERE id=?").run(
+      JSON.stringify({ ...identity, started: identity.started + "0" }),
+      f.jobId,
+    );
+    db.close();
+    await recoverDurableJobs(f.root);
+    await f.status("lost");
+    expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+it("re-attaches when a package update replaced the runtime binary", () => {
+  const saved = {
+    pid: 4321,
+    started: "boot:99",
+    executable: "/usr/bin/node",
+    group: 4321,
+    session: 4321,
+  };
+  // Linux reports the unlinked inode of a replaced binary this way.
+  expect(sameJobProcess(saved, { ...saved, executable: "/usr/bin/node (deleted)" })).toBe(true);
+  expect(sameJobProcess(saved, { ...saved, started: "boot:100" })).toBe(false);
+  expect(sameJobProcess(saved, { ...saved, pid: 4322 })).toBe(false);
+  expect(sameJobProcess(saved, { ...saved, session: 1 })).toBe(false);
+});
+
+it("launches a builder's request only when a person approves that exact command", async () => {
+  const f = await fixture();
+  try {
+    await expect(
+      durableJobs(f.scope, { action: "request", jobId: "asked", argv: f.launch.argv }),
+    ).rejects.toThrow("off");
+    await durableJobs(f.scope, { action: "enable" });
+    const waiting = await durableJobs(f.scope, {
+      action: "request",
+      jobId: "asked",
+      argv: f.launch.argv,
+    });
+    expect(waiting.requests).toEqual([
+      expect.objectContaining({ id: "asked", command: JSON.stringify(f.launch.argv) }),
+    ]);
+    expect(waiting.jobs).toEqual([]);
+    await expect(
+      durableJobs(f.scope, { action: "request", jobId: "asked", argv: f.launch.argv }),
+    ).rejects.toThrow("ID");
+    await expect(
+      durableJobs({ ...f.scope, item: "another" }, { action: "approve", jobId: "asked" }),
+    ).rejects.toThrow("no longer waiting");
+    await durableJobs(f.scope, { action: "request", jobId: "unwanted", argv: f.launch.argv });
+    await durableJobs(f.scope, { action: "dismiss", jobId: "unwanted" });
+    const approved = await durableJobs(f.scope, { action: "approve", jobId: "asked" });
+    expect(approved.requests).toEqual([]);
+    expect(approved.jobs[0]).toMatchObject({
+      id: "asked",
+      command: JSON.stringify(f.launch.argv),
+    });
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
+    await expect(durableJobs(f.scope, { action: "approve", jobId: "asked" })).rejects.toThrow(
+      "no longer waiting",
+    );
+    await durableJobs(f.scope, { action: "cancel", jobId: "asked" });
+    await f.status("cancelled");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+it("forgets finished jobs beyond the newest 200 per project and never an active one", async () => {
+  const f = await fixture();
+  try {
+    await durableJobs(f.scope, { action: "enable" });
+    const db = ledger(f.path);
+    const insert = db.prepare(
+      "INSERT INTO jobs(id,project,item,command,started,token,worker,status) VALUES(?,?,?,?,?,?,?,?)",
+    );
+    insert.run(
+      "active",
+      f.scope.project,
+      f.scope.item,
+      "[]",
+      "2000-01-01",
+      "c".repeat(32),
+      "d".repeat(32),
+      "running",
+    );
+    for (let i = 0; i < 205; i++)
+      insert.run(
+        `old${i}`,
+        f.scope.project,
+        f.scope.item,
+        "[]",
+        `2001-01-01T00:00:${String(i).padStart(3, "0")}`,
+        `t${i}`,
+        `w${i}`,
+        "running",
+      );
+    db.prepare("UPDATE jobs SET status='failed' WHERE id LIKE 'old%'").run();
+    const count = (status: string) =>
+      Number(db.prepare("SELECT count(*) AS n FROM jobs WHERE status=?").get(status)?.n);
+    expect(count("failed")).toBe(200);
+    expect(count("running")).toBe(1);
+    db.prepare("UPDATE jobs SET status='lost' WHERE id='active'").run();
+    expect(count("failed") + count("lost")).toBe(200);
+    expect(db.prepare("SELECT 1 FROM jobs WHERE id='active'").get()).toBeDefined();
+    db.close();
   } finally {
     await f.cleanup();
   }
@@ -216,7 +344,7 @@ it("keeps a running job when a process scan fails", async () => {
   try {
     await durableJobs(f.scope, { action: "enable" });
     await durableJobs(f.scope, f.launch);
-    await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
     await recoverDurableJobs(f.root, () => Promise.reject(Error("scan failed")));
     expect((await f.list()).jobs[0]).toMatchObject({ status: "running" });
   } finally {
@@ -241,7 +369,7 @@ layer(NodeSqliteClient.layerMemory())("Vibe process registry", (it) => {
       yield* Effect.promise(async () => {
         await durableJobs(f.scope, { action: "enable" });
         await durableJobs(f.scope, f.launch);
-        await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+        await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
       });
       const first = makeProcessRegistry(sql, "first");
       yield* first.start(thread, f.checkout);
@@ -284,7 +412,7 @@ it("refuses relative executables and keeps cancellation available after disablin
       "absolute",
     );
     await durableJobs(f.scope, f.launch);
-    await f.wait(f.checkout, () => NodeFS.existsSync(NodePath.join(f.checkout, "ready")));
+    await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
     await durableJobs(f.scope, { action: "disable" });
     await expect(durableJobs(f.scope, { ...f.launch, jobId: "another" })).rejects.toThrow("off");
     await durableJobs(f.scope, { action: "cancel", jobId: f.jobId });

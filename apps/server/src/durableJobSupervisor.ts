@@ -7,7 +7,7 @@ import { checkoutIdentity } from "./vibe/processEvidence.ts";
 import { ledger, controlTree, spawnOwned } from "./vibe/durableJobStore.ts";
 
 async function supervise(path: string, id: string, checkout: string, expected: string) {
-  const db = ledger(path);
+  const db = ledger(path, 5000);
   const row = db
     .prepare("SELECT token,worker,command FROM jobs WHERE id=? AND status='starting'")
     .get(id);
@@ -110,26 +110,38 @@ async function supervise(path: string, id: string, checkout: string, expected: s
   watcher.close();
   clearInterval(timer);
   await applying;
-  // A descendant may hold the pipe open after the command exits.
-  await controlTree(worker, "cancel");
-  if ((child.pid && child.exitCode !== null) || child.signalCode !== null) {
-    await Promise.all(
+  // A descendant may hold the pipe open after the command exits. A failed
+  // cleanup must not lose the exit status, so it is recorded either way.
+  const cleaned = await controlTree(worker, "cancel").then(
+    () => true,
+    () => false,
+  );
+  await Promise.race([
+    Promise.all(
       [stdout, stderr].map((stream) =>
         stream.closed ? undefined : new Promise<void>((resolve) => stream.once("close", resolve)),
       ),
-    );
-  }
-  db.prepare(`UPDATE jobs SET status=CASE
+    ),
+    new Promise<void>((resolve) => setTimeout(resolve, 5000).unref()),
+  ]);
+  if (!cleaned) append(Buffer.from("\n[Solla] Could not confirm that every descendant stopped.\n"));
+  const record = db.prepare(`UPDATE jobs SET status=CASE
     WHEN pending='cancel' OR ? THEN 'cancelled'
     WHEN ? IS 0 THEN 'passed' ELSE 'failed' END,
-    pending=NULL,exitCode=?,output=? WHERE id=? AND status IN ('running','paused')`).run(
-    Number(cancelled),
-    code,
-    code,
-    ring.subarray(Math.max(0, size - limit), size),
-    id,
-  );
+    pending=NULL,exitCode=?,output=? WHERE id=? AND status IN ('running','paused')`);
+  // The server may hold the write lock briefly. Retry for up to a minute
+  // before giving up, after which reconciliation reports the job as lost.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      record.run(Number(cancelled), code, code, ring.subarray(Math.max(0, size - limit), size), id);
+      break;
+    } catch (error) {
+      if (attempt >= 60 || !/locked|busy/iu.test(String(error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
   db.close();
+  if (!cleaned) await controlTree(worker, "cancel").catch(() => undefined);
 }
 const [, , path, id, checkout, expected] = process.argv;
 if (path && id && checkout && expected) await supervise(path, id, checkout, expected);

@@ -741,28 +741,35 @@ const VibeItemDescription = Schema.String.check(
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
 
-export const DurableJobControl = Schema.Struct({
-  action: Schema.Literals(["list", "cancel", "pause", "resume"]),
-  jobId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
-});
+const DurableJobId = Schema.String.check(Schema.isMaxLength(64));
+const DurableJobArgv = Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+  Schema.isMaxLength(64),
+);
+/** What the item's builder may do: inspect and control its jobs, or ask a person to launch one. */
+export const DurableJobControl = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["list", "cancel", "pause", "resume"]),
+    jobId: Schema.optionalKey(DurableJobId),
+  }),
+  Schema.Struct({ action: Schema.Literal("request"), jobId: DurableJobId, argv: DurableJobArgv }),
+]);
 export type DurableJobControl = typeof DurableJobControl.Type;
 export const DurableJobInput = Schema.Struct({
   itemId: VibeItemId,
   request: Schema.Union([
     DurableJobControl,
     Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
-    Schema.Struct({
-      action: Schema.Literal("launch"),
-      jobId: Schema.String.check(Schema.isMaxLength(64)),
-      argv: Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
-        Schema.isMaxLength(64),
-      ),
-    }),
+    Schema.Struct({ action: Schema.Literals(["approve", "dismiss"]), jobId: DurableJobId }),
+    Schema.Struct({ action: Schema.Literal("launch"), jobId: DurableJobId, argv: DurableJobArgv }),
   ]),
 });
 export type DurableJobInput = typeof DurableJobInput.Type;
 export const DurableJobSnapshot = Schema.Struct({
   enabled: Schema.Boolean,
+  /** Launches the builder asked for, waiting for a person to approve the exact command. */
+  requests: Schema.Array(
+    Schema.Struct({ id: Schema.String, requested: Schema.String, command: Schema.String }),
+  ),
   jobs: Schema.Array(
     Schema.Struct({
       id: Schema.String,

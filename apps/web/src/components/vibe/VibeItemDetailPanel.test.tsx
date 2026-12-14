@@ -395,6 +395,9 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       _tag: "Success",
       value: {
         enabled: true,
+        requests: [
+          { id: "asked", requested: "2026-12-10T10:00:00Z", command: '["/usr/bin/make","test"]' },
+        ],
         jobs: [
           {
             id: "job-a",
@@ -423,6 +426,25 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       expect(fixture.durableJobs).toHaveBeenLastCalledWith(
         expect.objectContaining({
           input: { itemId: item.itemId, request: { action: "pause", jobId: "job-a" } },
+        }),
+      );
+      expect(panel.textContent).toContain('["/usr/bin/make","test"]');
+      await act(async () => button(container, "Approve and start").click());
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: { itemId: item.itemId, request: { action: "approve", jobId: "asked" } },
+        }),
+      );
+      // Cancelling a long job takes a second, in-app confirmation.
+      const calls = fixture.durableJobs.mock.calls.length;
+      await act(async () => button(container, "Cancel job…").click());
+      expect(fixture.durableJobs.mock.calls.length).toBe(calls);
+      await act(async () => button(container, "Keep running").click());
+      await act(async () => button(container, "Cancel job…").click());
+      await act(async () => button(container, "Cancel job").click());
+      expect(fixture.durableJobs).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: { itemId: item.itemId, request: { action: "cancel", jobId: "job-a" } },
         }),
       );
     } finally {
