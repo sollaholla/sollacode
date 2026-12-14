@@ -3154,6 +3154,15 @@ const makeVibeStore = Effect.gen(function* () {
       collectRestartImpact(sql, nowMs, liveTaskThreadIds).pipe(
         Effect.mapError(mapStoreError("VibeStore.restartImpact")),
       ),
+    otherWaitingDeployDrain: (projectId, now) =>
+      sql<{ readonly drain: string }>`SELECT drain_json AS drain FROM vibe_deploy_drains
+        WHERE project_id <> ${projectId} AND json_valid(drain_json)
+          AND json_extract(drain_json, '$.state') = 'waiting'
+          AND json_extract(drain_json, '$.until') > ${now}
+        ORDER BY json_extract(drain_json, '$.until') DESC LIMIT 1`.pipe(
+        Effect.map((rows) => Option.fromNullishOr(deployDrainOrNull(rows[0]?.drain ?? null))),
+        Effect.mapError(mapStoreError("VibeStore.otherWaitingDeployDrain")),
+      ),
     clearDeployDrain: (projectId) =>
       sql`DELETE FROM vibe_deploy_drains WHERE project_id = ${projectId}`.pipe(
         Effect.asVoid,

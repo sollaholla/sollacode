@@ -553,6 +553,8 @@ export function vibeRestartPendingPrompt(input: {
   readonly projectTitle: string;
   readonly until: string | null;
   readonly running: ReadonlyArray<string>;
+  /** Only a Builder can ask for a durable verification job. */
+  readonly role: "Builder" | "Advisor" | "Reviewer";
 }): string {
   return [
     input.until
@@ -565,7 +567,9 @@ export function vibeRestartPendingPrompt(input: {
     input.until
       ? "Finish these jobs, or park them: stop them cleanly at a resumable point and note what is left. The deploy installs as soon as none are running. Anything still running then ends with the restart, detached or not."
       : "These jobs end with the restart, detached or not. After Solla restarts, check what they completed and rerun what is missing with fresh output paths.",
-    "Long jobs that must survive restarts belong in a durable verification job (vibe_board action durable_jobs). Then continue your item.",
+    input.role === "Builder"
+      ? "Long jobs that must survive restarts belong in a durable verification job (vibe_board action durable_jobs). Then continue your item."
+      : "Then continue your task.",
   ].join("\n");
 }
 

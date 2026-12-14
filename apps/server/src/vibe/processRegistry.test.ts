@@ -31,6 +31,7 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { decodeSnapshot, makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
 import * as Option from "effect/Option";
+import { windowsJobCommand } from "./windowsJobs.ts";
 
 const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
 const fromJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
@@ -869,6 +870,41 @@ it("parses only known Windows job members, never a command name", () => {
     ],
   );
   assert.throws(() => parseWindowsJobs("x".repeat(1024 * 1024 + 1), new Set([token])));
+});
+
+it("compiles the parent lookup inside the one Windows job helper and degrades on failure", ({
+  skip,
+}) => {
+  // Every wrapper launch and scan compiles exactly one C# type. The parent
+  // lookup lives in it, so a scan pays no second compile.
+  const launch = windowsJobCommand({ command: "runner.exe", args: [], shell: false }, {});
+  const encoded = launch.args[launch.args.indexOf("-EncodedCommand") + 1]!;
+  const program = Buffer.from(encoded, "base64").toString("utf16le");
+  assert.strictEqual(program.match(/Add-Type/gu)?.length, 1);
+  const source = /Add-Type -TypeDefinition @'\r?\n([\s\S]*?)\r?\n'@/u.exec(program)?.[1];
+  assert.include(source, "public static long Parent(IntPtr process)");
+  const script = `Add-Type -TypeDefinition @'\n${source}\n'@\n[VibeJob]::Parent([Diagnostics.Process]::GetCurrentProcess().Handle)`;
+  for (const shell of ["powershell.exe", "pwsh"]) {
+    const result = NodeChildProcess.spawnSync(
+      shell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(script, "utf16le").toString("base64"),
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    if (result.error && "code" in result.error && result.error.code === "ENOENT") continue;
+    assert.strictEqual(result.status, 0, result.stderr);
+    const parent = Number(result.stdout.trim());
+    // Off Windows ntdll is missing: the lookup reads as unknown, never throws.
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- The helper targets the real kernel.
+    if (process.platform === "win32") assert.isAbove(parent, 0);
+    else assert.strictEqual(parent, -1);
+    return;
+  }
+  skip("PowerShell is unavailable");
 });
 
 it("retains bounded partial evidence without following links or changing originals", async () => {

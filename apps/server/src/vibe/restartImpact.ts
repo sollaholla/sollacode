@@ -99,11 +99,14 @@ export const collectRestartImpact = Effect.fn("Vibe.collectRestartImpact")(funct
     SELECT chat.thread_id AS "threadId", chat.item_id AS "itemId",
       chat.project_id AS "projectId", substr(chat.title, 1, 400) AS "title"
     FROM (
+      -- A chat waiting on the person can still run a task it started.
       SELECT worker_thread_id AS thread_id, item_id, project_id, title, position
-      FROM vibe_items WHERE status IN ('working', 'reviewing') AND worker_thread_id IS NOT NULL
+      FROM vibe_items WHERE status IN ('working', 'reviewing', 'needs-you')
+        AND worker_thread_id IS NOT NULL
       UNION ALL
       SELECT advisor_thread_id, item_id, project_id, title, position
-      FROM vibe_items WHERE status IN ('working', 'reviewing') AND advisor_thread_id IS NOT NULL
+      FROM vibe_items WHERE status IN ('working', 'reviewing', 'needs-you')
+        AND advisor_thread_id IS NOT NULL
       UNION ALL
       SELECT review.reviewer_thread_id, item.item_id, item.project_id, item.title, item.position
       FROM vibe_items AS item

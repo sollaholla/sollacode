@@ -181,14 +181,14 @@ At dispatch, **Newest only** pins the local target branch commit, or HEAD for a 
 
 A deploy that installs Solla restarts it, and the restart ends the Vibe work running on that computer. By default deploys install at once. Every deploy still lists what the restart ends: the Deploy Agent's prompt carries the list and its summary repeats it, **History** shows it under the deploy, and the install scripts print the list of each computer they restart before stopping the app. A list older than 10 minutes, from a server that has stopped, prints as unavailable.
 
-The list covers Builder, Advisor and Reviewer chats of active items on that computer:
+The list covers Builder, Advisor and Reviewer chats of active items on that computer, including items waiting in **Needs you**:
 
 - **Background tasks** the provider still reports as running, however quiet, and tasks heard from in the last 30 minutes, named by the task's own description. A stopped or failed chat's tasks are not listed.
 - **Detached processes**: members of a chat's process job whose parent has exited, such as a batch build started with `Start-Process`, `nohup … &` or by a shell that has since ended. They are named by executable and PID only. A chat's own CLI, its tools and its foreground commands are not listed. A daemon that a tool leaves behind (a Gradle daemon, `adb` server or file monitor) is detached too, so it keeps a wait going until it exits or the wait runs out.
 
 To give that work time, set **Pre-install wait (minutes)** in **Release → Deploy** to 1–120 and select **Save wait**. Before a deploy for that directory starts, Vibe then:
 
-- holds the deploy while anything on the list is running, and starts no deploy for that project meanwhile;
+- holds the deploy while anything on the list is running, and starts no deploy for that project meanwhile. A deploy of another project on the same computer waits for it too, even with its own wait off, because its restart would end the same work. It never waits past that drain's deadline;
 - tells each listed chat once that a restart is pending, with its deadline, so it can finish or park its run;
 - installs as soon as nothing is left, or when the wait runs out. In that case the deploy records what was still running, each affected item gets a note naming it, and each chat is told to rerun it after the restart.
 

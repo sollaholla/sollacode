@@ -791,6 +791,14 @@ export interface VibeStoreShape {
     nowMs: number,
     liveTaskThreadIds?: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
+  /**
+   * The waiting drain of another project on this host whose bound is still
+   * ahead, latest bound first. A restart for any deploy ends its work too.
+   */
+  readonly otherWaitingDeployDrain: (
+    projectId: ProjectId,
+    now: string,
+  ) => Effect.Effect<Option.Option<VibeDeployDrain>, ProjectionRepositoryError>;
   readonly clearDeployDrain: (
     projectId: ProjectId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

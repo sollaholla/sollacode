@@ -13810,6 +13810,55 @@ describe("VibeScheduler pre-install drain", () => {
     );
   });
 
+  for (const ahead of [true, false]) {
+    it.effect(
+      `${ahead ? "waits for" : "ignores"} another project's drain whose bound is ${ahead ? "ahead" : "past"}`,
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const sql = yield* SqlClient.SqlClient;
+            yield* startBackgroundTask(world, "Unity release build");
+            const nowMs = Date.parse(DateTime.formatIso(yield* DateTime.now));
+            const other = {
+              state: "waiting" as const,
+              minutes: 30,
+              startedAt: new Date(nowMs - 20 * MINUTE).toISOString(),
+              until: new Date(nowMs + (ahead ? 10 : -1) * MINUTE).toISOString(),
+              entries: [],
+              notifiedThreadIds: [],
+            };
+            yield* sql`INSERT INTO vibe_deploy_drains (project_id, started_at, release_id, drain_json)
+              VALUES ('project-other', ${other.startedAt}, 'other-release', ${JSON.stringify(other)})`;
+            // This board's own wait is off: only the other project's drain holds it.
+            const releaseId = yield* queueDeploy("v1.0.0");
+            yield* scheduler.drain;
+            if (!ahead) {
+              assert.lengthOf(deployThreads(world), 1);
+              return;
+            }
+            assert.lengthOf(
+              deployThreads(world),
+              0,
+              "its restart would end the other drain's work",
+            );
+            const held = Option.getOrThrow(yield* store.getRelease(releaseId));
+            assert.strictEqual(held.deployDrain?.state, "waiting");
+            assert.strictEqual(held.deployDrain?.until, other.until);
+            assert.strictEqual(held.deployDrain?.entries[0]?.label, "Unity release build");
+            // The other drain closed (its deploy started, failed or was cancelled).
+            yield* scheduler.drain;
+            assert.lengthOf(deployThreads(world), 1);
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(releaseId)).deployDrain?.state,
+              "off",
+            );
+          }),
+        ),
+    );
+  }
+
   it.effect("closes a drain whose deploy was cancelled so the next one waits in full", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {

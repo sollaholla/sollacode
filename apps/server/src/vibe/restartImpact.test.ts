@@ -83,7 +83,21 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
       yield* session("b".repeat(32), "vibe-item:build:b", { stopping: 1 });
       yield* session("c".repeat(32), "vibe-deploy:r:a", { item: null, release: "r" });
 
-      const entries = yield* collectRestartImpact(sql, NOW);
+      // A chat waiting on the person can still run its task.
+      yield* item("paused", "needs-you", "vibe-item:paused:a");
+      yield* thread("vibe-item:paused:a");
+      yield* task("vibe-item:paused:a", "bake", 10, "Light bake");
+      // A stopped chat's tasks are gone even without a completion report.
+      yield* item("stopped", "working", "vibe-item:stopped:a");
+      yield* thread("vibe-item:stopped:a");
+      yield* task("vibe-item:stopped:a", "gone", 10, "Stopped task");
+      yield* sql`INSERT INTO projection_thread_sessions (thread_id,status,updated_at)
+        VALUES ('vibe-item:stopped:a','stopped',${at(5)})`;
+      // A provider-reported task silent for longer than the stale window.
+      yield* item("quiet", "working", "vibe-item:quiet:a");
+      yield* thread("vibe-item:quiet:a");
+
+      const entries = yield* collectRestartImpact(sql, NOW, ["vibe-item:quiet:a"]);
       assert.deepStrictEqual(
         entries.map((entry) => [
           entry.kind,
@@ -95,6 +109,8 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact", (it) => {
         ]),
         [
           ["background-task", "Builder", "Release build", "Unity batch build", null, at(20)],
+          ["background-task", "Builder", "paused", "Light bake", null, at(10)],
+          ["background-task", "Builder", "quiet", "Background task", null, null],
           ["process", "Builder", "Release build", "Unity (41)", 41, "2026-12-14T01:30:00.500Z"],
           ["process", "Builder", "Release build", "42", 42, null],
         ],

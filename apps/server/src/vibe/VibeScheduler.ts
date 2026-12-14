@@ -29,7 +29,6 @@ import {
   type VibeDeployDrain,
   type VibeError,
   type VibeRestartImpactEntry,
-  VIBE_MAX_RESTART_IMPACT_ENTRIES,
   VIBE_NOTE_MAX_LENGTH,
   isVibeAdvisorThreadId,
   isVibeReviewThreadId,
@@ -5978,9 +5977,10 @@ export const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     for (const threadId of threadIds) {
-      const running = entries
-        .filter((entry) => entry.threadId === threadId)
-        .map((entry) => describeRestartImpactEntry(entry, nowMs));
+      const own = entries.filter((entry) => entry.threadId === threadId);
+      const role = own[0]?.role;
+      if (!role) continue;
+      const running = own.map((entry) => describeRestartImpactEntry(entry, nowMs));
       const shell = Option.getOrNull(yield* getShell(threadId));
       // A question or approval waits on the person; a message would answer it.
       // A chat the owner stopped, or one that failed, is not woken for this.
@@ -6004,7 +6004,7 @@ export const make = Effect.gen(function* () {
         messageId: MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}restart:${threadId}:${randomSuffix()}`,
         ),
-        text: vibeRestartPendingPrompt({ projectTitle, until, running }),
+        text: vibeRestartPendingPrompt({ projectTitle, until, running, role }),
         ...(activeTurnId !== null ? { expectedActiveTurnId: activeTurnId } : {}),
       }).pipe(Effect.ignoreCause({ log: true }));
     }
@@ -6017,6 +6017,33 @@ export const make = Effect.gen(function* () {
    * per-project drain start, and the live setting is read each time so the
    * owner can shorten or end a wait. With the setting off it never holds.
    */
+  /**
+   * A deploy that would start now still waits while another project on this
+   * host is draining, since its restart would end that work too. Only up to
+   * that drain's own bound, and only while something is running. The other
+   * project's gate tells the chats; this one only shows the wait.
+   */
+  const waitForOtherDrain = Effect.fn("VibeScheduler.waitForOtherDrain")(function* (
+    release: VibeReleaseRecord,
+    decision: VibeDeployDrain,
+    now: string,
+  ) {
+    if (decision.entries.length === 0) return decision;
+    const other = Option.getOrNull(yield* store.otherWaitingDeployDrain(release.projectId, now));
+    if (!other) return decision;
+    const shown: VibeDeployDrain = {
+      ...other,
+      entries: decision.entries,
+      notifiedThreadIds: decision.notifiedThreadIds,
+    };
+    yield* patchRelease(release, (current) =>
+      current.deployStatus === "queued" && !NodeUtil.isDeepStrictEqual(current.deployDrain, shown)
+        ? { ...current, deployDrain: shown }
+        : null,
+    );
+    return null;
+  });
+
   const decidePreInstallDrain = Effect.fn("VibeScheduler.decidePreInstallDrain")(function* (
     release: VibeReleaseRecord,
     board: VibeStoredBoard,
@@ -6034,41 +6061,40 @@ export const make = Effect.gen(function* () {
     const startedAt = open?.startedAt ?? now;
     const notifiedThreadIds = open?.drain?.notifiedThreadIds ?? [];
     if (minutes === 0) {
-      return {
-        state: "off",
-        minutes: 0,
-        startedAt,
-        until: null,
-        entries,
-        notifiedThreadIds,
-      } satisfies VibeDeployDrain;
+      return yield* waitForOtherDrain(
+        release,
+        { state: "off", minutes: 0, startedAt, until: null, entries, notifiedThreadIds },
+        now,
+      );
     }
     const untilMs = Date.parse(startedAt) + minutes * 60_000;
     const until = new Date(Number.isFinite(untilMs) ? untilMs : nowMs).toISOString();
     if (entries.length === 0 || !(nowMs < untilMs)) {
-      return {
-        state: entries.length === 0 ? "cleared" : "bound",
-        minutes,
-        startedAt,
-        until,
-        entries,
-        notifiedThreadIds,
-      } satisfies VibeDeployDrain;
+      return yield* waitForOtherDrain(
+        release,
+        {
+          state: entries.length === 0 ? "cleared" : "bound",
+          minutes,
+          startedAt,
+          until,
+          entries,
+          notifiedThreadIds,
+        },
+        now,
+      );
     }
+    // Chats with work listed now; a chat already told is not told again.
+    // The list holds at most 64 entries, so no listed chat is ever dropped.
+    const running = [...new Set(entries.map((entry) => entry.threadId))];
     const notified = new Set<string>(notifiedThreadIds);
-    const pending = [...new Set(entries.map((entry) => entry.threadId))].filter(
-      (threadId) => !notified.has(threadId),
-    );
+    const pending = running.filter((threadId) => !notified.has(threadId));
     const drain: VibeDeployDrain = {
       state: "waiting",
       minutes,
       startedAt,
       until,
       entries,
-      notifiedThreadIds: [...notifiedThreadIds, ...pending].slice(
-        0,
-        VIBE_MAX_RESTART_IMPACT_ENTRIES,
-      ),
+      notifiedThreadIds: running.filter((threadId) => notified.has(threadId)).concat(pending),
     };
     // One release shows and records the project's wait: the newest held one.
     // An older one still held in another workspace waits silently, so two
@@ -6099,12 +6125,7 @@ export const make = Effect.gen(function* () {
         });
       }
     }
-    yield* notifyRestartPending(
-      pending.filter((threadId) => drain.notifiedThreadIds.includes(threadId)),
-      entries,
-      context.title,
-      until,
-    );
+    yield* notifyRestartPending(pending, entries, context.title, until);
     return null;
   });
 

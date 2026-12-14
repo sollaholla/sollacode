@@ -601,6 +601,17 @@ const drainHeadline = (drain: VibeDeployDrain) => {
   }
 };
 
+/** Stable keys for drain rows. One chat can run two tasks with the same description. */
+function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number]>) {
+  const seen = new Map<string, number>();
+  return entries.map((item) => {
+    const base = `${item.threadId}:${item.kind}:${item.pid ?? item.label}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return { item, key: count === 0 ? base : `${base}#${count}` };
+  });
+}
+
 /** What the pre-install drain waited on, or what the restart ended. */
 function DeployDrainDetails({ drain }: { readonly drain: VibeDeployDrain }) {
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
@@ -628,8 +639,8 @@ function DeployDrainDetails({ drain }: { readonly drain: VibeDeployDrain }) {
       </p>
       {shown.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
-          {shown.map((item) => (
-            <li key={`${item.threadId}:${item.kind}:${item.pid ?? item.label}`}>
+          {drainEntryKeys(shown).map(({ item, key }) => (
+            <li key={key}>
               {item.role} · <RedactedInlineText text={item.itemTitle} /> ·{" "}
               {item.kind === "process" ? "detached process" : "background task"}{" "}
               <RedactedInlineText text={item.label} />
