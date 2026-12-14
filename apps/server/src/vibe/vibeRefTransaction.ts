@@ -2,7 +2,10 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeReadline from "node:readline";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+
+const VIBE_REF_TRANSACTION_COMMAND_TIMEOUT_MS = 120_000;
 
 export class VibeRefUpdateError extends Data.TaggedError("VibeRefUpdateError")<{
   readonly message: string;
@@ -131,7 +134,18 @@ export const openVibeRefTransaction = (
                 message: cause instanceof Error ? cause.message : String(cause),
                 cause,
               }),
-          });
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(VIBE_REF_TRANSACTION_COMMAND_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(
+                  new VibeRefUpdateError({
+                    message: `Git ref transaction timed out after ${Math.round(VIBE_REF_TRANSACTION_COMMAND_TIMEOUT_MS / 1000)}s.`,
+                    cause: expected,
+                  }),
+                ),
+            }),
+          );
         const transaction: VibeRefTransaction = {
           prepare: command("start\0", "start: ok").pipe(
             Effect.andThen(

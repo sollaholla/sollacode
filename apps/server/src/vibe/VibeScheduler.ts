@@ -25,6 +25,7 @@ import {
   type ChatAttachment,
   type ModelSelection,
   type OrchestrationThreadShell,
+  type ProjectId,
   type TurnId,
   type VibeAttentionKind,
   type VibeBoard,
@@ -74,8 +75,10 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -103,7 +106,7 @@ import {
   minWorktreeFreeDiskBytes,
   parsePositiveIntEnv,
 } from "./vibeStoragePolicy.ts";
-import { manageSparse, journalPath } from "./vibeSparse.ts";
+import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import {
   builderDiskPause,
@@ -187,6 +190,15 @@ export const VIBE_POLL_INTERVAL_MS = 2_000;
 /** How often the stall watchdog looks, and how often it repeats its warning while stuck. */
 export const VIBE_SCHEDULER_STALL_CHECK_MS = 15_000;
 export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
+/**
+ * Maximum time one item or deploy step may hold the drain loop before it is
+ * interrupted without awaiting and detached so other items can continue.
+ * Stays above the longest legitimate leaf bound (10-minute worktree creation,
+ * 2-minute git commands) and below `VIBE_SCHEDULER_STALL_MS` (15 minutes), so
+ * interruptible hangs self-heal before the host-wide stall banner fires while
+ * uninterruptible hangs isolate immediately and still surface on the banner.
+ */
+export const VIBE_SCHEDULER_STEP_TIMEOUT_MS = 12 * 60_000;
 export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
@@ -238,6 +250,10 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
 const VIBE_PROVIDER_BUSY_TIMEOUT_MS = 15_000;
 const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
 const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
+const VIBE_DISK_PROBE_TIMEOUT_MS = 30_000;
+const VIBE_STORAGE_RECLAIM_TIMEOUT_MS = 60_000;
+const VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS = 15_000;
+const VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS = 10_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
 /**
@@ -497,13 +513,59 @@ export const make = Effect.gen(function* () {
   const store = boards.store;
   const started = yield* Ref.make(false);
   const drainLock = yield* Semaphore.make(1);
+  /**
+   * Serializes merges and shared Release Agent claims per project and repository
+   * independently of `drainLock`, so a detached stuck merge never overlaps with
+   * another merge on the same project or repository and never blocks unrelated items.
+   */
+  const activeMergeLocks = yield* Ref.make(new Set<string>());
+  /** Items whose step fiber is still running (including detached timed-out steps). */
+  const inFlightItems = yield* Ref.make(new Set<VibeItemId>());
+  /** Releases whose deploy step fiber is still running, mapped to their project. */
+  const inFlightDeploys = yield* Ref.make(new Map<VibeReleaseId, ProjectId>());
+
+  const mergeLockKeys = (
+    projectId: ProjectId,
+    repositoryRoot: string | null,
+  ): ReadonlyArray<string> => {
+    const keys = [`project:${projectId}`];
+    if (repositoryRoot) keys.push(`repo:${pathKey(repositoryRoot)}`);
+    return keys;
+  };
+
+  const tryWithMergeLock = <A, E, R>(
+    keys: ReadonlyArray<string>,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<boolean, E, R> =>
+    Effect.acquireUseRelease(
+      Ref.modify(activeMergeLocks, (held) => {
+        if (keys.some((key) => held.has(key))) return [false, held] as const;
+        const next = new Set(held);
+        for (const key of keys) next.add(key);
+        return [true, next] as const;
+      }),
+      (acquired) => (acquired ? Effect.as(effect, true) : Effect.succeed(false)),
+      (acquired) =>
+        acquired
+          ? Ref.update(activeMergeLocks, (held) => {
+              const next = new Set(held);
+              for (const key of keys) next.delete(key);
+              return next;
+            })
+          : Effect.void,
+    );
 
   let nextPressureCleanup = 0;
   const reclaimStorageUnderPressure = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     if (now < nextPressureCleanup) return false;
     nextPressureCleanup = now + 60_000;
-    yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
+    yield* boards
+      .retireDoneWorktrees()
+      .pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_STORAGE_RECLAIM_TIMEOUT_MS)),
+        Effect.ignoreCause({ log: false }),
+      );
     return true;
   });
   const budget = makeWorktreeBudget(boards.git);
@@ -815,11 +877,12 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.ignoreCause({ log: false }));
 
   const settleRemainingDoneThreads = Effect.gen(function* () {
+    const inFlight = yield* Ref.get(inFlightItems);
     const doneItems = yield* store
       .listDoneItemsNeedingThreadSettle()
       .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
     for (const item of doneItems) {
-      if (settledDoneItems.has(item.itemId)) continue;
+      if (settledDoneItems.has(item.itemId) || inFlight.has(item.itemId)) continue;
       yield* settleDoneItemThreads(item);
     }
 
@@ -5729,7 +5792,10 @@ export const make = Effect.gen(function* () {
         case "reviewing":
           return yield* stepReviewing(item, board, context);
         case "merging":
-          return yield* stepMerging(item, board, context);
+          return yield* tryWithMergeLock(
+            mergeLockKeys(item.projectId, repositoryRoot),
+            stepMerging(item, board, context),
+          ).pipe(Effect.asVoid);
         default:
           return;
       }
@@ -5790,6 +5856,11 @@ export const make = Effect.gen(function* () {
           }
           const pause = yield* withWorktreeDisk(
             checkSpace(context.workspaceRoot, branch, board.projectId, true),
+          ).pipe(
+            Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+            Effect.map(
+              Option.getOrElse(() => "Worktree disk probe timed out; deferring new checkout."),
+            ),
           );
           if (pause !== null) {
             spaceBlockedBoards.add(board.projectId);
@@ -5945,6 +6016,9 @@ export const make = Effect.gen(function* () {
               if (
                 yield* withWorktreeDisk(
                   checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId, true),
+                ).pipe(
+                  Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+                  Effect.map(Option.getOrElse(() => "Worktree disk probe timed out.")),
                 )
               )
                 continue;
@@ -5955,7 +6029,12 @@ export const make = Effect.gen(function* () {
             if (!checked.has(branch))
               checked.set(
                 branch,
-                yield* withWorktreeDisk(checkSpace(workspaceRoot, branch, item.projectId, true)),
+                yield* withWorktreeDisk(
+                  checkSpace(workspaceRoot, branch, item.projectId, true),
+                ).pipe(
+                  Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+                  Effect.map(Option.getOrElse(() => "Worktree disk probe timed out.")),
+                ),
               );
             if (checked.get(branch) !== null) continue;
           }
@@ -7009,21 +7088,136 @@ export const make = Effect.gen(function* () {
     );
 
   /**
-   * Runs one part of a pass as the scheduler's current step. A pass steps every
-   * board on this host, so the boards report a step that outlives the stall
+   * Runs one part of a pass as a tracked scheduler step. A pass steps every
+   * board on this host, so the boards report any step that outlives the stall
    * bound. A stuck step never ends its span, so this record is what names it.
    */
   const inStep = <A, E, R>(
     step: Omit<VibeSchedulerStep, "startedAtMs">,
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
-    Clock.currentTimeMillis.pipe(
-      Effect.flatMap((startedAtMs) => boards.setSchedulerStep({ ...step, startedAtMs })),
-      Effect.andThen(effect),
-      Effect.ensuring(boards.setSchedulerStep(null)),
+    Effect.acquireUseRelease(
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((startedAtMs) => boards.beginSchedulerStep({ ...step, startedAtMs })),
+      ),
+      () => effect,
+      (clear) => clear,
     );
+
+  /**
+   * Runs an item or deploy step in a detached fiber with an upper bound. If the
+   * step exceeds `VIBE_SCHEDULER_STEP_TIMEOUT_MS`, interrupts it without awaiting
+   * the interruption so the rest of the host can keep moving, while keeping the
+   * step registered until the old fiber exits so it is never stepped concurrently
+   * and still appears on the stall banner if it ignores interruption.
+   */
+  const runIsolatedStep = (input: {
+    readonly step: Omit<VibeSchedulerStep, "startedAtMs">;
+    readonly tryAcquire: Effect.Effect<boolean>;
+    readonly release: Effect.Effect<void>;
+    readonly effect: Effect.Effect<void>;
+    readonly onTimeout: Effect.Effect<void>;
+  }): Effect.Effect<void> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const admitted = yield* input.tryAcquire;
+        if (!admitted) return;
+        const startedAtMs = yield* Clock.currentTimeMillis;
+        const clearStep = yield* boards.beginSchedulerStep({ ...input.step, startedAtMs });
+        let detached = false;
+        const done = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkDetach(
+          restore(input.effect).pipe(
+            Effect.ensuring(
+              input.release.pipe(
+                Effect.andThen(clearStep),
+                Effect.andThen(Deferred.succeed(done, undefined)),
+                Effect.andThen(Effect.suspend(() => (detached ? boards.wake : Effect.void))),
+              ),
+            ),
+          ),
+          { startImmediately: true },
+        );
+        const completed = yield* restore(
+          Deferred.await(done).pipe(
+            Effect.timeoutOption(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS)),
+          ),
+        ).pipe(
+          Effect.onInterrupt(() =>
+            Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
+              Effect.andThen(Effect.yieldNow),
+              Effect.andThen(Effect.yieldNow),
+              Effect.asVoid,
+            ),
+          ),
+        );
+        if (Option.isSome(completed) || (yield* Deferred.isDone(done))) return;
+        detached = true;
+        yield* Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
+          Effect.asVoid,
+        );
+        yield* restore(input.onTimeout).pipe(Effect.ignoreCause({ log: true }));
+      }),
+    );
+
   const stepItemNow = (item: VibeItemRecord) =>
-    inStep({ phase: "item", itemId: item.itemId, itemStatus: item.status }, stepItem(item));
+    runIsolatedStep({
+      step: { phase: "item", itemId: item.itemId, itemStatus: item.status },
+      tryAcquire: Ref.modify(inFlightItems, (active) => {
+        if (active.has(item.itemId)) return [false, active] as const;
+        const next = new Set(active);
+        next.add(item.itemId);
+        return [true, next] as const;
+      }),
+      release: Ref.update(inFlightItems, (active) => {
+        if (!active.has(item.itemId)) return active;
+        const next = new Set(active);
+        next.delete(item.itemId);
+        return next;
+      }),
+      effect: stepItem(item),
+      onTimeout: Effect.gen(function* () {
+        const minutes = Math.round(VIBE_SCHEDULER_STEP_TIMEOUT_MS / 60_000);
+        yield* Effect.logWarning("vibe.scheduler.item-step-timed-out", {
+          itemId: item.itemId,
+          projectId: item.projectId,
+          status: item.status,
+          timeoutMs: VIBE_SCHEDULER_STEP_TIMEOUT_MS,
+        });
+        yield* note(
+          item,
+          `Scheduler step timed out after ${minutes} minutes while ${item.status}; skipping this item until the stuck step finishes so other items can continue.`,
+        ).pipe(
+          Effect.andThen(boards.changed(item.projectId)),
+          Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
+          Effect.asVoid,
+        );
+      }),
+    });
+
+  const stepDeployNow = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
+    runIsolatedStep({
+      step: { phase: "deploy", releaseId: release.releaseId },
+      tryAcquire: Ref.modify(inFlightDeploys, (active) => {
+        if (active.has(release.releaseId)) return [false, active] as const;
+        const next = new Map(active);
+        next.set(release.releaseId, release.projectId);
+        return [true, next] as const;
+      }),
+      release: Ref.update(inFlightDeploys, (active) => {
+        if (!active.has(release.releaseId)) return active;
+        const next = new Map(active);
+        next.delete(release.releaseId);
+        return next;
+      }),
+      effect: stepDeploy(release, runningDeployProjects),
+      onTimeout: Effect.logWarning("vibe.scheduler.deploy-step-timed-out", {
+        releaseId: release.releaseId,
+        projectId: release.projectId,
+        deployStatus: release.deployStatus ?? "none",
+        timeoutMs: VIBE_SCHEDULER_STEP_TIMEOUT_MS,
+      }),
+    });
 
   // The restart-impact file is refreshed at most this often, and rewritten
   // only when the list changes or the last check is getting old.
@@ -7046,9 +7240,12 @@ export const make = Effect.gen(function* () {
     const stateDir = serverConfig.value.stateDir;
     yield* Effect.tryPromise(() =>
       writeRestartImpactFile(stateDir, new Date(nowMs).toISOString(), entries),
-    );
+    ).pipe(Effect.timeout(Duration.millis(VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS)));
     restartImpactWritten = { body, at: nowMs };
-  }).pipe(Effect.ignoreCause({ log: true }));
+  }).pipe(
+    Effect.timeout(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
+    Effect.ignoreCause({ log: true }),
+  );
 
   const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
@@ -7058,11 +7255,11 @@ export const make = Effect.gen(function* () {
         .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
         .map((entry) => entry.projectId),
     );
+    for (const projectId of (yield* Ref.get(inFlightDeploys)).values()) {
+      runningDeployProjects.add(projectId);
+    }
     for (const release of activeDeploys) {
-      yield* inStep(
-        { phase: "deploy", releaseId: release.releaseId },
-        stepDeploy(release, runningDeployProjects),
-      );
+      yield* stepDeployNow(release, runningDeployProjects);
     }
     // A drain whose project has no queued deploy left (failed, cancelled or
     // rejected) closes, so the next deploy waits its full bound.
@@ -7086,7 +7283,10 @@ export const make = Effect.gen(function* () {
     }
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
     // and clear settledDoneItems for any item that re-entered active work.
-    const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
+    const activeItemIds = new Set<string>([
+      ...claimed.map((item) => item.itemId),
+      ...(yield* Ref.get(inFlightItems)),
+    ]);
     const activeThreadIds = new Set<string>();
     for (const item of claimed) {
       settledDoneItems.delete(item.itemId);

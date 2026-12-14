@@ -11,7 +11,7 @@ import {
   isVibeDeployThreadId,
   VIBE_MAX_NOTES_PER_ITEM,
 } from "@t3tools/contracts";
-import { Clock, DateTime, Effect, Semaphore, Schema, Option } from "effect";
+import { Clock, DateTime, Duration, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import {
   prepareProcessSession,
@@ -79,6 +79,11 @@ export function spawnTurnProcess<A, E, R>(
       }),
   );
 }
+
+/** Bound process-host inspection, signaling, and filesystem probes so `exclusive` cannot wedge. */
+export const VIBE_PROCESS_INSPECT_TIMEOUT_MS = 20_000;
+export const VIBE_PROCESS_STOP_TIMEOUT_MS = 20_000;
+export const VIBE_PROCESS_IO_TIMEOUT_MS = 10_000;
 
 /** Failure of a Vibe process binding, admission or recovery step. */
 export class VibeProcessError extends Schema.TaggedErrorClass<VibeProcessError>()(
@@ -225,7 +230,13 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       if (launching.has(row.token) || spawning.has(row.token)) starting.add(row.token);
       if (!launching.has(row.token)) forgetProcessSession(row.thread_id, row.token);
     }
-    const results = yield* Effect.tryPromise(() => host.inspect(valid));
+    const results = yield* Effect.tryPromise(() => host.inspect(valid)).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS),
+        orElse: () =>
+          Effect.fail(new VibeProcessError({ detail: "Timed out inspecting Vibe jobs" })),
+      }),
+    );
     if (sample && !cursor) nextSample = now + 15000;
     for (const row of valid) {
       const token = row.token;
@@ -254,7 +265,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       }
       const evidence =
         row.notice === null && !row.retiring
-          ? yield* Effect.promise(() => partialEvidence(row.worktree, row.checkout, row.started))
+          ? yield* Effect.promise(() =>
+              partialEvidence(row.worktree, row.checkout, row.started),
+            ).pipe(
+              Effect.timeoutOption(Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS)),
+              Effect.map(Option.getOrElse(() => [])),
+            )
           : [];
       const evidenceCount = row.evidence_count ?? evidence.length;
       const note =
@@ -318,6 +334,11 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       );
       if (row.stopping && live.length) {
         yield* Effect.tryPromise(() => host.stop(row, live)).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.millis(VIBE_PROCESS_STOP_TIMEOUT_MS),
+            orElse: () =>
+              Effect.fail(new VibeProcessError({ detail: "Timed out stopping Vibe jobs" })),
+          }),
           Effect.catch(() => Effect.logWarning("Vibe job stop failed, retrying")),
         );
       }
@@ -372,9 +393,26 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     birth: string,
   ) {
     const identity = pid + ":" + birth;
-    if (phase === "darwin" && !(yield* Effect.tryPromise(() => verifyDarwinRoot(pid, birth))))
+    if (
+      phase === "darwin" &&
+      !(yield* Effect.tryPromise(() => verifyDarwinRoot(pid, birth)).pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS)),
+        Effect.map(Option.getOrElse(() => false)),
+      ))
+    )
       return false;
-    const boot = phase === "darwin" ? yield* Effect.tryPromise(darwinBoot) : "";
+    const boot =
+      phase === "darwin"
+        ? yield* Effect.tryPromise(darwinBoot).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(
+                  new VibeProcessError({ detail: "Timed out reading Darwin boot identity" }),
+                ),
+            }),
+          )
+        : "";
     return yield* exclusive(
       Effect.gen(function* () {
         if (currentSession(thread) !== token) return false;
@@ -401,6 +439,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         if (!prior || prior.launcher === identity) return false;
         const members = yield* Effect.tryPromise(() =>
           host.inspect([{ thread_id: thread, token, launcher: prior.launcher }]),
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS),
+            orElse: () =>
+              Effect.fail(new VibeProcessError({ detail: "Timed out checking Vibe launcher" })),
+          }),
         );
         if (members.get(token)?.some((p) => p.pid + ":" + p.started === prior.launcher))
           return false;
@@ -439,7 +483,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         const token = NodeCrypto.randomBytes(16).toString("hex");
         const started = yield* Clock.currentTimeMillis;
         const root =
-          cwd && cwd.length <= 4096 ? yield* Effect.promise(() => checkoutIdentity(cwd)) : null;
+          cwd && cwd.length <= 4096
+            ? yield* Effect.promise(() => checkoutIdentity(cwd)).pipe(
+                Effect.timeoutOption(Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS)),
+                Effect.map(Option.getOrElse(() => null)),
+              )
+            : null;
         // Open the listener before mutating durable ownership. Publish the
         // binding only after commit, and close it if registration fails.
         const run = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -475,6 +524,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             prepareProcessSession(thread, token, (phase, pid, birth) =>
               run(admit(thread, token, phase, pid, birth)),
             ),
+          ).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(new VibeProcessError({ detail: "Timed out opening Vibe launch gate" })),
+            }),
           ),
           () => register,
           (prepared, exit) =>

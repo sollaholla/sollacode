@@ -22,14 +22,22 @@ import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as LaunchGate from "./launchGate.ts";
 import * as Data from "effect/Data";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
-import { decodeSnapshot, makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+import {
+  decodeSnapshot,
+  makeProcessRegistry,
+  spawnTurnProcess,
+  VIBE_PROCESS_INSPECT_TIMEOUT_MS,
+  VIBE_PROCESS_STOP_TIMEOUT_MS,
+} from "./processRegistry.ts";
 import * as Option from "effect/Option";
 import { windowsJobCommand } from "./windowsJobs.ts";
 
@@ -156,6 +164,63 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         snapshot: string;
       }>`SELECT snapshot FROM vibe_process_sessions WHERE token=${a}`;
       assert.include(saved?.snapshot, "runner");
+    }),
+  );
+  it.effect("bounds hung host.inspect and host.stop calls so the exclusive lock cannot wedge", () =>
+    Effect.gen(function* () {
+      const { sql, start, live } = yield* fixture;
+      const token = yield* start("vibe-item:a", 110);
+      let hangInspect = true;
+      let hangStop = true;
+      let inspectCalls = 0;
+      let stopCalls = 0;
+      let resolveInspectEntered: (() => void) | undefined;
+      let resolveStopEntered: (() => void) | undefined;
+      const inspectEntered = new Promise<void>((resolve) => {
+        resolveInspectEntered = resolve;
+      });
+      const stopEntered = new Promise<void>((resolve) => {
+        resolveStopEntered = resolve;
+      });
+      const registry = makeProcessRegistry(sql, "first", {
+        inspect: async (owners) => {
+          inspectCalls += 1;
+          if (hangInspect) {
+            resolveInspectEntered?.();
+            return await new Promise<Map<string, JobProcess[]>>(() => undefined);
+          }
+          return new Map(owners.map(({ token: t }) => [t, live.get(t) ?? []]));
+        },
+        stop: async (owner) => {
+          stopCalls += 1;
+          if (hangStop) {
+            resolveStopEntered?.();
+            return await new Promise<void>(() => undefined);
+          }
+          live.delete(owner.token);
+        },
+      });
+      yield* registry.stop("vibe-item:a");
+
+      // First sweep hangs in host.inspect -> times out at VIBE_PROCESS_INSPECT_TIMEOUT_MS and releases lock.
+      const sweep1 = yield* Effect.forkChild(registry.sweep);
+      yield* Effect.promise(() => inspectEntered);
+      yield* TestClock.adjust(Duration.millis(VIBE_PROCESS_INSPECT_TIMEOUT_MS));
+      yield* Fiber.join(sweep1);
+      assert.strictEqual(inspectCalls, 1);
+
+      // Next sweep inspects cleanly, then hangs in host.stop -> times out at VIBE_PROCESS_STOP_TIMEOUT_MS.
+      hangInspect = false;
+      const sweep2 = yield* Effect.forkChild(registry.sweep);
+      yield* Effect.promise(() => stopEntered);
+      yield* TestClock.adjust(Duration.millis(VIBE_PROCESS_STOP_TIMEOUT_MS));
+      yield* Fiber.join(sweep2);
+      assert.strictEqual(stopCalls, 1);
+
+      // Registry is still healthy: third sweep completes stop and settles the session.
+      hangStop = false;
+      yield* registry.sweep;
+      assert.isFalse(live.has(token));
     }),
   );
   it.effect(

@@ -6,6 +6,7 @@ import { NonNegativeInt, type VibeStorageCleanupResult } from "@t3tools/contract
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -45,7 +46,10 @@ export const destinationFreeBytes = (directory: string) =>
     const stats = await NodeFSP.statfs(path);
     const free = stats.bavail * stats.bsize;
     return Number.isFinite(free) && free >= 0 && stats.bsize > 0 ? free : null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => null),
+  );
 
 // Leave room to finish writes and avoid restarting a large build as soon as it stops.
 export function builderDiskPause(free: number | null, reserve: number, running: boolean) {
