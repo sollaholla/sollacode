@@ -65,6 +65,7 @@ type MaintenanceServerHandlers = Pick<
   | typeof WS_METHODS.serverDeleteChatHistory
   | typeof WS_METHODS.serverScheduleDatabaseCompaction
   | typeof WS_METHODS.serverCancelDatabaseCompaction
+  | typeof WS_METHODS.serverReclaimDatabaseSpace
   | typeof WS_METHODS.serverStartHostRepair
   | typeof WS_METHODS.serverSignalProcess
   | typeof WS_METHODS.subscribeHostVitals
@@ -444,6 +445,10 @@ export const makeMaintenanceServerHandlers = (
         }),
       [WS_METHODS.serverCancelDatabaseCompaction]: (_input) =>
         observeRpcEffect(WS_METHODS.serverCancelDatabaseCompaction, databaseStorage.cancel, {
+          "rpc.aggregate": "server",
+        }),
+      [WS_METHODS.serverReclaimDatabaseSpace]: (_input) =>
+        observeRpcEffect(WS_METHODS.serverReclaimDatabaseSpace, databaseStorage.reclaim, {
           "rpc.aggregate": "server",
         }),
       [WS_METHODS.serverStartHostRepair]: (input) =>

@@ -3,8 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   databaseCompactionConfirmMessage,
+  databaseReclaimConfirmMessage,
   describeCompactionResult,
   describeDatabaseStorage,
+  describeReclaimResult,
   formatCompactionEstimate,
   formatStorageBytes,
 } from "./databaseStorage.ts";
@@ -150,5 +152,71 @@ describe("databaseCompactionConfirmMessage", () => {
     expect(message).toContain("shrink from 20.2 GB to about 8.8 GB");
     expect(message).toContain("about 5 minutes");
     expect(message).toContain("original is kept if anything goes wrong");
+  });
+});
+
+describe("live reclaim", () => {
+  const incremental: DatabaseStorageStatus = {
+    ...status,
+    walBytes: 48_000_000,
+    autoVacuum: "incremental",
+  };
+
+  it("offers Reclaim now on an incremental database instead of compaction", () => {
+    const view = describeDatabaseStorage(incremental);
+    expect(view.summary).toBe(
+      "20.2 GB on disk (48.0 MB write-ahead log) · 11.4 GB (56%) is free space that can be returned now",
+    );
+    expect(view.reclaimNow).toBe(true);
+    expect(view.compactionNeeded).toBe(false);
+    expect(view.diskWarning).toBeNull();
+    expect(view.requirement).toContain("while Solla Code keeps running");
+    expect(databaseReclaimConfirmMessage(incremental)).toBe(
+      "Reclaim database space now? This will return up to 11.4 GB of free space to the disk and fold the 48.0 MB write-ahead log into the database. Solla Code keeps running; the work pauses between small batches and stops after a minute. Nothing is deleted: every chat, message, and setting is kept, and stopping part way is safe.",
+    );
+  });
+
+  it("keeps compaction for a database that is not incremental, and offers WAL truncation only when it is large", () => {
+    const none = describeDatabaseStorage({ ...status, autoVacuum: "none" });
+    expect(none.reclaimNow).toBe(false);
+    expect(none.compactionNeeded).toBe(true);
+    expect(none.requirement).toContain("Afterwards, free space can be returned without a restart.");
+    expect(
+      describeDatabaseStorage({ ...status, autoVacuum: "none", walBytes: 40_000_000 }).reclaimNow,
+    ).toBe(true);
+    // An older server without the reclaim RPC never gets the button.
+    expect(describeDatabaseStorage({ ...status, walBytes: 40_000_000 }).reclaimNow).toBe(false);
+  });
+
+  it("describes what a run returned and what is left", () => {
+    expect(
+      describeReclaimResult({
+        beforeBytes: Math.round(20.2 * GB),
+        afterBytes: Math.round(14.2 * GB),
+        reclaimedBytes: Math.round(6 * GB),
+        remainingFreeBytes: Math.round(5.4 * GB),
+        complete: false,
+        walTruncated: true,
+        status: incremental,
+      }),
+    ).toEqual({
+      title: "Returned 6.0 GB to the disk",
+      detail: "20.2 GB → 14.2 GB. 5.4 GB of free space is left; run it again to continue.",
+    });
+    expect(
+      describeReclaimResult({
+        beforeBytes: 1000,
+        afterBytes: 1000,
+        reclaimedBytes: 0,
+        remainingFreeBytes: 4096,
+        complete: true,
+        walTruncated: false,
+        status: { ...status, autoVacuum: "none" },
+      }),
+    ).toEqual({
+      title: "No space was returned",
+      detail:
+        "1.0 KB → 1.0 KB. The write-ahead log was in use and will shrink on its own once it is idle. Compact the database once to return free pages without a restart from then on.",
+    });
   });
 });

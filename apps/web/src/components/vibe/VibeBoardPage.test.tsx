@@ -582,6 +582,7 @@ function makeSnapshot(overrides: {
       autoReleaseReview: true,
       deployQueuePolicy: "every" as const,
       autoDeploySettleMinutes: 0,
+      preInstallDrainMinutes: 0,
       deployMode: "manual",
       deployWorkflowFiles: [],
       deployPrompt: null,

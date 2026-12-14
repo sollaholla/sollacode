@@ -13,6 +13,8 @@ import * as Schema from "effect/Schema";
 import { ServerConfig } from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
+  cleanUpOrphanedVibeWorktree,
+  cleanUpPartialVibeWorktree,
   cleanUpVibeItem,
   cleanUpVibeItemDetailed,
   commitAcknowledgedVibeCheckout,
@@ -1189,40 +1191,78 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
-  it.effect("never offers automatic removal of an orphan, even with a merged Vibe branch", () =>
-    Effect.gen(function* () {
-      initRepo();
-      const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
-      const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
-      NodeFS.mkdirSync(repoBucket, { recursive: true });
+  it.effect(
+    "marks clean merged Vibe orphans and empty leftover dirs auto-removable while protecting dirty, unmerged, and active worktrees",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
+        const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
+        NodeFS.mkdirSync(repoBucket, { recursive: true });
 
-      const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
-      const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
-      const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
-      const activeWt = NodePath.join(repoBucket, "vibe-active-item");
+        const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
+        const emptyLeftover = NodePath.join(repoBucket, "vibe-empty-leftover");
+        const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
+        const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
+        const activeWt = NodePath.join(repoBucket, "vibe-active-item");
 
-      git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
-      git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
-      write(dirtyOrphan, "wip.txt", "dirty\n");
-      git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
-      write(unmergedOrphan, "unmerged.txt", "unmerged\n");
-      git(unmergedOrphan, "add", "--all");
-      git(unmergedOrphan, "commit", "--message", "unmerged");
-      git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
+        git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
+        NodeFS.mkdirSync(emptyLeftover, { recursive: true });
+        git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
+        write(dirtyOrphan, "wip.txt", "dirty\n");
+        git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
+        write(unmergedOrphan, "unmerged.txt", "unmerged\n");
+        git(unmergedOrphan, "add", "--all");
+        git(unmergedOrphan, "commit", "--message", "unmerged");
+        git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
 
-      const result = yield* inspectOrphanedVibeWorktrees(runner, {
-        root: repo,
-        worktreesDir: worktreesRoot,
-        baseBranch: "main",
-        trackedWorktreePaths: new Set([activeWt]),
-      });
-      expect(result).toHaveLength(3);
-      expect(result.every((entry) => !entry.removableCleanly)).toBe(true);
-      expect(NodeFS.existsSync(cleanOrphan)).toBe(true);
-      expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
-      expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
-      expect(NodeFS.existsSync(activeWt)).toBe(true);
-    }),
+        const result = yield* inspectOrphanedVibeWorktrees(runner, {
+          root: repo,
+          worktreesDir: worktreesRoot,
+          baseBranch: "main",
+          trackedWorktreePaths: new Set([activeWt]),
+        });
+        expect(result).toHaveLength(4);
+        expect(result.find((e) => e.worktreePath === cleanOrphan)?.removableCleanly).toBe(true);
+        expect(result.find((e) => e.worktreePath === emptyLeftover)?.removableCleanly).toBe(true);
+        expect(result.find((e) => e.worktreePath === dirtyOrphan)?.removableCleanly).toBe(false);
+        expect(result.find((e) => e.worktreePath === unmergedOrphan)?.removableCleanly).toBe(false);
+
+        const removedClean = yield* cleanUpOrphanedVibeWorktree(runner, {
+          root: repo,
+          worktree: cleanOrphan,
+          branch: "vibe/clean-orphan",
+          baseBranch: "main",
+          stillInactive: Effect.succeed(true),
+        });
+        expect(removedClean.worktreeRemoved).toBe(true);
+        expect(removedClean.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(cleanOrphan)).toBe(false);
+
+        const removedEmpty = yield* cleanUpOrphanedVibeWorktree(runner, {
+          root: repo,
+          worktree: emptyLeftover,
+          branch: null,
+          baseBranch: "main",
+        });
+        expect(removedEmpty.worktreeRemoved).toBe(true);
+        expect(NodeFS.existsSync(emptyLeftover)).toBe(false);
+
+        // Partial locked worktree from a failed/timed-out setup is unlocked and removed cleanly.
+        const lockedStub = NodePath.join(repoBucket, "vibe-locked-stub");
+        git(repo, "worktree", "add", "--lock", "-b", "vibe/locked-stub", lockedStub, "main");
+        yield* cleanUpPartialVibeWorktree(runner, {
+          root: repo,
+          branch: "vibe/locked-stub",
+          baseBranch: "main",
+        });
+        expect(NodeFS.existsSync(lockedStub)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/locked-stub")).toBe("");
+
+        expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
+        expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
+        expect(NodeFS.existsSync(activeWt)).toBe(true);
+      }),
   );
 
   it.effect("requires fresh confirmation when a target rewind leaves the same HEAD unmerged", () =>

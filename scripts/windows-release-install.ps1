@@ -520,6 +520,52 @@ function Restore-InstalledApp {
   }
 }
 
+# Names the Vibe work this restart ends, from the restart-impact file the
+# running server keeps in its state directory, so the deploy summary shows
+# lost work. Display only: it never waits for, stops or looks up a process,
+# and an unreadable file never delays or fails the install.
+function Get-VibeRestartImpactPath {
+  $base = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.solla-code' }
+  Join-Path $base 'userdata\vibe-restart-impact.json'
+}
+function Format-VibeText($Value, [int]$Max) {
+  # PowerShell 7 reads ISO timestamps in JSON as dates; 5.1 keeps strings.
+  if ($Value -is [datetime]) { $Value = $Value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") }
+  $text = ([string]$Value) -replace '[\x00-\x1f\x7f]+', ' '
+  if ($text.Length -gt $Max) { $text = $text.Substring(0, $Max - 1) + '...' }
+  $text
+}
+function Write-VibeRestartImpact([string]$Path) {
+  try {
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($file.Length -gt 262144) { return 'Vibe restart impact: unavailable (file too large).' }
+    $data = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entries = @($data.entries | Where-Object { $null -ne $_ })
+    $checked = Format-VibeText $data.checkedAt 40
+    # The server rewrites the list every 5 minutes; an older one is from a server that stopped.
+    $checkedAt = [datetime]::MinValue
+    if (-not [datetime]::TryParse($checked, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$checkedAt) -or
+        ([datetime]::UtcNow - $checkedAt).TotalMinutes -gt 10) {
+      return "Vibe restart impact: unavailable (the list from $checked is out of date)."
+    }
+    if ($entries.Count -eq 0) { return "Vibe restart impact (checked $checked): no Vibe background tasks or detached worker processes running." }
+    $lines = @("Vibe restart impact (checked $checked): this restart ends $($entries.Count) running Vibe job(s):")
+    foreach ($entry in ($entries | Select-Object -First 64)) {
+      $kind = if ($entry.kind -eq 'process') { 'detached process' } else { 'background task' }
+      $since = if ($entry.startedAt) { ', since ' + (Format-VibeText $entry.startedAt 40) } else { '' }
+      $lines += ('- {0} chat of "{1}": {2} {3}{4}' -f (Format-VibeText $entry.role 16), (Format-VibeText $entry.itemTitle 160), $kind, (Format-VibeText $entry.label 120), $since)
+    }
+    $lines -join [Environment]::NewLine
+  } catch [System.Management.Automation.ItemNotFoundException] {
+    'Vibe restart impact: unavailable (no list from the running server).'
+  } catch {
+    'Vibe restart impact: unavailable (unreadable list).'
+  }
+}
+
+try { Write-Output (Write-VibeRestartImpact (Get-VibeRestartImpactPath)) }
+catch { Write-Output 'Vibe restart impact: unavailable.' }
+
 try {
   $wslProcesses = @(Get-AppWslProcesses)
   Request-AppQuit

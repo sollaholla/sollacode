@@ -42,6 +42,7 @@ import { repoPathProblem } from "./repoPaths.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
+import { isReviewOpenToReviewer } from "../ownerQuestionReview.ts";
 
 export class VibeVerificationError extends Data.TaggedError("VibeVerificationError")<{
   readonly detail: string;
@@ -220,24 +221,199 @@ const isRegularFile = (target: string): boolean => {
   }
 };
 
+export const isWindowsAppAliasStub = (candidatePath: string): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").toLowerCase();
+  return normalized.includes("\\microsoft\\windowsapps\\");
+};
+
+export const windowsNpmCodexCandidates = (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const npmRoots = [
+    NodePath.win32.join(appData, "npm", "node_modules"),
+    NodePath.win32.join(localAppData, "pnpm", "global", "5", "node_modules"),
+    NodePath.win32.join(home, ".npm-global", "node_modules"),
+  ];
+  const archSubpaths = [
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex",
+      "node_modules",
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+    NodePath.win32.join(
+      "@openai",
+      "codex-win32-arm64",
+      "vendor",
+      "aarch64-pc-windows-msvc",
+      "codex",
+      "codex.exe",
+    ),
+  ];
+  const results: string[] = [
+    NodePath.win32.join(home, ".local", "bin", "codex.exe"),
+    NodePath.win32.join(localAppData, "Programs", "codex", "codex.exe"),
+  ];
+  for (const root of npmRoots) {
+    for (const sub of archSubpaths) {
+      results.push(NodePath.win32.join(root, sub));
+    }
+  }
+  return results;
+};
+
+export const windowsPnpmCandidates = (
+  nodeBin: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home: string = NodeOS.homedir(),
+): string[] => {
+  const appData = env.APPDATA ?? NodePath.win32.join(home, "AppData", "Roaming");
+  const localAppData = env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  return [
+    NodePath.win32.join(localAppData, "pnpm", "pnpm.exe"),
+    NodePath.win32.join(home, ".local", "share", "pnpm", "pnpm.exe"),
+    NodePath.win32.join(appData, "npm", "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(NodePath.win32.dirname(nodeBin), "node_modules", "pnpm", "bin", "pnpm.cjs"),
+    NodePath.win32.join(
+      NodePath.win32.dirname(nodeBin),
+      "node_modules",
+      "corepack",
+      "dist",
+      "pnpm.js",
+    ),
+  ];
+};
+
+export const windowsNpmCliCandidates = (nodeBin: string, cli: "npm" | "npx"): string[] => {
+  const file = cli === "npm" ? "npm-cli.js" : "npx-cli.js";
+  return [
+    NodePath.win32.join(NodePath.win32.dirname(nodeBin), "node_modules", "npm", "bin", file),
+    NodePath.win32.join("C:\\Program Files\\nodejs", "node_modules", "npm", "bin", file),
+  ];
+};
+
+export const isBroadWindowsReadRoot = (
+  candidatePath: string,
+  home: string = NodeOS.homedir(),
+): boolean => {
+  const normalized = candidatePath.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const normHome = home.replaceAll("/", "\\").replace(/\\+$/u, "").toLowerCase();
+  const broad = new Set([
+    "c:\\program files",
+    "c:\\program files (x86)",
+    "c:\\programdata",
+    "c:\\windows",
+    "c:\\users",
+    normHome,
+    `${normHome}\\appdata`,
+    `${normHome}\\appdata\\local`,
+    `${normHome}\\appdata\\roaming`,
+    `${normHome}\\appdata\\local\\programs`,
+  ]);
+  return broad.has(normalized);
+};
+
 const trustedHostSearchDirs = (checkouts: ReadonlyArray<string | null | undefined>): string[] => {
   const home = NodeOS.homedir();
+  const localAppData = process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
   const candidates = isWindows
     ? [
         ...(process.env.PATH ?? "").split(";"),
         "C:\\Program Files\\nodejs",
+        "C:\\Program Files\\Git\\cmd",
         "C:\\Program Files\\Git\\mingw64\\bin",
         "C:\\Program Files\\Git\\usr\\bin",
+        "C:\\ProgramData\\miniconda3",
+        "C:\\ProgramData\\miniconda3\\Scripts",
+        NodePath.win32.join(home, "miniconda3"),
+        NodePath.win32.join(home, "miniconda3", "Scripts"),
+        NodePath.win32.join(localAppData, "pnpm"),
+        NodePath.win32.join(home, ".local", "bin"),
+        NodePath.win32.join(home, ".cargo", "bin"),
+        "C:\\Program Files\\Go\\bin",
+        "C:\\Program Files\\dotnet",
       ]
     : [
+        ...(process.env.PATH ?? "").split(":"),
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
+        ...(process.env.FLUTTER_ROOT ? [NodePath.join(process.env.FLUTTER_ROOT, "bin")] : []),
+        NodePath.join(home, "flutter", "bin"),
+        NodePath.join(home, "fvm", "default", "bin"),
+        "/opt/homebrew/share/flutter/bin",
         NodePath.join(home, ".local", "bin"),
+        NodePath.join(home, ".pyenv", "shims"),
         NodePath.join(home, ".bun", "bin"),
         NodePath.join(home, ".cargo", "bin"),
-        ...(process.env.PATH ?? "").split(":"),
+        "/usr/local/go/bin",
+        NodePath.join(home, "go", "bin"),
       ];
   const seen = new Set<string>();
   const dirs: string[] = [];
@@ -259,9 +435,11 @@ const findHostBinary = (
 ): string | undefined => {
   const tryPath = (candidate: string | undefined): string | undefined => {
     if (!candidate) return undefined;
+    if (isWindows && isWindowsAppAliasStub(candidate)) return undefined;
     if (!isRegularFile(candidate)) return undefined;
     const real = realPathSafe(candidate);
     if (!real || !isRegularFile(real)) return undefined;
+    if (isWindows && isWindowsAppAliasStub(real)) return undefined;
     if (!outsideCheckouts(real, checkouts)) return undefined;
     return real;
   };
@@ -280,11 +458,14 @@ const findHostBinary = (
 
 const discoverHostGit = (
   checkouts: ReadonlyArray<string | null | undefined>,
+  configuredPaths: ReadonlyArray<string> = [],
 ): string | undefined => {
-  const explicit: Array<string | undefined> = [];
+  const explicit: Array<string | undefined> = [...configuredPaths];
   if (isWindows) {
     explicit.push(
+      "C:\\Program Files\\Git\\cmd\\git.exe",
       "C:\\Program Files\\Git\\mingw64\\bin\\git.exe",
+      "C:\\Program Files (x86)\\Git\\cmd\\git.exe",
       "C:\\Program Files (x86)\\Git\\mingw64\\bin\\git.exe",
     );
   } else {
@@ -302,19 +483,41 @@ const discoverHostGit = (
   return findHostBinary(isWindows ? ["git.exe"] : ["git"], explicit, checkouts);
 };
 
-const discoverHostCodex = (
+const discoverWindowsDartSdk = (
   checkouts: ReadonlyArray<string | null | undefined>,
-): string | undefined => {
+):
+  | { readonly dartExe: string; readonly flutterRoot?: string; readonly flutterSnapshot?: string }
+  | undefined => {
   const home = NodeOS.homedir();
-  const explicit = isWindows
-    ? [process.env.CODEX_BINARY, NodePath.join(home, ".local", "bin", "codex.exe")]
-    : [
-        process.env.CODEX_BINARY,
-        NodePath.join(home, ".local", "bin", "codex"),
-        "/opt/homebrew/bin/codex",
-        "/usr/local/bin/codex",
-      ];
-  return findHostBinary(isWindows ? ["codex.exe", "codex"] : ["codex"], explicit, checkouts);
+  const localAppData = process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local");
+  const extraFlutterBins = [
+    process.env.FLUTTER_ROOT ? NodePath.win32.join(process.env.FLUTTER_ROOT, "bin") : undefined,
+    "C:\\flutter\\bin",
+    "C:\\src\\flutter\\bin",
+    "C:\\tools\\flutter\\bin",
+    "C:\\dev\\flutter\\bin",
+    "D:\\flutter\\bin",
+    NodePath.win32.join(home, "flutter", "bin"),
+    NodePath.win32.join(localAppData, "flutter", "bin"),
+  ].filter((entry): entry is string => Boolean(entry));
+  const searchDirs = [...new Set([...trustedHostSearchDirs(checkouts), ...extraFlutterBins])];
+  for (const dir of searchDirs) {
+    const candidate = NodePath.join(dir, "cache", "dart-sdk", "bin", "dart.exe");
+    const real = isRegularFile(candidate) ? realPathSafe(candidate) : undefined;
+    if (real && outsideCheckouts(real, checkouts)) {
+      const flutterRoot = realPathSafe(NodePath.dirname(dir));
+      const snapshot = NodePath.join(dir, "cache", "flutter_tools.snapshot");
+      const realSnapshot = isRegularFile(snapshot) ? realPathSafe(snapshot) : undefined;
+      return {
+        dartExe: real,
+        ...(flutterRoot && outsideCheckouts(flutterRoot, checkouts) ? { flutterRoot } : {}),
+        ...(realSnapshot && outsideCheckouts(realSnapshot, checkouts)
+          ? { flutterSnapshot: realSnapshot }
+          : {}),
+      };
+    }
+  }
+  return undefined;
 };
 
 const discoverHostNode = (
@@ -353,12 +556,19 @@ const safeToolchainReadRoot = (
     parent &&
     parent !== NodePath.parse(parent).root &&
     parent !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(parent, home ?? NodeOS.homedir())) &&
     outsideCheckouts(parent, checkouts)
   ) {
     return parent;
   }
   const dir = NodePath.dirname(real);
-  if (dir && dir !== NodePath.parse(dir).root && dir !== home && outsideCheckouts(dir, checkouts)) {
+  if (
+    dir &&
+    dir !== NodePath.parse(dir).root &&
+    dir !== home &&
+    (!isWindows || !isBroadWindowsReadRoot(dir, home ?? NodeOS.homedir())) &&
+    outsideCheckouts(dir, checkouts)
+  ) {
     return dir;
   }
   return undefined;
@@ -378,6 +588,7 @@ const resolveAdHocInvocation = (input: {
       readonly argv: ReadonlyArray<string>;
       readonly readRoots: ReadonlyArray<string>;
       readonly extraPath: ReadonlyArray<string>;
+      readonly extraEnv?: Readonly<Record<string, string>>;
       readonly linkNodeModules: boolean;
     }
   | { readonly ok: false; readonly reason: string } => {
@@ -434,8 +645,10 @@ const resolveAdHocInvocation = (input: {
       return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
     addBinaryRoots(nodeBin);
     const pnpmCandidate = findHostBinary(
-      isWindows ? ["pnpm.exe", "pnpm.cjs", "pnpm"] : ["pnpm"],
-      isWindows ? [] : ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
+      isWindows ? ["pnpm.exe", "pnpm.cjs"] : ["pnpm"],
+      isWindows
+        ? windowsPnpmCandidates(nodeBin)
+        : ["/opt/homebrew/bin/pnpm", "/usr/local/bin/pnpm"],
       checkouts,
     );
     if (!pnpmCandidate) {
@@ -464,13 +677,111 @@ const resolveAdHocInvocation = (input: {
     };
   }
 
+  if (isWindows && isBareName && (lower === "npm" || lower === "npx")) {
+    const nodeBin = discoverHostNode(checkouts);
+    if (!nodeBin)
+      return { ok: false, reason: "Could not locate a host node binary outside the checkout." };
+    addBinaryRoots(nodeBin);
+    const cli = findHostBinary([], windowsNpmCliCandidates(nodeBin, lower), checkouts);
+    if (!cli) {
+      return {
+        ok: false,
+        reason: `Could not locate host ${lower} CLI script outside the checkout.`,
+      };
+    }
+    return {
+      ok: true,
+      argv: [nodeBin, cli, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      linkNodeModules: hasRepoNodeModules,
+    };
+  }
+
+  const resolvePubCache = () => {
+    const home = NodeOS.homedir();
+    const candidates = [
+      process.env.PUB_CACHE,
+      ...(isWindows
+        ? [
+            NodePath.win32.join(
+              process.env.LOCALAPPDATA ?? NodePath.win32.join(home, "AppData", "Local"),
+              "Pub",
+              "Cache",
+            ),
+          ]
+        : [NodePath.join(home, ".pub-cache")]),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const real = realPathSafe(candidate);
+      if (real && NodeFS.existsSync(real) && outsideCheckouts(real, checkouts)) {
+        return real;
+      }
+    }
+    return undefined;
+  };
+
+  if (isWindows && isBareName && (lower === "dart" || lower === "dart.exe")) {
+    const dartExe =
+      findHostBinary(["dart.exe"], [], checkouts) ?? discoverWindowsDartSdk(checkouts)?.dartExe;
+    if (!dartExe) {
+      return { ok: false, reason: "Could not locate host dart.exe outside the checkout." };
+    }
+    addBinaryRoots(dartExe);
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (sdk?.flutterRoot) readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [dartExe, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      ...(pubCache ? { extraEnv: { PUB_CACHE: pubCache } } : {}),
+      linkNodeModules: false,
+    };
+  }
+
+  if (isWindows && isBareName && (lower === "flutter" || lower === "flutter.bat")) {
+    const sdk = discoverWindowsDartSdk(checkouts);
+    if (!sdk?.flutterSnapshot || !sdk.flutterRoot) {
+      return {
+        ok: false,
+        reason:
+          "Could not locate Flutter SDK's native dart.exe and flutter_tools.snapshot outside the checkout.",
+      };
+    }
+    addBinaryRoots(sdk.dartExe);
+    readRoots.add(sdk.flutterRoot);
+    const pubCache = resolvePubCache();
+    if (pubCache) readRoots.add(pubCache);
+    return {
+      ok: true,
+      argv: [sdk.dartExe, "--disable-dart-dev", sdk.flutterSnapshot, ...rest],
+      readRoots: [...readRoots],
+      extraPath: [...extraPath],
+      extraEnv: {
+        FLUTTER_ROOT: sdk.flutterRoot,
+        ...(pubCache ? { PUB_CACHE: pubCache } : {}),
+      },
+      linkNodeModules: false,
+    };
+  }
+
   let resolvedProgram: string | undefined;
   if (isBareName) {
-    const names = isWindows ? [`${first}.exe`, first] : [first];
+    const names = isWindows
+      ? lower === "python3"
+        ? ["python3.exe", "python.exe"]
+        : lower.endsWith(".exe")
+          ? [first]
+          : [`${first}.exe`]
+      : [first];
     resolvedProgram =
-      lower === "node"
+      lower === "node" || lower === "node.exe"
         ? discoverHostNode(checkouts)
-        : lower === "git"
+        : lower === "git" || lower === "git.exe"
           ? discoverHostGit(checkouts)
           : findHostBinary(names, [], checkouts);
     if (!resolvedProgram) {
@@ -711,14 +1022,16 @@ export const makeWith = (options: VerificationOptions = {}) =>
       repositoryRoot: string | null | undefined,
       worktreePath?: string | null,
     ) => {
-      if (!hostSupportsSandbox() || !store || !repositoryRoot) return null;
+      if (!store || !repositoryRoot) return null;
       const realRepo = realPathSafe(repositoryRoot);
       if (!realRepo) return null;
       const checkouts = [repositoryRoot, worktreePath];
-      const codexPath = discoverHostCodex(checkouts);
-      const gitPath = discoverHostGit(checkouts);
-      if (!codexPath || !gitPath) return null;
-      return { repositoryRoot: realRepo, codexPath, gitPath, store };
+      const loaded = loadVerificationConfig(stateDir);
+      const configuredGit =
+        loaded.status === "ok" ? loaded.config.projects.map((p) => p.git.path) : [];
+      const gitPath = discoverHostGit(checkouts, configuredGit);
+      if (!gitPath) return null;
+      return { repositoryRoot: realRepo, gitPath, store };
     };
 
     const list: VibeVerificationShape["list"] = (threadId) =>
@@ -748,7 +1061,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             enabled: true,
             adHocSupported: true,
             ...(commit ? { commit } : { reason: "This review has no exact commit to verify." }),
-            hint: "Ad-hoc sandboxed verification is active (no vibe-verification.json needed). Call vibe_verification with action='run' and argv=[...] (e.g. ['pnpm','exec','vp','test','run','<test>'], ['pnpm','--filter','t3','run','typecheck'], or ['node','--test','<file>']) to run commands on this exact commit and obtain a Solla-proven receipt.",
+            hint: "Ad-hoc isolated worktree verification is active on this Full Access board (no vibe-verification.json needed). Call vibe_verification with action='run' and argv=[...] (e.g. ['flutter','test','<test>'], ['pytest','<test>'], ['python','-m','unittest','<test>'], ['pnpm','exec','vp','test','run','<test>'], or ['node','--test','<file>']) to run commands against a clean temporary checkout of this exact commit with your host toolchains and obtain a Solla-proven receipt.",
             commands: [],
             adHocReceipts,
           };
@@ -872,7 +1185,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const run: VibeVerificationShape["run"] = (threadId, commandId) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
-        if (review.status !== "running" || item.activeReviewId !== review.reviewId)
+        if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");
@@ -940,7 +1253,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const runAdHoc: VibeVerificationShape["runAdHoc"] = (threadId, input) =>
       Effect.gen(function* () {
         const { review, item } = yield* scopeFor(threadId);
-        if (review.status !== "running" || item.activeReviewId !== review.reviewId)
+        if (!isReviewOpenToReviewer(item, review))
           return yield* fail("Only the open review can start a run.");
         const commit = review.reviewedCommit;
         if (!commit) return yield* fail("This review has no exact commit to verify.");
@@ -954,7 +1267,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const host = adHocHostReady(item.repositoryRoot, item.worktreePath);
         if (!host) {
           return yield* fail(
-            "Sandboxed verification requires Windows or macOS with Codex and Git installed outside the repository.",
+            "Ad-hoc verification requires Git installed outside the repository and a private receipt store.",
           );
         }
         if (input.cwd !== undefined) {
@@ -978,10 +1291,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
         });
         if (!resolved.ok) return yield* fail(resolved.reason);
 
-        const codexSha = yield* io(() => hashFile(host.codexPath, 2 * 1024 * 1024 * 1024));
         const gitSha = yield* io(() => hashFile(host.gitPath, 2 * 1024 * 1024 * 1024));
-        if (!codexSha || !gitSha) {
-          return yield* fail("Could not verify host Codex or Git binaries.");
+        if (!gitSha) {
+          return yield* fail("Could not verify host Git binary.");
         }
         const timeoutSeconds = Math.min(1800, Math.max(5, Math.floor(input.timeoutSeconds ?? 300)));
         const waitSeconds = Math.min(300, Math.max(0, Math.floor(input.waitSeconds ?? 120)));
@@ -997,9 +1309,10 @@ export const makeWith = (options: VerificationOptions = {}) =>
         };
         const project: VerificationProject = {
           repositoryRoot: host.repositoryRoot,
-          codex: { path: host.codexPath, sha256: codexSha },
+          codex: { path: "host-worktree", sha256: "0".repeat(64) },
           git: { path: host.gitPath, sha256: gitSha },
           ...(resolved.readRoots.length > 0 ? { readRoots: [...resolved.readRoots] } : {}),
+          ...(resolved.extraEnv ? { env: resolved.extraEnv } : {}),
           commands: [command],
         };
         const hash = commandHash(project, command);
@@ -1045,6 +1358,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
             receiptId,
             now,
             adHoc: true,
+            executionMode: "host-worktree",
+            ...(item.worktreePath ? { builderWorktreePath: item.worktreePath } : {}),
             linkNodeModules: resolved.linkNodeModules,
             ...(input.cwd ? { cwdRelative: input.cwd } : {}),
             ...(resolved.extraPath.length > 0 ? { extraPath: resolved.extraPath } : {}),
@@ -1174,7 +1489,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
           proven.add(receipt.receiptId);
         }
       }
-      return { provenReceipts: proven, blockers, available: hostSupportsSandbox() };
+      return {
+        provenReceipts: proven,
+        blockers,
+        available: hostSupportsSandbox() || adHocHostReady(repositoryRoot, worktreePath) !== null,
+      };
     };
 
     return VibeVerification.of({ list, get, run, runAdHoc, gate });

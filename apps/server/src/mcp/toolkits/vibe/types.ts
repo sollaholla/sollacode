@@ -26,6 +26,7 @@ import {
   VibeDeployMode,
   VibeDeployQueuePolicy,
   VibeAutoDeploySettleMinutes,
+  VibePreInstallDrainMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
@@ -304,7 +305,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -441,7 +442,7 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: "Legacy optional field; review rounds are unlimited.",
+    description: `For update_board: review rounds per item before pausing in Needs you (1-${VIBE_MAX_REVIEW_ROUNDS_LIMIT}). Applies to items created afterwards and to each Retry from the limit.`,
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
@@ -514,6 +515,10 @@ export const VibeBoardToolInput = Schema.Struct({
   autoDeploySettleMinutes: Schema.optional(Schema.NullOr(VibeAutoDeploySettleMinutes)).annotate({
     description:
       "For update_board: wait 0 to 240 minutes after shipping before auto-deploying with newest.",
+  }),
+  preInstallDrainMinutes: Schema.optional(Schema.NullOr(VibePreInstallDrainMinutes)).annotate({
+    description:
+      "For update_board: before a deploy restarts Solla, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host to finish. 0 (default) installs at once.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

@@ -106,7 +106,7 @@ function role(id: string) {
         : "Builder";
 }
 
-const decodeSnapshot = Schema.decodeUnknownOption(
+export const decodeSnapshot = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Array(
       Schema.Struct({
@@ -116,6 +116,7 @@ const decodeSnapshot = Schema.decodeUnknownOption(
         group: Schema.Int,
         session: Schema.optionalKey(Schema.Int),
         darwinId: Schema.optionalKey(Schema.String),
+        detached: Schema.optionalKey(Schema.Boolean),
       }),
     ).check(Schema.isMaxLength(128)),
   ),
@@ -148,17 +149,21 @@ function observe(row: Session, members: readonly JobProcess[]) {
   return { live, snapshot: boundedSnapshot(live), interrupted: [...interrupted.values()] };
 }
 
+/**
+ * A short label for a job member: its executable name when that is a plain
+ * word, otherwise only the PID. Paths and arguments never leave the host log.
+ */
+export function processLabel(p: Pick<JobProcess, "pid" | "executable">) {
+  const name = NodePath.win32.basename(NodePath.posix.basename(p.executable));
+  return /^[A-Za-z][A-Za-z0-9_-]{0,19}(?:\.exe)?$/iu.test(name)
+    ? name + " (" + p.pid + ")"
+    : String(p.pid);
+}
+
 function summary(live: readonly JobProcess[]) {
   return (
-    live
-      .slice(0, 16)
-      .map((p) => {
-        const name = NodePath.basename(p.executable);
-        return /^[A-Za-z][A-Za-z0-9_-]{0,19}(?:\.exe)?$/iu.test(name)
-          ? name + " (" + p.pid + ")"
-          : String(p.pid);
-      })
-      .join(", ") + (live.length > 16 ? " and " + (live.length - 16) + " more" : "")
+    live.slice(0, 16).map(processLabel).join(", ") +
+    (live.length > 16 ? " and " + (live.length - 16) + " more" : "")
   );
 }
 

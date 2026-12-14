@@ -1,20 +1,34 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Paths, argv and real child processes.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import { describe, it } from "vite-plus/test";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import {
   VerificationConfig,
+  type VerificationCommand,
+  type VerificationProject,
   commandHash,
   formatVerificationSchemaError,
   fullyQualified,
   programProblem,
 } from "./config.ts";
 import { parseUnittestSummary, runProcess } from "./execute.ts";
-import { systemRoot } from "./files.ts";
+import { hashFile, isWindows, systemRoot } from "./files.ts";
+import { openReceiptStore, receiptProves } from "./receipts.ts";
 import { PathCollisions, repoPathProblem } from "./repoPaths.ts";
-import { expandArgv, runLayout, sandboxArgs, sandboxEnv } from "./sandbox.ts";
+import { linkReadOnlyNodeModules, receiptKey, runVerification } from "./runner.ts";
+import {
+  expandArgv,
+  hostVerificationEnv,
+  isSensitiveVerificationEnvKey,
+  runLayout,
+  sandboxArgs,
+  sandboxEnv,
+} from "./sandbox.ts";
 
 const decodeConfig = Schema.decodeUnknownExit(VerificationConfig);
 const decode = (value: unknown) => decodeConfig(value, { onExcessProperty: "error" });
@@ -243,6 +257,33 @@ describe("sandbox arguments", () => {
     );
   });
 
+  it("keeps the snapshot root writable when running with a subdirectory cwd", () => {
+    const subCwd = `${layout.work}/packages/server`;
+    NodeAssert.deepEqual(
+      sandboxArgs(
+        { readRoots: ["/opt/example"], layout },
+        "solla_verify_p3",
+        ["/usr/bin/node", "-v"],
+        false,
+        subCwd,
+      ),
+      [
+        "sandbox",
+        "-C",
+        subCwd,
+        "-P",
+        "solla_verify_p3",
+        "-c",
+        `permissions.solla_verify_p3.filesystem={':minimal'='read',':workspace_roots'={'.'='write'},'${layout.work}'='write',':slash_tmp'='none','/opt/example'='read'}`,
+        "-c",
+        "permissions.solla_verify_p3.network.enabled=false",
+        "--",
+        "/usr/bin/node",
+        "-v",
+      ],
+    );
+  });
+
   it("gives commands only the run directories and the owner's variables", () => {
     const env = sandboxEnv(layout, { EXAMPLE: "1", HOME: "/owner-home" });
     NodeAssert.equal(env.EXAMPLE, "1");
@@ -449,5 +490,262 @@ describe("verification config ergonomics", () => {
     const formatted = formatVerificationSchemaError(fail.error.issue);
     NodeAssert.match(formatted, /projects\[0\]\.codex\.sha256/u);
     NodeAssert.ok(formatted.length <= 320);
+  });
+});
+
+describe("node_modules snapshot projection", () => {
+  it("rewrites workspace links into the snapshot so main-checkout-only files never resolve", () => {
+    const tmp = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-nm-proj-")),
+    );
+    try {
+      const repo = NodePath.join(tmp, "repo");
+      const work = NodePath.join(tmp, "work");
+      NodeFS.mkdirSync(NodePath.join(repo, "packages", "shared"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(repo, "apps", "server", "node_modules", "@acme"), {
+        recursive: true,
+      });
+      NodeFS.mkdirSync(NodePath.join(repo, "node_modules", "third-party"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "packages", "shared", "index.js"),
+        "export const version = 'main-checkout';\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "packages", "shared", "only-in-main.js"),
+        "export const leaked = true;\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "node_modules", "third-party", "index.js"),
+        "export const ok = true;\n",
+      );
+      NodeFS.symlinkSync(
+        NodePath.join(repo, "packages", "shared"),
+        NodePath.join(repo, "apps", "server", "node_modules", "@acme", "shared"),
+        "dir",
+      );
+
+      // Snapshot contains the reviewed commit version (without `only-in-main.js`).
+      NodeFS.mkdirSync(NodePath.join(work, "packages", "shared"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(work, "apps", "server"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(work, "packages", "shared", "index.js"),
+        "export const version = 'reviewed-commit';\n",
+      );
+
+      linkReadOnlyNodeModules(repo, work);
+
+      const projectedShared = NodePath.join(
+        work,
+        "apps",
+        "server",
+        "node_modules",
+        "@acme",
+        "shared",
+      );
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(projectedShared, "index.js"), "utf8"),
+        "export const version = 'reviewed-commit';\n",
+      );
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(projectedShared, "only-in-main.js")), false);
+      NodeAssert.equal(
+        NodeFS.existsSync(NodePath.join(work, "node_modules", "third-party", "index.js")),
+        true,
+      );
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("host-worktree verification security and isolation", () => {
+  it("keeps host SDK variables while stripping Solla internals, SSH agents, and credentials", () => {
+    NodeAssert.equal(isSensitiveVerificationEnvKey("T3CODE_AUTH_TOKEN"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("SOLLA_SECRET"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("OPENAI_API_KEY"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("ANTHROPIC_API_KEY"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("GITHUB_TOKEN"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("SSH_AUTH_SOCK"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("ELECTRON_RUN_AS_NODE"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("CUSTOM_PASSWORD"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("FLUTTER_ROOT"), false);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("PUB_CACHE"), false);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("PYTHONPATH"), false);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("APPDATA"), false);
+
+    const env = hostVerificationEnv({
+      tmpDir: "/private/run/tmp",
+      windows: false,
+      extraPath: ["/private/work/node_modules/.bin"],
+      owner: { FLUTTER_ROOT: "/opt/flutter", T3CODE_LEAK: "blocked" },
+      baseEnv: {
+        PATH: "/opt/homebrew/bin:/usr/bin",
+        HOME: "/Users/me",
+        PUB_CACHE: "/Users/me/.pub-cache",
+        PYTHONPATH: "/Users/me/py",
+        T3CODE_HOME: "/Users/me/.solla-code",
+        OPENAI_API_KEY: "sk-secret",
+        SSH_AUTH_SOCK: "/tmp/agent.sock",
+        ELECTRON_RUN_AS_NODE: "1",
+        TMPDIR: "/tmp/host",
+      },
+    });
+    NodeAssert.equal(env.HOME, "/Users/me");
+    NodeAssert.equal(env.PUB_CACHE, "/Users/me/.pub-cache");
+    NodeAssert.equal(env.PYTHONPATH, "/Users/me/py");
+    NodeAssert.equal(env.FLUTTER_ROOT, "/opt/flutter");
+    NodeAssert.equal(env.TMPDIR, "/private/run/tmp");
+    NodeAssert.equal(env.TEMP, "/private/run/tmp");
+    NodeAssert.equal(env.TMP, "/private/run/tmp");
+    NodeAssert.equal(
+      env.PATH?.startsWith("/private/work/node_modules/.bin:/opt/homebrew/bin"),
+      true,
+    );
+    NodeAssert.equal(env.T3CODE_HOME, undefined);
+    NodeAssert.equal(env.T3CODE_LEAK, undefined);
+    NodeAssert.equal(env.OPENAI_API_KEY, undefined);
+    NodeAssert.equal(env.SSH_AUTH_SOCK, undefined);
+    NodeAssert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
+  });
+
+  it("runs against a disposable detached worktree of the exact commit, strips secrets, cleans up, and detects Builder worktree mutation", async () => {
+    const tmp = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-host-wt-")),
+    );
+    const prevSecret = process.env.T3CODE_TEST_SECRET_TOKEN;
+    process.env.T3CODE_TEST_SECRET_TOKEN = "must-not-leak";
+    try {
+      const repo = NodePath.join(tmp, "repo");
+      const builderWt = NodePath.join(tmp, "builder-wt");
+      const stateDir = NodePath.join(tmp, "state");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+
+      const gitBin = NodeFS.realpathSync.native(
+        NodeChildProcess.execFileSync(isWindows ? "where" : "which", ["git"], { encoding: "utf8" })
+          .trim()
+          .split(/\r?\n/u)[0]!,
+      );
+      const gitSha = await hashFile(gitBin, 2 * 1024 * 1024 * 1024);
+      NodeAssert.ok(gitSha);
+
+      const git = (cwd: string, ...args: string[]) =>
+        NodeChildProcess.execFileSync(gitBin, args, {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Acme",
+            GIT_AUTHOR_EMAIL: "work@example.com",
+            GIT_COMMITTER_NAME: "Acme",
+            GIT_COMMITTER_EMAIL: "work@example.com",
+          },
+        }).trim();
+
+      git(repo, "init", "-b", "main");
+      NodeFS.writeFileSync(NodePath.join(repo, "value.txt"), "base\n");
+      git(repo, "add", ".");
+      git(repo, "commit", "-m", "init");
+
+      git(repo, "worktree", "add", "-b", "vibe/demo", builderWt, "main");
+      NodeFS.writeFileSync(NodePath.join(builderWt, "value.txt"), "reviewed-commit\n");
+      git(builderWt, "add", "value.txt");
+      git(builderWt, "commit", "-m", "reviewed change");
+      const reviewedCommit = git(builderWt, "rev-parse", "HEAD");
+      // Put an uncommitted file in the Builder worktree to prove verification checks the exact commit, not dirty state.
+      NodeFS.writeFileSync(NodePath.join(builderWt, "uncommitted.txt"), "dirty\n");
+
+      const store = openReceiptStore(stateDir);
+      NodeAssert.ok(store);
+      const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
+
+      const verifyScript = [
+        "const fs = require('node:fs');",
+        "const os = require('node:os');",
+        "const path = require('node:path');",
+        "if (fs.readFileSync('value.txt', 'utf8').trim() !== 'reviewed-commit') process.exit(2);",
+        "if (fs.existsSync('uncommitted.txt')) process.exit(3);",
+        "if (process.env.T3CODE_TEST_SECRET_TOKEN) process.exit(4);",
+        `if (path.resolve(os.tmpdir()).startsWith(${JSON.stringify(NodePath.resolve(runsDirectory))})) process.exit(5);`,
+        "console.log('verified-ok TMP=' + os.tmpdir());",
+      ].join(" ");
+      const cmd: VerificationCommand = {
+        id: "adhoc-host-check",
+        argv: [process.execPath, "-e", verifyScript],
+        timeoutSeconds: 60,
+        resultFiles: [],
+        captureStdout: true,
+      };
+      const proj: VerificationProject = {
+        repositoryRoot: repo,
+        codex: { path: "host-worktree", sha256: "0".repeat(64) },
+        git: { path: gitBin, sha256: gitSha },
+        limits: { diskReserveBytes: 1, memoryReserveBytes: 0 },
+        commands: [cmd],
+      };
+      const key = receiptKey(proj, cmd, reviewedCommit);
+      const passed = await runVerification({
+        store,
+        runsDirectory,
+        project: proj,
+        command: cmd,
+        commit: reviewedCommit,
+        key,
+        now: () => "2026-12-14T18:30:00.000Z",
+        adHoc: true,
+        executionMode: "host-worktree",
+        builderWorktreePath: builderWt,
+      });
+
+      NodeAssert.equal(passed.status, "passed", passed.reason);
+      NodeAssert.equal(passed.adapter.containment, "host-worktree");
+      NodeAssert.equal(passed.selfTest?.passed, true);
+      NodeAssert.equal(passed.worktreeBefore?.head, reviewedCommit);
+      NodeAssert.equal(passed.worktreeBefore?.trackedClean, true);
+      NodeAssert.equal(passed.worktreeAfter?.trackedClean, true);
+      NodeAssert.match(passed.stdoutTail ?? "", /verified-ok/u);
+      NodeAssert.equal(
+        await receiptProves(store, passed, {
+          commit: reviewedCommit,
+          commandHash: commandHash(proj, cmd),
+        }),
+        true,
+      );
+      // Disposable worktree and per-run host temp dir must be removed and pruned.
+      const worktreeList = git(repo, "worktree", "list");
+      NodeAssert.equal(worktreeList.includes(passed.receiptId), false);
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(runsDirectory, passed.receiptId)), false);
+      const tmpMatch = /TMP=(.+)$/mu.exec(passed.stdoutTail ?? "");
+      NodeAssert.ok(tmpMatch?.[1], "expected TMP path in verification output");
+      NodeAssert.equal(NodeFS.existsSync(tmpMatch[1].trim()), false);
+
+      // Mutating the Builder's worktree during verification must fail the receipt.
+      const mutateScript = `require('node:fs').writeFileSync(${JSON.stringify(NodePath.join(builderWt, "value.txt"))}, 'tampered\\n')`;
+      const mutateCmd: VerificationCommand = {
+        id: "adhoc-mutate-check",
+        argv: [process.execPath, "-e", mutateScript],
+        timeoutSeconds: 60,
+        resultFiles: [],
+        captureStdout: true,
+      };
+      const mutateProj: VerificationProject = { ...proj, commands: [mutateCmd] };
+      const tampered = await runVerification({
+        store,
+        runsDirectory,
+        project: mutateProj,
+        command: mutateCmd,
+        commit: reviewedCommit,
+        key: receiptKey(mutateProj, mutateCmd, reviewedCommit),
+        now: () => "2026-12-14T18:31:00.000Z",
+        adHoc: true,
+        executionMode: "host-worktree",
+        builderWorktreePath: builderWt,
+      });
+      NodeAssert.equal(tampered.status, "failed");
+      NodeAssert.match(tampered.reason ?? "", /Builder's worktree changed/u);
+    } finally {
+      if (prevSecret === undefined) delete process.env.T3CODE_TEST_SECRET_TOKEN;
+      else process.env.T3CODE_TEST_SECRET_TOKEN = prevSecret;
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

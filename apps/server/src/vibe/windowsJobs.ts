@@ -70,6 +70,20 @@ public static class VibeJob {
       return ids;
     } finally { Marshal.FreeHGlobal(buffer); }
   }
+  [StructLayout(LayoutKind.Sequential)]
+  struct BasicInfo { public IntPtr Status; public IntPtr Peb; public IntPtr Affinity; public IntPtr Priority; public IntPtr Id; public IntPtr Parent; }
+  [DllImport("ntdll.dll")]
+  static extern int NtQueryInformationProcess(IntPtr process,int kind,ref BasicInfo info,int size,out int returned);
+  // Listing only: the PID a process was started from. Any failure reads as
+  // unknown (-1), so it can only drop the detached flag, never fail a scan.
+  public static long Parent(IntPtr process) {
+    try {
+      BasicInfo info = new BasicInfo();
+      int returned;
+      if (NtQueryInformationProcess(process,0,ref info,Marshal.SizeOf(typeof(BasicInfo)),out returned) != 0) return -1;
+      return info.Parent.ToInt64();
+    } catch { return -1; }
+  }
   [DllImport("kernel32.dll", SetLastError=true)]
   static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
   [DllImport("ntdll.dll")]
@@ -214,11 +228,26 @@ if ($env:SOLLA_WAITING) {
       $p = [Diagnostics.Process]::GetProcessById([int]$number)
       if ([string]$p.StartTime.ToFileTimeUtc() -ceq $birth) {
         $waiting[$key] = $number
-        [Console]::WriteLine("$key $number $birth " + $p.MainModule.FileName)
+        [Console]::WriteLine("$key $number $birth 0 " + $p.MainModule.FileName)
       }
     } catch [ArgumentException] { continue }
       finally { if ($null -ne $p) { $p.Dispose(); $p = $null } }
   }
+}
+# A member is detached when its parent has exited, or the parent PID now
+# names a process born after it. Any failure reads as attached.
+function Get-Detached($process, [long]$start) {
+  try {
+    $parent = [VibeJob]::Parent($process.Handle)
+    if ($parent -le 0) { return '0' }
+    $q = $null
+    try {
+      $q = [Diagnostics.Process]::GetProcessById([int]$parent)
+      if ($q.StartTime.ToFileTimeUtc() -gt $start) { return '1' }
+      return '0'
+    } catch [ArgumentException] { return '1' }
+      finally { if ($null -ne $q) { $q.Dispose() } }
+  } catch { return '0' }
 }
 foreach ($token in $env:SOLLA_JOBS.Split(',')) {
   $job = [VibeJob]::Open("Local\SollaVibe-$token", ($env:SOLLA_STOP -eq 'yes'))
@@ -246,7 +275,7 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
             }
             break
           }
-          [Console]::WriteLine("$token $id $start $name")
+          [Console]::WriteLine("$token $id $start " + (Get-Detached $p $start) + " $name")
         }
       } catch [ArgumentException] { continue }
         catch [InvalidOperationException] { continue }

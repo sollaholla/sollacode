@@ -934,6 +934,67 @@ function readPackageVersion(packagePath: string): string {
   return version;
 }
 
+const RESTART_IMPACT_MAX_BYTES = 256 * 1024;
+/** The server rewrites the list every 5 minutes; an older one is from a server that stopped. */
+const RESTART_IMPACT_MAX_AGE_MS = 10 * 60_000;
+
+const restartImpactText = (value: unknown, max: number) => {
+  const text = (typeof value === "string" ? value : "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+
+/**
+ * Formats the restart-impact file the running server keeps in its state
+ * directory: the Vibe background tasks and detached worker processes this
+ * restart ends. Display only. Unreadable input reads as unavailable.
+ */
+export function formatRestartImpactReport(raw: string | null, nowMs = Date.now()): string {
+  if (raw === null) return "Vibe restart impact: unavailable (no list from the running server).";
+  if (raw.length > RESTART_IMPACT_MAX_BYTES)
+    return "Vibe restart impact: unavailable (file too large).";
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return "Vibe restart impact: unavailable (unreadable list).";
+  }
+  const record = typeof data === "object" && data !== null ? (data as Record<string, unknown>) : {};
+  if (!Array.isArray(record.entries)) return "Vibe restart impact: unavailable (unreadable list).";
+  const checked = restartImpactText(record.checkedAt, 40);
+  const checkedMs = Date.parse(checked);
+  if (!Number.isFinite(checkedMs) || nowMs - checkedMs > RESTART_IMPACT_MAX_AGE_MS)
+    return `Vibe restart impact: unavailable (the list from ${checked || "an unknown time"} is out of date).`;
+  const entries = record.entries.filter(
+    (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
+  );
+  if (entries.length === 0)
+    return `Vibe restart impact (checked ${checked}): no Vibe background tasks or detached worker processes running.`;
+  return [
+    `Vibe restart impact (checked ${checked}): this restart ends ${String(entries.length)} running Vibe job(s):`,
+    ...entries.slice(0, 64).map((entry) => {
+      const since = restartImpactText(entry.startedAt, 40);
+      return `- ${restartImpactText(entry.role, 16)} chat of "${restartImpactText(entry.itemTitle, 160)}": ${
+        entry.kind === "process" ? "detached process" : "background task"
+      } ${restartImpactText(entry.label, 120)}${since ? `, since ${since}` : ""}`;
+    }),
+  ].join("\n");
+}
+
+/** Reads the restart-impact file without ever failing the release. */
+export function readRestartImpactReport(stateDir: string): string {
+  const path = NodePath.join(stateDir, "vibe-restart-impact.json");
+  try {
+    const size = NodeFS.statSync(path).size;
+    if (size > RESTART_IMPACT_MAX_BYTES)
+      return "Vibe restart impact: unavailable (file too large).";
+    return formatRestartImpactReport(NodeFS.readFileSync(path, "utf8"));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? formatRestartImpactReport(null)
+      : "Vibe restart impact: unavailable (unreadable list).";
+  }
+}
+
 export async function buildAndInstallDesktopRelease(): Promise<void> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   if (process.platform !== "darwin") {
@@ -1098,6 +1159,8 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
         logPath,
       };
 
+      // The deploy summary lists the Vibe work on this Mac that the restart ends.
+      process.stdout.write(`${readRestartImpactReport(NodePath.dirname(settingsPath))}\n`);
       await spawnDetached("/bin/zsh", buildInstallerArgs(context), buildEnvironment);
       process.stdout.write(
         `Release install scheduled. Solla Code will close, install ${NodePath.basename(artifactPath)}, and relaunch with --auto-resume.`,
