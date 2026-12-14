@@ -63,7 +63,7 @@ continues with macOS.
 
 The Windows install is bounded so it cannot hang the release. The guarded script first asks the
 running app to quit with `--solla-quit` in the signed-in session, so it shuts down its WSL backend,
-which otherwise keeps installed files open. Then it force-stops what is left. It gives the silent
+which can otherwise keep installed files open. Then it force-stops what is left. It gives the silent
 installer 10 minutes. If it runs longer, the script stops only the installer's own process tree.
 When the installer fails or times out, the error names the processes holding the installed files
 open. The SSH step has a 30-minute backstop on top of that. A failure before or during the install

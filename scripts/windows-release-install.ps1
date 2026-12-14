@@ -236,7 +236,7 @@ function Invoke-SilentInstaller([string]$Path, [int]$TimeoutSeconds) {
 
 # WSL backend processes the app started (`wsl.exe -- node` runs the server from
 # resources\app.asar.unpacked). A force-stopped app never shuts them down, and
-# the Linux side keeps install files open through the WSL file share, which
+# the Linux side can keep install files open through the WSL file share, which
 # makes the old version's uninstall fail. Matched as descendants of app
 # processes, each started at or after its parent, so a recycled PID never
 # pulls in an unrelated process.
