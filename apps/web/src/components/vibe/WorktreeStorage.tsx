@@ -145,7 +145,7 @@ export function StorageSummary({
                 label === "Removable" && !!bytes && "text-emerald-700 dark:text-emerald-400",
               )}
             >
-              {bytes == null ? "Unknown" : formatBytes(bytes)}
+              {bytes == null ? null : formatBytes(bytes)}
             </dd>
           </div>
         ))}
@@ -250,9 +250,11 @@ export function WorktreeRow({
             ) : null}
           </span>
         </span>
-        <span className="shrink-0 text-xs font-semibold tabular-nums sm:text-[13px]">
-          {bytes == null ? "Unknown" : formatBytes(bytes)}
-        </span>
+        {bytes != null ? (
+          <span className="shrink-0 text-xs font-semibold tabular-nums sm:text-[13px]">
+            {formatBytes(bytes)}
+          </span>
+        ) : null}
         {state === "clean" && onRemove ? (
           <Button
             type="button"

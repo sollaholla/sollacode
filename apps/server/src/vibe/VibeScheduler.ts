@@ -30,6 +30,7 @@ import {
 } from "@t3tools/contracts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
+import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -72,6 +73,12 @@ import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEng
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import {
+  storagePolicy,
+  minWorktreeFreeDiskBytes,
+  parsePositiveIntEnv,
+} from "./vibeStoragePolicy.ts";
+import { manageSparse, journalPath } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import {
   builderDiskPause,
@@ -113,6 +120,7 @@ import {
   fastForwardTargetToWorktree,
   resolveVibeDeployCommit,
   headCommit,
+  localBranchHead,
   isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
@@ -132,6 +140,7 @@ import {
   vibeDeployAgentPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
+  reviewSubmissionPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
   vibeReviewerPrompt,
@@ -144,8 +153,7 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
-/** Minimum free disk headroom required before creating a new Vibe git worktree (5 GiB). */
-export const VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES = 5 * 1024 * 1024 * 1024;
+export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
 /** Periodic background maintenance interval for retrying worktree cleanup and archiving old settled Vibe threads. */
@@ -156,14 +164,6 @@ const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
 const VIBE_DONE_THREAD_AUTO_ARCHIVE_MS = 7 * 24 * 60 * 60 * 1_000;
 /** Maximum entries kept in long-lived scheduler memory caches to prevent unbounded growth. */
 const MAX_SCHEDULER_CACHE_ENTRIES = 500;
-
-const parsePositiveIntEnv = (raw: string | undefined, fallback: number): number => {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (!/^\d+$/u.test(trimmed)) return fallback;
-  const value = Number(trimmed);
-  return Number.isSafeInteger(value) ? value : fallback;
-};
 
 const addBounded = (set: Set<string>, value: string, max = MAX_SCHEDULER_CACHE_ENTRIES): void => {
   if (set.has(value)) return;
@@ -391,22 +391,76 @@ export const make = Effect.gen(function* () {
   const store = boards.store;
   const started = yield* Ref.make(false);
   const drainLock = yield* Semaphore.make(1);
-  const minWorktreeFreeDiskBytes = () =>
-    parsePositiveIntEnv(
-      process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES,
-      VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES,
-    );
+
   let nextPressureCleanup = 0;
   const budget = makeWorktreeBudget(boards.git);
-  const checkSpace = (root: string, branch: string) =>
-    budget({
+  const checkSpace = (root: string, branch: string, project: string, polling = false) => {
+    const policy = storagePolicy(project);
+    if (policy === "invalid")
+      return Effect.succeed("Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.");
+    return budget({
       root,
       branch,
-      reserve: minWorktreeFreeDiskBytes(),
+      strict: !!policy,
+      polling,
+      reserve: Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
       directory: Option.isSome(serverConfig)
         ? worktreeDiskDirectory(serverConfig.value.worktreesDir, root)
         : root,
     });
+  };
+  const restoreSparse = Effect.fn("Vibe.restoreSparse")(function* (
+    item: VibeItemRecord,
+    action: "probe" | "restore",
+  ) {
+    const { repositoryRoot: root, worktreePath: path, branch, baseBranch: base } = item;
+    if (
+      !root ||
+      !path ||
+      !branch ||
+      !base ||
+      Option.isNone(serverConfig) ||
+      !serverConfig.value.stateDir
+    )
+      return null;
+    const { stateDir, worktreesDir } = serverConfig.value;
+    if (!(yield* pathExistsOnDisk(journalPath(stateDir, item.itemId, path)))) return null;
+    const policy = storagePolicy(item.projectId);
+    if (policy === "invalid") return { kind: "blocked", message: "Invalid owner storage policy." };
+    const confirm = store.getItem(item.itemId).pipe(
+      Effect.map(
+        (latest) =>
+          Option.isSome(latest) &&
+          latest.value.updatedAt === item.updatedAt &&
+          latest.value.worktreePath === path &&
+          latest.value.status === item.status,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    const outcome = yield* withWorktreeDisk(
+      boards.withLock(
+        manageSparse(
+          boards.git,
+          {
+            root,
+            path,
+            branch,
+            base,
+            merged: item.mergedCommit,
+            stateDir,
+            worktreesDir,
+            itemId: item.itemId,
+          },
+          policy,
+          Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
+          action,
+          "",
+          confirm,
+        ),
+      ),
+    );
+    return outcome.kind === "full" ? null : outcome;
+  });
   const maxReleaseThreadTurns = () =>
     Math.max(
       1,
@@ -1645,7 +1699,20 @@ export const make = Effect.gen(function* () {
             .withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
-                const pause = yield* checkSpace(context.workspaceRoot, effectiveBaseBranch);
+                const startCommit = storagePolicy(item.projectId)
+                  ? yield* localBranchHead(
+                      boards.git,
+                      context.workspaceRoot,
+                      effectiveBaseBranch,
+                    ).pipe(Effect.orElseSucceed(() => null))
+                  : undefined;
+                if (startCommit === null)
+                  return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
+                const pause = yield* checkSpace(
+                  context.workspaceRoot,
+                  startCommit ?? effectiveBaseBranch,
+                  item.projectId,
+                );
                 if (pause !== null) return { kind: "paused" as const, detail: pause };
                 const latestItem = yield* store
                   .getItem(item.itemId)
@@ -1661,6 +1728,7 @@ export const make = Effect.gen(function* () {
                   .createWorktree({
                     cwd: context.workspaceRoot,
                     baseBranch: effectiveBaseBranch,
+                    ...(startCommit ? { startCommit } : {}),
                     branch,
                   })
                   .pipe(Effect.result);
@@ -2578,7 +2646,10 @@ export const make = Effect.gen(function* () {
       .withInFlightWorktree(
         { worktreePath: path, branch },
         Effect.gen(function* () {
-          const pause = yield* checkSpace(root, item.baseBranch ?? branch);
+          const tip = storagePolicy(item.projectId)
+            ? yield* localBranchHead(boards.git, root, branch)
+            : null;
+          const pause = yield* checkSpace(root, tip ?? item.baseBranch ?? branch, item.projectId);
           if (pause) {
             yield* boards.pauseBuilderForDisk(saved, pause);
             return null;
@@ -3088,7 +3159,12 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const blockers = reviewBlockers(item, review);
+        const runner = yield* runnerGateFor({
+          repositoryRoot: item.repositoryRoot,
+          worktreePath: item.worktreePath,
+          commit: review.reviewedCommit,
+        });
+        const blockers = reviewBlockers(item, review, runner);
         if (blockers.length) {
           yield* invalidateVerdict(
             item,
@@ -4020,7 +4096,7 @@ export const make = Effect.gen(function* () {
                 (interrupted
                   ? "Your review was interrupted."
                   : "Solla restarted while your review was in progress.") +
-                " Pick up right where you left off, call `vibe_submit_review` once with your grades and findings, and end with AGENT_STOP on its own line.\n" +
+                ` Pick up right where you left off.\n${reviewSubmissionPrompt}\n` +
                 evidencePrompt(item, review),
               ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.orElseSucceed(() => false));
@@ -4182,7 +4258,15 @@ export const make = Effect.gen(function* () {
                 : !release.autoApproved && release.createdAt === item.releaseApprovedAt),
           );
         if (!explicitOverride) {
-          const blockers = releaseBlockers(item, latest);
+          const blockers = releaseBlockers(
+            item,
+            latest,
+            yield* runnerGateFor({
+              repositoryRoot: item.repositoryRoot,
+              worktreePath: item.worktreePath,
+              commit: latest?.reviewedCommit,
+            }),
+          );
           if (atAdmission && !blockers.length) {
             const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
@@ -4536,9 +4620,17 @@ export const make = Effect.gen(function* () {
               .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
               .toSorted((left, right) => left.round - right.round)
               .at(-1) ?? null;
+          // The fast path rechecks the runner gate like every other release path.
+          const fastRunner = latestGradedReview
+            ? yield* runnerGateFor({
+                repositoryRoot: item.repositoryRoot,
+                worktreePath: item.worktreePath,
+                commit: latestGradedReview.reviewedCommit,
+              })
+            : undefined;
           const reviewedCommit =
             latestGradedReview?.status === "passed" &&
-            !reviewBlockers(item, latestGradedReview).length
+            !reviewBlockers(item, latestGradedReview, fastRunner).length
               ? (latestGradedReview.reviewedCommit ?? null)
               : null;
           if (reviewedCommit !== null) {
@@ -5258,6 +5350,13 @@ export const make = Effect.gen(function* () {
       const { context, board } = state;
       const repositoryRoot = yield* boards.itemRepositoryRoot(record, context);
       const item = { ...record, repositoryRoot };
+      const paused = yield* restoreSparse(item, "restore");
+      if (paused)
+        return yield* needsYou(
+          item,
+          paused.kind === "low-disk" ? "low-disk" : "setup-failed",
+          paused.message,
+        );
       switch (item.status) {
         case "working":
           return yield* stepWorking(item, board, context);
@@ -5379,14 +5478,42 @@ export const make = Effect.gen(function* () {
       const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
       if (board.status === "running" && lowDiskWaiting.length > 0) {
         const { workspaceRoot, detection } = context.value;
+        // Match setup's repository-specific target. A different (smaller)
+        // default tree could otherwise requeue a blocked card on every drain.
+        const settings = storagePolicy(board.projectId)
+          ? yield* boards.scopedBoard(board, context.value).pipe(Effect.orElseSucceed(() => null))
+          : board;
+        if (!settings) continue;
         const checked = new Map<string, string | null>();
         for (const item of lowDiskWaiting) {
           if (item.worktreePath || item.workspaceKind === "folder" || detection.kind === "folder") {
             if (yield* checkBuilderDisk(workingDirectory(item, context.value), false)) continue;
+            if (yield* restoreSparse(item, "probe")) continue;
+            if (
+              item.worktreePath &&
+              item.branch &&
+              storagePolicy(item.projectId) &&
+              !(yield* pathExistsOnDisk(item.worktreePath))
+            ) {
+              const root = item.repositoryRoot ?? workspaceRoot;
+              const tip = yield* localBranchHead(boards.git, root, item.branch).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (
+                yield* withWorktreeDisk(
+                  checkSpace(root, tip ?? item.baseBranch ?? item.branch, item.projectId, true),
+                )
+              )
+                continue;
+            }
           } else {
-            const branch = vibeItemTargetBranch(item, board.targetBranch) ?? detection.baseBranch;
+            const branch =
+              vibeItemTargetBranch(item, settings.targetBranch) ?? detection.baseBranch;
             if (!checked.has(branch))
-              checked.set(branch, yield* withWorktreeDisk(checkSpace(workspaceRoot, branch)));
+              checked.set(
+                branch,
+                yield* withWorktreeDisk(checkSpace(workspaceRoot, branch, item.projectId, true)),
+              );
             if (checked.get(branch) !== null) continue;
           }
           const saved = yield* patchItem(item, (latest, now) =>
@@ -6177,6 +6304,10 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      if (store.processes)
+        yield* Effect.forkScoped(
+          store.processes.sweep.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
+        );
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
         const monitor = makeWorktreePressureCheck(
           serverConfig.value.worktreesDir,

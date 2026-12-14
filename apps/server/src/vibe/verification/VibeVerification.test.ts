@@ -1,0 +1,403 @@
+// @effect-diagnostics nodeBuiltinImport:off - Writes owner files and receipts into a temporary state directory.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { afterEach, beforeEach, describe } from "vite-plus/test";
+
+import { ServerConfig } from "../../config.ts";
+import { VibeStore } from "../../persistence/Services/VibeStore.ts";
+import { isWindows } from "./files.ts";
+import { VERIFICATION_CONFIG_FILE, commandHash, type VerificationProject } from "./config.ts";
+import { openReceiptStore, saveReceipt } from "./receipts.ts";
+import { startingReceipt } from "./runner.ts";
+import {
+  MAX_QUEUED_RUNS,
+  VibeVerification,
+  VibeVerificationLive,
+  makeWith,
+} from "./VibeVerification.ts";
+
+let stateDir: string;
+let repo: string;
+beforeEach(() => {
+  stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "verification-service-"));
+  repo = NodePath.join(stateDir, "repo");
+  NodeFS.mkdirSync(repo);
+});
+afterEach(() => NodeFS.rmSync(stateDir, { recursive: true, force: true }));
+
+const commit = "c".repeat(40);
+const project = (): VerificationProject => ({
+  repositoryRoot: repo,
+  codex: { path: "/opt/example/codex", sha256: "a".repeat(64) },
+  git: { path: "/opt/example/git", sha256: "b".repeat(64) },
+  commands: [
+    {
+      id: "unit-tests",
+      argv: ["/usr/bin/true"],
+      timeoutSeconds: 60,
+      resultFiles: [],
+      required: true,
+    },
+    { id: "smoke", argv: ["/usr/bin/true"], timeoutSeconds: 60, resultFiles: [] },
+  ],
+});
+const writeConfig = (value: unknown, directory = stateDir) =>
+  NodeFS.writeFileSync(NodePath.join(directory, VERIFICATION_CONFIG_FILE), JSON.stringify(value));
+
+const service = <A, E>(effect: Effect.Effect<A, E, VibeVerification>) =>
+  Effect.gen(function* () {
+    const layer = VibeVerificationLive.pipe(
+      Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+      Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+    );
+    return yield* effect.pipe(Effect.provide(layer));
+  });
+
+const gate = (input: { repositoryRoot: string | null; commit: string | null }) =>
+  service(Effect.flatMap(VibeVerification, (verification) => verification.gate(input)));
+
+describe("VibeVerification gate", () => {
+  it.effect("adds nothing while the owner has not enabled the runner", () =>
+    Effect.gen(function* () {
+      const result = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(result.blockers, []);
+      NodeAssert.equal(result.provenReceipts.size, 0);
+    }),
+  );
+
+  it.effect("blocks every approval while the owner file is invalid", () =>
+    Effect.gen(function* () {
+      NodeFS.writeFileSync(NodePath.join(stateDir, VERIFICATION_CONFIG_FILE), "{ not json");
+      const result = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.equal(result.blockers.length, 1);
+      NodeAssert.match(result.blockers[0]!, /invalid/u);
+      writeConfig({ version: 1, projects: [{ ...project(), unknownKey: true }] });
+      NodeAssert.equal((yield* gate({ repositoryRoot: "/elsewhere", commit })).blockers.length, 1);
+    }),
+  );
+
+  it.effect("ignores repositories the owner did not configure", () =>
+    Effect.gen(function* () {
+      writeConfig({ version: 1, projects: [project()] });
+      const other = NodePath.join(stateDir, "other");
+      NodeFS.mkdirSync(other);
+      NodeAssert.deepEqual((yield* gate({ repositoryRoot: other, commit })).blockers, []);
+    }),
+  );
+
+  it.effect("blocks approvals while a configured repository cannot be resolved", () =>
+    Effect.gen(function* () {
+      writeConfig({ version: 1, projects: [project()] });
+      NodeFS.rmSync(repo, { recursive: true });
+      const result = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.equal(result.blockers.length, 1);
+      NodeAssert.match(result.blockers[0]!, /cannot be resolved/u);
+      NodeAssert.equal(result.provenReceipts.size, 0);
+    }),
+  );
+
+  it.effect.skipIf(isWindows || NodeOS.userInfo().uid === 0)(
+    "blocks approvals when receipts cannot be read",
+    () =>
+      Effect.gen(function* () {
+        writeConfig({ version: 1, projects: [project()] });
+        const store = openReceiptStore(stateDir);
+        NodeAssert.ok(store);
+        NodeFS.chmodSync(store.receipts, 0o000);
+        const result = yield* gate({ repositoryRoot: repo, commit }).pipe(
+          Effect.ensuring(Effect.sync(() => NodeFS.chmodSync(store.receipts, 0o700))),
+        );
+        NodeAssert.equal(result.blockers.length, 1);
+        NodeAssert.match(result.blockers[0]!, /could not be read/u);
+      }),
+  );
+
+  it.effect("never trusts settings or receipts kept inside the reviewed repository", () =>
+    Effect.gen(function* () {
+      // A state folder inside the checkout: everything in it could be the repository's own files.
+      const outer = repo;
+      const inner = NodePath.join(outer, ".t3");
+      NodeFS.mkdirSync(inner);
+      const forged = { ...project(), repositoryRoot: outer };
+      writeConfig({ version: 1, projects: [forged] }, inner);
+      const store = openReceiptStore(inner);
+      NodeAssert.ok(store);
+      const command = forged.commands[0]!;
+      saveReceipt(store, {
+        version: 1,
+        receiptId: "f".repeat(32),
+        key: "k",
+        status: "passed",
+        repositoryRoot: outer,
+        commit,
+        commandId: command.id,
+        commandHash: commandHash(forged, command),
+        required: true,
+        adapter: { codexPath: "/x", codexSha256: "s", platform: "windows", windowsMxc: true },
+        selfTest: { passed: true, checks: [] },
+        process: {
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          outputLimit: false,
+          survivors: false,
+          durationMs: 1,
+        },
+        artifacts: [],
+        startedAt: "2026-01-01T00:00:00.000Z",
+      });
+      const result = yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        return yield* verification.gate({ repositoryRoot: outer, commit });
+      }).pipe(
+        Effect.provide(
+          VibeVerificationLive.pipe(
+            Layer.provide(
+              Layer.succeed(ServerConfig, ServerConfig.of({ stateDir: inner } as never)),
+            ),
+            Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+          ),
+        ),
+      );
+      NodeAssert.equal(result.provenReceipts.size, 0);
+      NodeAssert.equal(result.blockers.length, 1);
+      NodeAssert.match(result.blockers[0]!, /cannot be trusted/u);
+    }),
+  );
+
+  it.effect("never trusts state inside the item's own checkout at approval", () =>
+    Effect.gen(function* () {
+      // The repository lives elsewhere; the state folder sits in the item's worktree.
+      const worktree = NodePath.join(stateDir, "worktree");
+      const inner = NodePath.join(worktree, ".t3");
+      NodeFS.mkdirSync(inner, { recursive: true });
+      writeConfig({ version: 1, projects: [project()] }, inner);
+      const result = yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        return yield* verification.gate({ repositoryRoot: repo, worktreePath: worktree, commit });
+      }).pipe(
+        Effect.provide(
+          VibeVerificationLive.pipe(
+            Layer.provide(
+              Layer.succeed(ServerConfig, ServerConfig.of({ stateDir: inner } as never)),
+            ),
+            Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+          ),
+        ),
+      );
+      NodeAssert.equal(result.provenReceipts.size, 0);
+      NodeAssert.match(result.blockers[0] ?? "", /cannot be trusted/u);
+      // Removing the file, or leaving a dangling link, must not lift the block.
+      const gateWith = () =>
+        Effect.gen(function* () {
+          const verification = yield* VibeVerification;
+          return yield* verification.gate({ repositoryRoot: repo, worktreePath: worktree, commit });
+        }).pipe(
+          Effect.provide(
+            VibeVerificationLive.pipe(
+              Layer.provide(
+                Layer.succeed(ServerConfig, ServerConfig.of({ stateDir: inner } as never)),
+              ),
+              Layer.provide(Layer.succeed(VibeStore, VibeStore.of({} as never))),
+            ),
+          ),
+        );
+      const file = NodePath.join(inner, VERIFICATION_CONFIG_FILE);
+      NodeFS.rmSync(file);
+      NodeAssert.match((yield* gateWith()).blockers[0] ?? "", /cannot be trusted/u);
+      if (!isWindows) {
+        NodeFS.symlinkSync(NodePath.join(inner, "missing.json"), file);
+        NodeAssert.match((yield* gateWith()).blockers[0] ?? "", /cannot be trusted/u);
+      }
+    }),
+  );
+
+  it.effect("refuses a pinned git or Codex installed inside the repository", () =>
+    Effect.gen(function* () {
+      const tools = NodePath.join(repo, "tools", "git", "bin");
+      NodeFS.mkdirSync(tools, { recursive: true });
+      writeConfig({
+        version: 1,
+        projects: [
+          { ...project(), git: { path: NodePath.join(tools, "git"), sha256: "b".repeat(64) } },
+        ],
+      });
+      const result = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.equal(result.blockers.length, 1);
+      NodeAssert.match(result.blockers[0]!, /installed inside this repository/u);
+    }),
+  );
+
+  it.effect("holds a required command until a passed receipt for the exact commit exists", () =>
+    Effect.gen(function* () {
+      const configured = project();
+      writeConfig({ version: 1, projects: [configured] });
+      const missing = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(missing.blockers.length, 1);
+      NodeAssert.match(missing.blockers[0]!, /unit-tests/u);
+      // No exact commit: required commands cannot be proven.
+      NodeAssert.equal((yield* gate({ repositoryRoot: repo, commit: null })).blockers.length, 1);
+
+      const store = openReceiptStore(stateDir);
+      NodeAssert.ok(store);
+      const command = configured.commands[0]!;
+      const receipt = {
+        version: 1 as const,
+        receiptId: "b".repeat(32),
+        key: "k",
+        status: "passed" as const,
+        repositoryRoot: repo,
+        commit,
+        commandId: command.id,
+        commandHash: commandHash(configured, command),
+        required: true,
+        adapter: { codexPath: "/x", codexSha256: "s", platform: "macos", windowsMxc: false },
+        selfTest: { passed: true, checks: [] },
+        process: {
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          outputLimit: false,
+          survivors: false,
+          durationMs: 1,
+        },
+        artifacts: [],
+        startedAt: "2026-01-01T00:00:00.000Z",
+      };
+      saveReceipt(store, { ...receipt, commit: "d".repeat(40), receiptId: "e".repeat(32) });
+      NodeAssert.equal((yield* gate({ repositoryRoot: repo, commit })).blockers.length, 1);
+      saveReceipt(store, receipt);
+      const passed = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(passed.blockers, []);
+      NodeAssert.deepEqual([...passed.provenReceipts], [receipt.receiptId]);
+      // Changing the command definition retires its old receipts.
+      writeConfig({
+        version: 1,
+        projects: [{ ...configured, commands: [{ ...command, timeoutSeconds: 61 }] }],
+      });
+      NodeAssert.equal((yield* gate({ repositoryRoot: repo, commit })).blockers.length, 1);
+    }),
+  );
+});
+
+describe("VibeVerification runs", () => {
+  it.effect("starts one run per command and commit until that run has fully settled", () =>
+    Effect.gen(function* () {
+      writeConfig({ version: 1, projects: [project()] });
+      const review = { reviewId: "r1", itemId: "i1", status: "running", reviewedCommit: commit };
+      const item = { itemId: "i1", activeReviewId: "r1", repositoryRoot: repo };
+      const started: string[] = [];
+      let startedOne!: () => void;
+      let finishCleanup!: () => void;
+      let settled!: () => void;
+      const firstStarted = new Promise<void>((resolve) => (startedOne = resolve));
+      const cleanup = new Promise<void>((resolve) => (finishCleanup = resolve));
+      const firstSettled = new Promise<void>((resolve) => (settled = resolve));
+      const layer = Layer.effect(
+        VibeVerification,
+        makeWith({
+          // Records a failed result at once, then holds its cleanup open.
+          runner: async (request) => {
+            started.push(request.receiptId!);
+            const failed = {
+              ...startingReceipt(request),
+              status: "failed" as const,
+              finishedAt: "2026-01-01T00:00:01.000Z",
+            };
+            saveReceipt(request.store, failed);
+            startedOne();
+            if (started.length === 1) await cleanup;
+            return failed;
+          },
+          onSettled: () => settled(),
+        }),
+      ).pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () => Effect.succeed(Option.some(review)),
+              getItem: () => Effect.succeed(Option.some(item)),
+            } as never),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        const run = () => verification.run("thread-1" as never, "smoke");
+        const first = yield* run();
+        NodeAssert.equal(first.reused, false);
+        yield* Effect.promise(() => firstStarted);
+        // Finished but still cleaning up: every request, concurrent or not, gets the same run.
+        const again = yield* Effect.all([run(), run(), run()], { concurrency: "unbounded" });
+        for (const result of again) {
+          NodeAssert.equal(result.reused, true);
+          NodeAssert.equal(result.receipt.receiptId, first.receipt.receiptId);
+        }
+        NodeAssert.deepEqual(started, [first.receipt.receiptId]);
+        finishCleanup();
+        yield* Effect.promise(() => firstSettled);
+        const next = yield* run();
+        NodeAssert.equal(next.reused, false);
+        NodeAssert.notEqual(next.receipt.receiptId, first.receipt.receiptId);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("never queues more runs than the limit, even when requests arrive together", () =>
+    Effect.gen(function* () {
+      const commands = Array.from({ length: MAX_QUEUED_RUNS + 1 }, (_, index) => ({
+        id: `smoke-${index}`,
+        argv: ["/usr/bin/true"],
+        timeoutSeconds: 60,
+        resultFiles: [],
+      }));
+      writeConfig({ version: 1, projects: [{ ...project(), commands }] });
+      const review = { reviewId: "r1", itemId: "i1", status: "running", reviewedCommit: commit };
+      const item = { itemId: "i1", activeReviewId: "r1", repositoryRoot: repo };
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => (finish = resolve));
+      const layer = Layer.effect(
+        VibeVerification,
+        makeWith({
+          runner: async (request) => {
+            await held;
+            return startingReceipt(request);
+          },
+        }),
+      ).pipe(
+        Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+        Layer.provide(
+          Layer.succeed(
+            VibeStore,
+            VibeStore.of({
+              getReviewByThread: () => Effect.succeed(Option.some(review)),
+              getItem: () => Effect.succeed(Option.some(item)),
+            } as never),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const verification = yield* VibeVerification;
+        const results = yield* Effect.all(
+          commands.map((command) =>
+            Effect.result(verification.run("thread-1" as never, command.id)),
+          ),
+          { concurrency: "unbounded" },
+        );
+        NodeAssert.equal(
+          results.filter((result) => result._tag === "Success").length,
+          MAX_QUEUED_RUNS,
+        );
+        finish();
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+});

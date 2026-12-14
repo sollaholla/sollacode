@@ -1,0 +1,43 @@
+name: Vibe process isolation
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      # Release can verify an exact candidate before merging or installing it.
+      - "verify/vibe-process/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vibe-process-host:
+    name: Vibe process isolation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Record candidate and run native isolation
+        shell: bash
+        run: |
+          set -o pipefail
+          git rev-parse HEAD | tee native.log
+          node --test apps/server/src/vibe/processHost.native.ts 2>&1 | tee -a native.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.os }}-${{ github.sha }}
+          path: native.log
+          retention-days: 14

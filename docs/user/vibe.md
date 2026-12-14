@@ -77,6 +77,74 @@ Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree
 
 If the Release Agent sends an item back for changes, approving it again for the same repository and branch reuses its open release. Omit the version or enter the same one. A conflicting version leaves the batch staged. Cancelling the automatic deploy stays in effect. Release History keeps older duplicate entries and their attempts. A queued duplicate shows which newer release superseded it, even if that newer deploy fails.
 
+## Verification runner
+
+Reviewers have no shell, so they cannot run your tests themselves. The verification runner lets them run commands **you** approve, in a sandbox, on the exact commit under review. It is off until you configure it, and nothing a builder, reviewer or item brief writes can add or change a command.
+
+Create `vibe-verification.json` in the Solla state directory (`~/.solla-code/userdata` for the desktop app, `%USERPROFILE%\.solla-code\userdata` on Windows). Example for a Windows project:
+
+```json
+{
+  "version": 1,
+  "projects": [
+    {
+      "repositoryRoot": "D:/Projects/Example",
+      "codex": {
+        "path": "C:/Users/me/.codex/packages/standalone/current/codex.exe",
+        "sha256": "<sha256 of that file>"
+      },
+      "git": {
+        "path": "C:/Program Files/Git/mingw64/bin/git.exe",
+        "sha256": "<sha256 of that file>"
+      },
+      "readRoots": ["C:/ProgramData/miniconda3"],
+      "commands": [
+        {
+          "id": "planner-tests",
+          "argv": [
+            "C:/ProgramData/miniconda3/python.exe",
+            "-I",
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "Tools/Tests"
+          ],
+          "includeRoots": ["Tools"],
+          "timeoutSeconds": 900,
+          "resultFiles": [],
+          "captureStdout": true,
+          "summary": "python-unittest",
+          "required": true
+        },
+        {
+          "id": "editor-playmode",
+          "argv": ["D:/Editor/Example/Editor.exe"],
+          "timeoutSeconds": 60,
+          "resultFiles": [],
+          "unsupported": "Needs a licensed GPU editor"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `codex.path` must be the native Codex executable (not an npm `.cmd` shim). `sha256` pins it; a different binary makes runs **unsupported**. Get the hash with `certutil -hashfile <path> SHA256` on Windows or `shasum -a 256 <path>` on macOS.
+- `git.path` is the native Git 2.44 or newer that reads the repository's objects, also pinned by `sha256`. On Windows use `mingw64/bin/git.exe` in the Git install, not the `cmd/git.exe` launcher. Both run on the host before the sandbox exists, so neither may be installed inside the reviewed repository or an item's checkout; such a layout blocks approvals. Solla never runs a git found on `PATH` for the runner, and it never reads the repository's own Git config, hooks or refs.
+- `argv[0]` must be an absolute program. Shells and script hosts (`cmd`, PowerShell, `sh`, `bash`, `.bat`, `.ps1`, …) are refused. `{output}` and `{tmp}` (whole arguments, or followed by `/name`) become the run's output and temp directories. Result files are read from `{output}`.
+- `includeRoots` copies only those repository folders, and the receipt says the snapshot is **partial**. Without it the whole committed tree is copied. Limits (`maxFiles`, `maxSnapshotBytes`, `diskReserveBytes`, `memoryReserveBytes`, `maxOutputBytes`, `maxResultBytes`) are checked before anything is written. Planning also stops after twice `maxFiles` tree entries, directories included.
+- `readRoots` are folders commands may read, such as an interpreter. `env` sets the only extra environment variables commands get; your own environment, tokens and credentials are not passed. It cannot set, in any letter case, the variables the runner sets itself: `PATH`, `SystemRoot`, `windir`, `SystemDrive`, `HOME`, `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, `CODEX_HOME` and `LOCALAPPDATA`.
+- `required: true` blocks approval until a passed receipt for that command exists at the reviewed commit. A reviewer's description can never replace it.
+- `unsupported` declares a command that cannot run in the sandbox, such as one needing a licensed GPU editor. It always reports **unsupported**.
+
+Each run copies the commit from Git objects (never your working tree). Git reads only the repository's `.git/objects` store, never its config, hooks or refs, and an object store containing links or alternate stores is refused. Git's memory is capped while it reads objects, so a repository may need `git repack` if a small file is stored as a change to a much larger one. The store is checked before every run and listing; one holding more than 500,000 files needs `git gc` first. Every commit, tree and file is checked against its object id. The run refuses links, submodules and unsafe or colliding names (including names that differ only in case and `~1`-style short names), then proves the sandbox before running: the command can read and write its own directory but not a canary outside it or the shared temp folder, and has no network. Commands run only on Windows, in Codex's unelevated MXC sandbox, which stops every process a command starts. Each run gets its own empty `LOCALAPPDATA`, temp and home folders; your profile is never used. The sandbox runs every process in a kill-on-close job without breakaway, refuses symbolic links and offers no free drive letters, and the snapshot holds only the committed files you include. Tests that need any of those fail there whatever the code does, so list sandbox-safe subsets as commands and cover the rest with other evidence. There is no elevated fallback. On macOS a process can detach itself and outlive Codex's sandbox, so commands there report **unsupported**. The command runs with a time limit and bounded output, and anything it started is stopped when it ends. Disk and memory are guarded, not capped: twice a second Solla checks free disk space and free memory (default reserves 8 GiB and 2 GiB) and stops the run if either falls below its reserve. Neither Codex's sandbox nor Solla limits how much memory or how many processes a command uses before that.
+
+The runner treats everything stored in the repository, and everything a command does inside the sandbox, as hostile. It does not defend against another program already running as your user on the host, which could change Solla's own state directly. If Solla's state folder is inside the reviewed repository or an item's checkout (for example a development server started there), approvals for that repository wait, because nothing in that folder can be trusted. Result files may not be named `stdout.txt` or `stderr.txt`, or differ only in letter case.
+
+The receipt records the commit and tree, snapshot kind, sandbox version and hash, the program's hash, the self-test, exit status, unit test counts, and a hash of every result file. A receipt only counts for its exact commit and the current command definition, and only with exit 0. Skipped, failing or uncounted unit tests do not count. A passed receipt for the same commit is reused instead of rerunning. The reviewer's tool also shows which paths changed since the command last passed, so a docs-only follow-up is easy to see, but an older commit's receipt never satisfies a newer one. Runs in progress when Solla stops are marked **interrupted**. After every run Solla keeps the newest 500 finished receipts and at most 2 GiB of their result files, and removes older ones. Runs in progress are never removed.
+
 ## Active deployments
 
 The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled.
@@ -111,13 +179,19 @@ Open **Release → Deploy** to find failures that still need attention, includin
 
 Open **History** and use **Older releases** to browse past releases. **Retry Deploy** starts a new attempt for the latest deployed release or newer releases in the same repository/workspace and branch; releases older than a deployed release in that same workspace and branch are superseded and cannot be deployed or retried, though their historical status stays visible. Select **Previous deploy attempts** on that release to see the earlier result. If the new attempt fails, Vibe raises a fresh alert.
 
+## Interrupted jobs
+
+Updates install immediately. When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
+
+Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. Windows tracks every process in the session's job. On macOS, a detached process that clears its environment is found only through a launcher or an intermediate process that Vibe recorded while it was running, so a tool started through a short-lived shell with a cleared environment may be missed. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.
+
 ## Storage, worktrees & cleanup
 
 - **Host storage indicator**: Both the Vibe overview header and each Vibe project board header display the connected host's free disk space (scoped to that board's or environment's machine) and open the interactive **Free up storage space** popover to start a cleanup thread or ask active project chats to clean up. When multiple Vibe-capable environments are connected on the Vibe overview, each host's indicator is labeled by machine so you can check and clean storage on the right computer.
 - **Attachments**: Images attached to Vibe items or Auto intake stay protected for the lifetime of the item (they are never purged by the 48-hour transient attachment sweep) and are deleted automatically when you remove them or delete/clear the item, unless still referenced by another item.
 - **Keep worktree** starts off. In **New item**, either Auto or Manual can save a checkout after completion or deletion. Changing the switch and submitting saves your choice for this project. Auto only applies it to new cards. **Use Settings default** clears the project preference. Set the fallback in **Settings → Storage → Keep Vibe worktrees by default**.
 - Change an individual card’s switch without changing the project preference. After deleting the card, expand its row in **Storage & archive**. Turning preservation off immediately retries safe cleanup. Activity on a finished card includes the path, branch, merged commit and cleanup time. Release History survives card removal.
-- **Worktree storage**. Open **Storage** or **Clean up** in the Done column. The **Storage & archive** dialog shows worktree usage, the amount safe to remove and free space on the managed volume. Expand a row in the size-sorted list to see why it was kept, review sample files or copy its path. Use **Refresh** to recheck the disk. Remove an individual clean checkout or remove all clean ones. Unknown sizes indicate an incomplete scan. Shared files can reduce the space recovered.
+- **Worktree storage**. Open **Storage** or **Clean up** in the Done column. The **Storage & archive** dialog shows worktree usage, the amount safe to remove and free space on the managed volume. Expand a row in the size-sorted list to see why it was kept, review sample files or copy its path. Use **Refresh** to recheck the disk. Remove an individual clean checkout or remove all clean ones. Sizes and totals stay blank when unavailable. A measured zero appears as **0 B**. Shared files can reduce the space recovered.
 - **Targeted cleanup**. Below 20 GiB free, Solla watches for growth in actively used managed worktrees. If a single running chat owns a checkout that grows by at least 512 MiB during its turn, Solla asks that chat to check its outputs and reclaim verified disposable files. Idle chats, ambiguous workspaces and providers without live steering are skipped. Builders also receive routine cleanup instructions before starting work.
 - **Emergency reserve**. New checkouts need the estimated tracked files, a 256 MiB buffer and 5 GiB in reserve by default. Below 3 GiB, Solla requests a builder stop and preserves the workspace. Existing workspaces can resume at 5 GiB. Detached processes can still write to disk.
 - **Low disk**. When space is insufficient or cannot be measured, the item moves to **Needs you** with an explanation. Free space on the worktree volume or restore access to it. A running board automatically requeues the item after a successful check. An ordinary item can return to the queue while a priority blocker runs. It waits there until the blocker clears and a slot is free.
@@ -126,3 +200,26 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 - **Local files**. Git reports tracked edits, untracked paths and ignored paths separately. **Ignored files only** counts Git entries, which can represent whole directories. On a shipped Done card, Vibe can automatically remove a checkout containing only verified TypeScript incremental state or ESLint caches. It checks the recorded merge, cache paths and contents, ownership, locks and open files. It inspects at most 24 cache files per checkout, each up to 16 MiB. Missing verification tools, dependency trees, arbitrary build folders, settings, links or a single unknown file keep the whole checkout. Expand the row for details. A retained checkout is reconsidered on later passes. Explicitly discarding a verified worktree permanently removes its local files and can lose unmerged commits. Vibe checks each confirmation against the checkout, branch tip, merge status and Git status listing. If any of these change, Vibe skips that worktree and shows refreshed details for a new confirmation.
 - **Done cleanup & archive**: Use the single **Clean up** button in the **Done** column to inspect and manage both leftover worktrees and finished Done items from one place. Opening **Clean up** inspects kept worktrees read-only: clean worktrees can be removed safely in one click, while worktrees kept due to uncommitted or unmerged changes explain _why_ they were kept (including sample modified/untracked files) with actions to open the item, copy its path, or explicitly discard finished worktrees after confirmation. From the same dialog (or `vibe_board` `clear_done`), you can clear finished Done items to reclaim board capacity (500-item limit), remove unreferenced attachments and clean worktrees, and archive idle chats. Cleanup never touches active merges, deployments, queued or in-progress worktrees, deploy-held items, Git commits, or Release History.
 - **Chat & history retention**: Settled Vibe helper chats (`Auto intake`, `Auto-tag`) auto-archive after 24 hours and finished item chats auto-archive after 7 days (after preserving summaries on the item card). Shared Release Agent chats rotate cleanly every 40 audits so history stays bounded without losing prompt-cache reuse, and finished Vibe chats can also be cleaned up in **Settings → Storage → Delete old chats**.
+
+### Optional owner storage policy
+
+Leave `T3CODE_VIBE_STORAGE` unset for the usual emergency reserve and cleanup. To opt in, set this JSON in the Solla server's launch environment outside the repository and restart the server. Replace the example key with the project's ID and use its absolute repository path. Board edits, item text, repository files and agent submissions cannot set these values.
+
+```json
+{
+  "demo-project": {
+    "reserveBytes": 15032385536,
+    "sparse": {
+      "repository": "D:\\Studio\\Game",
+      "thresholdBytes": 10737418240,
+      "drop": ["Assets/Source", "Art/Textures"]
+    }
+  }
+}
+```
+
+This example reserves 14 GiB after checkout and a 256 MiB buffer. The host emergency minimum still applies if higher. Vibe sizes the tracked Git objects and rounds each file up to a 4 KiB allocation. This estimate excludes future builds and filter expansion such as Git LFS downloads. Allow extra headroom for those. A missing estimate, submodule or truncated listing blocks creation. Check the reason under **Needs you** and choose **Retry** after correcting it. Running boards recheck disk space automatically.
+
+Omit `sparse` for the budget alone. For sparse retention, first enable Git's `extensions.worktreeConfig` in the repository yourself, following your repository's configuration conventions. Vibe leaves shared Git configuration alone. Ordinary Done cleanup always runs first. A clean merged checkout is removed exactly as without a policy, even if the policy is wrong for that repository. Retention only applies to a checkout that cleanup keeps, for example because of untracked or ignored files. The example makes such checkouts of at least 10 GiB eligible. Supply up to 64 literal, slash-separated tracked file or directory names relative to the repository. Globs and traversal are rejected. Use **Keep worktree** to exempt a checkout. Locked, active, dirty, unmerged, linked and deploy-held checkouts stay untouched.
+
+Vibe leaves local files and referenced evidence in place. It records the dropped paths, commit and operation state in a `vibe-sparse-*.json` journal under the server state directory. Keep these journals when changing policy. Maintenance checks for interrupted work on startup. Before resuming a retained checkout Vibe checks free space, disables sparse checkout and verifies the restored files. If a checkout has changed or a lock prevents recovery, inspect the checkout before retrying. Removing the policy prevents new sparse operations and still allows restoration on reuse. A retained checkout stays sparse on later passes, even after the files that kept it are gone. Reopen or retry the item to restore it, and Done cleanup can then remove it as usual. Before retaining, Vibe refuses a checkout that already has per-worktree Git settings. After a verified restore it removes the sparse settings Git leaves behind.

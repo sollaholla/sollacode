@@ -126,6 +126,7 @@ describe("McpToolCatalog", () => {
       "vibe_ci_receipts",
       "vibe_report_progress",
       "vibe_submit_review",
+      "vibe_verification",
     ]);
     expect(reviewerTools).not.toContain("vibe_board");
   });

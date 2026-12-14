@@ -9,6 +9,7 @@ export const reviewerTools: readonly string[] = [
   "vibe_ci_receipts",
   "vibe_report_progress",
   "vibe_submit_review",
+  "vibe_verification",
 ];
 
 export function reviewRuntimeMode(threadId: string, requested: RuntimeMode): RuntimeMode {

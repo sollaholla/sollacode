@@ -45,6 +45,10 @@ export type ProviderSessionModelSwitchMode = "in-session" | "unsupported";
 export type ProviderLiveSteeringMode = "native" | "unsupported";
 
 export interface ProviderAdapterCapabilities {
+  /** startSession returns the existing session whenever hasSession is true,
+   * including when requested runtime options differ. */
+  readonly reusesExistingSession?: boolean;
+
   /**
    * Declares whether changing the model on an existing session is supported.
    */
