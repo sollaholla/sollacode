@@ -4,6 +4,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 
 import {
@@ -96,3 +98,98 @@ it("keeps builders stopped until the full reserve recovers", () => {
   expect(builderDiskPause(null, 20, false)).toContain("cannot measure");
   expect(builderDiskPause(0, 0, false)).toBeNull();
 });
+
+it.effect("preserves the default allowance but refuses an incomplete owner estimate", () =>
+  Effect.gen(function* () {
+    const check = makeWorktreeBudget(
+      {
+        run: (_cwd, args) =>
+          Effect.succeed({
+            exitCode: 0,
+            stdout: args[0] === "rev-parse" ? "1".repeat(40) : "2",
+            stdoutTruncated: args[0] === "ls-tree",
+            stderr: "",
+          }),
+      },
+      () => Effect.succeed(2048 * MiB),
+    );
+    expect(yield* check(request)).toBeNull();
+    expect(yield* check({ ...request, strict: true })).toContain("Cannot safely estimate");
+  }),
+);
+
+it.effect("counts tracked bytes above the owner reserve before admitting a checkout", () =>
+  Effect.gen(function* () {
+    let available = request.reserve + 264 * MiB - 1;
+    const check = makeWorktreeBudget(git, () => Effect.succeed(available));
+    expect(yield* check({ ...request, strict: true })).toContain("including the checkout");
+    available++;
+    expect(yield* check({ ...request, strict: true })).toBeNull();
+  }),
+);
+
+it.effect("C2 interrupts Git during strict sizing and releases the checkout permit", () =>
+  Effect.gen(function* () {
+    const sizing = yield* Deferred.make<void>();
+    let cancelled = false;
+    const check = makeWorktreeBudget(
+      {
+        run: (cwd, args, options) => {
+          if (args[0] !== "ls-tree") return git.run(cwd, args);
+          expect(options?.timeoutMs).toBe(30000);
+          expect(options?.maxOutputBytes).toBe(8 * MiB);
+          return Effect.gen(function* () {
+            yield* Deferred.succeed(sizing, undefined);
+            return yield* Effect.never;
+          }).pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                cancelled = true;
+              }),
+            ),
+          );
+        },
+      },
+      () => Effect.succeed(2048 * MiB),
+    );
+    const fiber = yield* withWorktreeDisk(check({ ...request, strict: true })).pipe(
+      Effect.forkChild,
+    );
+    yield* Deferred.await(sizing);
+    const start = performance.now();
+    yield* Fiber.interrupt(fiber);
+    expect(cancelled).toBe(true);
+    yield* withWorktreeDisk(Effect.void);
+    yield* Effect.logInfo(
+      "C2 interrupted sizing and reacquired disk permit in ms",
+      performance.now() - start,
+    );
+  }),
+);
+
+it.effect("C2 refuses 500001 entries and backs off failed automatic listings until Retry", () =>
+  Effect.gen(function* () {
+    let listings = 0;
+    const check = makeWorktreeBudget(
+      {
+        run: (cwd, args) => {
+          if (args[0] !== "ls-tree") return git.run(cwd, args);
+          listings++;
+          return Effect.succeed({
+            exitCode: 0,
+            stdout: listings === 1 ? "1\n".repeat(500001) : "1",
+            stderr: "",
+          });
+        },
+      },
+      () => Effect.succeed(2048 * MiB),
+    );
+    const strict = { ...request, strict: true };
+    expect(yield* check(strict)).toContain("Cannot safely estimate");
+    for (let i = 0; i < 8; i++)
+      expect(yield* check({ ...strict, polling: true })).toContain("Cannot safely estimate");
+    expect(listings).toBe(1);
+    expect(yield* check(strict)).toBeNull();
+    expect(listings).toBe(2);
+  }),
+);

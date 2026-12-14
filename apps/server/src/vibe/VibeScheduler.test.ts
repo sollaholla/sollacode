@@ -37,6 +37,7 @@ import {
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
+import { journalPath } from "./vibeSparse.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -138,8 +139,14 @@ const makeShell = (
     hasActionableProposedPlan: false,
   }) as OrchestrationThreadShell;
 
-const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
+const runGit = (
+  cwd: string,
+  args: ReadonlyArray<string>,
+  env?: NodeJS.ProcessEnv,
+  input?: string,
+) => {
   const result = NodeChildProcess.spawnSync("git", args, {
+    input,
     cwd,
     encoding: "utf8",
     env: { ...process.env, ...env },
@@ -171,7 +178,7 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
         if (beforeStatus && input.args[0] === "status" && input.args.includes("--ignored=matching"))
           yield* beforeStatus;
         if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
-        const result = runGit(input.cwd, input.args, input.env);
+        const result = runGit(input.cwd, input.args, input.env, input.stdin);
         if (input.consumeStdout) {
           input.consumeStdout(Buffer.from(result.stdout));
           result.stdout = "";
@@ -10774,10 +10781,113 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
+    "C2 sizes an 8192-entry tree once across blocked drains and admits Retry only after recovery",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-sized-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const worktreesDir = NodePath.join(scratch, "worktrees");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      const previous = process.env.T3CODE_VIBE_STORAGE;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const write = (args: string[], input?: string) => {
+          const result = runGit(repo, args, undefined, input);
+          assert.strictEqual(result.exitCode, 0, result.stderr);
+          return result.stdout.trim();
+        };
+        // Reuse one compressible blob. The fixture never checks out the 32 GiB tree.
+        const oid = write(["hash-object", "-w", "--stdin"], "a".repeat(4 * 1024 ** 2));
+        const rows = Array.from(
+          { length: 8192 },
+          (_, i) => "100644 blob " + oid + "\tasset-" + i + "\n",
+        );
+        const tree = write(["mktree"], rows.join(""));
+        const tip = write(["commit-tree", tree, "-m", "Large fixture"]);
+        write(["branch", "large", tip]);
+        yield* boards.updateBoard({ projectId, targetBranch: "large" });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
+        const calls = vi.spyOn(boards.git, "run");
+        const materialize = boards.git.createWorktree;
+        const create = vi.spyOn(boards.git, "createWorktree").mockImplementation((input) => {
+          if (input.baseBranch !== "main" || input.startCommit !== write(["rev-parse", "main"]))
+            return Effect.die("Unexpected materialization");
+          return materialize(input);
+        });
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Budget trace",
+          description: "Check admission",
+        });
+        yield* scheduler.drain;
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.attention?.kind, "low-disk");
+        assert.isNull(blocked.worktreePath);
+        const first = calls.mock.calls.length;
+        for (let i = 0; i < 8; i++) yield* scheduler.drain;
+        const listings = calls.mock.calls.filter(([, args]) => args[0] === "ls-tree");
+        const polls = calls.mock.calls.slice(first);
+        const probes = polls.filter(([, args]) => args.some((arg) => arg.endsWith("^{tree}")));
+        yield* Effect.logInfo("C2 Git trace", {
+          entries: 8192,
+          drains: 8,
+          initialGitCalls: first,
+          pollGitCalls: polls.length,
+          treeProbes: probes.length,
+          objectSizeListings: listings.length,
+          createCalls: create.mock.calls.length,
+          outputLimit: listings[0]?.[2]?.maxOutputBytes,
+        });
+        assert.lengthOf(listings, 1);
+        assert.strictEqual(listings[0]![1].at(-1), tree);
+        assert.strictEqual(listings[0]![2]?.maxOutputBytes, 8 * 1024 ** 2);
+        assert.lengthOf(probes, 8);
+        assert.isAtMost(polls.length, 8 * 6);
+        assert.lengthOf(create.mock.calls, 0);
+        assert.isFalse(NodeFS.existsSync(worktreesDir));
+        assert.strictEqual((yield* getItem(item.itemId)).updatedAt, blocked.updatedAt);
+        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
+        calls.mockRestore();
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        const started = yield* getItem(item.itemId);
+        assert.lengthOf(create.mock.calls, 1);
+        create.mockRestore();
+        assert.strictEqual(started.status, "working");
+        assert.ok(started.worktreePath);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(started.worktreePath, "app.txt"), "utf8"),
+          "initial",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true, worktreesDir })),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previous;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "cleans up attachments, worktrees, dead fields, compacted done snapshots, clearDone, low-disk guard, release rotation, and storage maintenance",
     () => {
       const world = newWorld();
-      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-a-plus-"));
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-a-plus-")),
+      );
       const repo = NodePath.join(scratch, "repo");
       const stateDir = NodePath.join(scratch, "state");
       const attachmentsDir = NodePath.join(stateDir, "attachments");
@@ -10810,6 +10920,7 @@ describe("VibeBoards", () => {
         dataUrl: tinyPng,
       });
 
+      const previousPolicy = process.env.T3CODE_VIBE_STORAGE;
       const prevMinDisk = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
       const prevMaxRelTurns = process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS;
 
@@ -10884,6 +10995,33 @@ describe("VibeBoards", () => {
           releaseApproval: "auto",
           autoReleaseReview: true,
         });
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
+        const budgetItem = yield* boards.createItem({
+          projectId,
+          title: "Owner budget",
+          description: "Wait for space",
+        });
+        yield* scheduler.drain;
+        const blocked = yield* getItem(budgetItem.itemId);
+        assert.strictEqual(blocked.attention?.kind, "low-disk");
+        assert.include(blocked.attention!.message, "GiB including the checkout");
+        assert.strictEqual(blocked.worktreePath, null);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(budgetItem.itemId)).updatedAt, blocked.updatedAt);
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({ [projectId]: { reserveBytes: 1 } });
+        yield* boards.retryItem(budgetItem.itemId, "front");
+        yield* scheduler.drain;
+        const admitted = yield* getItem(budgetItem.itemId);
+        assert.ok(admitted.worktreePath);
+        assert.strictEqual(admitted.status, "working");
+        delete process.env.T3CODE_VIBE_STORAGE;
+        yield* boards.moveItem({ itemId: budgetItem.itemId, beforeItemId: null });
+        yield* boards.deleteItem(budgetItem.itemId);
+        yield* boards.updateBoard({ projectId, status: "running", autoDequeue: true });
         process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
         const diskItem = yield* boards.createItem({
           projectId,
@@ -11019,6 +11157,135 @@ describe("VibeBoards", () => {
         });
         yield* scheduler.drain;
 
+        // Exercise a post-merge maintenance pass with a real linked checkout.
+        const landed = Option.getOrThrow(yield* store.getItem(item2.itemId));
+        assert.strictEqual(landed.status, "done");
+        const path = item2.worktreePath!;
+        const branch = item2.branch!;
+        const asset = NodePath.join(path, "app.txt");
+        const dropApp = { thresholdBytes: 1, drop: ["app.txt"] };
+        // A misconfigured opt-in never stops main's removal of a clean merged checkout.
+        for (const [label, sparse] of [
+          ["other repository", { ...dropApp, repository: NodePath.join(repo, "..", "elsewhere") }],
+          ["worktreeConfig unset", { ...dropApp, repository: repo }],
+        ] as const) {
+          git(repo, "worktree", "add", "-B", branch, path, "main");
+          // @effect-diagnostics-next-line preferSchemaOverJson:off
+          process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+            [projectId]: { reserveBytes: 1, sparse },
+          });
+          const removable = { ...landed, worktreePath: path, branch, keepWorktree: false };
+          yield* store.saveItem(removable);
+          const removedNotes = yield* boards.retireDoneWorktrees({
+            done: removable,
+            autoDeployQueued: false,
+          });
+          assert.isFalse(NodeFS.existsSync(path), `${label}: ${removedNotes.join(" ")}`);
+          assert.notInclude(removedNotes.join(" "), "sparse", label);
+        }
+        // Retention only shrinks a checkout that main keeps, here for an untracked file.
+        git(repo, "config", "extensions.worktreeConfig", "true");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: 1, sparse: { ...dropApp, repository: repo } },
+        });
+        const untracked = NodePath.join(path, "capture.log");
+        const interrupted = { ...landed, worktreePath: path, branch, keepWorktree: false };
+        git(repo, "worktree", "add", "-B", branch, path, "main");
+        NodeFS.writeFileSync(untracked, "local capture\n");
+        yield* store.saveItem(interrupted);
+        const firstRetain = yield* boards.retireDoneWorktrees({
+          done: interrupted,
+          autoDeployQueued: false,
+        });
+        assert.include(firstRetain.join(" "), "Retained sparse");
+        // An interrupted operation is finished first, then main's removal applies.
+        const journal = journalPath(stateDir, landed.itemId, path);
+        NodeFS.writeFileSync(
+          journal,
+          NodeFS.readFileSync(journal, "utf8").replace('"phase":"retained"', '"phase":"applying"'),
+        );
+        NodeFS.unlinkSync(untracked);
+        const recoveredNotes = yield* boards.retireDoneWorktrees({
+          done: interrupted,
+          autoDeployQueued: false,
+        });
+        assert.isFalse(NodeFS.existsSync(path), recoveredNotes.join(" "));
+        assert.isFalse(NodeFS.existsSync(journal));
+        git(repo, "worktree", "add", "-B", branch, path, "main");
+        NodeFS.writeFileSync(untracked, "local capture\n");
+        const retained = { ...landed, worktreePath: path, branch, keepWorktree: true };
+        yield* store.saveItem(retained);
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: {
+            reserveBytes: 1,
+            sparse: { repository: repo, thresholdBytes: 1, drop: ["app.txt"] },
+          },
+        });
+        const keepNotes = yield* boards.retireDoneWorktrees({
+          done: retained,
+          autoDeployQueued: false,
+        });
+        assert.include(keepNotes.join(" "), "Keep worktree");
+        assert.isTrue(NodeFS.existsSync(asset));
+        const eligible = { ...retained, keepWorktree: false };
+        yield* store.saveItem({ ...eligible, status: "working" });
+        const activeNotes = yield* boards.retireDoneWorktrees({
+          done: eligible,
+          autoDeployQueued: false,
+        });
+        assert.include(activeNotes.join(" "), "Active");
+        assert.isTrue(NodeFS.existsSync(asset));
+        yield* store.saveItem(eligible);
+        const notes = yield* boards.retireDoneWorktrees({
+          done: eligible,
+          autoDeployQueued: false,
+        });
+        assert.include(notes.join(" "), "Retained sparse");
+        assert.isFalse(NodeFS.existsSync(asset));
+        assert.strictEqual(NodeFS.readFileSync(untracked, "utf8"), "local capture\n");
+        // @effect-diagnostics-next-line preferSchemaOverJson:off
+        process.env.T3CODE_VIBE_STORAGE = JSON.stringify({
+          [projectId]: { reserveBytes: Number.MAX_SAFE_INTEGER },
+        });
+        yield* store.saveItem({
+          ...eligible,
+          status: "queued",
+          workerThreadId: null,
+          promptMessageId: null,
+          completedAt: null,
+        });
+        yield* scheduler.drain;
+        const pausedRestore = yield* getItem(item2.itemId);
+        assert.strictEqual(pausedRestore.attention?.kind, "low-disk");
+        assert.isNull(pausedRestore.workerThreadId);
+        assert.isFalse(NodeFS.existsSync(asset));
+        delete process.env.T3CODE_VIBE_STORAGE;
+        const push = world.commands.push.bind(world.commands);
+        const filesAtDispatch: string[] = [];
+        const dispatch = vi.spyOn(world.commands, "push").mockImplementation((...commands) => {
+          for (const command of commands)
+            if (command.type === "thread.turn.start") {
+              filesAtDispatch.push(NodeFS.readFileSync(asset, "utf8"));
+            }
+          return push(...commands);
+        });
+        yield* boards.retryItem(item2.itemId, "end");
+        yield* scheduler.drain; // restore and open the builder chat
+        yield* scheduler.drain; // dispatch the first turn
+        dispatch.mockRestore();
+        assert.deepEqual(filesAtDispatch, ["base\nfirst\nsecond\n"]);
+        assert.strictEqual(NodeFS.readFileSync(asset, "utf8"), "base\nfirst\nsecond\n");
+        yield* Effect.logInfo("C5 sparse checkout Retry", {
+          blocked: pausedRestore.attention?.kind,
+          workerBeforeRetry: pausedRestore.workerThreadId,
+          restoredBeforeTurnStart: filesAtDispatch.length === 1,
+        });
+        assert.strictEqual((yield* getItem(item2.itemId)).status, "working");
+        yield* boards.moveItem({ itemId: item2.itemId, beforeItemId: null });
+        yield* store.saveItem(eligible);
+
         // 5. clearDone clears finished items cleanly.
         const cleared = yield* boards.clearDone({ projectId });
         assert.strictEqual(cleared.deletedCount, 2);
@@ -11083,6 +11350,8 @@ describe("VibeBoards", () => {
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
+            if (previousPolicy === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previousPolicy;
             if (prevMinDisk === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
             else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = prevMinDisk;
             if (prevMaxRelTurns === undefined)

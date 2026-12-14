@@ -20,6 +20,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           operation: `Vibe.git.${args[0] ?? "command"}`,
           cwd,
           args,
+          ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
           ...(options?.env ? { env: options.env } : {}),
           ...(options?.consumeStdout ? { consumeStdout: options.consumeStdout } : {}),
           allowNonZeroExit: true,
@@ -39,13 +40,13 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
               new VibeGitError({ operation: `git ${args[0] ?? ""}`, detail: error.message }),
           ),
         ),
-    createWorktree: ({ cwd, baseBranch, branch }) =>
+    createWorktree: ({ cwd, baseBranch, branch, startCommit }) =>
       Effect.gen(function* () {
         const refName = yield* decodeRef(baseBranch);
         const newRefName = yield* decodeRef(branch);
         const created = yield* driver.createWorktree({
           cwd,
-          refName,
+          refName: startCommit ? yield* decodeRef(startCommit) : refName,
           newRefName,
           baseRefName: refName,
           path: null,

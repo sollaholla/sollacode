@@ -51,6 +51,7 @@ export interface VibeGitRunner {
     cwd: string,
     args: ReadonlyArray<string>,
     options?: {
+      readonly stdin?: string;
       readonly timeoutMs?: number;
       readonly maxOutputBytes?: number;
       readonly env?: NodeJS.ProcessEnv;
@@ -61,6 +62,7 @@ export interface VibeGitRunner {
   /** Creates a worktree on a new branch from `baseBranch` and returns its path. */
   readonly createWorktree: (input: {
     readonly cwd: string;
+    readonly startCommit?: string;
     readonly baseBranch: string;
     readonly branch: string;
   }) => Effect.Effect<string, VibeGitError>;
