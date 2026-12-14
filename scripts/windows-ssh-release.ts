@@ -52,6 +52,18 @@ const SSH_OPTIONS = [
   "-o",
   "LogLevel=ERROR",
 ] as const;
+// Backstop for the remote guarded installer, which bounds each of its own
+// steps (about 20 minutes in the worst case). Ending ssh does not stop the
+// remote script, so this only keeps the release from waiting forever on a
+// dropped connection or a stuck step.
+const WINDOWS_INSTALL_SSH_TIMEOUT_MS = 30 * 60_000;
+// Notice a silently dropped connection during the minutes-long install.
+const SSH_KEEPALIVE_OPTIONS = [
+  "-o",
+  "ServerAliveInterval=15",
+  "-o",
+  "ServerAliveCountMax=8",
+] as const;
 const WINDOWS_PROBE_COMMAND =
   'powershell -NoProfile -NonInteractive -Command "$result = [ordered]@{ Platform = [System.Environment]::OSVersion.Platform.ToString(); ComputerName = $env:COMPUTERNAME; UserProfile = $env:USERPROFILE }; $result | ConvertTo-Json -Compress"';
 
@@ -706,7 +718,17 @@ export async function installWindowsReleaseOverSshIfAvailable(
       `-ExpectedVersion ${powerShellLiteral(context.version)}`,
       `-ExpectedSha256 ${powerShellLiteral(sha256(artifactPath))}"`,
     ].join(" ");
-    await runCommand("ssh", [...SSH_OPTIONS, probe.destination, installerCommand]);
+    await runCommand(
+      "ssh",
+      [...SSH_OPTIONS, ...SSH_KEEPALIVE_OPTIONS, probe.destination, installerCommand],
+      {},
+      WINDOWS_INSTALL_SSH_TIMEOUT_MS,
+    ).catch((error: unknown) => {
+      throw new Error(
+        `The Windows guarded install did not complete: ${error instanceof Error ? error.message : String(error)} Check that Solla Code is still running on ${probe.computerName}.`,
+        { cause: error },
+      );
+    });
     await verifyExternalWindowsHealth(probe);
     process.stdout.write(
       `Windows ${context.version} is installed, running with --auto-resume, and remotely healthy.\n`,

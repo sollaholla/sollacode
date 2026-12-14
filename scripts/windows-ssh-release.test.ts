@@ -181,5 +181,28 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("$taskFolder.DeleteTask($taskName, 0)");
     expect(installer).toContain("$explorerSessionIds -contains $rootSessionId");
     expect(installer).not.toContain("New-Object -ComObject Shell.Application");
+    // The installer wait is bounded and scoped to the installer itself: an
+    // unbounded Start-Process -Wait hung a release on an invisible dialog.
+    expect(installer).not.toMatch(/Start-Process[^\n]*-Wait/);
+    expect(installer).toContain("$installer.WaitForExit($TimeoutSeconds * 1000)");
+    expect(installer).toMatch(
+      /Stop-ExactAppProcesses\s+Stop-InstallDirectoryProcesses\s+Wait-InstallFilesReleased\s+Invoke-SilentInstaller/,
+    );
+  });
+
+  it("gives the NSIS uninstall-failure dialog a silent default", () => {
+    const include = NodeFS.readFileSync(
+      new URL("../apps/desktop/resources/installer.nsh", import.meta.url),
+      "utf8",
+    );
+    // electron-builder calls these in place of its handler, whose MessageBox
+    // has no /SD and so blocks a silent update forever.
+    expect(include).toContain("!macro customUnInstallCheck\n");
+    expect(include).toContain("!macro customUnInstallCheckCurrentUser\n");
+    const messageBoxes = include.match(/^\s*MessageBox\b.*$/gm) ?? [];
+    expect(messageBoxes.length).toBeGreaterThan(0);
+    for (const line of messageBoxes) expect(line).toMatch(/\/SD ID\w+$/);
+    expect(include).toContain("SetErrorLevel 2");
+    expect(include).toContain("IfErrors 0 +3");
   });
 });

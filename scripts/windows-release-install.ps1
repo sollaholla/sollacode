@@ -11,6 +11,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $appExecutable = Join-Path $env:LOCALAPPDATA 'Programs\solla-code\Solla Code.exe'
+# Normal installs take a minute or two, including the old version's uninstall.
+$installerTimeoutSeconds = 600
 
 function Get-AppProcesses {
   @(
@@ -76,6 +78,224 @@ function Stop-ExactAppProcesses {
   if ($remaining.Count -gt 0) {
     $summary = @($remaining | ForEach-Object { "PID $($_.ProcessId)" }) -join '; '
     throw "Captured Solla Code processes did not stop: $summary"
+  }
+}
+
+function Get-InstallDirectory {
+  $appExecutable.Substring(0, $appExecutable.LastIndexOf('\'))
+}
+
+function Test-InInstallDirectory([string]$Path) {
+  if ([string]::IsNullOrEmpty($Path)) {
+    return $false
+  }
+  $prefix = (Get-InstallDirectory).TrimEnd('\') + '\'
+  $Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Helpers the app started from its own install folder (the resource monitor,
+# console hosts) outlive a force-stopped app. They hold their executables open,
+# so the old version's uninstall cannot move them. Stop only processes whose
+# executable is in the install folder, by captured PID and start time.
+function Stop-InstallDirectoryProcesses {
+  $captured = @(
+    Get-CimInstance Win32_Process |
+      Where-Object { Test-InInstallDirectory $_.ExecutablePath }
+  )
+  foreach ($processInfo in $captured) {
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
+    if ($null -ne $current -and $current.ExecutablePath -eq $processInfo.ExecutablePath -and
+        $current.CreationDate -eq $processInfo.CreationDate) {
+      try {
+        Stop-Process -Id ([int]$current.ProcessId) -Force
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+      }
+    }
+  }
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $remaining = @(
+      Get-CimInstance Win32_Process |
+        Where-Object { Test-InInstallDirectory $_.ExecutablePath }
+    )
+    if ($remaining.Count -gt 0) {
+      Start-Sleep -Milliseconds 250
+    }
+  } while ($remaining.Count -gt 0 -and (Get-Date) -lt $deadline)
+  if ($remaining.Count -gt 0) {
+    $summary = @($remaining | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join '; '
+    throw "Processes started from the Solla Code install folder did not stop: $summary"
+  }
+}
+
+# Names the processes that hold the installed executables, libraries and app
+# archives open, using Windows Restart Manager (what installers use to find
+# them). Registering all ~10k installed files takes over a minute, and these
+# are the files that stay locked while something runs them.
+function Get-InstallFileHolders {
+  $files = @(
+    Get-ChildItem -LiteralPath (Get-InstallDirectory) -Recurse -File -Force -ErrorAction SilentlyContinue |
+      Where-Object { @('.exe', '.dll', '.node', '.asar') -contains $_.Extension.ToLowerInvariant() } |
+      ForEach-Object { $_.FullName }
+  )
+  if ($files.Count -eq 0) {
+    return @()
+  }
+  if (-not ('SollaRestartManager' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
+
+public static class SollaRestartManager {
+  [StructLayout(LayoutKind.Sequential)]
+  struct RM_UNIQUE_PROCESS { public int dwProcessId; public FILETIME ProcessStartTime; }
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct RM_PROCESS_INFO {
+    public RM_UNIQUE_PROCESS Process;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+    public int ApplicationType;
+    public uint AppStatus;
+    public uint TSSessionId;
+    [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+  }
+
+  const int ERROR_MORE_DATA = 234;
+
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+  static extern int RmStartSession(out uint session, int flags, string key);
+  [DllImport("rstrtmgr.dll")]
+  static extern int RmEndSession(uint session);
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+  static extern int RmRegisterResources(uint session, uint fileCount, string[] files,
+    uint processCount, RM_UNIQUE_PROCESS[] processes, uint serviceCount, string[] services);
+  [DllImport("rstrtmgr.dll")]
+  static extern int RmGetList(uint session, out uint needed, ref uint count,
+    [In, Out] RM_PROCESS_INFO[] info, ref uint rebootReasons);
+
+  public static string[] Holders(string[] files) {
+    uint session;
+    int result = RmStartSession(out session, 0, Guid.NewGuid().ToString("N"));
+    if (result != 0) throw new InvalidOperationException("RmStartSession failed: " + result);
+    try {
+      result = RmRegisterResources(session, (uint)files.Length, files, 0, null, 0, null);
+      if (result != 0) throw new InvalidOperationException("RmRegisterResources failed: " + result);
+      RM_PROCESS_INFO[] info = new RM_PROCESS_INFO[0];
+      for (int attempt = 0; attempt < 5; attempt++) {
+        uint needed;
+        uint count = (uint)info.Length;
+        uint reasons = 0;
+        result = RmGetList(session, out needed, ref count, info, ref reasons);
+        if (result == 0) {
+          List<string> holders = new List<string>();
+          for (int i = 0; i < count; i++) {
+            holders.Add(info[i].strAppName + " (PID " + info[i].Process.dwProcessId + ", session " + info[i].TSSessionId + ")");
+          }
+          return holders.ToArray();
+        }
+        if (result != ERROR_MORE_DATA) break;
+        info = new RM_PROCESS_INFO[needed];
+      }
+      throw new InvalidOperationException("RmGetList failed: " + result);
+    } finally {
+      RmEndSession(session);
+    }
+  }
+}
+'@
+  }
+  @([SollaRestartManager]::Holders([string[]]$files))
+}
+
+function Get-InstallFileHolderSummary {
+  try {
+    $holders = @(Get-InstallFileHolders)
+  } catch {
+    return "unknown ($($_.Exception.Message))"
+  }
+  if ($holders.Count -eq 0) {
+    return 'none'
+  }
+  $holders -join '; '
+}
+
+# The old version's uninstall fails when a file it must move is in use. Wait
+# for the stopped app's files to be released, and name the holder instead of
+# starting an installer that can only fail.
+function Wait-InstallFilesReleased {
+  $deadline = (Get-Date).AddSeconds(60)
+  do {
+    try {
+      $holders = @(Get-InstallFileHolders)
+    } catch {
+      # The check only adds a clearer error. The installer's exit code still
+      # guards the install if Restart Manager is unavailable.
+      Write-Warning "Could not check which processes hold Solla Code's files: $($_.Exception.Message)"
+      return
+    }
+    if ($holders.Count -gt 0) {
+      Start-Sleep -Milliseconds 2000
+    }
+  } while ($holders.Count -gt 0 -and (Get-Date) -lt $deadline)
+  if ($holders.Count -gt 0) {
+    throw "Solla Code's installed files are still in use by: $($holders -join '; ')"
+  }
+}
+
+# Stops a timed-out installer and the processes it started (the copied old
+# uninstaller and its helpers). Children are matched by parent PID and a start
+# time at or after their parent's, so a recycled PID never pulls in an
+# unrelated process.
+function Stop-InstallerTree([int]$RootProcessId) {
+  $all = @(Get-CimInstance Win32_Process)
+  $root = @($all | Where-Object { [int]$_.ProcessId -eq $RootProcessId })
+  if ($root.Count -eq 0) {
+    return @()
+  }
+  $tree = [System.Collections.Generic.List[object]]::new()
+  $tree.Add($root[0])
+  for ($index = 0; $index -lt $tree.Count; $index++) {
+    $parent = $tree[$index]
+    foreach ($child in $all) {
+      if ([int]$child.ParentProcessId -eq [int]$parent.ProcessId -and
+          [int]$child.ProcessId -ne [int]$parent.ProcessId -and
+          $child.CreationDate -ge $parent.CreationDate -and
+          -not $tree.Contains($child)) {
+        $tree.Add($child)
+      }
+    }
+  }
+  foreach ($processInfo in $tree) {
+    $current = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f [int]$processInfo.ProcessId)
+    if ($null -ne $current -and $current.CreationDate -eq $processInfo.CreationDate) {
+      try {
+        Stop-Process -Id ([int]$current.ProcessId) -Force
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { throw }
+      }
+    }
+  }
+  @($tree | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" })
+}
+
+# Waits for the installer process itself, for a bounded time. Start-Process
+# -Wait waited for every descendant with no limit, so an installer stuck on a
+# dialog in the non-interactive SSH session hung the release indefinitely.
+function Invoke-SilentInstaller([string]$Path, [int]$TimeoutSeconds) {
+  $installer = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
+  # Windows PowerShell reports ExitCode only when the handle was opened before
+  # the process exited.
+  $null = $installer.Handle
+  if (-not $installer.WaitForExit($TimeoutSeconds * 1000)) {
+    $stopped = @(Stop-InstallerTree -RootProcessId ([int]$installer.Id)) -join '; '
+    throw "Windows installer did not finish within $TimeoutSeconds seconds, most likely waiting on a dialog nobody can see in this session. Stopped: $stopped. Install files held by: $(Get-InstallFileHolderSummary)"
+  }
+  if ($installer.ExitCode -ne 0) {
+    throw "Windows installer exited with code $($installer.ExitCode). Install files held by: $(Get-InstallFileHolderSummary)"
   }
 }
 
@@ -272,6 +492,7 @@ function Restore-InstalledApp {
     return
   }
   if (-not (Test-Path -LiteralPath $appExecutable -PathType Leaf)) {
+    Write-Warning "Solla Code is not installed at $appExecutable; nothing to relaunch. Reinstall it on this machine."
     return
   }
   $restoreTask = $null
@@ -293,10 +514,9 @@ function Restore-InstalledApp {
 
 try {
   Stop-ExactAppProcesses
-  $installerProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -PassThru -Wait
-  if ($installerProcess.ExitCode -ne 0) {
-    throw "Windows installer exited with code $($installerProcess.ExitCode)"
-  }
+  Stop-InstallDirectoryProcesses
+  Wait-InstallFilesReleased
+  Invoke-SilentInstaller -Path $InstallerPath -TimeoutSeconds $installerTimeoutSeconds
 } catch {
   Restore-InstalledApp
   throw
