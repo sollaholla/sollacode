@@ -17,6 +17,10 @@ import * as Schema from "effect/Schema";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
+import {
+  type AdHocRunInput,
+  VibeVerification,
+} from "../../../vibe/verification/VibeVerification.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
@@ -24,6 +28,7 @@ import {
   handleVibeSubmitReleaseDecision,
   handleVibeSubmitReview,
   handleVibeSubmitWork,
+  handleVibeVerification,
 } from "./handlers.ts";
 import { VibeSubmitReleaseDecisionInput } from "./types.ts";
 
@@ -1196,5 +1201,66 @@ it.effect(
           releaseVersion: undefined,
         },
       ]);
+    }),
+);
+
+it.effect(
+  "vibe_verification passes an argv run's criteria through and refuses a run without them",
+  () =>
+    Effect.gen(function* () {
+      const started: Array<AdHocRunInput> = [];
+      const verification = Layer.mock(VibeVerification)({
+        runAdHoc: (_threadId, input) =>
+          Effect.sync(() => {
+            started.push(input);
+            return {
+              receipt: {
+                receiptId: "0".repeat(32),
+                status: "running" as const,
+                criteria: input.criteria,
+                provesCommit: false,
+                startedAt: "2026-12-14T00:00:00.000Z",
+              },
+              reused: false,
+            };
+          }),
+      });
+      const asReviewer = <A, E>(
+        effect: Effect.Effect<A, E, McpInvocationContext.McpInvocationContext | VibeVerification>,
+      ) =>
+        effect.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-test"),
+                threadId: ThreadId.make("vibe-review:item-1"),
+                providerSessionId: "session-test",
+                providerInstanceId: ProviderInstanceId.make("mock-provider"),
+                capabilities: new Set<McpInvocationContext.McpCapability>(),
+                issuedAt: 1_700_000_000_000,
+              }),
+              verification,
+            ),
+          ),
+        );
+      const argv = ["/usr/bin/node", "--test", "draft.test.js"];
+      const refused = yield* Effect.flip(
+        asReviewer(handleVibeVerification({ action: "run", argv })),
+      );
+      assert.match(refused.detail, /criteria is required for an argv run/u);
+      assert.lengthOf(started, 0);
+
+      const result = yield* asReviewer(
+        handleVibeVerification({ action: "run", argv, criteria: ["C2"] }),
+      );
+      assert.deepStrictEqual(
+        started.map((input) => input.criteria),
+        [["C2"]],
+      );
+      assert.deepStrictEqual(
+        (result.result as { readonly receipt: { readonly criteria: ReadonlyArray<string> } })
+          .receipt.criteria,
+        ["C2"],
+      );
     }),
 );

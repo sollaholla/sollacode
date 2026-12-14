@@ -9,12 +9,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type { ThreadId } from "@t3tools/contracts";
 
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStore } from "../../persistence/Services/VibeStore.ts";
 import {
+  CommandCriteria,
   type VerificationCommand,
   type VerificationProject,
   commandHash,
@@ -56,6 +58,8 @@ export interface VerificationCommandView {
   readonly unsupported?: string;
   readonly snapshot: { readonly kind: "full" | "partial"; readonly roots: ReadonlyArray<string> };
   readonly commandHash: string;
+  /** The criteria a passed receipt of this command proves; empty proves none. */
+  readonly criteria: ReadonlyArray<string>;
   /** The newest receipt for this commit under the current definition. */
   readonly receipt?: ReceiptSummary;
   /** Changes since the newest commit this command passed at, when that is not this one. */
@@ -71,6 +75,8 @@ export interface ReceiptSummary {
   readonly receiptId: string;
   readonly status: VerificationReceipt["status"];
   readonly commandId?: string;
+  /** The criteria this receipt may be cited for; empty means none. */
+  readonly criteria: ReadonlyArray<string>;
   readonly reason?: string;
   readonly provesCommit: boolean;
   readonly exitCode?: number | null;
@@ -92,9 +98,20 @@ export interface VerificationListing {
   readonly adHocReceipts?: ReadonlyArray<ReceiptSummary>;
 }
 
+/** A receipt that proves its command passed at the reviewed commit, and what it may prove. */
+export interface ProvenReceipt {
+  readonly commandId: string;
+  readonly adHoc: boolean;
+  /**
+   * Criteria IDs the receipt may be cited for: the owner's current binding
+   * for a configured command, or the criteria an ad-hoc run was started for.
+   */
+  readonly criteria: ReadonlyArray<string>;
+}
+
 export interface RunnerGate {
-  /** Receipt ids that prove their command passed at the reviewed commit. */
-  readonly provenReceipts: ReadonlySet<string>;
+  /** Receipts, by id, that prove their command passed at the reviewed commit. */
+  readonly provenReceipts: ReadonlyMap<string, ProvenReceipt>;
   /** Required commands without such a receipt. */
   readonly blockers: ReadonlyArray<string>;
   /** True when this host can produce runner receipts for this repository. */
@@ -103,6 +120,8 @@ export interface RunnerGate {
 
 export interface AdHocRunInput {
   readonly argv: ReadonlyArray<string>;
+  /** Criteria IDs the run is meant to prove; its receipt counts for these only. */
+  readonly criteria: ReadonlyArray<string>;
   readonly includeRoots?: ReadonlyArray<string>;
   readonly cwd?: string;
   readonly timeoutSeconds?: number;
@@ -149,6 +168,7 @@ export class VibeVerification extends Context.Service<VibeVerification, VibeVeri
 ) {}
 
 const fail = (detail: string) => new VibeVerificationError({ detail });
+const isCommandCriteria = Schema.is(CommandCriteria);
 
 /** Whether a receipt proves its own commit under the command's current definition. */
 const provesOwnCommit = async (
@@ -175,6 +195,9 @@ const summary = async (
   receiptId: receipt.receiptId,
   status: receipt.status,
   commandId: receipt.commandId,
+  criteria: project
+    ? (project.commands.find((entry) => entry.id === receipt.commandId)?.criteria ?? [])
+    : (receipt.criteria ?? []),
   ...(receipt.reason ? { reason: receipt.reason } : {}),
   provesCommit: project
     ? await provesOwnCommit(store, receipt, project)
@@ -188,6 +211,13 @@ const summary = async (
   ...(includeOutput && receipt.stderrTail ? { stderrTail: receipt.stderrTail.slice(-4000) } : {}),
   startedAt: receipt.startedAt,
   ...(receipt.finishedAt ? { finishedAt: receipt.finishedAt } : {}),
+});
+
+/** An ad-hoc receipt proves only the criteria its run was started for. */
+const adHocProof = (receipt: VerificationReceipt): ProvenReceipt => ({
+  commandId: receipt.commandId,
+  adHoc: true,
+  criteria: receipt.criteria ?? [],
 });
 
 const hostSupportsSandbox = () => isWindows || NodeOS.type() === "Darwin";
@@ -790,6 +820,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
               ? { kind: "partial", roots: command.includeRoots }
               : { kind: "full", roots: [] },
             commandHash: hash,
+            criteria: command.criteria ?? [],
             ...(current
               ? { receipt: yield* io(() => summary(setup.store, current, project)) }
               : {}),
@@ -957,6 +988,15 @@ export const makeWith = (options: VerificationOptions = {}) =>
             "Sandboxed verification requires Windows or macOS with Codex and Git installed outside the repository.",
           );
         }
+        // The run is bound to these criteria for good: they are part of its identity,
+        // so a receipt started for C1 is never reused for C2.
+        const criteria = [...new Set(input.criteria)].toSorted(
+          (left, right) => Number(left.slice(1)) - Number(right.slice(1)),
+        );
+        if (!isCommandCriteria(criteria))
+          return yield* fail(
+            "criteria must list the criterion IDs (such as C1) this run proves; its receipt counts for those only.",
+          );
         if (input.cwd !== undefined) {
           const cwdProblem = repoPathProblem(input.cwd);
           if (cwdProblem) return yield* fail(`Invalid cwd: ${cwdProblem}.`);
@@ -986,10 +1026,11 @@ export const makeWith = (options: VerificationOptions = {}) =>
         const timeoutSeconds = Math.min(1800, Math.max(5, Math.floor(input.timeoutSeconds ?? 300)));
         const waitSeconds = Math.min(300, Math.max(0, Math.floor(input.waitSeconds ?? 120)));
         // @effect-diagnostics-next-line preferSchemaOverJson:off
-        const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? []])).slice(0, 16)}`;
+        const commandId = `adhoc-${sha256Hex(JSON.stringify([resolved.argv, input.cwd ?? "", input.includeRoots ?? [], criteria])).slice(0, 16)}`;
         const command: VerificationCommand = {
           id: commandId,
           argv: [...resolved.argv],
+          criteria,
           ...(input.includeRoots ? { includeRoots: [...input.includeRoots] } : {}),
           timeoutSeconds,
           resultFiles: [],
@@ -1076,7 +1117,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     const gate: VibeVerificationShape["gate"] = (input) =>
       Effect.promise(() =>
         evaluateGate(input).catch(() => ({
-          provenReceipts: new Set<string>(),
+          provenReceipts: new Map<string, ProvenReceipt>(),
           blockers: ["The runner's receipts could not be read; approvals wait until they can"],
           available: false,
         })),
@@ -1091,13 +1132,13 @@ export const makeWith = (options: VerificationOptions = {}) =>
       if (!("project" in setup)) {
         if (setup.broken) {
           return {
-            provenReceipts: new Set<string>(),
+            provenReceipts: new Map<string, ProvenReceipt>(),
             blockers: [`${setup.reason} Approvals wait until this is fixed`],
             available: false,
           };
         }
         const adHoc = adHocHostReady(repositoryRoot, worktreePath);
-        const proven = new Set<string>();
+        const proven = new Map<string, ProvenReceipt>();
         if (adHoc && commit) {
           const receipts = (await listReceipts(adHoc.store)).filter(
             (receipt) =>
@@ -1112,7 +1153,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
                 commandHash: receipt.commandHash,
               })
             ) {
-              proven.add(receipt.receiptId);
+              proven.set(receipt.receiptId, adHocProof(receipt));
             }
           }
         }
@@ -1125,7 +1166,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
       const required = setup.project.commands.filter((command) => command.required);
       if (!commit)
         return {
-          provenReceipts: new Set<string>(),
+          provenReceipts: new Map<string, ProvenReceipt>(),
           blockers: required.map(
             (command) =>
               `Required runner check ${command.id} needs an exact commit; this review has none`,
@@ -1133,7 +1174,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           available: hostSupportsSandbox(),
         };
       const { project } = setup;
-      const proven = new Set<string>();
+      const proven = new Map<string, ProvenReceipt>();
       const blockers: string[] = [];
       const receipts = (await listReceipts(setup.store)).filter(
         (receipt) => receipt.repositoryRoot === project.repositoryRoot && receipt.commit === commit,
@@ -1148,7 +1189,12 @@ export const makeWith = (options: VerificationOptions = {}) =>
             (await receiptProves(setup.store, receipt, { commit, commandHash: hash }))
           )
             passed.push(receipt);
-        for (const receipt of passed) proven.add(receipt.receiptId);
+        for (const receipt of passed)
+          proven.set(receipt.receiptId, {
+            commandId: command.id,
+            adHoc: false,
+            criteria: command.criteria ?? [],
+          });
         if (command.required && passed.length === 0) {
           const latest = receipts.find(
             (receipt) =>
@@ -1171,7 +1217,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             commandHash: receipt.commandHash,
           }))
         ) {
-          proven.add(receipt.receiptId);
+          proven.set(receipt.receiptId, adHocProof(receipt));
         }
       }
       return { provenReceipts: proven, blockers, available: hostSupportsSandbox() };
@@ -1186,7 +1232,7 @@ export const VibeVerificationLive = Layer.effect(VibeVerification, make);
 
 /** The gate when the service is not provided, as in tests: no runner, nothing proven. */
 export const noRunnerGate: RunnerGate = {
-  provenReceipts: new Set(),
+  provenReceipts: new Map(),
   blockers: [],
   available: false,
 };

@@ -15,6 +15,7 @@ import {
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_REVIEW_CHECKS,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
@@ -123,7 +124,7 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires kind execution with a Solla-proven receipt: source runner citing receipt:<id> from vibe_verification, or source attested-ci with the digest from vibe_ci_receipts. Graphics require reviewer captures.",
+      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires kind execution with a Solla-proven receipt: source runner citing receipt:<id> from vibe_verification for a criterion its command is bound to, or source attested-ci with the digest from vibe_ci_receipts. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
@@ -204,6 +205,14 @@ export const VibeVerificationInput = Schema.Struct({
       .annotate({
         description:
           "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']). Shells like sh/bash/cmd are refused.",
+      }),
+  ),
+  criteria: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS))
+      .annotate({
+        description:
+          "Required for an argv run: the criterion IDs (e.g. ['C1']) this command proves. Its receipt can be cited only for these, and a run for other criteria is a separate run. Listed commands carry the owner's binding in list.",
       }),
   ),
   includeRoots: Schema.optionalKey(

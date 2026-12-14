@@ -71,6 +71,11 @@ export const VerificationReceipt = Schema.Struct({
     containment: Schema.optionalKey(Schema.Literals(["windows-mxc", "macos-seatbelt"])),
   }),
   adHoc: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Ad-hoc runs only: the criteria the run was requested for, fixed when it
+   * starts. Owner commands take their binding from the current owner file.
+   */
+  criteria: Schema.optionalKey(Schema.Array(Text(8)).check(Schema.isMaxLength(256))),
   tool: Schema.optionalKey(Schema.Struct({ path: Text(1024), sha256: Text(64) })),
   selfTest: Schema.optionalKey(
     Schema.Struct({

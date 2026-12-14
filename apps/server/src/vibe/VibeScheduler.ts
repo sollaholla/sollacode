@@ -36,7 +36,7 @@ import {
   releaseBlockers,
   reviewBlockers,
 } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -430,7 +430,7 @@ export const make = Effect.gen(function* () {
         duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
         orElse: () =>
           Effect.succeed({
-            provenReceipts: new Set<string>(),
+            provenReceipts: new Map<string, ProvenReceipt>(),
             blockers: ["Verification runner check timed out; approvals wait until it responds"],
             available: false,
           }),

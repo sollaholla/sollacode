@@ -260,6 +260,9 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
       ...(containment ? { containment } : {}),
     },
     ...(request.adHoc ? { adHoc: true } : {}),
+    ...(request.adHoc && request.command.criteria
+      ? { criteria: [...request.command.criteria] }
+      : {}),
     artifacts: [],
     startedAt: request.now(),
   };

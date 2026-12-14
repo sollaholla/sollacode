@@ -206,11 +206,18 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
       };
     case "run":
       if (input.argv && input.argv.length > 0) {
+        if (!input.criteria?.length)
+          return yield* new VibeToolError({
+            threadId,
+            detail:
+              "criteria is required for an argv run: list the criterion IDs (such as C1) it proves. Its receipt counts for those only.",
+          });
         return {
           action: "run",
           result: yield* service.value
             .runAdHoc(threadId, {
               argv: input.argv,
+              criteria: input.criteria,
               ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
               ...(input.cwd ? { cwd: input.cwd } : {}),
               ...(input.timeoutSeconds !== undefined

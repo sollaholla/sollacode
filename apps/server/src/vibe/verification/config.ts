@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { VIBE_MAX_REVIEW_CHECKS } from "@t3tools/contracts";
+
 import { isWindows, readBoundedFile, sha256Hex } from "./files.ts";
 import { repoPathProblem } from "./repoPaths.ts";
 
@@ -140,6 +142,17 @@ export const RUNNER_ENV = new Set([
   "LOCALAPPDATA",
 ]);
 
+/** A review criterion ID as the item brief numbers it (C1, C2, …), as attested CI uses. */
+export const CriterionId = Schema.String.check(
+  Schema.isPattern(/^C[1-9][0-9]{0,2}$/u, { expected: "a criterion ID such as C1" }),
+);
+/** The criteria a command's passed receipt may be cited for. */
+export const CommandCriteria = Schema.Array(CriterionId).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS),
+  Schema.makeFilter(unique, { expected: "unique criterion IDs" }),
+);
+
 /** Artifact names captured output takes. */
 const RESERVED_RESULTS = new Set(["stdout.txt", "stderr.txt"]);
 
@@ -183,6 +196,11 @@ export const VerificationCommand = Schema.Struct({
   captureStdout: Schema.optionalKey(Schema.Boolean),
   /** Parse the final Python unittest line into run, failure, error and skip counts. */
   summary: Schema.optionalKey(Schema.Literal("python-unittest")),
+  /**
+   * The acceptance criteria (by ID, such as C1) a passed receipt of this command
+   * proves. A receipt counts only for these; absent means it proves none.
+   */
+  criteria: Schema.optionalKey(CommandCriteria),
   /** Approval needs a passed receipt of this command for the reviewed commit. */
   required: Schema.optionalKey(Schema.Boolean),
   /** Owner-declared reason this command cannot run here, such as a licensed GPU. */
@@ -418,11 +436,14 @@ function canonical(value: unknown): unknown {
 /**
  * Identifies everything about a command that can change its result: the
  * command itself, its environment, readable roots, limits and the pinned
- * sandbox. A receipt only counts for the hash it was produced under.
+ * sandbox. A receipt only counts for the hash it was produced under. The
+ * criteria a command is bound to do not change its result, so rebinding
+ * keeps its receipts; the gate reads the current binding instead.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
+  const { criteria: _binding, ...result } = command;
   const normalizedCommand = {
-    ...command,
+    ...result,
     resultFiles: command.resultFiles ?? [],
   };
   return sha256Hex(
