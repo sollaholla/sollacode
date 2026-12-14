@@ -352,7 +352,14 @@ export async function runVerification(request: RunRequest): Promise<Verification
   const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
   try {
     const identity = await resolveCommit(project, request.commit, signal);
-    const plan = await planSnapshot(project, identity, command.includeRoots, limits, signal);
+    const plan = await planSnapshot(
+      project,
+      identity,
+      command.includeRoots,
+      limits,
+      signal,
+      request.adHoc ? { skipSubmodules: true } : undefined,
+    );
     NodeFS.mkdirSync(layout.root, { mode: 0o700 });
     checkDiskBudget(layout.root, plan, limits.diskReserveBytes);
     NodeFS.mkdirSync(layout.work, { mode: 0o700 });

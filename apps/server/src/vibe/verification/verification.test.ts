@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Paths, argv and real child processes.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import { describe, it } from "vite-plus/test";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
@@ -14,6 +16,7 @@ import {
 import { parseUnittestSummary, runProcess } from "./execute.ts";
 import { systemRoot } from "./files.ts";
 import { PathCollisions, repoPathProblem } from "./repoPaths.ts";
+import { linkReadOnlyNodeModules } from "./runner.ts";
 import { expandArgv, runLayout, sandboxArgs, sandboxEnv } from "./sandbox.ts";
 
 const decodeConfig = Schema.decodeUnknownExit(VerificationConfig);
@@ -476,5 +479,69 @@ describe("verification config ergonomics", () => {
     const formatted = formatVerificationSchemaError(fail.error.issue);
     NodeAssert.match(formatted, /projects\[0\]\.codex\.sha256/u);
     NodeAssert.ok(formatted.length <= 320);
+  });
+});
+
+describe("node_modules snapshot projection", () => {
+  it("rewrites workspace links into the snapshot so main-checkout-only files never resolve", () => {
+    const tmp = NodeFS.realpathSync.native(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-nm-proj-")),
+    );
+    try {
+      const repo = NodePath.join(tmp, "repo");
+      const work = NodePath.join(tmp, "work");
+      NodeFS.mkdirSync(NodePath.join(repo, "packages", "shared"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(repo, "apps", "server", "node_modules", "@acme"), {
+        recursive: true,
+      });
+      NodeFS.mkdirSync(NodePath.join(repo, "node_modules", "third-party"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "packages", "shared", "index.js"),
+        "export const version = 'main-checkout';\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "packages", "shared", "only-in-main.js"),
+        "export const leaked = true;\n",
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(repo, "node_modules", "third-party", "index.js"),
+        "export const ok = true;\n",
+      );
+      NodeFS.symlinkSync(
+        NodePath.join(repo, "packages", "shared"),
+        NodePath.join(repo, "apps", "server", "node_modules", "@acme", "shared"),
+        "dir",
+      );
+
+      // Snapshot contains the reviewed commit version (without `only-in-main.js`).
+      NodeFS.mkdirSync(NodePath.join(work, "packages", "shared"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(work, "apps", "server"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(work, "packages", "shared", "index.js"),
+        "export const version = 'reviewed-commit';\n",
+      );
+
+      linkReadOnlyNodeModules(repo, work);
+
+      const projectedShared = NodePath.join(
+        work,
+        "apps",
+        "server",
+        "node_modules",
+        "@acme",
+        "shared",
+      );
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(projectedShared, "index.js"), "utf8"),
+        "export const version = 'reviewed-commit';\n",
+      );
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(projectedShared, "only-in-main.js")), false);
+      NodeAssert.equal(
+        NodeFS.existsSync(NodePath.join(work, "node_modules", "third-party", "index.js")),
+        true,
+      );
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
