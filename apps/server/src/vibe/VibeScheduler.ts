@@ -5820,6 +5820,22 @@ export const make = Effect.gen(function* () {
             board.status === "running" &&
             board.autoDequeue !== false,
         );
+        // Stop draining queued items into doomed worktrees once a board's Builder or
+        // Advisor model is already paused on a provider usage limit; switching models
+        // or retrying the paused item clears this automatically.
+        const usageLimitedBoards = new Set<string>();
+        for (const board of candidates) {
+          const paused = yield* store.listProjectItemsByStatus(board.projectId, ["needs-you"]);
+          if (
+            paused.some(
+              (entry) =>
+                entry.attention?.kind === "usage-limit" &&
+                /^(?:Builder|Advisor) paused on a usage limit/u.test(entry.attention.message),
+            )
+          ) {
+            usageLimitedBoards.add(board.projectId);
+          }
+        }
         const started: Array<VibeItemRecord> = [];
         let claimedNewWorktrees = 0;
         let progressed = true;
@@ -5827,6 +5843,7 @@ export const make = Effect.gen(function* () {
           progressed = false;
           for (const board of candidates) {
             if (active.length + started.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+            if (usageLimitedBoards.has(board.projectId)) continue;
             const capacity = liveProjects.get(board.projectId)
               ? Math.max(1, board.maxConcurrentAgents)
               : 1;

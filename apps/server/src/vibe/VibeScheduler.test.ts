@@ -8561,6 +8561,17 @@ describe("VibeBoards", () => {
         assert.ok(summary?.attentionItems && summary.attentionItems.length === 1);
         assert.strictEqual(summary.attentionItems[0]?.kind, "usage-limit");
 
+        // While a board's Builder/Advisor is paused on a usage limit, keep queued items
+        // waiting cleanly in Queue instead of churning through the queue into doomed worktrees.
+        const waitingNext = yield* boards.createItem({
+          projectId,
+          title: "Stay queued during usage limit",
+          description: "Should wait until model switches.",
+        });
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(waitingNext.itemId)).status, "queued");
+        assert.isNull((yield* getItem(waitingNext.itemId)).worktreePath);
+
         // Switching the Builder model automatically revives the usage-paused item.
         yield* boards.updateBoard({ projectId, modelSelection: fallbackModel });
         const revived = yield* getItem(item.itemId);
