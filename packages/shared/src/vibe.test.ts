@@ -4,9 +4,10 @@ import {
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
 } from "@t3tools/contracts";
-import { vibeCheckLabel, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
+  vibeCheckLabel,
   buildLatestActiveDeployByScope,
   buildLatestDeployedByScope,
   canAcceptVibeItem,
