@@ -440,6 +440,15 @@ describe("snapshots", () => {
     NodeAssert.ok(!redacted.includes("Users"), redacted);
     NodeAssert.match(redacted, /stored in <repository>[\\/]\.git/u);
     NodeAssert.match(redacted, /see ~\/x\.\(y\)$/u);
+    // A line break in a path, here or behind a link, leaves nothing to show.
+    // Windows names cannot hold one.
+    if (NodePath.sep === "/") {
+      const broken = NodePath.join(root, "line\nbreak");
+      NodeFS.mkdirSync(broken);
+      const link = NodePath.join(root, "plain-link");
+      NodeFS.symlinkSync(broken, link);
+      NodeAssert.equal(redactPaths(`at ${link}`, [[link, "<repository>"]]), "");
+    }
   });
 
   it.skipIf(NodePath.sep !== "/")(

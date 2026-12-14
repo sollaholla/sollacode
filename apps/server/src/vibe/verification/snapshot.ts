@@ -265,7 +265,9 @@ const REGEXP_SPECIALS = /[.*+?^${}()|[\]\\]/gu;
 /**
  * Replaces host paths in git's words with labels, so a receipt never shows the
  * owner's account, home or temp folders. A hostile repository can make git
- * name them on purpose, for example with a corrupt loose object.
+ * name them on purpose, for example with a corrupt loose object. When any
+ * spelling of a path holds a line break, a cut at that break could leave part
+ * of it behind, so nothing is returned.
  */
 export function redactPaths(
   text: string,
@@ -290,6 +292,7 @@ export function redactPaths(
         spellings.push([slashes, label]);
     }
   }
+  if (spellings.some(([spelling]) => /[\r\n]/u.test(spelling))) return "";
   // Longest first, so a folder inside another gets its own label.
   spellings.sort((a, b) => b[0].length - a[0].length);
   let result = text;
@@ -354,12 +357,9 @@ function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
       [NodeOS.tmpdir(), "<temp>"],
       [NodeOS.homedir(), "~"],
     ] as const;
-    // A path with a line break could be cut there too; then git's words are left out.
-    const said = paths.some(([path]) => /[\r\n]/u.test(path))
-      ? []
-      : Array.from(
-          redactPaths(complete.toString("utf8"), paths).replace(CONTROL_CHARACTERS, " ").trim(),
-        );
+    const said = Array.from(
+      redactPaths(complete.toString("utf8"), paths).replace(CONTROL_CHARACTERS, " ").trim(),
+    );
     // Cut by code point, so no half of a surrogate pair is kept.
     const reason = said.slice(0, MAX_GIT_REASON).join("");
     return `git ${args[0]} failed (exit ${exitStatus(code)})${reason ? `: ${reason}` : ""}`;
