@@ -1,6 +1,9 @@
 import {
   ApprovalRequestId,
   CommandId,
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
   type AgentModeAutoAnswer,
   type AgentModeAutoAnswerHoldInput,
   type AgentModeAutoAnswersSnapshot,
@@ -54,6 +57,19 @@ export function agentModeAnswerForEvent(event: OrchestrationEvent): AgentModeAns
 }
 
 /**
+ * Vibe Builder, Reviewer, and Advisor chats escalate owner-only decisions
+ * through question cards. Agent-mode auto-answers must never answer them
+ * behind the owner's back.
+ */
+export function isVibeOwnerQuestionThread(threadId: string): boolean {
+  return (
+    isVibeWorkerThreadId(threadId) ||
+    isVibeReviewThreadId(threadId) ||
+    isVibeAdvisorThreadId(threadId)
+  );
+}
+
+/**
  * Whether Agent mode will answer this event's question itself (after its
  * countdown), so ringing the person about it would ask for nothing they need
  * to do. Pushes still go out: the countdown is the person's chance to answer.
@@ -63,6 +79,7 @@ export const agentModeAnswersEvent = Effect.fn("AgentMode.answersEvent")(functio
 ) {
   const answer = agentModeAnswerForEvent(event);
   if (answer === null) return false;
+  if (isVibeOwnerQuestionThread(answer.threadId)) return false;
   if (!(yield* agentModeAnswersEnabled)) return false;
   const projections = yield* ProjectionSnapshotQuery;
   const thread = yield* projections
@@ -166,10 +183,14 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
       });
 
       const isAgentModeChat = (threadId: ThreadId) =>
-        projections.getThreadShellById(threadId).pipe(
-          Effect.map((thread) => Option.isSome(thread) && thread.value.interactionMode === "agent"),
-          Effect.orElseSucceed(() => false),
-        );
+        isVibeOwnerQuestionThread(threadId)
+          ? Effect.succeed(false)
+          : projections.getThreadShellById(threadId).pipe(
+              Effect.map(
+                (thread) => Option.isSome(thread) && thread.value.interactionMode === "agent",
+              ),
+              Effect.orElseSucceed(() => false),
+            );
 
       const respond = (answer: AgentModeAnswer) =>
         Effect.gen(function* () {

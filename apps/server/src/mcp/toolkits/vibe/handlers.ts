@@ -205,8 +205,27 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
           .pipe(Effect.mapError(toToolError)),
       };
     case "run":
+      if (input.argv && input.argv.length > 0) {
+        return {
+          action: "run",
+          result: yield* service.value
+            .runAdHoc(threadId, {
+              argv: input.argv,
+              ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.timeoutSeconds !== undefined
+                ? { timeoutSeconds: input.timeoutSeconds }
+                : {}),
+              ...(input.waitSeconds !== undefined ? { waitSeconds: input.waitSeconds } : {}),
+            })
+            .pipe(Effect.mapError(toToolError)),
+        };
+      }
       if (!input.commandId)
-        return yield* new VibeToolError({ threadId, detail: "commandId is required for run." });
+        return yield* new VibeToolError({
+          threadId,
+          detail: "commandId or argv is required for run.",
+        });
       return {
         action: "run",
         result: yield* service.value

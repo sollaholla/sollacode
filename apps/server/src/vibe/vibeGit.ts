@@ -94,7 +94,12 @@ export type VibeWorkspaceDetection =
   | { readonly kind: "folder"; readonly reason: string; readonly repositoryRoot?: string };
 
 export type VibeLandResult =
-  | { readonly kind: "landed"; readonly commit: string; readonly note: string | null }
+  | {
+      readonly kind: "landed";
+      readonly commit: string;
+      readonly note: string | null;
+      readonly noChanges?: boolean;
+    }
   | { readonly kind: "target-moved"; readonly detail: string }
   | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
   | {
@@ -1526,7 +1531,31 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
     if (baseHead === null) {
       return { kind: "blocked", detail: `The branch ${input.targetBranch} no longer exists.` };
     }
-    if (baseHead === itemHead) return { kind: "landed", commit: itemHead, note: null };
+    if (baseHead === itemHead) {
+      return { kind: "landed", commit: itemHead, note: null, noChanges: true };
+    }
+    // Check whether itemHead is already contained in targetBranch or produces an
+    // identical tree (redundant/already-landed work). Skip deployment cleanly.
+    const itemAlreadyMerged = yield* git.run(input.root, [
+      "merge-base",
+      "--is-ancestor",
+      itemHead,
+      baseHead,
+    ]);
+    if (itemAlreadyMerged.exitCode === 0) {
+      return { kind: "landed", commit: baseHead, note: null, noChanges: true };
+    }
+    const treeCheck = yield* git.run(input.root, [
+      "rev-parse",
+      `${baseHead}^{tree}`,
+      `${itemHead}^{tree}`,
+    ]);
+    if (treeCheck.exitCode === 0) {
+      const [baseTree, itemTree] = treeCheck.stdout.trim().split(/\r?\n/u);
+      if (baseTree && itemTree && baseTree === itemTree) {
+        return { kind: "landed", commit: baseHead, note: null, noChanges: true };
+      }
+    }
     if (input.expectedTargetCommit !== undefined && baseHead !== input.expectedTargetCommit) {
       return moved;
     }
@@ -1629,6 +1658,51 @@ export const stashCheckedOutTargetChanges = Effect.fn("vibeGit.stashCheckedOutTa
 /**
  * Lands a passed item on its target branch in one step (used when autoReleaseReview is off).
  */
+/**
+ * Returns the target branch HEAD commit when the item's worktree is clean and
+ * already contained in `targetBranch` (or has an identical tree), meaning zero
+ * net code changes remain to merge or deploy; otherwise returns `null`.
+ */
+export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarget")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+  },
+): Effect.fn.Return<string | null, VibeGitError> {
+  const status = yield* git.run(input.worktree, [
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+  ]);
+  if (status.exitCode !== 0 || status.stdout.trim().length > 0) return null;
+  const itemHeadRes = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
+  const itemHead = firstLine(itemHeadRes.stdout);
+  if (itemHeadRes.exitCode !== 0 || !itemHead) return null;
+  const baseHead = yield* localBranchHead(git, input.root, input.targetBranch);
+  if (!baseHead) return null;
+  if (itemHead === baseHead) return baseHead;
+  const alreadyAncestor = yield* git.run(input.root, [
+    "merge-base",
+    "--is-ancestor",
+    itemHead,
+    baseHead,
+  ]);
+  if (alreadyAncestor.exitCode === 0) return baseHead;
+  const trees = yield* git.run(input.root, [
+    "rev-parse",
+    `${baseHead}^{tree}`,
+    `${itemHead}^{tree}`,
+  ]);
+  if (trees.exitCode === 0) {
+    const [baseTree, itemTree] = trees.stdout.trim().split(/\r?\n/u);
+    if (baseTree && itemTree && baseTree === itemTree) return baseHead;
+  }
+  return null;
+});
+
 export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
   git: VibeGitRunner,
   input: {
@@ -1803,15 +1877,28 @@ const checkoutIdentity = (worktree: string, admin: string) =>
     return [directory, ...stats].map((stat) => `${stat.dev}:${stat.ino}:${stat.ctimeNs}`).join("/");
   }).pipe(Effect.orElseSucceed(() => null));
 
-const adminFiles = new Set(["COMMIT_EDITMSG", "commondir", "gitdir", "HEAD", "index", "ORIG_HEAD"]);
+const adminFiles = new Set([
+  "COMMIT_EDITMSG",
+  "FETCH_HEAD",
+  "commondir",
+  "gitdir",
+  "HEAD",
+  "index",
+  "ORIG_HEAD",
+]);
 
 // Git removes the entire linked admin directory, including files invisible
 // to status. Only allow ordinary worktree metadata and the HEAD reflog.
+// Leftover REBASE_HEAD is harmless once no rebase-merge/rebase-apply dir exists.
 async function ordinaryAdminDirectory(path: string) {
   if (!(await NodeFSP.lstat(path)).isDirectory()) return false;
   const entries = await NodeFSP.readdir(path, { withFileTypes: true });
+  const hasActiveRebase = entries.some(
+    (entry) => entry.name === "rebase-merge" || entry.name === "rebase-apply",
+  );
   for (const entry of entries) {
     if (entry.isFile() && adminFiles.has(entry.name)) continue;
+    if (entry.isFile() && entry.name === "REBASE_HEAD" && !hasActiveRebase) continue;
     if (!entry.isDirectory() || (entry.name !== "refs" && entry.name !== "logs")) return false;
     const children = await NodeFSP.readdir(NodePath.join(path, entry.name), {
       withFileTypes: true,
@@ -2149,7 +2236,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           removableCleanly: true,
           reason: null,
           detail:
-            "Only verified TypeScript or ESLint caches remain. Maintenance runs every 30 minutes and checks up to eight candidates per pass.",
+            "Only verified caches or reproducible dependency/build folders remain. Cleanup removes this automatically.",
           dirtyFiles: [],
           dirtyFileCount: 0,
         };

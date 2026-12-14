@@ -202,8 +202,12 @@ export const VibeAttentionKind = Schema.Literals([
   "review-commit-blocked",
   /** The acknowledged release checkout could not be committed. */
   "release-commit-blocked",
-  /** Legacy: every allowed review round failed (review rounds are now unlimited). */
+  /** Every allowed review round failed, or review stalled on unattestable/unchanged verification criteria. */
   "review-cap",
+  /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
+  "owner-question",
+  /** A Vibe scheduler step exceeded its execution timeout. */
+  "scheduler-timeout",
   /** The passed work could not land on its base branch. */
   "merge-blocked",
   /** The item's chat was deleted. */
@@ -632,10 +636,19 @@ export const VibeDeployAttemptsPage = Schema.Struct({
 });
 export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
 
+export const VibeSchedulerStall = Schema.Struct({
+  step: TrimmedNonEmptyString,
+  since: IsoDateTime,
+  itemId: Schema.optionalKey(Schema.NullOr(VibeItemId)),
+  releaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+});
+export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
   items: Schema.Array(VibeItem),
+  schedulerStall: Schema.optionalKey(Schema.NullOr(VibeSchedulerStall)),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
   unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),

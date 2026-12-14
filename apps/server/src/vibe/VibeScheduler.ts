@@ -29,7 +29,13 @@ import {
   type VibeError,
 } from "@t3tools/contracts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
-import { releaseBlockers, evidencePrompt, reviewBlockers } from "./reviewEvidence.ts";
+import {
+  attestedCiAvailableFor,
+  classifyVerificationOnlyFailure,
+  evidencePrompt,
+  releaseBlockers,
+  reviewBlockers,
+} from "./reviewEvidence.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
@@ -69,6 +75,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
@@ -123,6 +130,7 @@ import {
   headCommit,
   localBranchHead,
   isCleanZeroDriftReviewedWorktree,
+  isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
   isValidVibeBranchName,
@@ -199,6 +207,10 @@ const isProjectSharedReleaseThread = (threadId: string, projectId: string): bool
   );
 };
 
+/** Bound leaf provider/runner/dispatch waits so a hung dependency cannot wedge the drain loop. */
+const VIBE_PROVIDER_BUSY_TIMEOUT_MS = 15_000;
+const VIBE_RUNNER_GATE_TIMEOUT_MS = 30_000;
+const VIBE_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
@@ -269,7 +281,11 @@ type MissedStart = {
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | MissedStart
-  | { readonly kind: "busy"; readonly authenticationRequired?: boolean }
+  | {
+      readonly kind: "busy";
+      readonly authenticationRequired?: boolean;
+      readonly waitingOnUserInput?: boolean;
+    }
   | {
       readonly kind: "settled";
       readonly prompt: VibePromptTurn;
@@ -385,7 +401,34 @@ const isCommit = Schema.is(VibeDeployedCommit);
 
 export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
-  const engine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const rawEngine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const engine: Pick<OrchestrationEngine.OrchestrationEngineShape, "dispatch"> = {
+    dispatch: (command) =>
+      rawEngine.dispatch(command).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(VIBE_ENGINE_DISPATCH_TIMEOUT_MS),
+          orElse: () =>
+            Effect.fail(
+              new OrchestrationCommandInvariantError({
+                commandType: command.type,
+                detail: `Orchestration dispatch timed out after ${Math.round(VIBE_ENGINE_DISPATCH_TIMEOUT_MS / 1000)}s.`,
+              }),
+            ),
+        }),
+      ),
+  };
+  const boundedRunnerGate = (input: Parameters<typeof runnerGateFor>[0]) =>
+    runnerGateFor(input).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
+        orElse: () =>
+          Effect.succeed({
+            provenReceipts: new Set<string>(),
+            blockers: ["Verification runner check timed out; approvals wait until it responds"],
+            available: false,
+          }),
+      }),
+    );
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const providers = yield* Effect.serviceOption(ProviderService);
@@ -1018,7 +1061,10 @@ export const make = Effect.gen(function* () {
 
   const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
     if (Option.isNone(providers)) return false;
-    const sessions = yield* providers.value.listSessions({ includeStale: true });
+    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+      Effect.map((opt) => Option.getOrElse(opt, () => [])),
+    );
     return sessions.some(
       (s) =>
         s.threadId === threadId &&
@@ -1155,6 +1201,18 @@ export const make = Effect.gen(function* () {
           cancelledAt: turn?.deliveryUpdatedAt ?? null,
           reason: turn?.blockedReason ?? null,
         };
+      }
+      if (chat.hasPendingUserInput && input.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX)) {
+        const key = "pending-user-input";
+        const seen = settleSeen.get(input.threadId);
+        if (!seen || seen.key !== key) {
+          settleSeen.set(input.threadId, { key, since: now });
+          return { kind: "busy" };
+        }
+        if (now - seen.since >= VIBE_SETTLE_STABLE_MS) {
+          return { kind: "busy", waitingOnUserInput: true };
+        }
+        return { kind: "busy" };
       }
       const waiting =
         latest === null ||
@@ -1917,6 +1975,14 @@ export const make = Effect.gen(function* () {
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
+      if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
+        yield* needsYou(
+          item,
+          "review-cap",
+          `Review round limit (${item.reviewRoundLimit}) reached. Choose Retry for more rounds or Accept as-is.`,
+        );
+        return;
+      }
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
@@ -2917,6 +2983,13 @@ export const make = Effect.gen(function* () {
               "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
               { builderAttempt: true },
             );
+          } else if (observed.waitingOnUserInput) {
+            yield* needsYou(
+              item,
+              "owner-question",
+              "Waiting for your answer to a question in the Builder chat.",
+              { builderAttempt: true },
+            );
           }
           return;
         case "not-started": {
@@ -3160,7 +3233,7 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
-        const runner = yield* runnerGateFor({
+        const runner = yield* boundedRunnerGate({
           repositoryRoot: item.repositoryRoot,
           worktreePath: item.worktreePath,
           commit: review.reviewedCommit,
@@ -3461,6 +3534,56 @@ export const make = Effect.gen(function* () {
         previousLowest !== null &&
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
+
+      const runnerForFailure = yield* boundedRunnerGate({
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: item.worktreePath,
+        commit: review.reviewedCommit,
+      });
+      const attestationAvailable =
+        runnerForFailure.available === true || attestedCiAvailableFor(item, review);
+      const verificationStop = classifyVerificationOnlyFailure({
+        item,
+        review,
+        previousFailed,
+        attestationAvailable,
+      });
+      if (verificationStop !== null) {
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: verificationStop.message, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${verificationStop.message}`);
+        }
+        return;
+      }
+
+      if (item.reviewRoundLimit > 0 && review.round >= item.reviewRoundLimit) {
+        const capMessage = `Review round limit (${item.reviewRoundLimit}) reached (lowest grade ${lowest}, target ${review.targetGrade}). Choose Retry for more rounds or Accept as-is.`;
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "needs-you",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          attention: { kind: "review-cap", message: capMessage, at: now },
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(saved, `Needs you: ${capMessage}`);
+        }
+        return;
+      }
 
       if (gradeStalled && !item.reviewAcknowledgment && board.advisorModelSelection !== null) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
@@ -4262,7 +4385,7 @@ export const make = Effect.gen(function* () {
           const blockers = releaseBlockers(
             item,
             latest,
-            yield* runnerGateFor({
+            yield* boundedRunnerGate({
               repositoryRoot: item.repositoryRoot,
               worktreePath: item.worktreePath,
               commit: latest?.reviewedCommit,
@@ -4286,8 +4409,9 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      const finalizeLanded = (commit: string) =>
+      const finalizeLanded = (commit: string, options?: { readonly noChanges?: boolean }) =>
         Effect.gen(function* () {
+          const noChanges = options?.noChanges === true;
           const legacyScope = yield* boards.releaseLegacyScope(board, context);
           const saved = yield* boards
             .withLock(
@@ -4314,7 +4438,9 @@ export const make = Effect.gen(function* () {
                   yield* store.deleteDeployHoldsForItem(done.itemId);
                   const recorded = yield* boards.recordReleaseMember(
                     done,
-                    { itemId: item.itemId, status: "landed", commit },
+                    noChanges
+                      ? { itemId: item.itemId, status: "cancelled" }
+                      : { itemId: item.itemId, status: "landed", commit },
                     now,
                     legacyScope,
                   );
@@ -4333,7 +4459,9 @@ export const make = Effect.gen(function* () {
           }
           yield* note(
             item,
-            `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
+            noChanges
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked Done and skipped deployment.`
+              : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
@@ -4407,7 +4535,7 @@ export const make = Effect.gen(function* () {
         const result = landed.success;
         switch (result.kind) {
           case "landed":
-            return yield* finalizeLanded(result.commit);
+            return yield* finalizeLanded(result.commit, { noChanges: result.noChanges === true });
           case "conflict": {
             yield* routeMergeConflictToBuilder(
               item,
@@ -4584,7 +4712,9 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (landed.success.kind === "landed") {
-          return yield* finalizeLanded(landed.success.commit);
+          return yield* finalizeLanded(landed.success.commit, {
+            noChanges: landed.success.noChanges === true,
+          });
         }
         yield* needsYou(
           activeItem,
@@ -4599,62 +4729,86 @@ export const make = Effect.gen(function* () {
 
       // Phase 2: Reuse the project's Release Agent thread (when reuseChats is on) or spawn a fresh one.
       if (item.releaseThreadId === null) {
-        // Fast-path clean zero-drift auto-releases: when auto-approval is active,
-        // the item targets the same base branch the reviewer audited, its latest
-        // non-invalid review passed, and `targetBranch` has not moved since that
-        // exact reviewed commit, fast-forward directly without another LLM pass.
-        // If `targetBranch` or `HEAD` moves concurrently, fall through to the audit.
+        // Redundant/already-landed work: if the item's worktree is clean and already
+        // contained in targetBranch (or has an identical tree), mark Done and skip
+        // both the Release Agent audit and any unnecessary deployment.
+        if (item.releaseAudit == null) {
+          const noOpCommit = yield* isVibeNoOpAgainstTarget(boards.git, {
+            root: repositoryRoot,
+            worktree: worktreePath,
+            targetBranch,
+          }).pipe(Effect.orElseSucceed(() => null));
+          if (noOpCommit !== null) {
+            return yield* finalizeLanded(noOpCommit, { noChanges: true });
+          }
+        }
+        // Fast-path clean zero-drift releases: when auto-approval is active (with a
+        // passed review matching HEAD) or the owner explicitly accepted the item as-is,
+        // and `targetBranch` has not moved since the worktree commit, fast-forward
+        // directly to deploy without another LLM pass. If `targetBranch` or `HEAD`
+        // moves concurrently, fall through to the Release Agent audit.
         if (
           board.releaseApproval === "auto" &&
-          !item.mergePriority &&
-          !item.deployRecovery &&
           item.releaseAudit == null &&
           item.releaseVersion === null &&
           item.baseBranch !== null &&
           item.baseBranch === targetBranch
         ) {
-          const allReviewsForFastPath = yield* store
-            .listReviews(item.projectId)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-          const latestGradedReview =
-            allReviewsForFastPath
-              .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
-              .toSorted((left, right) => left.round - right.round)
-              .at(-1) ?? null;
-          // The fast path rechecks the runner gate like every other release path.
-          const fastRunner = latestGradedReview
-            ? yield* runnerGateFor({
-                repositoryRoot: item.repositoryRoot,
-                worktreePath: item.worktreePath,
-                commit: latestGradedReview.reviewedCommit,
-              })
-            : undefined;
-          const reviewedCommit =
-            latestGradedReview?.status === "passed" &&
-            !reviewBlockers(item, latestGradedReview, fastRunner).length
-              ? (latestGradedReview.reviewedCommit ?? null)
-              : null;
-          if (reviewedCommit !== null) {
+          let fastPathCommit: string | null = null;
+          let fastPathNote: string | null = null;
+          if (item.acceptedReleaseId != null) {
+            fastPathCommit = yield* headCommit(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (owner-accepted commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          } else {
+            const allReviewsForFastPath = yield* store
+              .listReviews(item.projectId)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+            const latestGradedReview =
+              allReviewsForFastPath
+                .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+                .toSorted((left, right) => left.round - right.round)
+                .at(-1) ?? null;
+            // The fast path rechecks the runner gate like every other release path.
+            const fastRunner = latestGradedReview
+              ? yield* boundedRunnerGate({
+                  repositoryRoot: item.repositoryRoot,
+                  worktreePath: item.worktreePath,
+                  commit: latestGradedReview.reviewedCommit,
+                })
+              : undefined;
+            fastPathCommit =
+              latestGradedReview?.status === "passed" &&
+              !reviewBlockers(item, latestGradedReview, fastRunner).length
+                ? (latestGradedReview.reviewedCommit ?? null)
+                : null;
+            if (fastPathCommit !== null) {
+              fastPathNote = `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${fastPathCommit.slice(0, 10)}); skipped redundant Release Agent audit.`;
+            }
+          }
+          if (fastPathCommit !== null) {
             const zeroDrift = yield* isCleanZeroDriftReviewedWorktree(boards.git, {
               root: repositoryRoot,
               worktree: worktreePath,
               targetBranch,
-              reviewedCommit,
+              reviewedCommit: fastPathCommit,
             }).pipe(Effect.orElseSucceed(() => false));
             if (zeroDrift) {
               const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
                 root: repositoryRoot,
                 worktree: worktreePath,
                 targetBranch,
-                expectedHead: reviewedCommit,
+                expectedHead: fastPathCommit,
               }).pipe(Effect.result);
               if (fastLanded._tag === "Success") {
                 if (fastLanded.success.kind === "landed") {
-                  yield* note(
-                    item,
-                    `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${reviewedCommit.slice(0, 10)}); skipped redundant Release Agent audit.`,
-                  );
-                  return yield* finalizeLanded(fastLanded.success.commit);
+                  if (fastPathNote) yield* note(item, fastPathNote);
+                  return yield* finalizeLanded(fastLanded.success.commit, {
+                    noChanges: fastLanded.success.noChanges === true,
+                  });
                 }
                 if (fastLanded.success.kind === "blocked") {
                   yield* needsYou(item, "merge-blocked", fastLanded.success.detail);
@@ -5369,6 +5523,13 @@ export const make = Effect.gen(function* () {
           return;
       }
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepItem", {
+        attributes: {
+          itemId: record.itemId,
+          projectId: record.projectId,
+          status: record.status,
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logError("vibe.scheduler.item-step-failed", { itemId: record.itemId, cause }),
       ),
@@ -5563,10 +5724,15 @@ export const make = Effect.gen(function* () {
         if (Option.isNone(shell)) continue;
 
         const builderDispatch = item.attention?.kind === "dispatch-failed";
+        const ownerQuestion = item.attention?.kind === "owner-question";
+        if (ownerQuestion && shell.value.hasPendingUserInput) continue;
         const active = vibeThreadHasActiveTurn(shell.value);
         const resumed = builderDispatch
           ? yield* hasBuilderDelivery(store, item).pipe(Effect.orElseSucceed(() => false))
-          : active;
+          : ownerQuestion
+            ? active ||
+              (item.attention?.at !== undefined && shell.value.updatedAt > item.attention.at)
+            : active;
         if (resumed) {
           const saved = yield* patchItem(item, (latest, now) =>
             canReconcileNeedsYou(latest) &&
@@ -6198,6 +6364,13 @@ export const make = Effect.gen(function* () {
         "Deploy Agent finished without submitting a deploy result, even after a reminder.",
       );
     }).pipe(
+      Effect.withSpan("VibeScheduler.stepDeploy", {
+        attributes: {
+          releaseId: release.releaseId,
+          projectId: release.projectId,
+          deployStatus: release.deployStatus ?? "none",
+        },
+      }),
       Effect.catchCause((cause) =>
         Effect.logWarning("vibe.scheduler.step-deploy-failed", {
           releaseId: release.releaseId,
@@ -6262,6 +6435,7 @@ export const make = Effect.gen(function* () {
     // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
     Semaphore.withPermits(drainLock, 1),
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
+    Effect.withSpan("VibeScheduler.drain"),
   );
 
   const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(

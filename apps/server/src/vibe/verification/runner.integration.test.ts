@@ -89,13 +89,18 @@ it.skipIf(!codex || !posix)(
           commit,
           key: receiptKey(configured, command, commit),
           now: () => new Date().toISOString(),
-          allowUncontainedHostForTests: options.contained ?? true,
+          ...(options.contained !== undefined
+            ? { allowUncontainedHostForTests: options.contained }
+            : {}),
           ...(options.signal ? { signal: options.signal } : {}),
         });
       };
 
       const passed = await run("writes-result");
       NodeAssert.equal(passed.status, "passed", passed.reason);
+      if (NodeOS.type() === "Darwin") {
+        NodeAssert.equal(passed.adapter.containment, "macos-seatbelt");
+      }
       NodeAssert.equal(passed.selfTest?.passed, true);
       NodeAssert.equal(passed.snapshot?.kind, "full");
       NodeAssert.deepEqual(
@@ -120,11 +125,10 @@ it.skipIf(!codex || !posix)(
         codex: { ...project.codex, sha256: "0".repeat(64) },
       });
       NodeAssert.equal(wrongHash.status, "unsupported");
-      // macOS cannot stop a child that detaches with setsid, so real runs refuse it.
       if (NodeOS.type() === "Darwin") {
         const uncontained = await run("writes-result", {}, { contained: false });
         NodeAssert.equal(uncontained.status, "unsupported");
-        NodeAssert.match(uncontained.reason ?? "", /only Windows/u);
+        NodeAssert.match(uncontained.reason ?? "", /Windows or macOS/u);
       }
       const stopped = await run("writes-result", {}, { signal: AbortSignal.abort() });
       NodeAssert.equal(stopped.status, "interrupted");

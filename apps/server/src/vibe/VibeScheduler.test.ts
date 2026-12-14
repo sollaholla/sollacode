@@ -1363,15 +1363,12 @@ describe("VibeScheduler in a folder project", () => {
   );
 
   it.effect(
-    "allows unlimited review rounds without pausing in Needs you at reviewRoundLimit",
+    "enforces reviewRoundLimit by pausing in Needs you (review-cap) and grants more rounds on retry",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
-        const store = yield* VibeStore;
-        // Even with a legacy low maxReviewRounds value persisted on the board/item,
-        // failed reviews return to working instead of pausing in Needs you (review-cap).
         yield* boards.updateBoard({ projectId, maxReviewRounds: 1 });
         const item = yield* startItem(world);
         assert.strictEqual(item.reviewRoundLimit, 1);
@@ -1380,46 +1377,26 @@ describe("VibeScheduler in a folder project", () => {
         assert.strictEqual(review1.round, 1);
         yield* gradeAndSettle(world, review1, failingGrades);
         const afterRound1 = yield* getItem(item.itemId);
-        assert.strictEqual(afterRound1.status, "working");
-        assert.strictEqual(afterRound1.attention, null);
+        assert.strictEqual(afterRound1.status, "needs-you");
+        assert.strictEqual(afterRound1.attention?.kind, "review-cap");
         assert.strictEqual(afterRound1.workerThreadId, item.workerThreadId, "it keeps its chat");
 
-        // Round 2 exceeds reviewRoundLimit (1) and still continues cleanly without capping.
-        yield* scheduler.drain;
+        // Explicit retry increases reviewRoundLimit so the Builder can continue.
+        yield* boards.retryItem(item.itemId, "front");
+        const retried = yield* getItem(item.itemId);
+        assert.strictEqual(retried.status, "queued");
+        assert.strictEqual(retried.attention, null);
+        assert.isAbove(retried.reviewRoundLimit, 1);
+
+        yield* scheduler.drain; // dequeues back to working
+        yield* scheduler.drain; // dispatches resume prompt
         const review2 = yield* handInAndOpenReview(world, item.itemId);
         assert.strictEqual(review2.round, 2);
         yield* gradeAndSettle(world, review2, failingGrades);
         const afterRound2 = yield* getItem(item.itemId);
-        assert.strictEqual(afterRound2.status, "working");
-        assert.strictEqual(afterRound2.attention, null);
-
-        // A legacy persisted review-cap item still resumes cleanly via manual chat resume
-        // and continues through further review rounds without ever re-capping.
-        yield* store.saveItem({
-          ...afterRound2,
-          status: "needs-you",
-          attention: {
-            kind: "review-cap",
-            message: "Legacy review cap alert.",
-            at: "2026-12-10T00:00:00.000Z",
-          },
-        });
-        const shell = world.shells.get(item.workerThreadId!)!;
-        world.shells.set(item.workerThreadId!, {
-          ...shell,
-          session: { ...shell.session!, status: "running", activeTurnId: TurnId.make("manual-1") },
-        });
-        yield* scheduler.drain;
-        const resumed = yield* getItem(item.itemId);
-        assert.strictEqual(resumed.status, "working");
-        assert.strictEqual(resumed.attention, null);
-
-        const review3 = yield* handInAndOpenReview(world, item.itemId);
-        assert.strictEqual(review3.round, 3);
-        yield* gradeAndSettle(world, review3, failingGrades);
-        const afterRound3 = yield* getItem(item.itemId);
-        assert.strictEqual(afterRound3.status, "working");
-        assert.strictEqual(afterRound3.attention, null);
+        assert.strictEqual(afterRound2.status, "needs-you");
+        assert.strictEqual(afterRound2.attention?.kind, "review-cap");
+        assert.strictEqual(afterRound2.reviewRound, 2);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -12857,6 +12834,195 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         Effect.provide(
           makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
         ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "pauses a Builder waiting on an owner question to Needs you (owner-question) and auto-resumes once answered",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1 });
+        const item = yield* startItem(world, "Item asking owner");
+        const second = yield* boards.createItem({
+          projectId,
+          title: "Queued next item",
+          description: "## Acceptance\n- [inspection] Inspect change",
+        });
+
+        const shell = world.shells.get(item.workerThreadId!)!;
+        const turnId = TurnId.make("turn-q1");
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${item.workerThreadId!}, ${turnId}, ${item.promptMessageId!}, 'running', ${now}, '[]')
+        `;
+        world.shells.set(item.workerThreadId!, {
+          ...shell,
+          hasPendingUserInput: true,
+          session: { ...shell.session!, status: "running", activeTurnId: turnId },
+        });
+
+        yield* drainSettled;
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "owner-question");
+        // Freeing the concurrency slot lets the queued item start while this one waits on the owner.
+        const secondAfterPause = yield* getItem(second.itemId);
+        assert.strictEqual(secondAfterPause.status, "working");
+
+        // Once the owner answers, hasPendingUserInput clears and the turn resumes.
+        world.shells.set(item.workerThreadId!, {
+          ...world.shells.get(item.workerThreadId!)!,
+          hasPendingUserInput: false,
+          session: { ...shell.session!, status: "running", activeTurnId: turnId },
+          updatedAt: "2099-01-01T00:00:00.000Z",
+        });
+        yield* scheduler.drain;
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.strictEqual(resumed.attention, null);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "stops immediately in Needs you (review-cap) when a review fails only on unavailable verification evidence",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, maxReviewRounds: 6 });
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Needs attested check",
+          description: "## Acceptance\n- [execution] Runtime check passes",
+        });
+        yield* boards.startItem(item.itemId);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        const currentItem = yield* getItem(item.itemId);
+        yield* boards.submitReview({
+          threadId: review1.reviewerThreadId,
+          grades: [
+            {
+              discipline: "Testing",
+              grade: "B",
+              findings:
+                "[Blocker - verification only] C1 requires Solla-attested execution; runner unavailable on this host.",
+            },
+          ],
+          evidence: {
+            revision: reviewRevision(currentItem, review1),
+            checks: [
+              {
+                criterion: "C1",
+                source: "reviewer",
+                status: "unavailable",
+                kind: "execution",
+                steps: "vibe_verification",
+                result: "No verification runner available on this host",
+                artifact: "n/a",
+              },
+            ],
+          },
+          summary: "Verification unavailable on host.",
+        });
+        yield* settleTurn(world, {
+          threadId: review1.reviewerThreadId,
+          messageId: review1.promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+
+        const after = yield* getItem(item.itemId);
+        assert.strictEqual(after.status, "needs-you");
+        assert.strictEqual(after.attention?.kind, "review-cap");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "skips Release Agent and deployment cleanly when a reviewed worktree has no changes against targetBranch, and fast-paths owner-accepted zero-drift work",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-noop-accept-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "auto",
+          autoReleaseReview: true,
+          deployMode: "auto",
+          deployPrompt: "Deploy the app.",
+        });
+
+        // 1. Redundant/no-change worktree passes review -> Done, release cancelled, NO deploy triggered.
+        const redundant = yield* startItem(world, "Already fixed on main");
+        const redundantReview = yield* handInAndOpenReview(world, redundant.itemId);
+        yield* gradeAndSettle(world, redundantReview, passingGrades);
+        yield* scheduler.drain;
+
+        const doneRedundant = yield* getItem(redundant.itemId);
+        assert.strictEqual(doneRedundant.status, "done");
+        assert.strictEqual(doneRedundant.releaseThreadId, null);
+        const snap1 = yield* boards.snapshot(projectId);
+        const redundantRelease = snap1.recentReleases.find((r) =>
+          r.itemIds.includes(redundant.itemId),
+        );
+        assert.strictEqual(redundantRelease?.status, "cancelled");
+        assert.isNull(redundantRelease?.deployStatus);
+        assert.ok(
+          snap1.notes.some(
+            (n) => n.itemId === redundant.itemId && n.text.includes("skipped deployment"),
+          ),
+        );
+
+        // 2. Owner-accepted zero-drift worktree fast-forwards straight to deploy without Release Agent.
+        const acceptedWork = yield* startItem(world, "Owner accepted work");
+        NodeFS.writeFileSync(NodePath.join(acceptedWork.worktreePath!, "accepted.txt"), "ok\n");
+        const r1 = yield* handInAndOpenReview(world, acceptedWork.itemId);
+        yield* gradeAndSettle(world, r1, [
+          { discipline: "Engineering", grade: "B", findings: "Minor issue." },
+        ]);
+        yield* boards.acceptItem({ itemId: acceptedWork.itemId, reviewId: r1.reviewId });
+        yield* scheduler.drain;
+
+        const doneAccepted = yield* getItem(acceptedWork.itemId);
+        assert.strictEqual(doneAccepted.status, "done");
+        assert.strictEqual(doneAccepted.releaseThreadId, null);
+        const snap2 = yield* boards.snapshot(projectId);
+        const acceptedRelease = snap2.recentReleases.find((r) =>
+          r.itemIds.includes(acceptedWork.itemId),
+        );
+        assert.strictEqual(acceptedRelease?.status, "shipped");
+        assert.strictEqual(acceptedRelease?.deployStatus, "queued");
+        assert.ok(
+          snap2.notes.some(
+            (n) =>
+              n.itemId === acceptedWork.itemId &&
+              n.text.includes("owner-accepted commit") &&
+              n.text.includes("skipped redundant Release Agent audit"),
+          ),
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
