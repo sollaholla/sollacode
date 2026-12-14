@@ -168,6 +168,18 @@ So a macOS cross-build is a valid smoke artifact and a valid installer for the o
 backend. For a release, build on the Windows runner in `release.yml`, where MSVC, the WSL prebuild
 handoff and Azure Trusted Signing are all already wired.
 
+The makensis electron-builder runs on macOS crashes or hangs (even past SIGKILL) when an include
+path exceeds the Windows `MAX_PATH` of 259 characters. A long checkout path, such as a Vibe
+worktree, plus pnpm's long virtual-store folder names can push electron-builder's NSIS templates
+over it. A macOS or Linux build for Windows therefore checks the longest template path first and
+stops at once with `NsisTemplatePathTooLongError` if it is too long. To fix it, reinstall with
+shorter store names (`pnpm install --frozen-lockfile --config.virtual-store-dir-max-length=40`) or
+build from a shorter path.
+
+Every build also bounds the electron-builder step: after 90 minutes it is stopped (SIGTERM, then
+SIGKILL ten seconds later) and the build fails with `BuildCommandTimedOutError`. Change the limit
+with `--builder-timeout-minutes` or `T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES`.
+
 ## Browser development
 
 `dev` and `dev:web` leave `VITE_HTTP_URL` and `VITE_WS_URL` unset so the browser resolves the backend from `window.location.origin`. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` to the server, allowing the same bundle to work from localhost or a tailnet hostname.

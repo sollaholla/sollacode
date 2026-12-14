@@ -70,6 +70,18 @@ layer("105_OpenUserInputAndSparkTeamIndexes", (it) => {
           "act-req-5",
         ]);
 
+        // Once a newer turn starts on the thread after a previous turn's question,
+        // those older un-answered requests are superseded and no longer reported open.
+        yield* sql`
+          INSERT INTO projection_turns (
+            thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json
+          ) VALUES (
+            'thread-1', 'turn-newer', 'msg-newer', 'running', '2026-01-01T00:00:10.000Z', '[]'
+          )
+        `;
+        const openAfterNewerTurn = yield* openUserInputActivityIds(sql, "thread-1");
+        assert.deepEqual(openAfterNewerTurn, []);
+
         const openPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN ${openUserInputActivityIds(sql, "thread-1")}
         `;

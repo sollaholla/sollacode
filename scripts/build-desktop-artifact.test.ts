@@ -1,14 +1,18 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import * as TestClock from "effect/testing/TestClock";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import {
   parseWindowsPayloadManifest,
@@ -16,7 +20,13 @@ import {
 } from "./lib/windows-payload-manifest.ts";
 
 import {
+  assertNsisTemplatePathsFit,
   BuildCommandFailedError,
+  BuildCommandTimedOutError,
+  DEFAULT_BUILDER_TIMEOUT_MINUTES,
+  NSIS_TEMPLATE_PATH_LIMIT,
+  NsisTemplatePathTooLongError,
+  runCommand,
   createStageWorkspaceConfig,
   createStagePatchedDependencies,
   createBuildConfig,
@@ -69,6 +79,38 @@ function mockProcess(exitCode: number) {
     getInputFd: () => Sink.drain,
     getOutputFd: () => Stream.empty,
   });
+}
+
+// A process that never exits on its own. With `cleanupHangs`, stopping it never
+// finishes either: what a makensis wedged in the kernel looks like to the build.
+function stuckSpawnerLayer(events: Array<string>, options: { readonly cleanupHangs: boolean }) {
+  return Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          events.push("spawned");
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.never,
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.never,
+            stderr: Stream.never,
+            all: Stream.never,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.never,
+          });
+        }),
+        () =>
+          Effect.sync(() => events.push("cleanup started")).pipe(
+            Effect.andThen(options.cleanupHangs ? Effect.never : Effect.void),
+          ),
+      ),
+    ),
+  );
 }
 
 function iconResizeSpawnerLayer(
@@ -512,6 +554,123 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.equal(resolvePackageManagerUserAgent("pnpm"), "pnpm");
   });
 
+  it.effect("fails a command that outlives its timeout even when it cannot be stopped", () => {
+    const events: Array<string> = [];
+    return Effect.gen(function* () {
+      const fiber = yield* runCommand(ChildProcess.make("electron-builder", []), {
+        label: "electron-builder",
+        verbose: false,
+        timeoutMinutes: 5,
+      }).pipe(Effect.provide(stuckSpawnerLayer(events, { cleanupHangs: true })), Effect.forkChild);
+
+      yield* TestClock.adjust(Duration.minutes(4));
+      assert.isUndefined(fiber.pollUnsafe());
+      assert.deepStrictEqual(events, ["spawned"]);
+
+      // The timeout starts the stop; the stop's own bound then gives up on it.
+      yield* TestClock.adjust(Duration.minutes(1));
+      yield* TestClock.adjust(Duration.seconds(30));
+      const error = yield* Effect.flip(Fiber.join(fiber));
+
+      assert.deepStrictEqual(events, ["spawned", "cleanup started"]);
+      assert.instanceOf(error, BuildCommandTimedOutError);
+      assert.equal(error.command, "electron-builder");
+      assert.include(error.message, "5 minutes");
+      assert.include(error.message, "T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES");
+    });
+  });
+
+  it.effect("reports a timeout, not an interruption, when the stopped command exits", () => {
+    const events: Array<string> = [];
+    return Effect.gen(function* () {
+      const fiber = yield* runCommand(ChildProcess.make("electron-builder", []), {
+        label: "electron-builder",
+        verbose: false,
+        timeoutMinutes: 5,
+      }).pipe(Effect.provide(stuckSpawnerLayer(events, { cleanupHangs: false })), Effect.forkChild);
+
+      yield* TestClock.adjust(Duration.minutes(5));
+      const error = yield* Effect.flip(Fiber.join(fiber));
+
+      assert.deepStrictEqual(events, ["spawned", "cleanup started"]);
+      assert.instanceOf(error, BuildCommandTimedOutError);
+    });
+  });
+
+  it.effect("lets a command that finishes in time succeed", () => {
+    const commands: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> = [];
+    return runCommand(ChildProcess.make("electron-builder", []), {
+      label: "electron-builder",
+      verbose: false,
+      timeoutMinutes: 5,
+    }).pipe(
+      Effect.provide(iconResizeSpawnerLayer(commands, [0])),
+      Effect.tap(() => Effect.sync(() => assert.lengthOf(commands, 1))),
+    );
+  });
+
+  it.effect("reads the electron-builder timeout from the environment", () => {
+    const resolveWithEnv = (value: string) =>
+      resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({ env: { T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES: value } }),
+          ),
+        ),
+      );
+    return Effect.gen(function* () {
+      const resolved = yield* resolveWithEnv("12.5");
+      assert.equal(resolved.builderTimeoutMinutes, 12.5);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(resolveWithEnv("0"))));
+    });
+  });
+
+  it.effect("refuses NSIS templates whose paths exceed MAX_PATH before building", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "nsis-path-" });
+
+      const shortTemplates = path.join(root, "short", "templates", "nsis");
+      yield* fs.makeDirectory(path.join(shortTemplates, "include"), { recursive: true });
+      yield* fs.writeFileString(path.join(shortTemplates, "include", "StdUtils.nsh"), "");
+      yield* assertNsisTemplatePathsFit(shortTemplates);
+
+      // Size the folder name so the deepest template is one character over.
+      const deepFile = "allowOnlyOneInstallerInstance.nsh";
+      const fixedLength = path.join(root, "x", "templates", "nsis", "include", deepFile).length - 1;
+      const longTemplates = path.join(
+        root,
+        "p".repeat(NSIS_TEMPLATE_PATH_LIMIT + 1 - fixedLength),
+        "templates",
+        "nsis",
+      );
+      yield* fs.makeDirectory(path.join(longTemplates, "include"), { recursive: true });
+      yield* fs.writeFileString(path.join(longTemplates, "include", "StdUtils.nsh"), "");
+      yield* fs.writeFileString(path.join(longTemplates, "include", deepFile), "");
+
+      const error = yield* Effect.flip(assertNsisTemplatePathsFit(longTemplates));
+      assert.instanceOf(error, NsisTemplatePathTooLongError);
+      assert.equal(error.length, NSIS_TEMPLATE_PATH_LIMIT + 1);
+      assert.equal(error.path, path.join(longTemplates, "include", deepFile));
+      assert.include(error.message, "--config.virtual-store-dir-max-length=40");
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("resolves default platform and architecture from host references", () =>
     Effect.gen(function* () {
       const resolved = yield* resolveBuildOptions({
@@ -527,6 +686,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
         payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -547,6 +707,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.platform, "win");
       assert.equal(resolved.target, "nsis");
       assert.equal(resolved.arch, "arm64");
+      assert.equal(resolved.builderTimeoutMinutes, DEFAULT_BUILDER_TIMEOUT_MINUTES);
     }),
   );
 
@@ -567,6 +728,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             wslPrebuild: Option.none(),
             resourceMonitorPrebuild: Option.none(),
             payloadManifestOut: Option.none(),
+            builderTimeoutMinutes: Option.none(),
           }),
         );
 
@@ -591,6 +753,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
         payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
       }).pipe(
         Effect.provide(
           ConfigProvider.layer(
@@ -627,6 +790,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         wslPrebuild: Option.none(),
         resourceMonitorPrebuild: Option.none(),
         payloadManifestOut: Option.some("release/windows-payload.json"),
+        builderTimeoutMinutes: Option.none(),
       });
 
       const resolved = yield* resolveBuildOptions(input("win"));
