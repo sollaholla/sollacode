@@ -3,7 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   VIBE_DEFAULT_RELEASE_APPROVAL,
+  VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
   VibeBoard,
+  VibeItemAttestInput,
   VibeItemMoveInput,
   VibeItemStartInput,
   VibeReleasePreviewResult,
@@ -108,5 +110,60 @@ describe("Vibe review evidence decoding", () => {
   });
   it.each([null, "verified", "ci"])("rejects invalid evidence kind %s", (kind) => {
     expect(() => decode({ revision: "r1", checks: [{ ...check, kind }] })).toThrow();
+  });
+});
+
+describe("Vibe owner attestations", () => {
+  const decodeEvidence = Schema.decodeUnknownSync(VibeReviewEvidence);
+  const decodeAttest = Schema.decodeUnknownSync(VibeItemAttestInput);
+  const attestation = {
+    criterion: "C3",
+    textSha256: "a".repeat(64),
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    attestedBy: "Owner (Studio Mac, session 1234abcd)",
+    attestedAt: "2026-12-14T10:00:00.000Z",
+    note: "Ran the level on my GPU box; no holes.",
+  };
+
+  it("keeps owner attestations in stored review evidence", () => {
+    const decoded = decodeEvidence({
+      revision: "r1",
+      checks: [],
+      ownerAttestations: [attestation],
+    });
+    expect(decoded.ownerAttestations).toEqual([attestation]);
+  });
+
+  it.each([
+    { criterion: "C0" },
+    { criterion: "owner" },
+    { textSha256: "not-a-digest" },
+    { commit: "" },
+    { note: "   " },
+    { note: "x".repeat(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH + 1) },
+  ])("rejects a malformed attestation %o", (patch) => {
+    expect(() =>
+      decodeEvidence({
+        revision: "r1",
+        checks: [],
+        ownerAttestations: [{ ...attestation, ...patch }],
+      }),
+    ).toThrow();
+  });
+
+  it("requires a criterion id and a non-blank, bounded note to attest", () => {
+    expect(decodeAttest({ itemId: "item-1", criterion: "C2", note: " Ran it. " }).note).toBe(
+      "Ran it.",
+    );
+    for (const input of [
+      { itemId: "item-1", criterion: "C2", note: "  " },
+      { itemId: "item-1", criterion: "2", note: "Ran it." },
+      {
+        itemId: "item-1",
+        criterion: "C2",
+        note: "x".repeat(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH + 1),
+      },
+    ])
+      expect(() => decodeAttest(input)).toThrow();
   });
 });

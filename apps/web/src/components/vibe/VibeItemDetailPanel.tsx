@@ -114,8 +114,10 @@ import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -196,6 +198,12 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
     case "needs-you":
       if (item.attention?.kind === "reviewer-edit-cancelled") {
         return { label: "Cancelled", className: "bg-muted text-muted-foreground" };
+      }
+      if (item.attention?.kind === "owner-attestation") {
+        return {
+          label: "Awaiting attestation",
+          className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+        };
       }
       if (item.attention?.kind === "low-disk") {
         return {
@@ -445,8 +453,11 @@ function VibeReviewCard({
   const hasSummary = (review.summary?.trim().length ?? 0) > 0;
   const hasGrades = review.grades.length > 0;
   const checks = review.evidence?.checks ?? review.reportedChecks;
+  const ownerAttestations = review.evidence?.ownerAttestations;
   const hasBodyContent =
-    hasSummary || hasGrades || Boolean(checks?.length || review.ciReceipts?.length);
+    hasSummary ||
+    hasGrades ||
+    Boolean(checks?.length || review.ciReceipts?.length || ownerAttestations?.length);
   const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
@@ -579,6 +590,30 @@ function VibeReviewCard({
                   <span className="text-muted-foreground">
                     Ed25519 key <code>{keySha256.slice(0, 12)}</code>
                   </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {ownerAttestations?.length ? (
+            <ul aria-label="Owner attestations" className="min-w-0 space-y-1 text-xs">
+              {ownerAttestations.map((entry) => (
+                <li
+                  key={`${entry.criterion}:${entry.commit}`}
+                  className="space-y-0.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 wrap-anywhere"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <strong className="font-medium text-foreground">
+                      Owner attested · {entry.criterion}
+                    </strong>
+                    <span className="text-muted-foreground">
+                      <RedactedInlineText text={entry.attestedBy} /> ·{" "}
+                      <time dateTime={entry.attestedAt}>{entry.attestedAt}</time> ·{" "}
+                      <code>{entry.commit.slice(0, 12)}</code>
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground">
+                    <RedactedInlineText text={entry.note} />
+                  </p>
                 </li>
               ))}
             </ul>
@@ -1792,12 +1827,21 @@ export function VibeItemDetailPanel({
                     expandLabel={
                       item.attention.kind === "owner-question"
                         ? "Show full question"
-                        : "Show full error"
+                        : item.attention.kind === "owner-attestation"
+                          ? "Show full message"
+                          : "Show full error"
                     }
                     className="min-w-0 flex-1"
                   />
                 </div>
               )}
+              {item.attention.kind === "owner-attestation" ? (
+                <VibeOwnerAttestation
+                  key={JSON.stringify([environmentId, item.itemId])}
+                  environmentId={environmentId}
+                  itemId={item.itemId}
+                />
+              ) : null}
               {editPause ? (
                 <>
                   <div className="flex flex-wrap gap-2">
@@ -1969,7 +2013,9 @@ export function VibeItemDetailPanel({
                       ? "Retry merge"
                       : item.deployRecovery?.manual
                         ? "Retry recovery"
-                        : "Retry now"}
+                        : item.attention.kind === "owner-attestation"
+                          ? "Send back to Builder"
+                          : "Retry now"}
                   </Button>
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (

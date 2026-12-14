@@ -13,6 +13,21 @@ import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
 const latestOnly = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
   stream.pipe(Stream.buffer({ capacity: 1, strategy: "sliding" }));
 
+/**
+ * Names who attested from the person's own client: the device label (or kind
+ * and OS) and a short session reference. Never an address.
+ */
+export const ownerSessionLabel = (session: WsRpcSessionContext["currentSession"]) => {
+  const client = session.client;
+  const device =
+    client?.label ??
+    ([client?.deviceType === "unknown" ? undefined : client?.deviceType, client?.os]
+      .filter(Boolean)
+      .join(" on ") ||
+      "client");
+  return `Owner (${device}, session ${String(session.sessionId).slice(0, 8)})`;
+};
+
 export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
   Effect.gen(function* () {
     const { observeRpcEffect, observeRpcStream } = ctx;
@@ -83,6 +98,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemAccept, thenWake(boards.acceptItem(input)), {
           "rpc.aggregate": "vibe-item",
         }),
+      [WS_METHODS.vibeItemAttest]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemAttest,
+          thenWake(boards.attestCriterion(input, ownerSessionLabel(ctx.currentSession))),
+          { "rpc.aggregate": "vibe-item" },
+        ),
       [WS_METHODS.vibeItemStart]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemStart,

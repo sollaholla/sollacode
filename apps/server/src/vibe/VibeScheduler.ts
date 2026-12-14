@@ -38,10 +38,14 @@ import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImp
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import {
   attestedCiAvailableFor,
+  carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
   evidencePrompt,
+  ownerAttestationMessage,
+  ownerCriteriaStatus,
   releaseBlockers,
   reviewBlockers,
+  reviewRevision,
 } from "./reviewEvidence.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
@@ -3393,6 +3397,29 @@ export const make = Effect.gen(function* () {
       yield* applyVerdict(item, closed, board, context);
     });
 
+  /**
+   * The review's evidence with every owner attestation that still holds for
+   * its commit, including ones given in earlier rounds. Null when the brief
+   * has no `[owner]` criteria.
+   */
+  const ownerAttestedEvidence = (item: VibeItemRecord, review: VibeReviewRecord) =>
+    Effect.gen(function* () {
+      if (ownerCriteriaStatus(item, null).length === 0) return null;
+      const earlier = yield* store.listItemReviews(item.itemId).pipe(
+        Effect.map((reviews) => reviews.filter((entry) => entry.reviewId !== review.reviewId)),
+        Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+      );
+      const evidence = review.evidence ?? {
+        revision: reviewRevision(item, review),
+        checks: [],
+      };
+      const own = carriedOwnerAttestations(item, review, [review]);
+      const carried = carriedOwnerAttestations(item, review, earlier).filter(
+        (entry) => !own.some((mine) => mine.criterion === entry.criterion),
+      );
+      return { ...evidence, ownerAttestations: [...own, ...carried] };
+    });
+
   /** Moves the item on from a passed or failed review. */
   const applyVerdict = (
     item: VibeItemRecord,
@@ -3522,6 +3549,15 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
+        // [owner] criteria: keep the owner's attestations from earlier rounds on
+        // this same commit, then wait for the owner on any that remain.
+        const ownerEvidence = yield* ownerAttestedEvidence(item, review);
+        const outstandingOwner =
+          ownerEvidence === null
+            ? []
+            : ownerCriteriaStatus(item, { ...review, evidence: ownerEvidence }).filter(
+                (entry) => entry.attestation === null,
+              );
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
           release?: VibeReleaseRecord,
@@ -3550,6 +3586,7 @@ export const make = Effect.gen(function* () {
                       status: "passed",
                       completedAt: latestReview.value.completedAt ?? now,
                       reviewedCommit: nextCommit,
+                      ...(ownerEvidence === null ? {} : { evidence: ownerEvidence }),
                     });
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
@@ -3563,6 +3600,28 @@ export const make = Effect.gen(function* () {
               ),
             )
             .pipe(Effect.orElseSucceed(() => null));
+        if (outstandingOwner.length > 0) {
+          // Needs you once: no Builder or Review round can satisfy these.
+          const message = ownerAttestationMessage(outstandingOwner);
+          const saved = yield* finalizePassedReview((latest, now) => ({
+            ...latest,
+            status: "needs-you",
+            activeReviewId: null,
+            reviewAcknowledgment: null,
+            promptText: null,
+            promptMessageId: null,
+            attention: { kind: "owner-attestation", message, at: now },
+            updatedAt: now,
+          }));
+          if (saved !== null) {
+            yield* boards.changed(item.projectId);
+            yield* note(
+              saved,
+              `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Needs you: ${message}`,
+            );
+          }
+          return;
+        }
         if (!isWorktree) {
           const saved = yield* finalizePassedReview((latest, now) => ({
             ...latest,

@@ -15,6 +15,7 @@ import * as NodePath from "node:path";
 import {
   CommandId,
   isVibeDeployThreadId,
+  isVibeThreadId,
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -75,6 +76,8 @@ import {
   type VibeDeployFailureCategory,
   type VibeItem,
   type VibeItemAcceptInput,
+  type VibeItemAttestInput,
+  type VibeItemAttestResult,
   type VibeItemCreateInput,
   type DurableJobInput,
   type DurableJobSnapshot,
@@ -111,8 +114,14 @@ import { describeCi } from "./attestedCi.ts";
 import {
   attachCi,
   inspectCi,
+  ownerAttestationCommit,
+  ownerCriteriaStatus,
+  ownerCriterionCitations,
+  ownerCriterionDigest,
   releaseBlockers,
   reviewBlockers,
+  reviewCriteria,
+  reviewRevision,
   evidenceBytes,
 } from "./reviewEvidence.ts";
 import {
@@ -442,6 +451,16 @@ export interface VibeBoardsShape {
     options?: { readonly stashTargetChanges?: boolean },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly acceptItem: (input: VibeItemAcceptInput) => Effect.Effect<VibeItem, VibeError>;
+  /**
+   * Records the owner's attestation of one `[owner]` criterion. `attestedBy`
+   * names the person's session or the chat that relayed it. A relaying chat
+   * is refused when it is any Vibe role chat or one of this item's chats.
+   */
+  readonly attestCriterion: (
+    input: VibeItemAttestInput,
+    attestedBy: string,
+    relayThreadId?: ThreadId,
+  ) => Effect.Effect<VibeItemAttestResult, VibeError>;
   readonly startItem: (
     itemId: VibeItemId,
     options?: { readonly replaceItemId?: VibeItemId },
@@ -938,6 +957,15 @@ const sameNullableModelSelection = (
   const rightSorted = rightOptions.map(sortKey).toSorted();
   return leftSorted.every((value, index) => value === rightSorted[index]);
 };
+
+/** The item's newest review round that was not invalidated. */
+const latestOpenReview = (reviews: ReadonlyArray<VibeReviewRecord>) =>
+  reviews
+    .filter((review) => review.status !== "invalid")
+    .reduce<VibeReviewRecord | null>(
+      (latest, review) => (latest === null || review.round > latest.round ? review : latest),
+      null,
+    );
 
 const clip = (text: string, max: number) => {
   const trimmed = text.trim();
@@ -4618,7 +4646,9 @@ export const make = Effect.gen(function* () {
             ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
             : item.attention.kind === "review-not-submitted"
               ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
-              : `It stopped because: ${item.attention.message}`;
+              : item.attention.kind === "owner-attestation"
+                ? "The review passed, but the owner sent the item back for another round instead of attesting its [owner] criteria. Read their latest notes for what to change. Owner attestations do not carry over to a new commit."
+                : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a
@@ -5124,6 +5154,7 @@ export const make = Effect.gen(function* () {
           ? itemRepositoryRoot(item, context.value)
           : Effect.succeed(item.repositoryRoot ?? null),
       ]);
+      const ownerCriteria = ownerCriteriaStatus(item, latestOpenReview(reviews));
       return {
         item: toVibeItem({ ...item, repositoryRoot }),
         notes,
@@ -5131,8 +5162,130 @@ export const make = Effect.gen(function* () {
           ...toVibeReview(review),
           evidence: review.evidence ?? null,
         })),
+        ...(ownerCriteria.length ? { ownerCriteria } : {}),
       };
     });
+
+  const attestCriterion: VibeBoardsShape["attestCriterion"] = (input, attestedBy, relayThreadId) =>
+    withLock(
+      Effect.gen(function* () {
+        const refuse = (detail: string) => new VibeInvalidRequestError({ detail });
+        const item = yield* requireItem(input.itemId);
+        const reviews = yield* store
+          .listItemReviews(item.itemId)
+          .pipe(Effect.mapError(storeFailure("reading item reviews")));
+        if (
+          relayThreadId !== undefined &&
+          (isVibeThreadId(relayThreadId) ||
+            relayThreadId === item.workerThreadId ||
+            relayThreadId === item.advisorThreadId ||
+            relayThreadId === item.releaseThreadId ||
+            reviews.some((review) => review.reviewerThreadId === relayThreadId))
+        )
+          return yield* refuse(
+            "Vibe worker, reviewer, advisor and release chats cannot attest owner criteria. Only the owner can.",
+          );
+        if (!reviewCriteria(item).some((c) => c.id === input.criterion && c.required === "owner"))
+          return yield* refuse(
+            `${input.criterion} is not an [owner] criterion of this item. Only criteria marked [owner] or [owner-attested] take an owner attestation.`,
+          );
+        if (item.status !== "needs-you" || item.attention?.kind !== "owner-attestation")
+          return yield* refuse(
+            "This item is not waiting on owner attestation. Attest once its review has passed and only [owner] criteria remain.",
+          );
+        const review = latestOpenReview(reviews);
+        const commit = review ? ownerAttestationCommit(review) : null;
+        if (review?.status !== "passed" || commit === null)
+          return yield* refuse(
+            "This item has no passed review of a known commit to attest against. Retry it for another review.",
+          );
+        const status = ownerCriteriaStatus(item, review);
+        const target = status.find((entry) => entry.criterion === input.criterion);
+        if (!target) return yield* refuse(`${input.criterion} is not an [owner] criterion.`);
+        if (target.attestation)
+          return yield* refuse(`${input.criterion} is already attested for this commit.`);
+        // The owner verified the checkout in front of them. Refuse when it is no
+        // longer the reviewed revision, so an attestation never outlives it.
+        const context = yield* requireProject(item.projectId);
+        const isWorktree = item.workspaceKind === "worktree" && item.worktreePath !== null;
+        const snapshot = yield* snapshotVibeCheckout(
+          git,
+          isWorktree ? item.worktreePath! : context.projectRoot,
+        ).pipe(Effect.option);
+        const current = Option.getOrNull(snapshot);
+        const unchanged =
+          current !== null &&
+          (isWorktree
+            ? current.head === review.reviewedCommit
+            : checkoutFingerprint(current) === review.workspaceFingerprint);
+        if (!unchanged)
+          return yield* refuse(
+            `The checkout is no longer the reviewed revision ${commit.slice(0, 12)}. Retry the item so the new revision is reviewed, then attest it.`,
+          );
+        const now = yield* nowIso;
+        const attestation = {
+          criterion: input.criterion,
+          textSha256: ownerCriterionDigest(
+            reviewCriteria(item).find((c) => c.id === input.criterion)!.text,
+          ),
+          commit,
+          attestedBy: clip(attestedBy, 160),
+          attestedAt: now,
+          note: input.note.trim(),
+        };
+        const evidence = review.evidence ?? {
+          revision: reviewRevision(item, review),
+          checks: [],
+        };
+        const nextReview: VibeReviewRecord = {
+          ...review,
+          evidence: {
+            ...evidence,
+            ownerAttestations: [
+              ...(evidence.ownerAttestations ?? []).filter(
+                (entry) => entry.criterion !== input.criterion,
+              ),
+              attestation,
+            ],
+          },
+        };
+        const ownerCriteria = ownerCriteriaStatus(item, nextReview);
+        const complete = ownerCriteria.every((entry) => entry.attestation !== null);
+        // The last attestation hands the passed review back to the scheduler's
+        // normal pass path, which rechecks the runner gate and the checkout
+        // before Release. That step starts no agent, so like Accept it takes
+        // no slot check; merging still waits on any priority blocker.
+        const nextItem: VibeItemRecord = complete
+          ? {
+              ...item,
+              status: "reviewing",
+              activeReviewId: review.reviewId,
+              attention: null,
+              updatedAt: now,
+            }
+          : item;
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveReview(nextReview);
+              if (complete) yield* store.saveItem(nextItem);
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("saving the attestation")));
+        yield* addNote({
+          item: nextItem,
+          kind: "system",
+          text: clip(
+            `${input.criterion} attested by ${attestation.attestedBy} on ${commit.slice(0, 12)}: ${attestation.note}${complete ? " All owner criteria are attested; continuing from the passed review." : ""}`,
+            VIBE_NOTE_MAX_LENGTH,
+          ),
+        });
+        return { item: nextItem, ownerCriteria };
+      }),
+    ).pipe(
+      Effect.tap(({ item }) => finishChange(item.projectId)),
+      Effect.map(({ item, ownerCriteria }) => ({ item: toVibeItem(item), ownerCriteria })),
+    );
 
   const clearDone: VibeBoardsShape["clearDone"] = (input) =>
     withLock(
@@ -6625,6 +6778,12 @@ export const make = Effect.gen(function* () {
             detail: "Each discipline may be graded only once.",
           });
         }
+        const ownerCitations = ownerCriterionCitations(item, evidence);
+        if (ownerCitations.length) {
+          return yield* new VibeInvalidRequestError({
+            detail: clip(ownerCitations.join(". "), 1800),
+          });
+        }
         const boundEvidence = evidence ? attachCi(item, review, evidence) : null;
         if (boundEvidence && evidenceBytes(boundEvidence) > 65536) {
           return yield* new VibeInvalidRequestError({
@@ -7841,6 +8000,7 @@ export const make = Effect.gen(function* () {
     retryItem,
     startItem,
     acceptItem,
+    attestCriterion,
     itemImages,
     durableJobs,
     workerDurableJobs,

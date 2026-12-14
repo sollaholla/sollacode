@@ -336,6 +336,12 @@ it.effect(
       // Self-approving, shipping releases, or changing board settings is blocked.
       for (const blockedAction of [
         { action: "accept_item" as const, itemId: VibeItemId.make("item-1") },
+        {
+          action: "attest_criterion" as const,
+          itemId: VibeItemId.make("item-1"),
+          attestCriterion: "C2",
+          attestNote: "Ran it on my machine; it works.",
+        },
         { action: "ship_release" as const },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
@@ -1122,6 +1128,74 @@ it.effect(
       assert.strictEqual(err._tag, "VibeToolError");
       assert.include(err.message, "Review round 3 cannot be accepted");
       assert.deepStrictEqual(acceptedCalls, [{ itemId, reviewId: staleReviewId }]);
+    }),
+);
+
+it.effect(
+  "vibe_board attest_criterion relays the owner's note from a non-Vibe chat and refuses Vibe role chats",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-owner-1");
+      const calls: Array<unknown> = [];
+      const layerFor = (threadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            attestCriterion: (input, attestedBy, relayThreadId) => {
+              calls.push({ input, attestedBy, relayThreadId });
+              return Effect.succeed({
+                item: { title: "Fix level streaming" } as never,
+                ownerCriteria: [],
+              });
+            },
+          }),
+        );
+      const request = {
+        action: "attest_criterion" as const,
+        itemId,
+        attestCriterion: "C2",
+        attestNote: "Ran the level on my GPU box; no holes.",
+      };
+
+      const relayed = yield* handleVibeBoard(request).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+      );
+      assert.include(relayed.detail, "Every owner criterion");
+      assert.deepStrictEqual(calls, [
+        {
+          input: { itemId, criterion: "C2", note: "Ran the level on my GPU box; no holes." },
+          attestedBy: "Owner via chat user-thread-owner",
+          relayThreadId: "user-thread-owner",
+        },
+      ]);
+
+      for (const threadId of ["vibe-item:item-owner-1", "vibe-review:item-owner-1:r1"]) {
+        const refused = yield* handleVibeBoard(request).pipe(
+          Effect.provide(layerFor(ThreadId.make(threadId))),
+          Effect.flip,
+        );
+        assert.strictEqual(refused._tag, "VibeToolError");
+      }
+      const missingNote = yield* handleVibeBoard({ ...request, attestNote: null }).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+        Effect.flip,
+      );
+      assert.include(missingNote.message, "attestNote");
+      assert.strictEqual(calls.length, 1, "refused chats never reach the board");
     }),
 );
 

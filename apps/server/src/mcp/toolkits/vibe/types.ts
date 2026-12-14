@@ -48,6 +48,8 @@ import {
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
+  VibeCriterionId,
+  VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -289,6 +291,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "requeue_item",
   "start_item",
   "accept_item",
+  "attest_criterion",
   "update_board",
   "preview_release",
   "ship_release",
@@ -305,7 +308,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -354,6 +357,16 @@ export const VibeBoardToolInput = Schema.Struct({
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
       "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict or deployment error cannot be accepted). Omit to accept the latest eligible graded review or current work.",
+  }),
+  attestCriterion: Schema.optional(Schema.NullOr(VibeCriterionId)).annotate({
+    description:
+      "For attest_criterion: the [owner] criterion id (for example C3) of an item waiting on owner attestation.",
+  }),
+  attestNote: Schema.optional(
+    Schema.NullOr(NonBlank(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+  ).annotate({
+    description:
+      "For attest_criterion: the owner's own account of what they ran and the result. Never invent it.",
   }),
   shipImmediately: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
