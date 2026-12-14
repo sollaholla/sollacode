@@ -22,7 +22,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
-import { makeProcessRegistry } from "./processRegistry.ts";
+import { makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
 
 const job = { pid: 120, group: 120, session: 120, started: "100", executable: "runner" };
 const fixture = Effect.gen(function* () {
@@ -380,6 +380,52 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       assert.include(note?.text, "No surviving processes");
     }),
   );
+  it.effect("closes turn admission while a paused CLI is still spawning", () =>
+    Effect.gen(function* () {
+      const { first, live, stopped } = yield* fixture;
+      const thread = "vibe-item:a";
+      const cwd = NodePath.resolve("fixture");
+      yield* first.start(thread, cwd);
+      yield* first.finishLaunch(thread);
+      const token = currentSession(thread);
+      assert.isDefined(token);
+      const env: NodeJS.ProcessEnv = { SOLLA_THREAD_ID: thread };
+      const command = { command: "validator", args: [], shell: false };
+      yield* spawnTurnProcess(command, env, () =>
+        Effect.gen(function* () {
+          assert.isDefined(env.SOLLA_JOB);
+          yield* first.stop(thread);
+          yield* first.sweep;
+          // The kernel hasn't returned the new PID yet. An empty scan must
+          // not settle this token or admit a concurrent retry.
+          assert.isUndefined(currentSession(thread));
+          yield* first.start(thread, cwd, Effect.succeed(true)).pipe(Effect.flip);
+          live.set(token, [job]);
+        }),
+      );
+      let launches = 0;
+      const retry = () =>
+        Effect.sync(() => {
+          launches++;
+        });
+      yield* spawnTurnProcess(command, env, retry).pipe(Effect.flip);
+      assert.equal(launches, 0);
+      yield* first.sweep;
+      assert.deepEqual(stopped, [token]);
+      yield* first.sweep;
+      yield* first.start(thread, cwd, Effect.succeed(true));
+      const fresh = currentSession(thread);
+      assert.isDefined(fresh);
+      assert.notEqual(fresh, token);
+      yield* spawnTurnProcess(command, env, () => Effect.fail(new Error("spawn failed"))).pipe(
+        Effect.flip,
+      );
+      yield* spawnTurnProcess(command, env, retry);
+      assert.equal(launches, 1);
+      forgetProcessSession(thread, fresh);
+    }),
+  );
+
   it.effect("keeps a stop pending while an Advisor is launching", () =>
     Effect.gen(function* () {
       const { sql, first, live, stopped } = yield* fixture;

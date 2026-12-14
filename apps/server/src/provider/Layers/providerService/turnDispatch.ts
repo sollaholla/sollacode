@@ -479,11 +479,12 @@ export function makeProviderTurnDispatch(
                 adeInjection,
                 ...(autoChip !== null ? { automatedKind: autoChip.kind } : {}),
               };
-              const recovery = yield* runtime.processRecovery(input.threadId);
-              yield* validateDeployAdmission(
+              const cwd = readPersistedCwd(bindingBeforeNativeDispatch.runtimePayload);
+              const recovery = yield* runtime.processRecovery(
                 input.threadId,
-                readPersistedCwd(bindingBeforeNativeDispatch.runtimePayload),
+                adapter.capabilities.reusesExistingSession ? { cwd } : undefined,
               );
+              yield* validateDeployAdmission(input.threadId, cwd);
               // Record before sendTurn so adapters that emit `turn.completed`
               // synchronously or before sendTurn resolves never drop ADE metrics.
               recordPendingTurnAnalytics(input.threadId, undefined, pendingAnalyticsEntry);

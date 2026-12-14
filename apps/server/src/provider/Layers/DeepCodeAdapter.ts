@@ -10,7 +10,7 @@ import {
   type ToolLifecycleItemType,
 } from "@t3tools/contracts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
-import { ownedCommand } from "../../vibe/processHost.ts";
+import { spawnTurnProcess } from "../../vibe/processRegistry.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as DateTime from "effect/DateTime";
 import * as Cause from "effect/Cause";
@@ -687,21 +687,22 @@ export const makeDeepCodeAdapter = Effect.fn("makeDeepCodeAdapter")(function* (c
           const resolvedLaunch = yield* resolveSpawnCommand(config.binaryPath, args, {
             env: environment,
           });
-          const command = ownedCommand(resolvedLaunch, environment);
-          const handle = yield* spawner.spawn(
-            ChildProcess.make(command.command, command.args, {
-              shell: command.shell,
-              cwd,
-              env: environment,
-              extendEnv: false,
-              // Deep Code reads stdin through EOF and appends it to --prompt.
-              // Keep the request out of argv: npm's Windows .cmd shim has a
-              // much smaller command-line limit than a normal thread handoff.
-              stdin: Stream.make(new TextEncoder().encode(attemptPrompt)),
-              stdout: "pipe",
-              stderr: "pipe",
-              forceKillAfter: "2 seconds",
-            }),
+          const handle = yield* spawnTurnProcess(resolvedLaunch, environment, (command) =>
+            spawner.spawn(
+              ChildProcess.make(command.command, command.args, {
+                shell: command.shell,
+                cwd,
+                env: environment,
+                extendEnv: false,
+                // Deep Code reads stdin through EOF and appends it to --prompt.
+                // Keep the request out of argv: npm's Windows .cmd shim has a
+                // much smaller command-line limit than a normal thread handoff.
+                stdin: Stream.make(new TextEncoder().encode(attemptPrompt)),
+                stdout: "pipe",
+                stderr: "pipe",
+                forceKillAfter: "2 seconds",
+              }),
+            ),
           );
           if (active.interrupted) return;
           context.effort = selectedEffort;

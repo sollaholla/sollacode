@@ -76,6 +76,7 @@ import { makeInitialReleaseRecord } from "../../vibe/VibeBoards.ts";
 import {
   currentSession,
   forgetProcessSession,
+  ownedCommand,
   processHost,
   type JobProcess,
 } from "../../vibe/processHost.ts";
@@ -3026,6 +3027,91 @@ routing.layer("ProviderServiceLive routing", (it) => {
       }
     }),
   );
+
+  for (const resume of ["mode change", "direct turn"]) {
+    it.effect(`rebinds a retained Vibe session after board cleanup on a ${resume}`, () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService;
+        const sql = yield* SqlClient.SqlClient;
+        const { processes } = yield* VibeStore;
+        assert.isDefined(processes);
+        const cwd = NodePath.resolve("resume-fixture");
+        const id = resume === "mode change" ? "resume-mode" : "resume-direct";
+        const threadId = asThreadId("vibe-item:" + id);
+        const input = { threadId, cwd, providerInstanceId: ProviderInstanceId.make("antigravity") };
+        yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+          VALUES(${id},'running',1,'A',4,'now','now')`;
+        yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,position,worker_thread_id,worktree_path,review_round_limit,created_at,updated_at)
+          VALUES(${id},${id},'Fixture','','working',1,${threadId},${cwd},4,'now','now')`;
+        const live = new Map<string, JobProcess[]>();
+        const member = {
+          pid: 911,
+          group: 911,
+          session: 911,
+          executable: "validator",
+          started: "101",
+        };
+        const inspect = vi
+          .spyOn(processHost, "inspect")
+          .mockImplementation(
+            async (owners) => new Map(owners.map(({ token }) => [token, live.get(token) ?? []])),
+          );
+        const stop = vi.spyOn(processHost, "stop").mockImplementation(async ({ token }) => {
+          live.delete(token);
+        });
+        const send = routing.antigravity.sendTurn;
+        const normal = send.getMockImplementation();
+        assert.isDefined(normal);
+        const pause = sql`UPDATE vibe_items SET status='needs-you',attention_kind='turn-failed' WHERE item_id=${id}`;
+        try {
+          yield* provider.startSession(threadId, { ...input, runtimeMode: "full-access" });
+          const old = currentSession(threadId);
+          assert.isDefined(old);
+          live.set(old, [member]);
+          yield* pause;
+          yield* processes.sweep;
+          assert.isFalse(live.has(old));
+          yield* processes.sweep;
+          assert.isUndefined(currentSession(threadId));
+          assert.isTrue(yield* routing.antigravity.adapter.hasSession(threadId));
+          yield* sql`UPDATE vibe_items SET status='working',attention_kind=NULL WHERE item_id=${id}`;
+          const starts = routing.antigravity.startSession.mock.calls.length;
+          if (resume === "mode change") {
+            yield* provider.startSession(threadId, { ...input, runtimeMode: "approval-required" });
+            assert.isDefined(currentSession(threadId));
+          }
+          const env: NodeJS.ProcessEnv = { SOLLA_THREAD_ID: threadId };
+          let launched: string | undefined;
+          send.mockImplementation((turn, options) => {
+            launched = currentSession(threadId);
+            ownedCommand({ command: "runner", args: [], shell: false }, env);
+            return normal(turn, options);
+          });
+          yield* provider.sendTurn({ threadId, input: "Continue." });
+          if (resume === "direct turn")
+            assert.equal(routing.antigravity.startSession.mock.calls.length, starts);
+          assert.isDefined(env.SOLLA_JOB);
+          assert.isDefined(launched);
+          assert.notEqual(launched, old);
+          assert.equal(launched, currentSession(threadId));
+          assert.include(send.mock.calls.at(-1)?.[0].input, "Rerun interrupted checks");
+          live.set(launched, [member]);
+          yield* pause;
+          yield* processes.sweep;
+          assert.isFalse(live.has(launched));
+          yield* processes.sweep;
+          assert.isUndefined(currentSession(threadId));
+        } finally {
+          send.mockImplementation(normal);
+          inspect.mockRestore();
+          stop.mockRestore();
+          const bound = currentSession(threadId);
+          if (bound) forgetProcessSession(threadId, bound);
+          yield* provider.stopSession({ threadId });
+        }
+      }),
+    );
+  }
 
   it.effect(
     "retires only the outgoing Vibe job before provider replacement and warns until exit",

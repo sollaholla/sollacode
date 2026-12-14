@@ -833,9 +833,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     finishProcessLaunch: (thread: ThreadId) =>
       vibeStore?.processes?.finishLaunch(thread) ?? Effect.void,
     stopProcesses: (thread: ThreadId) => vibeStore?.processes?.stop(thread) ?? Effect.void,
-    processRecovery: (thread: ThreadId) =>
+    processRecovery: (thread: ThreadId, turn?: { cwd: string | undefined }) =>
       vibeStore?.processes
-        ?.recovery(thread)
+        ?.recovery(thread, turn)
         .pipe(
           Effect.mapError(() =>
             toValidationError("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
