@@ -37,7 +37,7 @@ export default mergeConfig(
       },
     },
     pack: {
-      entry: ["src/bin.ts"],
+      entry: ["src/bin.ts", "src/verificationSupervisor.ts"],
       outDir: "dist",
       // Published source maps more than double the server package transfer.
       // Keep them available for diagnostic builds without shipping them to

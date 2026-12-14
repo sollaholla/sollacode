@@ -41,6 +41,7 @@ const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new 
   "list_boards",
   "get_board",
   "get_item_detail",
+  "verification",
   "create_item",
 ]);
 
@@ -289,6 +290,25 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         action: input.action,
         detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
+      };
+    }
+    case "verification": {
+      if (
+        !isVibeWorkerThreadId(threadId) ||
+        !invocation.capabilities.has("vibe") ||
+        !input.verification
+      )
+        return yield* new VibeToolError({
+          threadId,
+          detail: "Only the assigned builder can control its verification jobs.",
+        });
+      const verification = yield* boards
+        .workerVerification(threadId, input.verification)
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: "Current verification jobs for this item.",
+        verification,
       };
     }
     case "get_item_detail": {

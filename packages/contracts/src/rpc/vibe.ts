@@ -20,6 +20,8 @@ import {
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  VerificationInput,
+  VerificationSnapshot,
   VibeItemDetailResult,
   VibeReviewerEditDecisionInput,
   VibeReviewerEditDiff,
@@ -143,6 +145,12 @@ export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
 export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   payload: VibeItemImagesInput,
   success: VibeItemImagesResult,
+  error: VibeRpcError,
+});
+
+export const WsVibeVerificationRpc = Rpc.make(WS_METHODS.vibeVerification, {
+  payload: VerificationInput,
+  success: VerificationSnapshot,
   error: VibeRpcError,
 });
 

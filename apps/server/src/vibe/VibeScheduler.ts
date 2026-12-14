@@ -72,6 +72,7 @@ import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEng
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
+import { recoverVerification } from "./verification.ts";
 import { ServerConfig } from "../config.ts";
 import {
   builderDiskPause,
@@ -6177,6 +6178,14 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
+      if (Option.isSome(serverConfig)) {
+        const root = serverConfig.value.stateDir;
+        yield* Effect.forkScoped(
+          Effect.tryPromise(() => recoverVerification(root)).pipe(
+            Effect.catch(() => Effect.logWarning("vibe.verification.recovery-failed")),
+          ),
+        );
+      }
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
         const monitor = makeWorktreePressureCheck(
           serverConfig.value.worktreesDir,

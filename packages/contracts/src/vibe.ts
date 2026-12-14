@@ -739,6 +739,50 @@ const VibeItemDescription = Schema.String.check(
 export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
 export type VibeBoardRef = typeof VibeBoardRef.Type;
 
+export const VerificationControl = Schema.Struct({
+  action: Schema.Literals(["list", "cancel", "pause", "resume"]),
+  jobId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+});
+export type VerificationControl = typeof VerificationControl.Type;
+export const VerificationInput = Schema.Struct({
+  itemId: VibeItemId,
+  request: Schema.Union([
+    VerificationControl,
+    Schema.Struct({ action: Schema.Literals(["enable", "disable"]) }),
+    Schema.Struct({
+      action: Schema.Literal("launch"),
+      jobId: Schema.String.check(Schema.isMaxLength(64)),
+      argv: Schema.Array(Schema.String.check(Schema.isMaxLength(4096))).check(
+        Schema.isMaxLength(64),
+      ),
+    }),
+  ]),
+});
+export type VerificationInput = typeof VerificationInput.Type;
+export const VerificationSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  jobs: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      started: Schema.String,
+      command: Schema.String,
+      status: Schema.Literals([
+        "starting",
+        "running",
+        "paused",
+        "cancelled",
+        "lost",
+        "failed",
+        "passed",
+      ]),
+      pending: Schema.NullOr(Schema.String),
+      exitCode: Schema.NullOr(Schema.Int),
+      output: Schema.String,
+    }),
+  ),
+});
+export type VerificationSnapshot = typeof VerificationSnapshot.Type;
+
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
 

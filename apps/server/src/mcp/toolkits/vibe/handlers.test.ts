@@ -248,7 +248,7 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
 );
 
 it.effect(
-  "vibe_board restricts Vibe worker threads to read + create_item and blocks workflow management",
+  "vibe_board allows the assigned worker to control verification while blocking board workflow management",
   () =>
     Effect.gen(function* () {
       const projectId = ProjectId.make("project-acme");
@@ -271,6 +271,11 @@ it.effect(
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
+          workerVerification: (thread, request) => {
+            assert.strictEqual(thread, workerThreadId);
+            assert.deepStrictEqual(request, { action: "pause", jobId: "test" });
+            return Effect.succeed({ enabled: true, jobs: [] });
+          },
           createItem: (input) =>
             Effect.succeed({
               itemId: VibeItemId.make("item-bug"),
@@ -302,6 +307,13 @@ it.effect(
             }),
         }),
       );
+
+      const controlled = yield* handleVibeBoard({
+        action: "verification",
+        itemId: VibeItemId.make("unrelated"),
+        verification: { action: "pause", jobId: "test" },
+      }).pipe(Effect.provide(baseLayer));
+      assert.strictEqual(controlled.verification?.enabled, true);
 
       // Filing a separate follow-up bug is allowed.
       const created = yield* handleVibeBoard({

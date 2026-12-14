@@ -36,6 +36,7 @@ const fixture = vi.hoisted(() => ({
     readonly reviews: ReadonlyArray<VibeReview>;
   },
   narrow: false,
+  verification: vi.fn(),
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
@@ -112,6 +113,7 @@ vi.mock("../../state/vibe", () => ({
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
     inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
+    verification: { _tag: "verification" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -122,21 +124,23 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "decideReviewerEdit"
-      ? fixture.decideReviewerEdit
-      : command._tag === "inspectReviewerEdit"
-        ? fixture.inspectReviewerEdit
-        : command._tag === "retryItem"
-          ? fixture.retryItem
-          : command._tag === "requeueItem"
-            ? fixture.requeueItem
-            : command._tag === "moveItem"
-              ? fixture.moveItem
-              : command._tag === "startItem"
-                ? fixture.startItem
-                : command._tag === "acceptItem"
-                  ? fixture.acceptItem
-                  : fixture.noopCommand,
+    command._tag === "verification"
+      ? fixture.verification
+      : command._tag === "decideReviewerEdit"
+        ? fixture.decideReviewerEdit
+        : command._tag === "inspectReviewerEdit"
+          ? fixture.inspectReviewerEdit
+          : command._tag === "retryItem"
+            ? fixture.retryItem
+            : command._tag === "requeueItem"
+              ? fixture.requeueItem
+              : command._tag === "moveItem"
+                ? fixture.moveItem
+                : command._tag === "startItem"
+                  ? fixture.startItem
+                  : command._tag === "acceptItem"
+                    ? fixture.acceptItem
+                    : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -384,6 +388,47 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     if (!control) throw new Error(`Missing button "${label}".`);
     return control;
   }
+
+  it("loads jobs only on expansion and targets the displayed job", async () => {
+    const item = makeItem({ status: "working" });
+    fixture.verification.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        enabled: true,
+        jobs: [
+          {
+            id: "job-a",
+            status: "running",
+            exitCode: null,
+            pending: null,
+            command: "[]",
+            output: "",
+            started: "2026-12-10T10:05:00Z",
+          },
+        ],
+      },
+    });
+    const { container, unmount } = await renderPanel({ item });
+    try {
+      expect(fixture.verification).not.toHaveBeenCalled();
+      const panel = [...container.querySelectorAll("details")].find(
+        (node) => node.querySelector("summary")?.textContent === "Supervised verification",
+      )!;
+      await act(async () => {
+        panel.open = true;
+        panel.dispatchEvent(new Event("toggle"));
+      });
+      expect(panel.textContent).toContain("On for this project");
+      await act(async () => button(container, "Pause").click());
+      expect(fixture.verification).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: { itemId: item.itemId, request: { action: "pause", jobId: "job-a" } },
+        }),
+      );
+    } finally {
+      await unmount();
+    }
+  });
 
   it("resumes the exact review pause and disables both decisions while saving", async () => {
     type DecisionFailure = { _tag: "Failure"; cause: Cause.Cause<unknown> };

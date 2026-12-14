@@ -1,4 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
+import {
+  verification as runVerification,
+  VerificationError,
+  reservedItems,
+} from "./verification.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -65,6 +70,9 @@ import {
   type VibeItem,
   type VibeItemAcceptInput,
   type VibeItemCreateInput,
+  type VerificationInput,
+  type VerificationSnapshot,
+  type VerificationControl,
   type VibeItemDetailResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
@@ -403,6 +411,13 @@ export interface VibeBoardsShape {
     options?: { readonly replaceItemId?: VibeItemId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
+  readonly verification: (
+    input: VerificationInput,
+  ) => Effect.Effect<VerificationSnapshot, VibeError>;
+  readonly workerVerification: (
+    threadId: ThreadId,
+    request: VerificationControl,
+  ) => Effect.Effect<VerificationSnapshot, VibeError>;
   readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
   readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
   readonly retireDoneWorktrees: (landed?: {
@@ -1243,6 +1258,15 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  const verificationHolds = (project: ProjectId) =>
+    Effect.try({
+      try: () =>
+        Option.isSome(serverConfig)
+          ? reservedItems(serverConfig.value.stateDir, project)
+          : new Set<string>(),
+      catch: () =>
+        new VibeInvalidRequestError({ detail: "Could not verify active verification jobs." }),
+    });
   const cleanUpItemWorktreeBestEffort = (
     item: CleanupCandidate,
     options?: { readonly clearItemRecord?: boolean; readonly discardTokens?: ReadonlySet<string> },
@@ -1270,6 +1294,13 @@ export const make = Effect.gen(function* () {
         const state = yield* checkDeletion(item, false);
         if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
       }
+      if (
+        yield* verificationHolds(item.projectId).pipe(
+          Effect.map((ids) => ids.has(item.itemId)),
+          Effect.orElseSucceed(() => true),
+        )
+      )
+        return kept;
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
       const input = {
@@ -4082,6 +4113,10 @@ export const make = Effect.gen(function* () {
             detail: "Resolve the deploy hold before deleting this item.",
           });
         }
+        if ((yield* verificationHolds(item.projectId)).has(itemId))
+          return yield* new VibeInvalidRequestError({
+            detail: "Cancel the active verification job before deleting this item.",
+          });
         const record = yield* deletionRecord(item);
         const itemReviews = yield* store
           .listItemReviews(itemId)
@@ -4787,6 +4822,59 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  const dispatchVerification: VibeBoardsShape["verification"] = ({ itemId, request }) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      if (Option.isNone(serverConfig))
+        return yield* new VibeInvalidRequestError({
+          detail: "Verification storage is unavailable.",
+        });
+      const root = serverConfig.value.stateDir;
+      let checkout = item.worktreePath;
+      if (request.action === "launch") {
+        if (item.status !== "working")
+          return yield* new VibeInvalidRequestError({
+            detail: "Start the item before launching verification.",
+          });
+        if (item.workspaceKind === "folder")
+          checkout = (yield* requireProject(item.projectId)).workspaceRoot;
+      }
+      return yield* Effect.tryPromise({
+        try: () =>
+          runVerification({ root, project: item.projectId, item: itemId, checkout }, request),
+        catch: (error) =>
+          new VibeOperationError({
+            operation: "Verification",
+            detail:
+              error instanceof VerificationError ? error.message : "Unable to verify job state.",
+          }),
+      });
+    });
+
+  const verification: VibeBoardsShape["verification"] = (input) =>
+    input.request.action === "launch"
+      ? withLock(dispatchVerification(input))
+      : dispatchVerification(input);
+
+  const workerVerification: VibeBoardsShape["workerVerification"] = (threadId, request) =>
+    Effect.gen(function* () {
+      const item = yield* store
+        .getItemByWorkerThread(threadId)
+        .pipe(Effect.mapError(storeFailure("loading worker")));
+      if (
+        Option.isNone(item) ||
+        item.value.status !== "working" ||
+        item.value.workerThreadId !== threadId ||
+        !["list", "cancel", "pause", "resume"].includes(request.action)
+      )
+        return yield* notVibeChat();
+      const snapshot = yield* verification({ itemId: item.value.itemId, request });
+      return {
+        ...snapshot,
+        jobs: snapshot.jobs.map((job) => ({ ...job, command: "", output: "" })),
+      };
+    });
+
   const itemDetail: VibeBoardsShape["itemDetail"] = (itemId) =>
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
@@ -4821,9 +4909,13 @@ export const make = Effect.gen(function* () {
                 DateTime.makeUnsafe(nowMs - input.olderThanDays * 24 * 60 * 60 * 1_000),
               )
             : undefined;
+        const holds = yield* verificationHolds(input.projectId);
         const doneItems = yield* store
           .listDoneItemsForClear(input.projectId, completedBeforeIso)
-          .pipe(Effect.mapError(storeFailure("listing done items")));
+          .pipe(
+            Effect.map((items) => items.filter((item) => !holds.has(item.itemId))),
+            Effect.mapError(storeFailure("listing done items")),
+          );
         if (doneItems.length === 0) {
           return {
             deleted: [] as ReadonlyArray<{
@@ -7416,6 +7508,8 @@ export const make = Effect.gen(function* () {
     startItem,
     acceptItem,
     itemImages,
+    verification,
+    workerVerification,
     itemDetail,
     clearDone,
     retireDoneWorktrees,

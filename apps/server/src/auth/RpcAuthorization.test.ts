@@ -27,6 +27,10 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("reserves supervised verification for administrative sessions", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.vibeVerification)).toBe(AuthAccessWriteScope);
+  });
+
   it("authorizes background policy reporting and observation deliberately", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverReportClientActivity)).toBe(
       AuthOrchestrationReadScope,
