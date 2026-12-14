@@ -24,6 +24,19 @@ fs.writeFileSync("ready", String(process.pid));
 process.stdout.write("done-" + "x".repeat(70 * 1024) + "-tail");
 `;
 
+// Another session's process gives no exit event, so check it for a bounded time.
+async function gone(pid: number, what: string) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  NodeAssert.fail(`${what} (process ${pid}) still runs`);
+}
+
 async function fixture(t: NodeTest.TestContext, enable = true) {
   const root = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "durable-jobs-")),
@@ -67,7 +80,19 @@ async function fixture(t: NodeTest.TestContext, enable = true) {
         await status(j.id, "cancelled");
       }
     }
-    await NodeFSP.rm(root, { recursive: true, force: true });
+    // Every supervisor must exit once its job ends; none may outlive it.
+    // Windows also refuses to delete the ledger while one still holds it.
+    if (NodeFS.existsSync(path)) {
+      const db = ledger(path);
+      const rows = db.prepare("SELECT id,identity FROM jobs").all();
+      db.close();
+      for (const row of rows) {
+        const pid = (JSON.parse(String(row.identity ?? "{}")) as { pid?: number }).pid;
+        if (pid) await gone(pid, `supervisor of ${String(row.id)}`);
+      }
+    }
+    // Windows can keep a just-closed file briefly busy (delete pending, scanners).
+    await NodeFSP.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   if (enable) await durableJobs(scope, { action: "enable" });
   return {

@@ -139,12 +139,16 @@ function Request-Admission([string]$phase) {
 }
 Request-Admission pending
 `;
+// First line of every wrapper: otherwise PowerShell writes a CLIXML progress
+// record ("Preparing modules for first use") to the command's stderr on exit,
+// after the command's own output.
+const quiet = "$ProgressPreference = 'SilentlyContinue'\n";
 function args(script: string, before = "") {
   return [
     "-NoProfile",
     "-NonInteractive",
     "-EncodedCommand",
-    Buffer.from(before + prelude + script, "utf16le").toString("base64"),
+    Buffer.from(quiet + before + prelude + script, "utf16le").toString("base64"),
   ];
 }
 

@@ -344,6 +344,9 @@ it("joins a named Windows job before executing any command without breakaway", (
   const cmd = windowsJobCommand({ command: "tool.exe", args: ["a b"], shell: false }, env);
   const script = Buffer.from(cmd.args.at(-1)!, "base64").toString("utf16le");
   expect(script).toContain("Local\\SollaVibe-");
+  // Set before anything loads a module, or the host appends a CLIXML progress
+  // record to the job's stderr when it exits.
+  expect(script.startsWith("$ProgressPreference = 'SilentlyContinue'\n")).toBe(true);
   expect(script.indexOf("::Join(")).toBeLessThan(script.indexOf("::Start("));
   expect(script.indexOf("Request-Admission assigned")).toBeLessThan(script.indexOf("::Start("));
   // Pause holds every verified job member; nothing asks to leave the job.
