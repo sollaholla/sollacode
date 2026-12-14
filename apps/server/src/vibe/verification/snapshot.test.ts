@@ -25,8 +25,11 @@ import { removeRunFolder } from "./removal.ts";
 import { collectResults } from "./runner.ts";
 import { prepareRunDirectories, runLayout } from "./sandbox.ts";
 import {
+  ObjectStore,
   SnapshotRefused,
   changedPaths,
+  git as runGit,
+  redactPaths,
   gitArgs,
   gitEnv,
   openObjectStore,
@@ -40,11 +43,12 @@ import {
 const limits = { maxFiles: 1000, maxSnapshotBytes: 10 * 1024 * 1024 };
 
 // The real git binary behind the one on PATH, pinned the way an owner pins it.
+// Git for Windows keeps its DLLs beside mingw64\bin\git.exe, not libexec's copy.
+const execPath = NodeChildProcess.execFileSync("git", ["--exec-path"]).toString().trim();
 const gitPath = NodeFS.realpathSync(
-  NodePath.join(
-    NodeChildProcess.execFileSync("git", ["--exec-path"]).toString().trim(),
-    isWindows ? "git.exe" : "git",
-  ),
+  isWindows
+    ? NodePath.resolve(execPath, "..", "..", "bin", "git.exe")
+    : NodePath.join(execPath, "git"),
 );
 const pinnedGit = { path: gitPath, sha256: sha256Hex(NodeFS.readFileSync(gitPath)) };
 const source = () => ({ repositoryRoot: repo, git: pinnedGit });
@@ -401,6 +405,53 @@ describe("snapshots", () => {
     return { ...source(), git: { path, sha256: sha256Hex(NodeFS.readFileSync(path)) } };
   };
 
+  it("reports a pinned git that cannot start as unsupported, on every platform", async () => {
+    const objects = NodePath.join(repo, ".git", "objects");
+    // A folder in git's place fails as Node emits it; a NUL in the path, as Node throws it.
+    for (const [path, code] of [
+      [root, /could not start \([A-Z_]+\)/u],
+      [NodePath.join(root, "git\0"), /could not start \(ERR_INVALID_ARG_VALUE\)/u],
+    ] as const) {
+      const store = ObjectStore.checked(objects, path);
+      NodeAssert.match(await refusal(runGit(["--version"], { store })), code);
+    }
+  });
+
+  it("keeps host paths out of git's words", () => {
+    const home = isWindows ? "C:\\Users\\me" : "/Users/me";
+    const project = NodePath.join(home, "proj");
+    const said = `fatal: loose object 1f (stored in ${NodePath.join(project, ".git", "objects", "1f", "00")}) is corrupt; see ${home.replaceAll("\\", "/")}/x.(y)`;
+    const redacted = redactPaths(said, [
+      [project, "<repository>"],
+      [home, "~"],
+      [NodePath.parse(home).root, "<root>"],
+    ]);
+    NodeAssert.ok(!redacted.includes("Users"), redacted);
+    NodeAssert.match(redacted, /stored in <repository>[\\/]\.git/u);
+    NodeAssert.match(redacted, /see ~\/x\.\(y\)$/u);
+  });
+
+  it.skipIf(NodePath.sep !== "/")(
+    "keeps git's reason when a hostile object breaks it",
+    async () => {
+      write("a.txt", "hello world\n");
+      const identity = await resolveCommit(source(), commit());
+      const plan = await planSnapshot(source(), identity, undefined, limits);
+      const blob = git("rev-parse", "HEAD:a.txt").trim();
+      const object = NodePath.join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2));
+      NodeFS.chmodSync(object, 0o644);
+      // Truncated: git announces the blob, then cannot finish streaming it.
+      const deflated = NodeZlib.deflateSync("blob 12\0hello world\n");
+      NodeFS.writeFileSync(object, deflated.subarray(0, deflated.length - 6));
+      const out = NodePath.join(root, "out-corrupt");
+      NodeFS.mkdirSync(out);
+      NodeAssert.match(
+        await refusal(writeSnapshot(source(), identity, plan, out)),
+        /^git cat-file failed \(exit 128\): fatal: unable to stream [0-9a-f]+ to stdout$/u,
+      );
+    },
+  );
+
   it.skipIf(NodePath.sep !== "/")("refuses a git that runs but reports no version", async () => {
     write("a.txt", "a");
     const sha = commit();
@@ -431,13 +482,13 @@ describe("snapshots", () => {
       // Behaves like git except for the blob stream, which dies with a message.
       const failing = pinnedScript(
         "failing-git",
-        `for a in "$@"; do if [ "$a" = "--batch" ]; then echo "fatal: cat-file died" >&2; exit 128; fi; done\nexec "${pinnedGit.path}" "$@"`,
+        `for a in "$@"; do if [ "$a" = "--batch" ]; then echo "fatal: cat-file died in $PWD reading $GIT_OBJECT_DIRECTORY of $(dirname "$(dirname "$GIT_OBJECT_DIRECTORY")")" >&2; exit 128; fi; done\nexec "${pinnedGit.path}" "$@"`,
       );
       const out = NodePath.join(root, "out-failing");
       NodeFS.mkdirSync(out);
       NodeAssert.match(
         await refusal(writeSnapshot(failing, identity, plan, out)),
-        /git cat-file failed \(exit 128\): fatal: cat-file died/u,
+        /^git cat-file failed \(exit 128\): fatal: cat-file died in <git-dir> reading <objects> of <repository>$/u,
       );
     },
   );

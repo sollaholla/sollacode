@@ -28,7 +28,7 @@ it.skipIf(!codex || !posix)(
           env: {
             PATH: process.env.PATH ?? "",
             GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_GLOBAL: NodePath.sep === "\\" ? "NUL" : NodeOS.devNull,
+            GIT_CONFIG_GLOBAL: NodeOS.devNull,
             GIT_AUTHOR_NAME: "Example",
             GIT_AUTHOR_EMAIL: "dev@example.com",
             GIT_COMMITTER_NAME: "Example",
@@ -43,9 +43,7 @@ it.skipIf(!codex || !posix)(
       git("commit", "-q", "-m", "init");
       const commit = git("rev-parse", "HEAD");
       const binary = NodeFS.realpathSync(codex!);
-      const gitPath = NodeFS.realpathSync(
-        NodePath.join(git("--exec-path"), NodePath.sep === "\\" ? "git.exe" : "git"),
-      );
+      const gitPath = NodeFS.realpathSync(NodePath.join(git("--exec-path"), "git"));
       const canary = NodePath.join(root, "outside.txt");
       const project: VerificationProject = {
         repositoryRoot: repo,
