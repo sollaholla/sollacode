@@ -13025,6 +13025,9 @@ describe("review loop stops", () => {
             assert.include(stopped.attention?.message ?? "", "C1");
             assert.strictEqual(turnStarts(world).length, starts);
             assert.lengthOf(yield* reviewsOf(item.itemId), 2);
+            // Accepting by hand, one of the named options, lands the worktree.
+            const accepted = yield* (yield* VibeBoards).acceptItem({ itemId: item.itemId });
+            assert.include(["merging", "ready-to-release"], accepted.status);
           }),
         { runnerGate: runnerReady },
       ),
@@ -13133,14 +13136,14 @@ describe("review loop stops", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("starts no review past the limit after a restart or a retested verdict", () => {
+  it.effect("starts no review past the limit after a restart", () => {
     const world = newWorld();
     return Effect.acquireUseRelease(
       Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-round-cap-"))),
       (scratch) => {
         const databasePath = NodePath.join(scratch, "board.sqlite");
         return Effect.gen(function* () {
-          // Before the restart: the work was handed in (as a retested verdict leaves it).
+          // Before the restart: the work was handed in.
           const itemId = yield* Effect.gen(function* () {
             const boards = yield* setUp;
             const item = yield* startItem(world);
@@ -13165,6 +13168,73 @@ describe("review loop stops", () => {
       (scratch) => Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
     );
   });
+
+  it.effect("starts no review past the limit after a Retry for another reason", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world);
+      yield* exhaustRounds(item.itemId);
+      yield* store.saveItem({
+        ...(yield* getItem(item.itemId)),
+        status: "needs-you",
+        attention: { kind: "no-submit", message: "Stopped early.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+      yield* scheduler.drain; // claim
+      yield* scheduler.drain; // resume prompt
+      const resumed = yield* getItem(item.itemId);
+      assert.strictEqual(resumed.status, "working");
+      assert.strictEqual(resumed.reviewRoundLimit, 1, "only a review-cap Retry adds rounds");
+      assert.ok(resumed.workerThreadId && resumed.promptMessageId);
+      yield* boards.submitWork({ threadId: resumed.workerThreadId, summary: "Done." });
+      yield* settleTurn(world, {
+        threadId: resumed.workerThreadId,
+        messageId: resumed.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+      yield* capReached(item.itemId);
+      assert.isEmpty(yield* reviewsOf(item.itemId));
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("pauses at the limit instead of re-reviewing a verdict that needs a retest", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world);
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "built");
+        yield* store.saveItem({
+          ...(yield* getItem(item.itemId)),
+          reviewRoundLimit: NonNegativeInt.make(1),
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* boards.submitReview({
+          threadId: review.reviewerThreadId,
+          grades: passingGrades,
+          summary: "Looks good.",
+          evidence: yield* passingEvidence(review.reviewerThreadId),
+        });
+        // Its evidence goes stale before the verdict lands, which normally means a retest round.
+        const graded = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        yield* store.saveReview({ ...graded, evidence: null });
+        yield* settleTurn(world, {
+          threadId: review.reviewerThreadId,
+          messageId: review.promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+        yield* (yield* VibeScheduler).drain;
+        yield* capReached(item.itemId);
+        assert.lengthOf(yield* reviewsOf(item.itemId), 1);
+      }),
+    ),
+  );
 
   it.effect("Retry from the limit grants another set of rounds", () => {
     const world = newWorld();

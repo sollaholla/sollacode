@@ -596,6 +596,30 @@ describe("verification-only classification", () => {
     expect(classify(review({}, ""))).toBeNull();
   });
 
+  it("reads multi-line verification findings with retest steps as missing proof", () => {
+    const findings = [
+      "[Blocker] C1 (typecheck and lint) could not be verified on this host.",
+      "Retest:",
+      "1. Open a Windows host with the verification runner.",
+      "2. Run the typecheck command and cite its receipt.",
+      "[Nit] Rename the helper for clarity.",
+    ].join("\n");
+    expect(classify(review({}, findings))).toMatchObject({ unattestable: true });
+    expect(
+      classify(review({}, "[Major] No passing runner receipt for C1 at this commit.")),
+    ).not.toBeNull();
+  });
+
+  it("keeps defects that name the runner, CI or receipts as code findings", () => {
+    for (const findings of [
+      "[Blocker] The runner receipt parser accepts a truncated CI receipt, so evidence from another commit passes.",
+      "[Major] Execution of the attested CI step crashes when the receipt is missing.",
+      "[Blocker] C1 could not be verified on this host.\n[Major] The save handler drops the last field.",
+      "C1 unavailable: no runner receipt (untagged).",
+    ])
+      expect(classify(review({}, findings))).toBeNull();
+  });
+
   it("treats stale evidence as something another round can fix", () => {
     const stale = review({});
     expect(classify({ ...stale, evidence: { ...stale.evidence, revision: "stale" } })).toBeNull();

@@ -246,26 +246,38 @@ export interface ReviewIssue {
   readonly fromFindings?: true;
 }
 
-// A tagged finding line about verification rather than the work itself.
-const verificationFinding =
-  /\b(?:verif\w*|evidence|attest\w*|receipts?|runner|unavailable|retest\w*|re-?run|unrun|not (?:run|tested|executed)|execution|runtime proof|ci)\b/iu;
 const taggedLine = /\[(?:blocker|major)\]/iu;
+// Wording that says proof is missing, not that the work is wrong. Naming a
+// subsystem (runner, CI, receipts) is not enough: that can describe a defect.
+const missingProof =
+  /\b(?:unavailable|unverified|unattested|not (?:been )?(?:run|tested|verified|executed|attested)|could ?n[o']t (?:be )?(?:run|tested|verified|executed)|cannot (?:be )?(?:run|tested|verified|executed)|no (?:(?:passed|passing|runner|ci|attested(?:-ci)?) )*(?:receipts?|attestation|runtime proof|runner(?: or attested ci)?(?: path)?|attested ci)\b|missing (?:(?:runtime|runner|ci|solla-attested) )*(?:evidence|proof|receipts?|attestation|execution)|lacks? (?:solla-)?attested|requires solla-attested)/iu;
 
-/** Whether every non-empty line of a below-target grade's findings is about verification. */
-const explainedByVerification = (findings: string) => {
-  const lines = findings
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return lines.length > 0 && lines.every((line) => verificationFinding.test(line));
+/**
+ * A grade's findings split into entries: each starts at a severity tag and
+ * keeps its continuation lines (such as retest steps). Text before the first
+ * tag is an untagged entry.
+ */
+const findingEntries = (findings: string) => {
+  const entries: { tag: string | null; text: string }[] = [];
+  for (const line of findings.split(/\r?\n/u)) {
+    const tag = /\[(blocker|major|nit)\]/iu.exec(line)?.[1]?.toLowerCase() ?? null;
+    const last = entries.at(-1);
+    if (tag !== null || !last) entries.push({ tag, text: line });
+    else last.text += "\n" + line;
+  }
+  return entries.filter((entry) => entry.text.trim());
 };
 
-/** Whether a grade's blocker or major findings are all about verification. */
-const onlyVerificationFindings = (findings: string) =>
-  findings
-    .split(/\r?\n/u)
-    .filter((line) => taggedLine.test(line))
-    .every((line) => verificationFinding.test(line));
+/**
+ * Whether every blocker or major finding says only that proof is missing.
+ * Untagged findings never qualify: the rubric requires a severity tag.
+ */
+const onlyMissingProof = (findings: string) => {
+  const blocking = findingEntries(findings).filter(
+    (entry) => entry.tag === "blocker" || entry.tag === "major",
+  );
+  return blocking.length > 0 && blocking.every((entry) => missingProof.test(entry.text));
+};
 
 /**
  * Why a review cannot approve its item yet. `runner` holds the receipts Solla
@@ -408,7 +420,7 @@ export function reviewIssues(
     if (taggedLine.test(grade.findings))
       issues.push({
         text: `${grade.discipline} has unresolved findings`,
-        ...(onlyVerificationFindings(grade.findings)
+        ...(onlyMissingProof(grade.findings)
           ? { kind: "evidence" as const, fromFindings: true as const }
           : { kind: "finding" as const }),
       });
@@ -526,8 +538,7 @@ export function verificationOnlyGaps(
   if (
     review.grades.some(
       (grade) =>
-        !vibeGradeMeetsTarget(grade.grade, review.targetGrade) &&
-        !explainedByVerification(grade.findings),
+        !vibeGradeMeetsTarget(grade.grade, review.targetGrade) && !onlyMissingProof(grade.findings),
     )
   )
     return null;
