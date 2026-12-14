@@ -37,13 +37,45 @@ describe("reviewerPolicy", () => {
     ).toBe(true);
 
     expect(
+      isAllowedVibeReviewerShellCommand(
+        `cd /d "C:\\Users\\me\\worktree" && set "ELECTRON_RUN_AS_NODE=1" && "C:\\Program Files\\Solla Code\\Solla Code.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" call vibe_submit_review "{\\"path\\":\\"C:\\\\\\\\repo\\\\\\\\\\"}"`,
+        threadId,
+      ),
+    ).toBe(true);
+
+    // Chained read-only commands with POSIX backslash-newline line continuations.
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        [
+          `cd "/Users/me/worktree" && \\`,
+          `ELECTRON_RUN_AS_NODE=1 '/Applications/Solla Code.app/Contents/MacOS/Solla Code' '/Users/me/.solla-code/userdata/mcp-tools/thread-vibe-review_item-123.cjs' list && \\`,
+          `echo "=== GIT STATUS & LOG ===" && \\`,
+          `git status --short --branch && \\`,
+          `git log -n 5 --oneline && \\`,
+          `git rev-parse HEAD && \\`,
+          `git branch --show-current && \\`,
+          `df -h .`,
+        ].join("\n"),
+        threadId,
+      ),
+    ).toBe(true);
+
+    // Multi-line read-only commands where every line is allowed.
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `cd "/Users/me/worktree"\ngit status --short\ngit diff --stat\n`,
+        threadId,
+      ),
+    ).toBe(true);
+
+    expect(
       isAllowedVibeReviewerShellCommand("cd /Users/me/worktree && git diff main..HEAD", threadId),
     ).toBe(true);
     expect(
       isAllowedVibeReviewerShellCommand("git -C /Users/me/worktree status --short", threadId),
     ).toBe(true);
 
-    // Reject foreign thread helpers, command chaining, writes, and arbitrary tools.
+    // Reject foreign thread helpers, command chaining with unsafe commands, writes, env leaks, and arbitrary tools.
     expect(
       isAllowedVibeReviewerShellCommand(
         `ELECTRON_RUN_AS_NODE=1 '/Applications/Solla Code.app/Contents/MacOS/Solla Code' '/Users/me/.solla-code/userdata/mcp-tools/thread-other.cjs' list`,
@@ -53,9 +85,16 @@ describe("reviewerPolicy", () => {
     expect(isAllowedVibeReviewerShellCommand("git status && rm -rf /tmp/example", threadId)).toBe(
       false,
     );
+    expect(isAllowedVibeReviewerShellCommand("git status\nrm -rf /tmp/example", threadId)).toBe(
+      false,
+    );
     expect(isAllowedVibeReviewerShellCommand("git commit -m 'bad'", threadId)).toBe(false);
+    expect(isAllowedVibeReviewerShellCommand("git branch -D feature", threadId)).toBe(false);
     expect(isAllowedVibeReviewerShellCommand("git diff --output=leak.txt", threadId)).toBe(false);
+    expect(isAllowedVibeReviewerShellCommand("git diff --ext-diff", threadId)).toBe(false);
     expect(isAllowedVibeReviewerShellCommand("git status; echo pwned", threadId)).toBe(false);
+    expect(isAllowedVibeReviewerShellCommand("echo $SECRET_KEY", threadId)).toBe(false);
+    expect(isAllowedVibeReviewerShellCommand("cd /Users/me/worktree", threadId)).toBe(false);
     expect(isAllowedVibeReviewerShellCommand("pnpm test", threadId)).toBe(false);
   });
 

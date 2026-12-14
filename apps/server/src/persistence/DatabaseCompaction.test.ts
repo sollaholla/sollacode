@@ -100,6 +100,7 @@ function fingerprint(dbPath: string) {
       userVersion: pragma("user_version"),
       pageCount: pragma("page_count"),
       freePages: pragma("freelist_count"),
+      autoVacuum: pragma("auto_vacuum"),
     };
   } finally {
     db.close();
@@ -148,6 +149,9 @@ describe("runScheduledDatabaseCompaction", () => {
       expect(after.tables).toEqual(before.tables);
       expect(after.userVersion).toBe(84);
       expect(after.freePages).toBe(0);
+      // The copy is incremental, so later free pages can be reclaimed live.
+      expect(before.autoVacuum).toBe(0);
+      expect(after.autoVacuum).toBe(2);
       // The request is consumed, the result recorded, and no copy, log, or
       // shared-memory file is left beside the database.
       expect(listDirectory(directory)).toEqual([
@@ -412,6 +416,7 @@ describe("DatabaseStorage", () => {
           (initial.pageCount - initial.freePageCount) * initial.pageSize,
         );
         expect(initial.requiredFreeBytes).toBeGreaterThan(initial.liveBytes);
+        expect(initial.autoVacuum).toBe("none");
 
         const scheduled = yield* storage.schedule;
         expect(scheduled.scheduled?.deferredReason).toBeNull();
@@ -432,6 +437,54 @@ describe("DatabaseStorage", () => {
     }).pipe(
       Effect.provide(
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-db-storage-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  it.live("reclaims free pages live once a compaction made the database incremental", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      buildScratchDatabase(config.dbPath);
+      yield* requestDatabaseCompaction(config.dbPath);
+      const compacted = yield* runCompaction(config.dbPath);
+      expect(compacted.kind === "ran" && compacted.result.outcome).toBe("compacted");
+
+      // More history is deleted later (a chat the person deleted), leaving free pages.
+      const writer = new NodeSqlite.DatabaseSync(config.dbPath);
+      writer.exec("PRAGMA journal_mode = WAL");
+      writer.exec(
+        "DELETE FROM projection_thread_activities WHERE thread_id = 'thread-kept' AND activity_id > 'activity-900'",
+      );
+      const before = fingerprint(config.dbPath);
+      expect(before.freePages).toBeGreaterThan(0);
+
+      yield* Effect.gen(function* () {
+        const storage = yield* DatabaseStorage;
+        const status = yield* storage.status;
+        expect(status.autoVacuum).toBe("incremental");
+        const result = yield* storage.reclaim;
+        expect(result.complete).toBe(true);
+        expect(result.walTruncated).toBe(true);
+        expect(result.reclaimedBytes).toBe((before.freePages ?? -1) * status.pageSize);
+        expect(result.remainingFreeBytes).toBe(0);
+        expect(result.afterBytes).toBeLessThan(result.beforeBytes);
+        expect(result.status.freePageCount).toBe(0);
+      }).pipe(
+        Effect.provide(
+          databaseStorageLayer.pipe(
+            Layer.provide(NodeSqliteClient.layer({ filename: config.dbPath })),
+          ),
+        ),
+      );
+      writer.close();
+      const after = fingerprint(config.dbPath);
+      expect(after.tables).toEqual(before.tables);
+      expect(after.freePages).toBe(0);
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-db-reclaim-" }).pipe(
           Layer.provideMerge(NodeServices.layer),
         ),
       ),

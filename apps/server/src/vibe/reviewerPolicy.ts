@@ -58,14 +58,22 @@ const READ_ONLY_GIT_SUBCOMMANDS = new Set([
   "cat-file",
   "merge-base",
   "describe",
+  "rev-list",
+  "shortlog",
+  "blame",
+  "ls-tree",
+  "diff-tree",
+  "for-each-ref",
+  "name-rev",
 ]);
 
 const MCP_BRIDGE_ACTIONS = new Set(["list", "describe", "call", "instructions"]);
 
 /**
- * Splits a shell command into `&&`-separated segments while honoring single and
- * double quotes. Returns `null` if any disallowed unquoted shell operator
- * (`;`, `|`, `&`, `` ` ``, `$(`, `>`, `<`, newline) appears outside quotes.
+ * Splits a shell command into `&&`- or newline-separated segments while honoring
+ * single quotes, double quotes, and POSIX backslash-newline line continuations.
+ * Returns `null` if any disallowed unquoted shell operator (`;`, `|`, `&`,
+ * `` ` ``, `$(`, `>`, `<`) appears outside quotes.
  */
 function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>> | null {
   const segments: string[][] = [];
@@ -82,6 +90,14 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
     }
   };
 
+  const pushSegment = () => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
     if (quote === "'") {
@@ -95,10 +111,17 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
     if (quote === '"') {
       if (ch === '"') {
         quote = null;
+      } else if (ch === "\\" && command[i + 1] === "\n") {
+        i += 1;
+      } else if (ch === "\\" && command[i + 1] === "\r" && command[i + 2] === "\n") {
+        i += 2;
       } else if (
         ch === "\\" &&
         i + 1 < command.length &&
-        (command[i + 1] === '"' || command[i + 1] === "$" || command[i + 1] === "`")
+        (command[i + 1] === '"' ||
+          command[i + 1] === "$" ||
+          command[i + 1] === "`" ||
+          command[i + 1] === "\\")
       ) {
         current += command[i + 1]!;
         i += 1;
@@ -114,21 +137,25 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
       inToken = true;
       continue;
     }
+    if (ch === "\\" && command[i + 1] === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && command[i + 1] === "\r" && command[i + 2] === "\n") {
+      i += 2;
+      continue;
+    }
     if (ch === "\\" && i + 1 < command.length) {
       current += command[i + 1]!;
       inToken = true;
       i += 1;
       continue;
     }
-    if (
-      ch === "\n" ||
-      ch === "\r" ||
-      ch === ";" ||
-      ch === "|" ||
-      ch === "`" ||
-      ch === ">" ||
-      ch === "<"
-    ) {
+    if (ch === "\n" || ch === "\r") {
+      pushSegment();
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "`" || ch === ">" || ch === "<") {
       return null;
     }
     if (ch === "$" && command[i + 1] === "(") {
@@ -151,10 +178,23 @@ function parseAndSegments(command: string): ReadonlyArray<ReadonlyArray<string>>
     inToken = true;
   }
   if (quote !== null) return null;
-  pushToken();
-  if (tokens.length === 0) return null;
-  segments.push(tokens);
+  pushSegment();
+  if (segments.length === 0) return null;
   return segments;
+}
+
+function isCdSegment(tokens: ReadonlyArray<string>): boolean {
+  if (tokens[0] !== "cd") return false;
+  if (tokens.length === 2) return true;
+  return tokens.length === 3 && tokens[1]!.toLowerCase() === "/d";
+}
+
+function isWinElectronEnvSegment(tokens: ReadonlyArray<string>): boolean {
+  return (
+    tokens.length === 2 &&
+    tokens[0]!.toLowerCase() === "set" &&
+    tokens[1] === "ELECTRON_RUN_AS_NODE=1"
+  );
 }
 
 function isMcpHelperSegment(tokens: ReadonlyArray<string>, threadId: string): boolean {
@@ -188,30 +228,60 @@ function isReadOnlyGitSegment(tokens: ReadonlyArray<string>): boolean {
     return false;
   }
   const subcommand = tokens[idx];
-  if (!subcommand || !READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return false;
+  if (!subcommand) return false;
+  if (subcommand === "branch") {
+    return tokens.length === idx + 2 && tokens[idx + 1] === "--show-current";
+  }
+  if (!READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return false;
   for (let i = idx + 1; i < tokens.length; i += 1) {
     const arg = tokens[i]!;
-    if (arg === "-o" || arg === "--output" || arg.startsWith("--output=")) return false;
+    if (arg === "-o" || arg === "--output" || arg.startsWith("--output=") || arg === "--ext-diff") {
+      return false;
+    }
   }
   return true;
 }
 
+function isReadOnlyShellUtilitySegment(tokens: ReadonlyArray<string>): boolean {
+  const exe = tokens[0]?.replaceAll("\\", "/").split("/").pop()?.toLowerCase();
+  if (!exe) return false;
+  if (exe === "echo" || exe === "printf") {
+    return !tokens.slice(1).some((arg) => arg.includes("$"));
+  }
+  if (exe === "pwd") {
+    return (
+      tokens.length === 1 || (tokens.length === 2 && (tokens[1] === "-P" || tokens[1] === "-L"))
+    );
+  }
+  if (exe === "df" || exe === "ls" || exe === "dir") {
+    return !tokens.slice(1).some((arg) => arg.includes("$"));
+  }
+  return false;
+}
+
 /**
  * Allows a background Vibe reviewer to run only its own capability-scoped Solla
- * MCP shell helper (for `vibe_submit_review`, `vibe_verification`, etc.) or
- * read-only `git` inspection, optionally preceded by `cd <dir> &&` or Windows
- * `set "ELECTRON_RUN_AS_NODE=1" &&`.
+ * MCP shell helper (for `vibe_submit_review`, `vibe_verification`, etc.),
+ * read-only `git` inspection, or harmless read-only shell utilities (`echo`,
+ * `pwd`, `df`, `ls`), optionally chained with `&&`/newlines and `cd`/`set`.
  */
 export function isAllowedVibeReviewerShellCommand(command: string, threadId: string): boolean {
   const segments = parseAndSegments(command.trim());
   if (!segments || segments.length === 0) return false;
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    const seg = segments[i]!;
-    const isCd = seg.length === 2 && seg[0] === "cd";
-    const isWinElectronEnv =
-      seg.length === 2 && seg[0]!.toLowerCase() === "set" && seg[1] === "ELECTRON_RUN_AS_NODE=1";
-    if (!isCd && !isWinElectronEnv) return false;
+  let hasActionableSegment = false;
+  for (const seg of segments) {
+    if (isCdSegment(seg) || isWinElectronEnvSegment(seg)) {
+      continue;
+    }
+    if (
+      isMcpHelperSegment(seg, threadId) ||
+      isReadOnlyGitSegment(seg) ||
+      isReadOnlyShellUtilitySegment(seg)
+    ) {
+      hasActionableSegment = true;
+      continue;
+    }
+    return false;
   }
-  const target = segments[segments.length - 1]!;
-  return isMcpHelperSegment(target, threadId) || isReadOnlyGitSegment(target);
+  return hasActionableSegment;
 }

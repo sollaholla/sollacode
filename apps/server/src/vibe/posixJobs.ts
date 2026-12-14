@@ -126,6 +126,13 @@ sub identity {
   return unless $pid==$_[0] && $uid==$< && $group>0 && $sec>0 && $usec<1000000;
   return "$pid $group $sec.$usec";
 }
+# launchd (PID 1) adopts a process whose parent exited. Darwin has no other
+# reaper, so that marks a detached job member. Display only: never identity.
+sub detached {
+  my $info="\0" x 136;
+  return 0 unless syscall(336,2,0+$_[0],3,0,$info,136)==136;
+  return unpack("x16L",$info)==1 ? 1 : 0;
+}
 die "proc layout" unless identity($$);
 my %targets=map { $_=>1 } split /,/, $ENV{PIDS};
 my (%birth,%parents);
@@ -172,7 +179,8 @@ for my $id (@pids) {
     next unless syscall(336,2,0+$pid,17,0,$u,56)==56 && unpack("x16Q",$u)==$birth{$pid};
     my $sid=syscall(310,0+$pid);
     my $after=identity($pid) or next;
-    print "$root $before $sid $exe $birth{$pid}\n" if $before eq $after && $sid>0;
+    my $orphan=detached($pid);
+    print "$root $before $sid $orphan $exe $birth{$pid}\n" if $before eq $after && $sid>0;
     next;
   }
   $at++ while $at<$n && substr($data,$at,1) eq "\0";
@@ -191,7 +199,8 @@ for my $id (@pids) {
   my $sid=syscall(310,0+$pid);
   my $after=identity($pid) or next;
   next unless $before eq $after && $sid>0;
-  print "$tags[0] $before $sid $exe\n";
+  my $orphan=detached($pid);
+  print "$tags[0] $before $sid $orphan $exe\n";
 }
 print "end $bytes $skipped\n";
 `;
@@ -285,9 +294,16 @@ async function darwin(
   metrics.bytes += Number(end[1]);
   metrics.skipped += Number(end[2]);
   for (const line of lines) {
-    const [tag, pid, group, started, sid, exe, unique] = line.split(" ");
+    const [tag, pid, group, started, sid, orphan, exe, unique] = line.split(" ");
     const owner = owners.get(tag ?? "");
-    if (!owner || !started || !exe || exe.length > 4096 || !/^\d+\.\d+$/u.test(started))
+    if (
+      !owner ||
+      !started ||
+      !exe ||
+      exe.length > 4096 ||
+      !/^\d+\.\d+$/u.test(started) ||
+      (orphan !== "0" && orphan !== "1")
+    )
       throw Error("Invalid Darwin identity");
     add(owner, {
       pid: Number(pid),
@@ -296,6 +312,7 @@ async function darwin(
       session: Number(sid),
       executable: Buffer.from(exe, "hex").toString("utf8"),
       ...(unique && /^[1-9]\d{0,19}$/u.test(unique) ? { darwinId: unique } : {}),
+      ...(orphan === "1" ? { detached: true } : {}),
     });
   }
 }
@@ -384,6 +401,18 @@ async function linux(
     .toString("utf8")
     .trim();
   if (!/^[a-f0-9-]{36}$/u.test(boot)) throw Error("Missing Linux boot identity");
+  // Display only. A parent that exited (adopted by init or a subreaper that
+  // started later) or a reused parent PID marks a detached member.
+  const linuxDetached = async (parent: number, ticks: number, buffer: Buffer) => {
+    if (parent <= 1) return true;
+    try {
+      const raw = (await read("/proc/" + parent + "/stat", buffer)).toString("utf8");
+      const born = Number(raw.slice(raw.lastIndexOf(") ") + 2).split(" ")[19]);
+      return Number.isFinite(born) && born > ticks;
+    } catch (error) {
+      return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
+    }
+  };
   const worker = async () => {
     const env = Buffer.allocUnsafe(64 * 1024);
     const stat = Buffer.allocUnsafe(4096);
@@ -397,6 +426,8 @@ async function linux(
         if (!/^\d+$/u.test(fields[19] ?? "")) return null;
         return {
           pid,
+          parent: Number(fields[1]),
+          ticks: Number(fields[19]),
           group: Number(fields[2]),
           session: Number(fields[3]),
           started: boot + ":" + fields[19],
@@ -421,8 +452,11 @@ async function linux(
           before.started === after.started &&
           before.group === after.group &&
           before.session === after.session
-        )
-          add(owner, { ...after, executable });
+        ) {
+          const { parent, ticks, ...identity } = after;
+          const orphan = await linuxDetached(parent, ticks, stat);
+          add(owner, { ...identity, executable, ...(orphan ? { detached: true } : {}) });
+        }
       } catch (error) {
         if (
           !["ENOENT", "ESRCH", "EACCES", "EPERM", "EIO", "EINVAL"].includes(

@@ -29,6 +29,7 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
     sql,
     projectionThreadMessageRepository,
     threadWorkObligationRepository,
+    refreshPendingUserInputSummary,
     getTurnStartCausality,
     resolveTurnCausalSource,
     isSettingsOnlyTurn,
@@ -627,6 +628,20 @@ export function makeBootRecoveryBackfill(ctx: ProjectionPipelineContext) {
 
       afterThreadId = rows.at(-1)!.threadId;
       if (rows.length < 128) break;
+    }
+
+    // Reconcile any pre-restart stale pending_user_input_count rows whose question
+    // was superseded by a newer turn (bounded to threads currently flagged > 0).
+    const flaggedThreads = yield* sql<{ readonly threadId: string }>`
+      SELECT thread_id AS "threadId"
+      FROM projection_threads
+      WHERE pending_user_input_count > 0
+        AND deleted_at IS NULL
+    `.pipe(Effect.orElseSucceed(() => []));
+    for (const { threadId } of flaggedThreads) {
+      yield* refreshPendingUserInputSummary(ThreadId.make(threadId)).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
     }
 
     yield* backfillKilledBackgroundTaskResumes;

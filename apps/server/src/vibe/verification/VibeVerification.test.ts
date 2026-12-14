@@ -23,6 +23,7 @@ import {
   isBroadWindowsReadRoot,
   isWindowsAppAliasStub,
   makeWith,
+  windowsNpmCliCandidates,
   windowsNpmCodexCandidates,
   windowsPnpmCandidates,
 } from "./VibeVerification.ts";
@@ -280,7 +281,29 @@ describe("VibeVerification gate", () => {
       saveReceipt(store, receipt);
       const passed = yield* gate({ repositoryRoot: repo, commit });
       NodeAssert.deepEqual(passed.blockers, []);
-      NodeAssert.deepEqual([...passed.provenReceipts], [receipt.receiptId]);
+      // An unbound command's receipt is proven but may be cited for no criterion.
+      NodeAssert.deepEqual(
+        [...passed.provenReceipts],
+        [[receipt.receiptId, { commandId: "unit-tests", adHoc: false, criteria: [] }]],
+      );
+      // The owner binds it to criteria; the binding is read at gate time, so the
+      // receipt stays valid and now proves exactly what the owner declared.
+      writeConfig({
+        version: 1,
+        projects: [
+          {
+            ...configured,
+            commands: [{ ...command, criteria: ["C1", "C3"] }, configured.commands[1]!],
+          },
+        ],
+      });
+      const bound = yield* gate({ repositoryRoot: repo, commit });
+      NodeAssert.deepEqual(bound.blockers, []);
+      NodeAssert.deepEqual(bound.provenReceipts.get(receipt.receiptId), {
+        commandId: "unit-tests",
+        adHoc: false,
+        criteria: ["C1", "C3"],
+      });
       // Changing the command definition retires its old receipts.
       writeConfig({
         version: 1,
@@ -407,18 +430,9 @@ describe("VibeVerification runs", () => {
   );
 
   it.effect(
-    "runs ad-hoc reviewer checks without vibe-verification.json when the worker has full-access, waits for settlement, and satisfies gate()",
+    "runs ad-hoc reviewer checks without vibe-verification.json or codex when the worker has full-access, uses host-worktree mode, and satisfies gate()",
     () =>
       Effect.gen(function* () {
-        if (!isWindows && NodeOS.type() !== "Darwin") return;
-        const fakeBinDir = NodePath.join(stateDir, "fake-bin");
-        NodeFS.mkdirSync(fakeBinDir, { recursive: true });
-        const fakeCodex = NodePath.join(fakeBinDir, isWindows ? "codex.exe" : "codex");
-        NodeFS.writeFileSync(fakeCodex, "#!/bin/sh\nexit 0\n");
-        NodeFS.chmodSync(fakeCodex, 0o755);
-        const previousPath = process.env.PATH;
-        process.env.PATH = `${fakeBinDir}${NodePath.delimiter}${previousPath ?? ""}`;
-
         const review = {
           reviewId: "r-adhoc",
           itemId: "i-adhoc",
@@ -432,10 +446,12 @@ describe("VibeVerification runs", () => {
           workerThreadId: "vibe-item:i-adhoc:builder",
         };
         let runtimeMode: "full-access" | "approval-required" = "full-access";
+        let capturedMode: string | undefined;
         const layer = Layer.effect(
           VibeVerification,
           makeWith({
             runner: async (request) => {
+              capturedMode = request.executionMode;
               const finished = {
                 ...startingReceipt(request),
                 status: "passed" as const,
@@ -481,46 +497,84 @@ describe("VibeVerification runs", () => {
           const listed = yield* verification.list("vibe-review:i-adhoc" as never);
           NodeAssert.equal(listed.enabled, true);
           NodeAssert.equal(listed.adHocSupported, true);
+          NodeAssert.match(listed.hint ?? "", /criteria=\['C1', …\]/u);
 
           // Shells are still banned in ad-hoc mode.
           const shellErr = yield* Effect.flip(
             verification.runAdHoc("vibe-review:i-adhoc" as never, {
               argv: ["/bin/sh", "-c", "true"],
+              criteria: ["C1"],
             }),
           );
           NodeAssert.match(shellErr.detail, /shell/iu);
 
-          // Approved direct command runs, waits for settlement, and proves the commit in gate().
+          // Approved direct command runs in host-worktree mode, waits for settlement, and proves the commit in gate().
+          // A run must say which criteria it proves, as valid criterion IDs.
+          for (const criteria of [[], ["lint"], ["C0"]]) {
+            const unbound = yield* Effect.flip(
+              verification.runAdHoc("vibe-review:i-adhoc" as never, {
+                argv: [process.execPath, "--version"],
+                criteria,
+              }),
+            );
+            NodeAssert.match(unbound.detail, /criteria must list the criterion IDs/u);
+          }
+
           const outcome = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
             argv: [process.execPath, "--version"],
+            criteria: ["C1", "C1"],
             waitSeconds: 5,
           });
+          NodeAssert.equal(capturedMode, "host-worktree");
           NodeAssert.equal(outcome.reused, false);
           NodeAssert.equal(outcome.receipt.status, "passed");
           NodeAssert.equal(outcome.receipt.provesCommit, true);
           NodeAssert.equal(outcome.receipt.stdoutTail, "ok 1 passed");
+          NodeAssert.deepEqual(outcome.receipt.criteria, ["C1"]);
+
+          // The same receipt is reused for the same criteria, but never handed out for
+          // other criteria: those get a run of their own, bound to them.
+          const again = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C1"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(again.reused, true);
+          NodeAssert.equal(again.receipt.receiptId, outcome.receipt.receiptId);
+          const other = yield* verification.runAdHoc("vibe-review:i-adhoc" as never, {
+            argv: [process.execPath, "--version"],
+            criteria: ["C2"],
+            waitSeconds: 5,
+          });
+          NodeAssert.equal(other.reused, false);
+          NodeAssert.notEqual(other.receipt.receiptId, outcome.receipt.receiptId);
 
           const gateResult = yield* verification.gate({ repositoryRoot: repo, commit });
           NodeAssert.equal(gateResult.available, true);
-          NodeAssert.equal(gateResult.provenReceipts.has(outcome.receipt.receiptId), true);
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(outcome.receipt.receiptId), {
+            commandId: outcome.receipt.commandId,
+            adHoc: true,
+            criteria: ["C1"],
+          });
+          NodeAssert.deepEqual(gateResult.provenReceipts.get(other.receipt.receiptId)?.criteria, [
+            "C2",
+          ]);
+          const listed2 = yield* verification.list("vibe-review:i-adhoc" as never);
+          NodeAssert.deepEqual(
+            listed2.adHocReceipts?.map((receipt) => receipt.criteria).toSorted(),
+            [["C1"], ["C2"]],
+          );
 
           // Without full-access, ad-hoc execution is refused.
           runtimeMode = "approval-required";
           const denied = yield* Effect.flip(
             verification.runAdHoc("vibe-review:i-adhoc" as never, {
               argv: [process.execPath, "--version"],
+              criteria: ["C1"],
             }),
           );
           NodeAssert.match(denied.detail, /Full access/iu);
-        }).pipe(
-          Effect.provide(layer),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (previousPath === undefined) delete process.env.PATH;
-              else process.env.PATH = previousPath;
-            }),
-          ),
-        );
+        }).pipe(Effect.provide(layer));
       }),
   );
 
@@ -570,6 +624,19 @@ describe("VibeVerification runs", () => {
     NodeAssert.equal(
       pnpmCandidates.includes(
         "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs",
+      ),
+      true,
+    );
+
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npm").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      windowsNpmCliCandidates("C:\\Program Files\\nodejs\\node.exe", "npx").includes(
+        "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npx-cli.js",
       ),
       true,
     );

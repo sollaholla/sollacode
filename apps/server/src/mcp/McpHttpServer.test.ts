@@ -125,6 +125,41 @@ it("removes non-object structured tool output from MCP responses", () => {
   expect(payload.result.structuredContent).toEqual({ ok: true });
 });
 
+it("filters tools/list responses to the 6 reviewer tools on Vibe review threads", () => {
+  const listResponse = HttpServerResponse.jsonUnsafe({
+    jsonrpc: "2.0",
+    id: 3,
+    result: {
+      tools: [
+        { name: "vibe_submit_review" },
+        { name: "vibe_verification" },
+        { name: "vibe_board" },
+        { name: "preview_open" },
+        { name: "thread_artifact" },
+      ],
+    },
+  });
+
+  const reviewerResponse = McpHttpServer.normalizeMcpHttpResponse(listResponse, {
+    ...invocation,
+    threadId: ThreadId.make("vibe-review:item-123"),
+  });
+  expect(reviewerResponse.body._tag).toBe("Uint8Array");
+  if (reviewerResponse.body._tag !== "Uint8Array") return;
+  const reviewerPayload = JSON.parse(new TextDecoder().decode(reviewerResponse.body.body));
+  expect(reviewerPayload.result.tools).toEqual([
+    { name: "vibe_submit_review" },
+    { name: "vibe_verification" },
+    { name: "thread_artifact" },
+  ]);
+
+  const regularResponse = McpHttpServer.normalizeMcpHttpResponse(listResponse, invocation);
+  expect(regularResponse.body._tag).toBe("Uint8Array");
+  if (regularResponse.body._tag !== "Uint8Array") return;
+  const regularPayload = JSON.parse(new TextDecoder().decode(regularResponse.body.body));
+  expect(regularPayload.result.tools).toHaveLength(5);
+});
+
 it("adds scope-aware host instructions only to MCP initialize responses", () => {
   const initialize = HttpServerResponse.jsonUnsafe({
     jsonrpc: "2.0",

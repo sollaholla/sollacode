@@ -75,6 +75,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverDeleteChatHistory]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverScheduleDatabaseCompaction]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverCancelDatabaseCompaction]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverReclaimDatabaseSpace]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverStartHostRepair]: AuthTerminalOperateScope,
   [WS_METHODS.serverSignalProcess]: AuthTerminalOperateScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,

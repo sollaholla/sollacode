@@ -16,6 +16,8 @@ import {
   VibeItem,
   VibeNote,
   type VibeDeployAttempt,
+  type VibeDeployDrain,
+  type VibeRestartImpactEntry,
   type VibeDeployAttemptsInput,
   VibeReleaseDeployStatus,
   type VibeReleaseHistoryInput,
@@ -118,6 +120,7 @@ export const VibeWorkspaceSettings = Schema.Struct({
   targetBranch: VibeBoard.fields.targetBranch,
   deployQueuePolicy: VibeBoard.fields.deployQueuePolicy,
   autoDeploySettleMinutes: VibeBoard.fields.autoDeploySettleMinutes,
+  preInstallDrainMinutes: VibeBoard.fields.preInstallDrainMinutes,
   deployMode: VibeBoard.fields.deployMode,
   deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
   deployPrompt: VibeBoard.fields.deployPrompt,
@@ -774,11 +777,55 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     keepCount: number,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /**
+   * Opens the project's pre-install drain at `startedAt` unless one is open,
+   * and returns the open drain. An open drain keeps its original start.
+   */
+  readonly openDeployDrain: (
+    projectId: ProjectId,
+    startedAt: string,
+  ) => Effect.Effect<VibeOpenDeployDrain, ProjectionRepositoryError>;
+  /** The project's open pre-install drain, if a deploy is being held. */
+  readonly getDeployDrain: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<VibeOpenDeployDrain>, ProjectionRepositoryError>;
+  /** Records which release the open drain holds and what it waits on. */
+  readonly updateDeployDrain: (
+    projectId: ProjectId,
+    releaseId: VibeReleaseId,
+    drain: VibeDeployDrain,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Running Vibe work on this host that a restart would end. See `collectRestartImpact`. */
+  readonly restartImpact: (
+    nowMs: number,
+    liveTaskThreadIds?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<VibeRestartImpactEntry>, ProjectionRepositoryError>;
+  /**
+   * The waiting drain of another project on this host whose bound is still
+   * ahead, latest bound first. A restart for any deploy ends its work too.
+   */
+  readonly otherWaitingDeployDrain: (
+    projectId: ProjectId,
+    now: string,
+  ) => Effect.Effect<Option.Option<VibeDeployDrain>, ProjectionRepositoryError>;
+  readonly clearDeployDrain: (
+    projectId: ProjectId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Closes drains whose project no longer has a queued deploy (failed, cancelled or rejected). */
+  readonly pruneDeployDrains: () => Effect.Effect<void, ProjectionRepositoryError>;
   /** Prunes oldest archived deploy attempts for a release beyond `keepCount`, preserving latest succeeded. */
   readonly pruneDeployAttempts: (
     releaseId: VibeReleaseId,
     keepCount: number,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
+}
+
+/** A project's open pre-install drain. `drain` is null until the first observation is saved. */
+export interface VibeOpenDeployDrain {
+  readonly projectId: ProjectId;
+  readonly startedAt: string;
+  readonly releaseId: VibeReleaseId | null;
+  readonly drain: VibeDeployDrain | null;
 }
 
 export class VibeStore extends Context.Service<VibeStore, VibeStoreShape>()(

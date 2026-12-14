@@ -88,7 +88,7 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           (yield* excluded).map((row) => ({ ...row })),
           before.map((row) => ({ ...row, duplicate_of: null })),
         );
-        // The store reads columns later migrations add; they leave these rows unchanged.
+        // The store reads columns from later migrations.
         yield* runMigrations();
         const older = Option.getOrThrow(yield* store.getRelease(VibeReleaseId.make("older")));
         assert.strictEqual(older.deployStatus, null);
@@ -138,7 +138,10 @@ it.layer(VibeStoreLive.pipe(Layer.provideMerge(NodeSqliteClient.layerMemory())))
           FROM vibe_releases WHERE project_id='large' ORDER BY release_id LIMIT 200`;
         const project = ProjectId.make("large");
         const pruned = yield* store.pruneOldReleases(project, 200);
-        assert.deepStrictEqual(yield* archived, priorAttempts);
+        assert.deepStrictEqual(
+          yield* archived,
+          priorAttempts.map((row) => ({ ...row, deploy_drain_json: null })),
+        );
         assert.deepStrictEqual(Option.getOrThrow(yield* store.getRelease(first.releaseId)), first);
         const canonical = Option.getOrThrow(
           yield* store.getRelease(VibeReleaseId.make("batch-04096")),

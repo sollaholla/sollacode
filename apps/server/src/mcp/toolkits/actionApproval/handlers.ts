@@ -3,7 +3,10 @@ import * as Option from "effect/Option";
 
 import { actionApprovalFingerprint } from "@t3tools/shared/actionApproval";
 
-import { agentModeAnswersEnabled } from "../../../agentMode/agentModeSettings.ts";
+import {
+  agentModeAnswersEnabled,
+  isVibeOwnerQuestionThread,
+} from "../../../agentMode/agentModeSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ActionApprovalBroker from "./ActionApprovalBroker.ts";
@@ -52,8 +55,14 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
   // Agent mode stands in for the person on everything its chat does, including
   // work another chat started or messaged into. This is decided here, on the
   // server, so an approval never waits for a client to have the chat open.
-  // Only while the person lets Agent mode answer for them (Settings).
-  if (thread.value.interactionMode === "agent" && (yield* agentModeAnswersEnabled)) {
+  // Only while the person lets Agent mode answer for them (Settings). Vibe
+  // Builder, Reviewer and Advisor chats run in Agent mode too, but what they
+  // ask for is the owner's call, so it always reaches the person.
+  if (
+    thread.value.interactionMode === "agent" &&
+    !isVibeOwnerQuestionThread(invocation.threadId) &&
+    (yield* agentModeAnswersEnabled)
+  ) {
     return {
       status: "approved" as const,
       approvalMode: "agent" as const,
