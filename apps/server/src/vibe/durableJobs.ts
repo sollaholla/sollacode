@@ -119,12 +119,14 @@ export interface PreparedLaunch {
 export async function prepareLaunch(
   scope: Scope,
   jobId: string,
-  argv: readonly string[] | "request",
+  argv: readonly string[] | { readonly approved: string },
 ): Promise<PreparedLaunch> {
   const { checkout, root } = scope;
   const path = ledgerPath(root);
   let command: string;
-  if (argv === "request") {
+  const approving = "approved" in argv;
+  if ("approved" in argv) {
+    const { approved } = argv;
     const db = await openLedger(root, false);
     if (!db) return reject("Durable jobs are off.");
     try {
@@ -132,6 +134,7 @@ export async function prepareLaunch(
         .prepare("SELECT command FROM requests WHERE project=? AND item=? AND id=?")
         .get(scope.project, scope.item, jobId);
       if (typeof row?.command !== "string") reject("That request is no longer waiting.");
+      if (row.command !== approved) reject("That request changed. Review it again.");
       const parsed: unknown = JSON.parse(row.command);
       if (!Array.isArray(parsed) || !parsed.every((arg) => typeof arg === "string"))
         reject("That request is invalid.");
@@ -188,7 +191,7 @@ export async function prepareLaunch(
     scope,
     jobId,
     command,
-    approving: argv === "request",
+    approving,
     secret,
     env,
     direct: { command: executable, args: [script, path, jobId, checkout, identity], shell: false },
@@ -309,7 +312,7 @@ export async function durableJobs(
     const launch = await prepareLaunch(
       scope,
       request.jobId,
-      "argv" in request ? request.argv : "request",
+      "argv" in request ? request.argv : { approved: request.command },
     );
     claimLaunch(launch);
     await startLaunch(launch);

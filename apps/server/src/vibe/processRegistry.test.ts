@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - Spawns and inspects real kernel processes.
+// @effect-diagnostics globalConsole:off globalConsoleInEffect:off - Prints one-line benchmark metrics to the test log.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -19,13 +21,20 @@ import {
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as LaunchGate from "./launchGate.ts";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { makeProcessRegistry, spawnTurnProcess } from "./processRegistry.ts";
+
+const toJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+const fromJson = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
+
+class FixtureFailure extends Data.TaggedError("FixtureFailure")<{ readonly reason: string }> {}
 
 const job = { pid: 120, group: 120, session: 120, started: "100", executable: "runner" };
 const fixture = Effect.gen(function* () {
@@ -79,7 +88,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
           inspect: async (owners) => {
             const result = new Map(owners.map(({ token }) => [token, live.get(token) ?? []]));
             calls.push(result.size);
-            bytes.push(Buffer.byteLength(JSON.stringify([...result.values()])));
+            bytes.push(Buffer.byteLength(toJson([...result.values()])));
             return result;
           },
           stop: async (owner) => {
@@ -94,7 +103,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.deepEqual(calls, []);
         console.info(
           "registry idle",
-          JSON.stringify({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
+          toJson({ ticks: 2, scans: calls.length, bytes: 0, ms: performance.now() - idle }),
         );
         const a = yield* start("vibe-item:a", 110);
         const b = yield* start("vibe-item:b", 111);
@@ -114,7 +123,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.deepEqual([...live.keys()], [b]);
         console.info(
           "registry fake clock",
-          JSON.stringify({
+          toJson({
             ticks: 8,
             sessions: calls[0],
             scheduledScans: calls.length - 1,
@@ -250,7 +259,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         SELECT snapshot,interrupted FROM vibe_process_sessions WHERE token=${token}`;
       assert.equal(row?.snapshot, "[]");
       assert.isDefined(row);
-      assert.deepEqual(JSON.parse(row.interrupted), [job, other]);
+      assert.deepEqual(fromJson(row.interrupted), [job, other]);
       yield* resume.acknowledge;
       assert.isUndefined(yield* next.recovery("vibe-item:a"));
       yield* registry("fifth").sweep;
@@ -302,7 +311,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         const token = yield* start(reviewer, job.pid);
         live.delete(token);
         yield* registry("second").sweep;
-        const evidence = JSON.stringify([{ path: "partial.log", size: 3, tail: "YWJj" }]);
+        const evidence = toJson([{ path: "partial.log", size: 3, tail: "YWJj" }]);
         yield* sql`UPDATE vibe_process_sessions SET evidence=${evidence} WHERE token=${token}`;
         const settleBuilders = Effect.fnUntraced(function* (count: number) {
           for (let i = 0; i < count; i++) {
@@ -391,7 +400,7 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         const cwd = NodePath.resolve("fixture");
         const gate = vi
           .spyOn(LaunchGate, "openLaunchGate")
-          .mockRejectedValueOnce(new Error("unavailable"));
+          .mockRejectedValueOnce(new FixtureFailure({ reason: "unavailable" }));
         try {
           yield* first.start(thread, cwd).pipe(Effect.flip);
           assert.equal((yield* sql`SELECT token FROM vibe_process_sessions`).length, 0);
@@ -582,9 +591,9 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       const fresh = currentSession(thread);
       assert.isDefined(fresh);
       assert.notEqual(fresh, token);
-      yield* spawnTurnProcess(command, env, () => Effect.fail(new Error("spawn failed"))).pipe(
-        Effect.flip,
-      );
+      yield* spawnTurnProcess(command, env, () =>
+        Effect.fail(new FixtureFailure({ reason: "spawn failed" })),
+      ).pipe(Effect.flip);
       yield* spawnTurnProcess(command, env, retry);
       assert.equal(launches, 1);
       forgetProcessSession(thread, fresh);
@@ -749,10 +758,7 @@ it("streams exact Linux environment entries across reads, including late duplica
     assert.equal(metrics.bytes - before, 8 * 1024 * 1024 + 1);
     assert.equal(metrics.skipped, 1);
     assert.equal(await scan(large + jobEntry + thread), owner);
-    console.info(
-      "Linux environment stream",
-      JSON.stringify({ fixtureBytes: large.length, ...metrics }),
-    );
+    console.info("Linux environment stream", toJson({ fixtureBytes: large.length, ...metrics }));
   } finally {
     await NodeFSP.unlink(path);
     await NodeFSP.rmdir(dir);
@@ -883,7 +889,7 @@ it.skipIf(windowsJobHost)(
     try {
       const idle = performance.now();
       await processHost.inspect([], undefined, metrics);
-      console.info("idle", JSON.stringify({ ...metrics, ms: performance.now() - idle }));
+      console.info("idle", toJson({ ...metrics, ms: performance.now() - idle }));
       assert.equal(metrics.scans, 0);
       const tag = jobMarker(a);
       children.push(start({ SOLLA_THREAD_ID: a.thread_id, SOLLA_JOB: tag }));
@@ -913,7 +919,7 @@ it.skipIf(windowsJobHost)(
       const first = await processHost.inspect([a, b], pids, metrics);
       console.info(
         "two sessions, five fixture groups",
-        JSON.stringify({ ...metrics, ms: performance.now() - started }),
+        toJson({ ...metrics, ms: performance.now() - started }),
       );
       assert.equal(metrics.scans, 1);
       assert.isAbove(metrics.bytes, 1024 * 1024);
@@ -940,7 +946,7 @@ it.skipIf(windowsJobHost)(
       assert.equal(metrics.scans, 2);
       console.info(
         "repeat scan",
-        JSON.stringify({
+        toJson({
           ...metrics,
           signals: signals.length,
           repeatMs: performance.now() - secondStart,

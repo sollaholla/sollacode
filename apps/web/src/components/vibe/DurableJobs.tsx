@@ -65,7 +65,8 @@ export function DurableJobs({
     ["starting", "running", "paused"].includes(job.status),
   );
   useEffect(() => {
-    if (!open || !active || busy) return;
+    // Keep polling while jobs run or a builder's request waits for a decision.
+    if (!open || !(active || snapshot?.requests.length) || busy) return;
     const delay = failures
       ? Math.min(60000, 5000 * 2 ** failures)
       : snapshot?.jobs.some((job) => job.pending)
@@ -190,7 +191,9 @@ export function DurableJobs({
                 type="button"
                 size="xs"
                 disabled={busy || item.status !== "working"}
-                onClick={() => void run({ action: "approve", jobId: request.id })}
+                onClick={() =>
+                  void run({ action: "approve", jobId: request.id, command: request.command })
+                }
               >
                 Approve and start
               </Button>

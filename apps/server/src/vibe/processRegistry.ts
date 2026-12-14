@@ -65,7 +65,9 @@ export function spawnTurnProcess<A, E, R>(
     Effect.suspend(() => {
       const token = currentSession(thread);
       if (!token || spawning.has(token))
-        return Effect.fail(new Error("Inactive or busy Vibe process binding"));
+        return Effect.fail(
+          new VibeProcessError({ detail: "Inactive or busy Vibe process binding" }),
+        );
       const launch = ownedCommand(command, env);
       spawning.add(token);
       return Effect.succeed({ token, launch });
@@ -77,6 +79,22 @@ export function spawnTurnProcess<A, E, R>(
       }),
   );
 }
+
+/** Failure of a Vibe process binding, admission or recovery step. */
+export class VibeProcessError extends Schema.TaggedErrorClass<VibeProcessError>()(
+  "VibeProcessError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+const encodeEvidence = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ path: Schema.String, size: Schema.Number, tail: Schema.String })),
+  ),
+);
 
 function role(id: string) {
   return isVibeReviewThreadId(id)
@@ -193,7 +211,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     if (!rows.length) return;
     const valid = rows.filter((r) => validToken(r.token));
     if (target && (valid.length !== rows.length || rows.length === 256))
-      return yield* Effect.fail(new Error("Cannot verify all Vibe jobs"));
+      return yield* new VibeProcessError({ detail: "Cannot verify all Vibe jobs" });
     // Close admission before inspecting. A spawn already in flight needs
     // another sample even if it completes during this inspection.
     const starting = new Set<string>();
@@ -286,7 +304,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             }
           }
           yield* sql`
-            UPDATE vibe_process_sessions SET evidence=coalesce(evidence,${JSON.stringify(evidence)}),
+            UPDATE vibe_process_sessions SET evidence=coalesce(evidence,${encodeEvidence(evidence)}),
               notice=${note}, snapshot=${snapshot}, interrupted=${boundedSnapshot(interrupted)},
               settled=${settled ? 1 : 0} WHERE token=${token}
           `;
@@ -411,7 +429,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             `;
             if (active) return;
           }
-          return yield* Effect.fail(new Error("Inactive Vibe process binding"));
+          return yield* new VibeProcessError({ detail: "Inactive Vibe process binding" });
         }
         const token = NodeCrypto.randomBytes(16).toString("hex");
         const started = yield* Clock.currentTimeMillis;
@@ -425,7 +443,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             const entry = yield* owner(thread);
             const worktree = entry?.worktree ?? cwd;
             if (!entry || !worktree || !NodePath.isAbsolute(worktree) || worktree.length > 4096)
-              return yield* Effect.fail(new Error("Inactive Vibe owner"));
+              return yield* new VibeProcessError({ detail: "Inactive Vibe owner" });
             const checkout = entry.dedicated && entry.worktree === cwd ? root : null;
             if (reuse) {
               // A board pause can retire the job without dropping the
@@ -436,7 +454,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
                   AND settled=0 AND (epoch=${epoch} OR stopping=1) LIMIT 1
               `;
               if (unresolved)
-                return yield* Effect.fail(new Error("Unresolved Vibe process binding"));
+                return yield* new VibeProcessError({ detail: "Unresolved Vibe process binding" });
             } else if (bound) {
               // A replacement retires this epoch's old jobs atomically.
               yield* stop(thread);
@@ -475,7 +493,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
   ) {
     if (!trackedThread(thread)) return;
     const entry = yield* owner(thread);
-    if (!entry) return yield* Effect.fail(new Error("Inactive Vibe session"));
+    if (!entry) return yield* new VibeProcessError({ detail: "Inactive Vibe session" });
     const pending = yield* sql`
       SELECT 1 FROM vibe_process_sessions WHERE settled=0 AND (epoch<>${epoch} OR stopping=1)
         AND (item_id=${entry.item_id} OR release_id=${entry.release_id}) LIMIT 1
@@ -483,7 +501,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     if (pending.length) {
       yield* exclusive(reconcile(entry));
       if (!(yield* owner(thread)))
-        return yield* Effect.fail(new Error("Vibe session paused during recovery"));
+        return yield* new VibeProcessError({ detail: "Vibe session paused during recovery" });
     }
     // A retained adapter can dispatch without going through startSession.
     if (turn) yield* start(thread, turn.cwd, Effect.succeed(true));

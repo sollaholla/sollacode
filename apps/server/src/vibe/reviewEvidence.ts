@@ -22,9 +22,82 @@ type Round = Pick<
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
+// Only the revision-bound brief sets the requirement. Unknown work needs execution.
+// A runtime instruction takes precedence over an inspection label or docs scope.
+const inspectionScope =
+  /^(?:\[inspection\]|(?:docs?[- ]only|documentation[- ]only|inspection[- ]only|pure refactor|refactor[- ]only)(?:\s*[:-]|$))/iu;
+// Only consume the edit prefix if the remainder is empty or a complete explanation.
+const documentEdit =
+  /^(?:update|edit|fix|clarify|correct|revise|add) (?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog|typos?)\b/iu;
+const editTarget =
+  /^(?:in|for|of|on|within|under) (?:the |a |an )?([\p{L}\p{N}._/#-]+(?: [\p{L}\p{N}._/#-]+){0,2})$/iu;
+const documentTarget =
+  /^(?:readme(?:\.md)?|docs?|documentation|changelog|glossary|[\w./-]+\.(?:md|mdx|rst|txt))$/iu;
+const documentSubject = /^(?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog)\b/iu;
+// A comparison can have a reference ("with main"). Only explanatory prose
+// permits a conjunction, and then only for a list of terms, not another clause.
+const compound =
+  /\b(?:or|then|also|plus|while|before|after|by|followed|including)\b|[;,&+!?]|\.\s|[–—]/iu;
+const inspectionAction = /^(?:compare|inspect|read|review)\s+\S/iu;
+const staticTarget =
+  /\b(?:source|code|diff|patch|signatures?|exports?|readme(?:\.md)?|documentation|glossary|changelog|comments?)(?: (?:with|against) [\w.-]+)?\.?$/iu;
+const refactorAction =
+  /^(?:rename|extract|move|reorganize) (?:a |an |the )?(?:helpers?|functions?|methods?|classes|class|modules?|imports?|types?|variables?)\b/iu;
+
+const runtimeInstruction =
+  /\b(?:runtime|at run time|run(?:s|ning)? (?:the |a )?(?:tests?|app|suite|demo|command)|execute|launch|restart|click|tap|reload|refresh|persist\w*|renders?|returns?|responds?|measure|latency|fps|tests? pass|typecheck|lint)\b/iu;
+
+function explainsTerms(task: string) {
+  const topics = task.replace(
+    /^(?:explain|define|describe|explains|describes|lists?|covers?|includes?) /iu,
+    "",
+  );
+  if (topics === task) return false;
+  const [first = "", ...rest] = topics.replace(/\.$/u, "").split(/\band\b/iu);
+  return (
+    /^[\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+)*$/u.test(first.trim()) &&
+    rest.every((term) => /^[\p{L}\p{N}-]+$/u.test(term.trim()) && !runtimeInstruction.test(term))
+  );
+}
+
+function requiredKind(text: string, title: string, leaf: string) {
+  if (/\[(?:execution|runtime)\]/iu.test(text) || /^\[(?:execution|runtime)\]/iu.test(title))
+    return "execution";
+  const task = leaf.replace(inspectionScope, "").trim();
+  const headings = text.slice(0, text.length - leaf.length);
+  if (runtimeInstruction.test(headings)) return "execution";
+  if (compound.test(task)) return "execution";
+  const scoped =
+    inspectionScope.test(text) || inspectionScope.test(leaf) || inspectionScope.test(title);
+  // A glossary topic can name a metric without requiring a measurement.
+  const edit = documentEdit.exec(task);
+  if (edit) {
+    const rest = task.slice(edit[0].length).trim().replace(/\.$/u, "");
+    if (!rest) return "inspection";
+    if (/^to /iu.test(rest)) return explainsTerms(rest.slice(3)) ? "inspection" : "execution";
+    // A location or target ("in the README", "for 1.4") keeps the edit static. Without
+    // an inspection tag or docs scope, the target must itself be a document.
+    const target = editTarget.exec(rest)?.[1];
+    if (!target || /\band\b/iu.test(target) || runtimeInstruction.test(target)) return "execution";
+    return scoped || documentTarget.test(target) ? "inspection" : "execution";
+  }
+  const subject = documentSubject.exec(task);
+  if (subject)
+    return explainsTerms(task.slice(subject[0].length).trim()) ? "inspection" : "execution";
+  // Scope can qualify a static action, but never turns an unknown assertion
+  // into an inspection. Evaluate every leaf independently of its siblings.
+  if (!scoped) return "execution";
+  if (explainsTerms(task)) return "inspection";
+  if (/\band\b/iu.test(task) || runtimeInstruction.test(task)) return "execution";
+  if (refactorAction.test(task)) return "inspection";
+  if (!inspectionAction.test(task)) return "execution";
+  // A title alone cannot authorize inspection of an arbitrary workflow.
+  return inspectionScope.test(leaf) || staticTarget.test(task) ? "inspection" : "execution";
+}
+
 export function reviewCriteria(item: Brief) {
   const all: string[] = [];
-  const selected: string[] = [];
+  const selected: { text: string; leaf: string }[] = [];
   const path: { depth: number; label: string }[] = [];
   let acceptanceDepth = 0;
   // An empty section or leaf cannot safely be replaced by the title or a sibling.
@@ -53,15 +126,24 @@ export function reviewCriteria(item: Brief) {
       if (!text || /^([-*+]|\d+[.)])$/u.test(text)) return [];
       // Bound expansion of long headings across many short checklist entries.
       if (selected.length >= VIBE_MAX_REVIEW_CHECKS) return [];
-      selected.push([...path.map((section) => section.label), text].join(" / "));
+      selected.push({
+        text: [...path.map((section) => section.label), text].join(" / "),
+        leaf: text,
+      });
       awaitingContent = false;
     }
     if (text) all.push(text);
   }
   if (awaitingContent) return [];
-  const criteria = selected.length ? selected : all;
-  if (criteria.length > VIBE_MAX_REVIEW_CHECKS) return [];
-  return (criteria.length ? criteria : [item.title]).map((text, i) => ({ id: `C${i + 1}`, text }));
+  if (!selected.length) {
+    if (all.length > VIBE_MAX_REVIEW_CHECKS) return [];
+    for (const text of all.length ? all : [item.title]) selected.push({ text, leaf: text });
+  }
+  return selected.map(({ text, leaf }, i) => ({
+    id: `C${i + 1}`,
+    text,
+    required: requiredKind(text, item.title, leaf),
+  }));
 }
 
 export function reviewRevision(item: Brief, review: Round) {
@@ -130,12 +212,13 @@ export function evidencePrompt(item: Brief, review: Round) {
   return [
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
-    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
+    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), kind (${reviewChoices.checkKind}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
     "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
-    "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, status passed, suite steps, counts as result and digest as artifact.",
-    ...reviewCriteria(item).map(({ id, text }) => `${id} ${text}`),
+    "Reading files, diffs, logs or captures is inspection. A reviewer report cannot prove execution. A criterion marked [requires execution] passes only with a runner receipt or an attested-ci receipt, both with kind execution. Without one mark it unavailable and grade below target.",
+    "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
+    ...reviewCriteria(item).map(({ id, text, required }) => `${id} [requires ${required}] ${text}`),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification lists runner commands, run them or reuse their receipts, then cite a passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla checks the receipt itself; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
   ].join("\n");
 }
@@ -168,13 +251,28 @@ export function reviewBlockers(
   const issues: string[] = [...runner.blockers];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
     issues.push("Discipline grades are missing or below target");
-  const pending = new Map(criteria.map((c) => [c.id, c.text]));
+  const pending = new Map(criteria.map((c) => [c.id, c]));
   const ci = evidence.checks.some((c) => c.source === "attested-ci")
     ? inspectCi(item, review)
     : null;
   for (const check of evidence.checks) {
-    if (!pending.delete(check.criterion))
-      issues.push(`Unknown or duplicate criterion ${check.criterion}`);
+    const criterion = pending.get(check.criterion);
+    if (!criterion) {
+      issues.push("Unknown or duplicate criterion");
+      continue;
+    }
+    pending.delete(check.criterion);
+    // A receipt Solla proved for this commit is the other attested form of execution.
+    if (check.source === "runner") {
+      const receiptId = receiptIdOf(check.artifact);
+      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
+        issues.push(
+          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
+        );
+      else if (check.kind !== "execution")
+        issues.push(`${check.criterion} requires kind execution for a runner receipt`);
+      continue;
+    }
     if (check.source === "attested-ci" && ci) {
       const block = (reason: string) => issues.push(check.criterion + " " + reason);
       if ("error" in ci) {
@@ -203,14 +301,19 @@ export function reviewBlockers(
         block("missing or changed CI provenance");
         continue;
       }
-    }
-    if (check.source === "runner") {
-      const receiptId = receiptIdOf(check.artifact);
-      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
-        issues.push(
-          `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
-        );
-      continue;
+      if (check.kind !== "execution") block("requires kind execution for attested CI");
+    } else if (criterion.required === "execution") {
+      const reported =
+        check.kind === "execution"
+          ? "reviewer-reported execution is unverified"
+          : "inspection alone is insufficient";
+      issues.push(
+        `${criterion.id} requires Solla-attested execution for runtime proof (${reported})`,
+      );
+    } else if (check.kind === "execution") {
+      issues.push(
+        `${criterion.id} reports unverified execution. Provide an independent inspection`,
+      );
     }
     if (
       (check.source !== "reviewer" && check.source !== "attested-ci") ||
@@ -220,10 +323,11 @@ export function reviewBlockers(
       missing(check.artifact)
     )
       issues.push(
-        `${check.criterion} needs an independent passing run with steps, result and artifact (${check.source}, ${check.status})`,
+        `${check.criterion} needs an independent passing check with steps, result and artifact (${check.source}, ${check.status})`,
       );
   }
-  for (const [id, text] of pending) issues.push(`${id} has no result for ${text.slice(0, 100)}`);
+  for (const [id, { text }] of pending)
+    issues.push(`${id} has no result for ${text.slice(0, 100)}`);
   for (const grade of review.grades)
     if (/\[(?:blocker|major)\]/iu.test(grade.findings))
       issues.push(`${grade.discipline} has unresolved findings`);

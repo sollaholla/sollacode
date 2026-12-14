@@ -57,7 +57,9 @@ const BLOB_ALLOC_FLOOR = 256 * 1024 * 1024;
  * repository settings cannot reach the host. `allocLimit` caps any single
  * allocation, so a small compressed object cannot expand without bound.
  * `PATH` is only git's own folder and the system folders: Windows also looks
- * for DLLs on `PATH`, and the server's could name a checkout.
+ * for DLLs on `PATH`, and the server's could name a checkout. Global config
+ * is an empty file inside the private git directory, never a device path:
+ * Git for Windows refuses `\\.\nul` and exits before doing anything.
  */
 export function gitEnv(
   source: { readonly git: string; readonly gitDir: string; readonly objects: string },
@@ -80,14 +82,18 @@ export function gitEnv(
     GIT_PROTOCOL_FROM_USER: "0",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: NodeOS.devNull,
+    GIT_CONFIG_GLOBAL: NodePath.join(source.gitDir, EMPTY_CONFIG),
     GIT_TERMINAL_PROMPT: "0",
     GIT_OPTIONAL_LOCKS: "0",
     LC_ALL: "C",
   };
 }
 
-const gitArgs = (args: ReadonlyArray<string>) => [
+/** An empty file and an empty folder inside the private git directory. */
+const EMPTY_CONFIG = "empty-config";
+const NO_HOOKS = "no-hooks";
+
+export const gitArgs = (gitDir: string, args: ReadonlyArray<string>) => [
   "--literal-pathspecs",
   "--no-lazy-fetch",
   "-c",
@@ -95,7 +101,7 @@ const gitArgs = (args: ReadonlyArray<string>) => [
   "-c",
   "core.fsmonitor=false",
   "-c",
-  "core.hooksPath=" + NodeOS.devNull,
+  "core.hooksPath=" + NodePath.join(gitDir, NO_HOOKS),
   ...args,
 ];
 
@@ -211,7 +217,7 @@ export async function openObjectStore(
 const gitDirectories = new Map<ObjectFormat, string>();
 
 /** A private, empty bare git directory with a fixed config, made once per process. */
-function runnerGitDirectory(format: ObjectFormat) {
+export function runnerGitDirectory(format: ObjectFormat) {
   const existing = gitDirectories.get(format);
   if (existing && realDirectory(existing)) return existing;
   const directory = ensurePrivateDirectory(
@@ -219,6 +225,8 @@ function runnerGitDirectory(format: ObjectFormat) {
   );
   if (!directory) throw new SnapshotRefused("a private git directory could not be made");
   NodeFS.mkdirSync(NodePath.join(directory, "refs"), { mode: 0o700 });
+  NodeFS.mkdirSync(NodePath.join(directory, NO_HOOKS), { mode: 0o700 });
+  NodeFS.writeFileSync(NodePath.join(directory, EMPTY_CONFIG), "", { flag: "wx", mode: 0o600 });
   NodeFS.writeFileSync(NodePath.join(directory, "HEAD"), "ref: refs/heads/main\n", { flag: "wx" });
   NodeFS.writeFileSync(
     NodePath.join(directory, "config"),
@@ -247,17 +255,116 @@ interface GitOptions {
   readonly allocLimit?: number;
 }
 
+const MAX_GIT_STDERR = 2048;
+const MAX_GIT_REASON = 300;
+const CONTROL_CHARACTERS =
+  // eslint-disable-next-line no-control-regex -- control characters are what it removes.
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/gu;
+const REGEXP_SPECIALS = /[.*+?^${}()|[\]\\]/gu;
+
+/**
+ * Replaces host paths in git's words with labels, so a receipt never shows the
+ * owner's account, home or temp folders. A hostile repository can make git
+ * name them on purpose, for example with a corrupt loose object. When any
+ * spelling of a path holds a line break, a cut at that break could leave part
+ * of it behind, so nothing is returned.
+ */
+export function redactPaths(
+  text: string,
+  paths: ReadonlyArray<readonly [path: string, label: string]>,
+): string {
+  const spellings: Array<readonly [string, string]> = [];
+  for (const [path, label] of paths) {
+    let real: string | undefined;
+    try {
+      real = NodeFS.realpathSync.native(path);
+    } catch {
+      real = undefined;
+    }
+    for (const spelling of [path, real]) {
+      // A root alone would turn every slash into a label.
+      if (!spelling || NodePath.parse(spelling).root === spelling) continue;
+      for (const slashes of [
+        spelling,
+        spelling.replaceAll("\\", "/"),
+        spelling.replaceAll("/", "\\"),
+      ])
+        spellings.push([slashes, label]);
+    }
+  }
+  if (spellings.some(([spelling]) => /[\r\n]/u.test(spelling))) return "";
+  // Longest first, so a folder inside another gets its own label.
+  spellings.sort((a, b) => b[0].length - a[0].length);
+  let result = text;
+  for (const [spelling, label] of spellings)
+    result = result.replace(
+      new RegExp(spelling.replace(REGEXP_SPECIALS, "\\$&"), isWindows ? "giu" : "gu"),
+      label,
+    );
+  return result;
+}
+
+/** Windows reports crashes as NTSTATUS codes, which read best in hex. */
+const exitStatus = (code: number | null) =>
+  code === null ? "none" : code > 0xffff ? `0x${code.toString(16)}` : String(code);
+
+/**
+ * Starts git with the runner's fixed environment. Its stderr is always
+ * drained, keeping only the first bytes, so a failure can say why without git
+ * ever blocking on a full pipe.
+ */
 function spawnGit(args: ReadonlyArray<string>, options: GitOptions) {
   const gitDir = runnerGitDirectory(options.format ?? "sha1");
-  return NodeChildProcess.spawn(options.store.git, gitArgs(args), {
-    cwd: gitDir,
-    env: gitEnv(
-      { git: options.store.git, gitDir, objects: options.store.objects },
-      options.allocLimit ?? DEFAULT_ALLOC_LIMIT,
-    ),
-    stdio: ["pipe", "pipe", "ignore"],
-    windowsHide: true,
+  const cannotStart = (code: string) =>
+    new SnapshotRefused(`git ${args[0]} could not start (${code.slice(0, 40)})`);
+  let child: NodeChildProcess.ChildProcessWithoutNullStreams;
+  try {
+    child = NodeChildProcess.spawn(options.store.git, gitArgs(gitDir, args), {
+      cwd: gitDir,
+      env: gitEnv(
+        { git: options.store.git, gitDir, objects: options.store.objects },
+        options.allocLimit ?? DEFAULT_ALLOC_LIMIT,
+      ),
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    // Node throws, rather than emitting, for most start failures (EPERM, UNKNOWN).
+    throw cannotStart((error as NodeJS.ErrnoException).code ?? "error");
+  }
+  // Out of handles, Node starts nothing, makes no pipes and emits the error later.
+  if (!child.stdin || !child.stdout || !child.stderr) {
+    child.on("error", () => undefined);
+    throw cannotStart("no pipes");
+  }
+  let stderr = Buffer.alloc(0);
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (stderr.length < MAX_GIT_STDERR)
+      stderr = Buffer.concat([stderr, chunk]).subarray(0, MAX_GIT_STDERR);
   });
+  const repository = NodePath.dirname(NodePath.dirname(options.store.objects));
+  /** Why git failed, for a receipt: its exit status and the start of its stderr. */
+  const failure = (code: number | null, timedOut: boolean) => {
+    if (timedOut) return `git ${args[0]} timed out`;
+    // A path cut by the cap would escape redaction, so a full buffer keeps whole lines only.
+    const complete =
+      stderr.length < MAX_GIT_STDERR ? stderr : stderr.subarray(0, stderr.lastIndexOf(0x0a) + 1);
+    const paths = [
+      [gitDir, "<git-dir>"],
+      [options.store.objects, "<objects>"],
+      [repository, "<repository>"],
+      [NodePath.dirname(options.store.git), "<git>"],
+      [NodeOS.tmpdir(), "<temp>"],
+      [NodeOS.homedir(), "~"],
+    ] as const;
+    const said = Array.from(
+      redactPaths(complete.toString("utf8"), paths).replace(CONTROL_CHARACTERS, " ").trim(),
+    );
+    // Cut by code point, so no half of a surrogate pair is kept.
+    const reason = said.slice(0, MAX_GIT_REASON).join("");
+    return `git ${args[0]} failed (exit ${exitStatus(code)})${reason ? `: ${reason}` : ""}`;
+  };
+  return { child, failure };
 }
 
 /**
@@ -268,10 +375,14 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
   const { signal } = options;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new SnapshotRefused("stopped"));
-    const child = spawnGit(args, options);
+    const { child, failure } = spawnGit(args, options);
     const chunks: Buffer[] = [];
     let size = 0;
-    const timer = setTimeout(() => child.kill("SIGKILL"), GIT_TIMEOUT_MS);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, GIT_TIMEOUT_MS);
     const onAbort = () => child.kill("SIGKILL");
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
@@ -281,17 +392,20 @@ export function git(args: ReadonlyArray<string>, options: GitOptions): Promise<B
     });
     child.stdin.on("error", () => undefined);
     child.stdin.end(options.input ?? "");
-    child.on("error", (error) => {
+    child.on("error", (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      reject(error);
+      // A git that cannot start is a host problem: unsupported, never a failed run.
+      reject(new SnapshotRefused(`git ${args[0]} could not start (${error.code ?? "error"})`));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       if (signal?.aborted) reject(new SnapshotRefused("stopped"));
       else if (code === 0 && size <= MAX_GIT_OUTPUT) resolve(Buffer.concat(chunks));
-      else reject(new SnapshotRefused(`git ${args[0]} failed`));
+      else if (size > MAX_GIT_OUTPUT)
+        reject(new SnapshotRefused(`git ${args[0]} output too large`));
+      else reject(new SnapshotRefused(failure(code, timedOut)));
     });
   });
 }
@@ -304,15 +418,13 @@ export interface CommitIdentity {
 
 /** Git older than 2.44 lacks `--no-lazy-fetch`; such hosts are unsupported. */
 async function requireGit(store: ObjectStore, signal?: AbortSignal) {
-  const version = /git version (\d+)\.(\d+)/u.exec(
-    (
-      await git(["--version"], { store, ...(signal ? { signal } : {}) }).catch(() =>
-        Buffer.alloc(0),
-      )
-    ).toString("utf8"),
+  // A git that cannot run says so; only a git that runs is judged by its version.
+  const output = (await git(["--version"], { store, ...(signal ? { signal } : {}) })).toString(
+    "utf8",
   );
-  if (signal?.aborted) throw new SnapshotRefused("stopped");
-  const [major, minor] = [Number(version?.[1] ?? 0), Number(version?.[2] ?? 0)];
+  const version = /git version (\d+)\.(\d+)/u.exec(output);
+  if (!version) throw new SnapshotRefused("git did not report a version");
+  const [major, minor] = [Number(version[1]), Number(version[2])];
   if (major < 2 || (major === 2 && minor < 44))
     throw new SnapshotRefused("git 2.44 or newer is required");
 }
@@ -559,23 +671,41 @@ export async function writeSnapshot(
   // A packed blob can be a delta against a far larger base that git must
   // inflate first, so blob reads are capped too, at twice the largest blob.
   const largest = plan.entries.reduce((max, entry) => Math.max(max, entry.size), 0);
-  const child = spawnGit(["cat-file", "--batch"], {
+  const { child, failure } = spawnGit(["cat-file", "--batch"], {
     store,
     format: identity.objectFormat,
     allocLimit: Math.max(allocFloor, 2 * largest + 1024 * 1024),
   });
   // A stalled object stream must not hold the runner forever: one minute,
   // plus a minute per GiB copied.
+  let timedOut = false;
   const deadline = setTimeout(
-    () => child.kill("SIGKILL"),
+    () => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    },
     60_000 * (1 + Math.ceil(plan.bytes / 1024 ** 3)),
   );
   const onAbort = () => child.kill("SIGKILL");
   signal?.addEventListener("abort", onAbort, { once: true });
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", resolve);
-  });
+  // Settles exactly once, never rejects: a start failure is a status like an exit.
+  const exited = new Promise<{ readonly code: number | null; readonly startError?: string }>(
+    (resolve) => {
+      child.on("error", (error: NodeJS.ErrnoException) => {
+        const startError = error.code ?? "error";
+        // A git that never started never ends its stdout; end the read with the reason.
+        child.stdout.destroy(new SnapshotRefused(`git cat-file could not start (${startError})`));
+        resolve({ code: null, startError });
+      });
+      child.on("close", (code) => resolve({ code }));
+    },
+  );
+  /** Why git stopped early, once it has: its start error or exit status and stderr. */
+  const stoppedEarly = async () => {
+    const { code, startError } = await exited;
+    if (startError) return new SnapshotRefused(`git cat-file could not start (${startError})`);
+    return code !== 0 ? new SnapshotRefused(failure(code, timedOut)) : undefined;
+  };
   child.stdin.on("error", () => undefined);
   child.stdin.end(plan.entries.map((entry) => entry.oid + "\n").join(""));
   const directories = new Set<string>();
@@ -635,8 +765,9 @@ export async function writeSnapshot(
       }
     }
     if (current || index !== plan.entries.length || pending.length)
-      throw new SnapshotRefused("incomplete object stream");
-    if ((await exited) !== 0) throw new SnapshotRefused("git cat-file failed");
+      throw (await stoppedEarly()) ?? new SnapshotRefused("incomplete object stream");
+    const stopped = await stoppedEarly();
+    if (stopped) throw stopped;
   } catch (error) {
     if (current) NodeFS.closeSync(current.fd);
     child.kill("SIGKILL");

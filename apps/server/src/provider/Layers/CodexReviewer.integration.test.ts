@@ -412,7 +412,7 @@ it.skipIf(!binaryPath)(
       // Interpose after the final configuration RPC has succeeded, before
       // forwarding the actual open. Both transports are required, so even a
       // short-lived spawn fails the handshake and leaves a marker.
-      openSpy.mockImplementation((input) => {
+      openSpy.mockImplementation(<E>(input: Parameters<typeof open<E>>[0]) => {
         if (!input.beforeOpen) throw new Error("Missing reviewer preflight");
         return open({
           ...input,

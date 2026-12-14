@@ -13,7 +13,7 @@ import {
 const item = {
   title: "Improve 2D and 3D art",
   description:
-    "## Acceptance\n- Inspect the fountain\n- Verify the button states\n## Assets\n- Fountain\n- Button",
+    "## Acceptance\n- [inspection] Inspect the fountain\n- [inspection] Inspect the button states\n## Assets\n- Fountain\n- Button",
 };
 const round = {
   reviewId: VibeReviewId.make("round"),
@@ -184,14 +184,14 @@ describe("review evidence", () => {
 
 it("requires nested and repeated acceptance sections at submission and release", () => {
   const brief = {
-    title: "Delivery",
+    title: "Inspection only: Delivery",
     description:
-      "# Acceptance\n## Mobile\n- Verify Resume\n## Server\n- Verify Stop\n# Notes\nContext\n# Acceptance criteria\n- Verify Retry",
+      "# Acceptance\n## Mobile\n- Inspect Resume source\n## Server\n- Inspect Stop source\n# Notes\nContext\n# Acceptance criteria\n- Inspect Retry source",
   };
   expect(reviewCriteria(brief).map((c) => c.text)).toEqual([
-    "Mobile / Verify Resume",
-    "Server / Verify Stop",
-    "Verify Retry",
+    "Mobile / Inspect Resume source",
+    "Server / Inspect Stop source",
+    "Inspect Retry source",
   ]);
   const review = {
     ...round,
@@ -199,7 +199,7 @@ it("requires nested and repeated acceptance sections at submission and release",
     evidence: { revision: reviewRevision(brief, round), checks: checks.slice(0, 1) },
   };
   for (const validate of [reviewBlockers, releaseBlockers]) {
-    expect(validate(brief, review).join(" ")).toContain("Verify Stop");
+    expect(validate(brief, review).join(" ")).toContain("Inspect Stop source");
     expect(
       validate(brief, {
         ...review,
@@ -245,6 +245,7 @@ describe("runner evidence", () => {
         {
           criterion: "C1",
           source: "runner" as const,
+          kind: "execution" as const,
           status: "passed" as const,
           steps: "vibe_verification run unit-tests",
           result: "Ran 12 tests, OK",
@@ -308,5 +309,228 @@ describe("runner evidence", () => {
       blockers: ["Required runner check unit-tests has no passed receipt for abc"],
     });
     expect(blocked).toContain("Required runner check unit-tests has no passed receipt for abc");
+  });
+
+  it("treats a proven receipt as the only runner proof of execution, in either order", () => {
+    const two = {
+      title: "Fix the parser",
+      description: "## Acceptance\n- [inspection] Compare the diff\n- Unit tests pass",
+    };
+    const reviewerCheck = {
+      criterion: "C1",
+      source: "reviewer" as const,
+      kind: "inspection" as const,
+      status: "passed" as const,
+      steps: "Read the diff",
+      result: "Matches the brief",
+      artifact: "review notes",
+    };
+    const runnerCheck = {
+      criterion: "C2",
+      source: "runner" as const,
+      status: "passed" as const,
+      steps: "vibe_verification run unit-tests",
+      result: "Ran 12 tests, OK",
+      artifact: `receipt:${receiptId}`,
+    };
+    const run = (kind: "inspection" | "execution" | undefined, gate = proven) =>
+      [false, true].map((reverse) => {
+        const ordered = [reviewerCheck, { ...runnerCheck, ...(kind ? { kind } : {}) }];
+        return reviewBlockers(
+          two,
+          {
+            ...round,
+            evidence: {
+              revision: reviewRevision(two, round),
+              checks: reverse ? ordered.toReversed() : ordered,
+            },
+          },
+          gate,
+        );
+      });
+    for (const issues of run("execution")) expect(issues).toEqual([]);
+    for (const kind of ["inspection", undefined] as const)
+      for (const issues of run(kind))
+        expect(issues).toEqual(["C2 requires kind execution for a runner receipt"]);
+    for (const issues of run("execution", { provenReceipts: new Set(), blockers: [] }))
+      expect(issues).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
+    // A reviewer cannot borrow a proven receipt by describing it.
+    const claimed = reviewBlockers(
+      two,
+      {
+        ...round,
+        evidence: {
+          revision: reviewRevision(two, round),
+          checks: [
+            reviewerCheck,
+            {
+              ...runnerCheck,
+              source: "reviewer",
+              kind: "execution",
+              steps: `Ran unit tests, see receipt:${receiptId}`,
+            },
+          ],
+        },
+      },
+      proven,
+    );
+    expect(claimed.join()).toContain("C2 requires Solla-attested execution");
+  });
+
+  it("accepts a proven runner receipt on an inspection-only criterion", () => {
+    const brief = { title: "Docs only: Typos", description: "## Acceptance\n- Update the README" };
+    expect(
+      reviewBlockers(
+        brief,
+        {
+          ...submission({}),
+          evidence: { ...submission({}).evidence, revision: reviewRevision(brief, round) },
+        },
+        proven,
+      ),
+    ).toEqual([]);
+  });
+
+  it("names the check kind values when a submitted kind is invalid", () => {
+    const decode = Schema.decodeUnknownSync(VibeSubmitReviewInput);
+    const input = {
+      grades: round.grades,
+      summary: "Checked",
+      evidence: { ...complete, checks: [{ ...checks[0]!, kind: "runtime" }] },
+    };
+    expect(() => decode(input)).toThrow("evidence.checks[0].kind: expected inspection|execution.");
+  });
+});
+
+describe("runtime evidence", () => {
+  for (const validate of [reviewBlockers, releaseBlockers]) {
+    it.each([
+      ["[inspection] Update the README to explain latency", true],
+      ["[inspection] Compare exported signatures with main", true],
+      ["Update the README to explain input and output", true],
+      ["Update the README to explain input and verify a draft survives a power cycle", false],
+      ["[inspection] Compare exported signatures with main and run tests", false],
+      ["Verify a saved draft survives a power cycle", false],
+      ["Move a card into Done", false],
+      ["Inspect whether a saved draft survives a power cycle", false],
+      ["Compare exported signatures with main", true],
+      ["[inspection] Measure latency", false],
+      ["Update the README to measure latency", false],
+      ["Update the README to verify a draft survives a power cycle", false],
+      ["Update the README; verify a draft survives a power cycle", false],
+      ["Update the README and verify a saved draft survives a power cycle", false],
+      ["Verify a saved draft survives a power cycle and update the README", false],
+      ["[execution] Update the README to explain latency", false],
+      ["[inspection] Update the README to explain latency, then measure it", false],
+      ["[inspection] Fix typos in the README", true],
+      ["Fix typos in the README", true],
+      ["[inspection] Update the changelog for 1.4", true],
+      ["Update the README and verify a draft survives a power cycle", false],
+      ["[inspection] Update the docs for restart", false],
+      ["[inspection] Fix typos in the README and run tests", false],
+    ] as const)(`${validate.name} checks glossary scope for %s`, (line, allowed) => {
+      const brief = { title: "Docs only: Glossary", description: "## Acceptance\n- " + line };
+      const evidence = {
+        revision: reviewRevision(brief, round),
+        checks: [{ ...checks[0]!, kind: "inspection" as const }],
+      };
+      const issues = validate(brief, { ...round, status: "passed", evidence });
+      if (allowed) expect(issues).toEqual([]);
+      else expect(issues.join()).toContain("C1 requires Solla-attested execution");
+    });
+    it.each(["inspection", "execution", undefined] as const)(
+      `${validate.name} rejects %s for behavior in either order`,
+      (kind) => {
+        for (const reverse of [false, true]) {
+          const lines = ["[inspection] Compare the diff", "A saved draft survives a power cycle"];
+          if (reverse) lines.reverse();
+          const brief = { title: "Drafts", description: "## Acceptance\n" + lines.join("\n") };
+          const runtime = reverse ? "C1" : "C2";
+          const reported = checks.map((c) => ({
+            ...c,
+            ...(c.criterion === runtime && kind ? { kind } : {}),
+            steps: "Compared blob IDs and read the supplied log",
+            result: "Metadata consistent with successful execution",
+            artifact: "ci/results.log",
+            attested: true,
+          }));
+          for (const order of [reported, reported.toReversed()]) {
+            const issues = validate(brief, {
+              ...round,
+              status: "passed",
+              evidence: { revision: reviewRevision(brief, round), checks: order },
+            });
+            expect(issues).toHaveLength(1);
+            expect(issues[0]).toContain(runtime + " requires Solla-attested execution");
+            expect(issues[0]).toContain(kind === "execution" ? "unverified" : "inspection alone");
+          }
+        }
+      },
+    );
+    it.each([
+      "Update the README",
+      "The README explains latency",
+      "Update the README to explain latency",
+      "[inspection] Compare exported signatures",
+      "[inspection] Compare exported signatures with main",
+      "Update the README to explain input and output",
+      "Pure refactor: extract a helper",
+      "[inspection] Fix typos in the README",
+      "[inspection] Update the changelog for 1.4",
+      "Fix typos in the README.",
+      ["Docs only: Typos", "## Acceptance\n- Fix typos in the README"] as const,
+    ])(`${validate.name} accepts inspection for %s`, (entry) => {
+      const brief =
+        typeof entry === "string"
+          ? { title: "Maintenance", description: entry }
+          : { title: entry[0], description: entry[1] };
+      const review = {
+        ...round,
+        status: "passed" as const,
+        evidence: {
+          revision: reviewRevision(brief, round),
+          checks: [{ ...checks[0]!, kind: "inspection" as const }],
+        },
+      };
+      expect(validate(brief, review)).toEqual([]);
+      expect(
+        validate(brief, {
+          ...review,
+          evidence: { ...review.evidence, checks: [{ ...checks[0]!, kind: "execution" }] },
+        }).join(" "),
+      ).toContain("unverified");
+    });
+  }
+  it("keeps unscoped edits with a non-document target at execution", () => {
+    for (const line of ["Update the changelog for 1.4", "Fix typos in the startup flow"])
+      expect(reviewCriteria({ title: "Setup", description: line })[0]?.required).toBe("execution");
+  });
+  it("shows requirements from the brief in the prompt and binds them to the revision", () => {
+    const brief = {
+      title: "Change",
+      description:
+        "## Acceptance\n### Source\n- [inspection] Compare signatures\n- [execution] Verify output",
+    };
+    const prompt = evidencePrompt(brief, round);
+    expect(prompt).toContain("C1 [requires inspection]");
+    expect(prompt).toContain("C2 [requires execution]");
+    const edited = {
+      ...brief,
+      description: brief.description.replace("[execution]", "[inspection]"),
+    };
+    expect(reviewRevision(edited, round)).not.toBe(reviewRevision(brief, round));
+  });
+  it("keeps execution requirements in nested sections and ambiguous title-only briefs", () => {
+    expect(
+      reviewCriteria({
+        title: "Docs only",
+        description:
+          "## Acceptance\n### [execution] Smoke check\n- Verify output\n- [inspection] Launch the app",
+      }).map((c) => c.required),
+    ).toEqual(["execution", "execution"]);
+    expect(
+      reviewCriteria({ title: "Saved changes survive a power cycle", description: "" })[0]
+        ?.required,
+    ).toBe("execution");
   });
 });

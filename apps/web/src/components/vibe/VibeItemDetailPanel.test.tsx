@@ -432,7 +432,10 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       await act(async () => button(container, "Approve and start").click());
       expect(fixture.durableJobs).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          input: { itemId: item.itemId, request: { action: "approve", jobId: "asked" } },
+          input: {
+            itemId: item.itemId,
+            request: { action: "approve", jobId: "asked", command: '["/usr/bin/make","test"]' },
+          },
         }),
       );
       // Cancelling a long job takes a second, in-app confirmation.
@@ -2600,6 +2603,11 @@ describe("VibeItemDetailPanel review cards", () => {
     const { container, unmount } = await renderPanel({
       reviews: [
         makeReview({
+          reportedChecks: [
+            { criterion: "C1", kind: "execution", source: "attested-ci", status: "passed" },
+            { criterion: "C2", kind: "execution", source: "attested-ci", status: "unavailable" },
+            { criterion: "C3", kind: "inspection", source: "reviewer", status: "passed" },
+          ],
           ciReceipts: ["C1", "C256"].map((criterion) => ({
             criterion,
             keySha256: "1e2c7a79b340".repeat(6).slice(0, 64),
@@ -2609,6 +2617,11 @@ describe("VibeItemDetailPanel review cards", () => {
     });
     try {
       const list = container.querySelector('[aria-label="Attested CI receipts"]');
+      expect(container.textContent).toContain("C1 · Execution (attested) · attested-ci · passed");
+      expect(container.textContent).toContain(
+        "C2 · Execution (unverified) · attested-ci · unavailable",
+      );
+      expect(container.textContent).toContain("C3 · Inspection · reviewer · passed");
       expect(list?.textContent).toContain("Attested CI · C1");
       expect(list?.textContent).toContain("Ed25519 key 1e2c7a79b340");
       expect(list?.textContent).toContain("Attested CI · C256");
@@ -2626,6 +2639,51 @@ describe("VibeItemDetailPanel review cards", () => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
   });
+
+  it.each(["snapshot", "detail"])(
+    "labels %s checks without asserting execution or displaying arbitrary IDs",
+    async (surface) => {
+      const checks = [
+        { criterion: "C1", kind: "inspection", source: "reviewer", status: "passed" },
+        { criterion: "C2", kind: "execution", source: "reviewer", status: "passed" },
+        { criterion: "private text", source: "reviewer", status: "skipped" },
+      ] as const;
+      const review = makeReview({
+        status: "failed",
+        summary: null,
+        grades: [],
+        ...(surface === "snapshot"
+          ? { reportedChecks: checks }
+          : {
+              evidence: {
+                revision: "current",
+                checks: checks.map((check) => ({
+                  ...check,
+                  steps: "Read the diff",
+                  result: "Matched",
+                  artifact: "review.diff",
+                })),
+              },
+            }),
+      });
+      const { container, unmount } = await renderPanel({ reviews: [review] });
+      try {
+        const section = findReviewsSection(container);
+        const list = section.querySelector('ul[aria-label="Reported checks"]');
+        expect(Array.from(list!.children, (row) => row.textContent)).toEqual([
+          "C1 · Inspection · reviewer · passed",
+          "C2 · Execution (unverified) · reviewer · passed",
+          "Unknown check · Unspecified (legacy) · reviewer · skipped",
+        ]);
+        const toggle = section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        await act(async () => toggle.click());
+        expect(section.textContent).not.toContain("Execution");
+      } finally {
+        await unmount();
+      }
+    },
+  );
 
   it("renders empty running and whitespace-only review cards without a toggle button, chevron, or blank body", async () => {
     const runningReview = makeReview({

@@ -260,20 +260,35 @@ it("launches a builder's request only when a person approves that exact command"
       durableJobs(f.scope, { action: "request", jobId: "asked", argv: f.launch.argv }),
     ).rejects.toThrow("ID");
     await expect(
-      durableJobs({ ...f.scope, item: "another" }, { action: "approve", jobId: "asked" }),
+      durableJobs(
+        { ...f.scope, item: "another" },
+        { action: "approve", jobId: "asked", command: JSON.stringify(f.launch.argv) },
+      ),
     ).rejects.toThrow("no longer waiting");
     await durableJobs(f.scope, { action: "request", jobId: "unwanted", argv: f.launch.argv });
     await durableJobs(f.scope, { action: "dismiss", jobId: "unwanted" });
-    const approved = await durableJobs(f.scope, { action: "approve", jobId: "asked" });
+    // Approval is bound to the command the person saw.
+    await expect(
+      durableJobs(f.scope, { action: "approve", jobId: "asked", command: '["/bin/other"]' }),
+    ).rejects.toThrow("changed");
+    const approved = await durableJobs(f.scope, {
+      action: "approve",
+      jobId: "asked",
+      command: JSON.stringify(f.launch.argv),
+    });
     expect(approved.requests).toEqual([]);
     expect(approved.jobs[0]).toMatchObject({
       id: "asked",
       command: JSON.stringify(f.launch.argv),
     });
     await f.wait(f.checkout, () => written(NodePath.join(f.checkout, "ready")));
-    await expect(durableJobs(f.scope, { action: "approve", jobId: "asked" })).rejects.toThrow(
-      "no longer waiting",
-    );
+    await expect(
+      durableJobs(f.scope, {
+        action: "approve",
+        jobId: "asked",
+        command: JSON.stringify(f.launch.argv),
+      }),
+    ).rejects.toThrow("no longer waiting");
     await durableJobs(f.scope, { action: "cancel", jobId: "asked" });
     await f.status("cancelled");
   } finally {
