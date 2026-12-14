@@ -27,8 +27,8 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
-  it("reserves supervised verification for administrative sessions", () => {
-    expect(requiredScopeForRpcMethod(WS_METHODS.vibeDurableJobs)).toBe(AuthAccessWriteScope);
+  it("gates supervised verification behind terminal:operate for host-operator sessions", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.vibeDurableJobs)).toBe(AuthTerminalOperateScope);
   });
 
   it("authorizes background policy reporting and observation deliberately", () => {

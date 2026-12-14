@@ -2027,6 +2027,22 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           supersededByDeploy: false,
           blockedByNewerDeploy: true,
         };
+        const retiredQueued: VibeReleaseHistoryEntry = {
+          ...FAILED_RELEASE,
+          releaseId: "rel-retired-queued" as VibeReleaseId,
+          releaseVersion: "v1.6.0",
+          itemTitles: ["Queued release covered by a newer deploy"],
+          createdAt: "2026-12-10T09:00:00.000Z",
+          shippedAt: "2026-12-10T09:05:00.000Z",
+          deployStatus: null,
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          carriedBy: "v1.9.0",
+          deploySupersededBy: "v1.9.0",
+          supersededByDeploy: true,
+          blockedByNewerDeploy: false,
+        };
         root.render(
           <RegistryContext.Provider value={registry}>
             <TooltipProvider>
@@ -2042,6 +2058,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                   blockedOlder,
                   blockedFailed,
                   blockedSucceeded,
+                  retiredQueued,
                 ]}
                 onOpenChange={() => {}}
                 environmentId={ENV_ID}
@@ -2106,6 +2123,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           (button) => button.textContent?.trim() ?? "",
         ),
       ).not.toContain("Redeploy");
+
+      const retiredRow = Array.from(
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      ).find((row) => row.textContent?.includes("v1.6.0"));
+      expect(retiredRow).toBeDefined();
+      const retiredStatus = retiredRow!.querySelector<HTMLElement>(
+        "[role='status'][aria-live='polite']",
+      );
+      expect(retiredStatus?.textContent).toBe("Superseded by v1.9.0");
+      expect(retiredRow!.textContent).not.toContain("Deploy queued");
+      expect(retiredRow!.textContent).not.toContain("Awaiting deploy");
+      // The badge already names the release, so the carrier line is not repeated.
+      expect(retiredRow!.textContent).not.toContain("Carried by");
+      expect(
+        Array.from(retiredRow!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Deploy");
     } finally {
       await act(async () => {
         root.unmount();

@@ -106,6 +106,7 @@ import {
   type VibeTag,
   type VibeTagRenameInput,
   type VibeTagStyle,
+  VibeDeployedCommit,
 } from "@t3tools/contracts";
 import { describeCi } from "./attestedCi.ts";
 import {
@@ -159,6 +160,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -276,6 +278,20 @@ export const displayDeployRef = (ref: string | null) =>
         .replace(/[^\s/:]*@[^\s/:]+/gu, "[redacted]")
         .replace(/\b[a-z\d-]+(?:\.[a-z\d-]+)*\.[a-z][a-z\d-]*\b/giu, "[redacted]")
         .slice(0, 160);
+
+const isDeployedCommit = Schema.is(VibeDeployedCommit);
+
+/** Display label for a release in supersede and carrier notes, as `carriedBy` stores it. */
+export const releaseLabel = (release: {
+  readonly releaseVersion?: string | null | undefined;
+  readonly releaseId: string;
+}) => displayDeployRef((release.releaseVersion ?? release.releaseId).slice(0, 160)) ?? "release";
+
+/** Scheduler classification of a queued deploy; `by` is the label to persist when superseded. */
+export type VibeQueuedDeployOrder =
+  | { readonly kind: "ready" }
+  | { readonly kind: "deferred" }
+  | { readonly kind: "superseded"; readonly by: string | null };
 
 const deployResolutionItemId = (releaseId: VibeReleaseId) =>
   VibeItemId.make(
@@ -522,15 +538,16 @@ export interface VibeBoardsShape {
     context: VibeProjectContext,
   ) => Effect.Effect<ReadonlyArray<VibeCarryCandidate>, VibeError>;
   /**
-   * Scheduler helper: classifies a queued/crash-recovered deploy as `"superseded"` (newer
-   * release in the same workspace/branch already deployed), `"deferred"` (strictly newer release
-   * in the same workspace/branch is queued or running), or `"ready"`.
+   * Scheduler helper: classifies a queued/crash-recovered deploy as `superseded` (a newer
+   * release in the same workspace/branch already deployed, or, under "Newest only", a started
+   * or successful deploy there already contains its commits; `by` is the label to persist),
+   * `deferred` (a strictly newer release there is queued or running), or `ready`.
    */
   readonly queuedDeployOrder: (
     release: VibeReleaseRecord,
     board: VibeStoredBoard,
     context: VibeProjectContext,
-  ) => Effect.Effect<"superseded" | "deferred" | "ready", VibeError>;
+  ) => Effect.Effect<VibeQueuedDeployOrder, VibeError>;
 
   /**
    * The live pre-install drain bound, in minutes, of a deploy workspace.
@@ -807,9 +824,19 @@ export function toVibeReleaseHistoryEntry(
   options?: {
     readonly failureIds?: ReadonlySet<VibeReleaseId> | undefined;
     readonly supersededByDeploy?: boolean | undefined;
+    /** Label of the newer deployed release, used when no retirement label was persisted. */
+    readonly supersededBy?: string | null | undefined;
     readonly blockedByNewerDeploy?: boolean | undefined;
   },
 ): VibeReleaseHistoryEntry {
+  // Rows retired before the label was persisted fall back to the stable carrier, then to
+  // the newest deployed release.
+  const supersededBy =
+    record.deploySupersededBy ??
+    (options?.supersededByDeploy &&
+    (record.deployStatus === null || record.deployStatus === "approval-required")
+      ? (record.carriedBy ?? options.supersededBy ?? null)
+      : null);
   return {
     ...(record.deployStatus === "failed" &&
     !record.deployFailureAcknowledgedAt &&
@@ -826,6 +853,7 @@ export function toVibeReleaseHistoryEntry(
       ? { deployDrain: record.deployDrain }
       : {}),
     ...(record.carriedBy ? { carriedBy: record.carriedBy } : {}),
+    ...(supersededBy ? { deploySupersededBy: supersededBy } : {}),
     pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
     releaseId: record.releaseId,
     projectId: record.projectId,
@@ -861,7 +889,9 @@ export function toVibeReleaseHistoryEntry(
     ...(options?.blockedByNewerDeploy !== undefined
       ? { blockedByNewerDeploy: options.blockedByNewerDeploy }
       : {}),
-    ...(record.duplicateOf ? { supersededByDeploy: true, blockedByNewerDeploy: false } : {}),
+    ...(record.duplicateOf || record.deploySupersededBy
+      ? { supersededByDeploy: true, blockedByNewerDeploy: false }
+      : {}),
     ...(record.hasPreviousDeployAttempts ? { hasPreviousDeployAttempts: true } : {}),
     ...(record.latestArchivedDeployAttemptId === undefined
       ? {}
@@ -2136,6 +2166,20 @@ export const make = Effect.gen(function* () {
           findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
           findNewerActiveDeployFromMap(release, latestActiveByScope, scope),
+        /**
+         * Strictly newer releases in the same scope whose deploy is running. A newer
+         * successful deploy is already handled by `findSuperseding`.
+         */
+        coveringCandidates: (release: VibeReleaseRecord): ReadonlyArray<VibeReleaseId> => {
+          const key = vibeReleaseDeployScopeKey(release, scope);
+          return activeDeploys.flatMap((entry) =>
+            entry.deployStatus === "running" &&
+            compareVibeReleaseOrder(release, entry) < 0 &&
+            vibeReleaseDeployScopeKey(entry, scope) === key
+              ? [entry.releaseId]
+              : [],
+          );
+        },
       };
     });
 
@@ -2200,10 +2244,12 @@ export const make = Effect.gen(function* () {
           settings.get(preferredRoot) ??
           (fallbackRoot !== null ? settings.get(fallbackRoot) : undefined);
         const isShipped = release.status === "shipped";
+        const superseding = isShipped ? deployState.findSuperseding(release) : null;
         return {
           ...toVibeReleaseHistoryEntry(release, {
             failureIds,
-            supersededByDeploy: isShipped && deployState.findSuperseding(release) !== null,
+            supersededByDeploy: superseding !== null,
+            supersededBy: superseding ? releaseLabel(superseding) : null,
             blockedByNewerDeploy: isShipped && deployState.findNewerActive(release) !== null,
           }),
           workspaceRoot,
@@ -2239,14 +2285,106 @@ export const make = Effect.gen(function* () {
       Effect.map((settings) => settings.preInstallDrainMinutes),
     );
 
-  const queuedDeployOrder: VibeBoardsShape["queuedDeployOrder"] = (release, board, context) =>
-    loadDeployScopeState(board, context, [release]).pipe(
-      Effect.map((deployState) => {
-        if (deployState.findSuperseding(release) !== null) return "superseded" as const;
-        if (deployState.findNewerActive(release) !== null) return "deferred" as const;
-        return "ready" as const;
-      }),
-    );
+  // Pairs already proven not covered, so a deferred release is not re-checked with Git on
+  // every drain. Keyed by the carrier's exact tips; bounded by clearing when full.
+  const notCoveredCache = new Set<string>();
+  const notCoveredCacheLimit = 1024;
+  const maxCoverageChecks = 64;
+
+  /**
+   * True when every landed commit of `release` is an ancestor of (or equal to) a commit that
+   * `carrier`'s started deploy contains: its pinned commit, or for an unpinned deploy its own
+   * landed commits. Branch HEAD at dispatch contains those, so this never over-claims.
+   * Malformed SHAs, oversized inputs and Git errors count as not covered; only Git's definite
+   * "not an ancestor" answer is cached, so a transient error is retried on the next drain.
+   */
+  const deployCovers = Effect.fn("VibeBoards.deployCovers")(function* (
+    release: VibeReleaseRecord,
+    carrier: VibeReleaseRecord,
+    workspaceRoot: string,
+  ) {
+    if (
+      carrier.deployExecution?.carriedReleases?.some(
+        (entry) => entry.releaseId === release.releaseId,
+      )
+    )
+      return true;
+    const commits = release.landedCommits;
+    const tips = carrier.deployedCommit ? [carrier.deployedCommit] : carrier.landedCommits;
+    if (
+      commits.length === 0 ||
+      tips.length === 0 ||
+      commits.length * tips.length > maxCoverageChecks ||
+      !commits.every(isDeployedCommit) ||
+      !tips.every(isDeployedCommit)
+    )
+      return false;
+    const cacheKey = `${release.releaseId}\0${carrier.releaseId}\0${tips.join(",")}`;
+    if (notCoveredCache.has(cacheKey)) return false;
+    for (const sha of commits) {
+      let contained = false;
+      let definite = true;
+      for (const tip of tips) {
+        const exitCode =
+          sha === tip
+            ? 0
+            : yield* git
+                .run(workspaceRoot, ["merge-base", "--is-ancestor", sha, tip], {
+                  maxOutputBytes: 1024,
+                })
+                .pipe(
+                  Effect.map((result) => result.exitCode),
+                  Effect.orElseSucceed(() => -1),
+                );
+        contained = exitCode === 0;
+        if (contained) break;
+        if (exitCode !== 1) definite = false;
+      }
+      if (!contained) {
+        if (definite) {
+          if (notCoveredCache.size >= notCoveredCacheLimit) notCoveredCache.clear();
+          notCoveredCache.add(cacheKey);
+        }
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const queuedDeployOrder: VibeBoardsShape["queuedDeployOrder"] = Effect.fn(
+    "VibeBoards.queuedDeployOrder",
+  )(function* (release, board, context) {
+    const deployState = yield* loadDeployScopeState(board, context, [release]);
+    const workspaceRoot = deployState.resolveWorkspaceRoot(release);
+    // "Newest only" applies when the deploy directory uses it now or the deploy was approved
+    // under it, so switching to "newest" also retires deploys approved before the switch.
+    const newestOnly =
+      release.deployExecution?.deployQueuePolicy === "newest" ||
+      (yield* workspaceSettings(board, context, workspaceRoot)).deployQueuePolicy === "newest";
+    const superseding = deployState.findSuperseding(release);
+    if (superseding !== null)
+      return { kind: "superseded", by: newestOnly ? releaseLabel(superseding) : null } as const;
+    if (newestOnly && release.status === "shipped" && release.deployStatus === "queued") {
+      for (const carrierId of deployState.coveringCandidates(release)) {
+        const carrier = Option.getOrNull(
+          yield* store
+            .getRelease(carrierId)
+            .pipe(Effect.mapError(storeFailure("checking newer deploys"))),
+        );
+        if (
+          carrier === null ||
+          carrier.status !== "shipped" ||
+          carrier.deployStatus !== "running" ||
+          carrier.deployThreadId === null
+        )
+          continue;
+        if (yield* deployCovers(release, carrier, workspaceRoot))
+          return { kind: "superseded", by: releaseLabel(carrier) } as const;
+      }
+    }
+    if (deployState.findNewerActive(release) !== null) return { kind: "deferred" } as const;
+    return { kind: "ready" } as const;
+  });
 
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
@@ -7243,6 +7381,11 @@ export const make = Effect.gen(function* () {
           if (release.duplicateOf) {
             return yield* new VibeInvalidRequestError({
               detail: `This duplicate was superseded by release ${release.duplicateOf}.`,
+            });
+          }
+          if (release.deploySupersededBy) {
+            return yield* new VibeInvalidRequestError({
+              detail: `This release was superseded by ${release.deploySupersededBy}. Deploy the newest release instead.`,
             });
           }
           if (release.deployStatus === "queued" || release.deployStatus === "running") {

@@ -4308,7 +4308,7 @@ export function VibeBoardPage({
                         render={
                           <Button
                             type="button"
-                            size="icon-xs"
+                            size="xs"
                             variant="outline"
                             disabled={autoTaggingBoard || autoTagRunning}
                             aria-label={
@@ -4317,7 +4317,7 @@ export function VibeBoardPage({
                                 : "Auto-tag untagged items"
                             }
                             className={cn(
-                              "h-7 w-auto shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:w-auto sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:size-7 md:rounded-[10px] md:px-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                              "h-7 shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:gap-1.5 md:rounded-[10px] md:px-2.5 md:text-xs [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
                               TOOLBAR_CONTROL_OUTLINE_SURFACE,
                             )}
                             onClick={() => void handleAutoTagBoard()}
@@ -4328,7 +4328,7 @@ export function VibeBoardPage({
                           className="hidden size-3.5 @min-[440px]/header-actions:block md:block"
                           aria-hidden="true"
                         />
-                        <span className="md:hidden">Auto-tag</span>
+                        <span>Auto-tag</span>
                       </TooltipTrigger>
                       <TooltipPopup>
                         {autoTagRunning

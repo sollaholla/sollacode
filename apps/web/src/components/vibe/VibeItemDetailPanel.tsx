@@ -2290,13 +2290,13 @@ export function VibeItemDetailPanel({
                     render={
                       <Button
                         type="button"
-                        size="icon-xs"
+                        size="xs"
                         variant="ghost"
                         disabled={autoTagging || Boolean(autoTagRunning)}
                         aria-label={
-                          autoTagRunning ? "Auto-apply is already running" : "Auto-apply tags"
+                          autoTagRunning ? "Auto-tag is already running" : "Auto-tag item"
                         }
-                        className="size-6 text-primary hover:bg-primary/10 hover:text-primary"
+                        className="h-6 gap-1 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary sm:h-6 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100"
                         onClick={async () => {
                           if (autoTagRunning) return;
                           setAutoTagging(true);
@@ -2323,14 +2323,15 @@ export function VibeItemDetailPanel({
                       />
                     }
                   >
-                    <SparklesIcon className="size-3.5" />
+                    <SparklesIcon className="size-3" aria-hidden="true" />
+                    Auto-tag
                   </TooltipTrigger>
                   <TooltipPopup>
                     {autoTagRunning
-                      ? "Auto-apply is already running…"
+                      ? "Auto-tag is already running…"
                       : hasLegacyTags && item.itemType && item.priority
                         ? "Normalize legacy tags with AI"
-                        : "Auto-apply"}
+                        : "Auto-tag type, priority, and tags with AI"}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
