@@ -32,7 +32,7 @@ import {
   saveReceipt,
 } from "./receipts.ts";
 import { removeRunFolder } from "./removal.ts";
-import { receiptKey, runDurableJobs, startingReceipt } from "./runner.ts";
+import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
 
@@ -158,14 +158,14 @@ const findAsync = async <A>(items: ReadonlyArray<A>, test: (item: A) => Promise<
 export const MAX_QUEUED_RUNS = 8;
 
 export interface VerificationOptions {
-  readonly runner?: typeof runDurableJobs;
+  readonly runner?: typeof runVerification;
   /** Tests only: called once a run has settled and released its command. */
   readonly onSettled?: (receiptId: string) => void;
 }
 
 export const makeWith = (options: VerificationOptions = {}) =>
   Effect.gen(function* () {
-    const runner = options.runner ?? runDurableJobs;
+    const runner = options.runner ?? runVerification;
     const vibeStore = yield* VibeStore;
     const { stateDir } = yield* ServerConfig;
     const runsDirectory = NodePath.join(stateDir, "vibe-verification", "runs");
@@ -193,7 +193,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
     // processes and cleanup, never just for an interrupted fiber.
     const controllers = new Set<AbortController>();
     let chain: Promise<void> = Promise.resolve();
-    const enqueue = (request: Parameters<typeof runDurableJobs>[0] & { receiptId: string }) => {
+    const enqueue = (request: Parameters<typeof runVerification>[0] & { receiptId: string }) => {
       const controller = new AbortController();
       controllers.add(controller);
       chain = chain

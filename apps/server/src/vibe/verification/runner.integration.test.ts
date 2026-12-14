@@ -9,7 +9,7 @@ import { it } from "vite-plus/test";
 import type { VerificationProject } from "./config.ts";
 import { sha256Hex } from "./files.ts";
 import { openReceiptStore, receiptProves } from "./receipts.ts";
-import { receiptKey, runDurableJobs } from "./runner.ts";
+import { receiptKey, runVerification } from "./runner.ts";
 
 // Set T3_TEST_CODEX_BINARY to the installed Codex executable (POSIX hosts).
 const codex = process.env.T3_TEST_CODEX_BINARY;
@@ -81,7 +81,7 @@ it.skipIf(!codex || !posix)(
       ) => {
         const configured = { ...project, ...overrides };
         const command = configured.commands.find((entry) => entry.id === id)!;
-        return runDurableJobs({
+        return runVerification({
           store,
           runsDirectory: NodePath.join(state, "runs"),
           project: configured,

@@ -24,7 +24,7 @@ fs.writeFileSync("ready", String(process.pid));
 process.stdout.write("done-" + "x".repeat(70 * 1024) + "-tail");
 `;
 
-async function fixture(t: NodeTest.TestContext) {
+async function fixture(t: NodeTest.TestContext, enable = true) {
   const root = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "durable-jobs-")),
   );
@@ -69,9 +69,10 @@ async function fixture(t: NodeTest.TestContext) {
     }
     await NodeFSP.rm(root, { recursive: true, force: true });
   });
-  await durableJobs(scope, { action: "enable" });
+  if (enable) await durableJobs(scope, { action: "enable" });
   return {
     scope,
+    path,
     checkout,
     file,
     written,
@@ -171,3 +172,80 @@ NodeTest.test("cancel ends every descendant of the job", { timeout: 90000 }, asy
   for (const pid of pids)
     NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
 });
+
+NodeTest.test("with the feature off, restart recovery and launches change nothing", async (t) => {
+  const f = await fixture(t, false);
+  await recoverDurableJobs(f.scope.root);
+  NodeAssert.deepEqual(await durableJobs(f.scope, { action: "list" }), {
+    enabled: false,
+    requests: [],
+    jobs: [],
+  });
+  await NodeAssert.rejects(
+    durableJobs(f.scope, { action: "launch", jobId: "suite", argv: [process.execPath, "-e", job] }),
+    /off/u,
+  );
+  // Nothing was written: no ledger, no process, no checkout file.
+  NodeAssert.equal(NodeFS.existsSync(NodePath.dirname(f.path)), false);
+  NodeAssert.deepEqual(await NodeFSP.readdir(f.checkout), []);
+});
+
+NodeTest.test(
+  "after a crash, a job whose saved process is gone is lost, never passed",
+  async (t) => {
+    const f = await fixture(t);
+    // A real process that has exited: its PID and start time no longer exist.
+    const dead = NodeChildProcess.spawnSync(process.execPath, ["-e", "0"]).pid;
+    const db = ledger(f.path);
+    try {
+      db.prepare(
+        "INSERT INTO jobs(id,project,item,command,started,token,worker,identity,status) VALUES(?,?,?,?,?,?,?,?,?)",
+      ).run(
+        "crashed",
+        f.scope.project,
+        f.scope.item,
+        "[]",
+        new Date().toISOString(),
+        "a".repeat(32),
+        "b".repeat(32),
+        JSON.stringify({ pid: dead, started: "1", executable: process.execPath, group: dead }),
+        "running",
+      );
+    } finally {
+      db.close();
+    }
+    await recoverDurableJobs(f.scope.root);
+    const [lost] = (await durableJobs(f.scope, { action: "list" })).jobs;
+    NodeAssert.equal(lost?.status, "lost");
+    NodeAssert.equal(lost?.exitCode, null);
+  },
+);
+
+NodeTest.test(
+  "a live supervisor whose start time does not match is lost and its command stopped",
+  { timeout: 90000 },
+  async (t) => {
+    const f = await fixture(t);
+    await durableJobs(f.scope, {
+      action: "launch",
+      jobId: "mismatch",
+      argv: [process.execPath, "-e", job],
+    });
+    await f.ready();
+    const pid = Number(await NodeFSP.readFile(f.file("ready"), "utf8"));
+    NodeAssert.ok(pid > 1);
+    const db = ledger(f.path);
+    try {
+      const row = db.prepare("SELECT identity FROM jobs WHERE id='mismatch'").get();
+      const identity = JSON.parse(String(row?.identity)) as { started: string };
+      db.prepare("UPDATE jobs SET identity=? WHERE id='mismatch'").run(
+        JSON.stringify({ ...identity, started: identity.started + "0" }),
+      );
+    } finally {
+      db.close();
+    }
+    await recoverDurableJobs(f.scope.root);
+    await f.status("mismatch", "lost");
+    NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
+  },
+);

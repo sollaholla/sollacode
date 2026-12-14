@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
 import {
   claimLaunch,
-  durableJobs as runDurableJobs,
+  durableJobs as durableJobLedger,
   DurableJobError,
   prepareLaunch,
   reservedItems,
@@ -4946,7 +4946,7 @@ export const make = Effect.gen(function* () {
       const scope = { root, project: item.projectId, item: itemId, checkout: item.worktreePath };
       if (request.action !== "launch" && request.action !== "approve")
         return yield* Effect.tryPromise({
-          try: () => runDurableJobs(scope, request),
+          try: () => durableJobLedger(scope, request),
           catch: durableJobFailure,
         });
       const working = Effect.gen(function* () {
@@ -4977,7 +4977,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.tryPromise({
         try: async () => {
           await startLaunch(launch);
-          return runDurableJobs(scope, { action: "list" });
+          return durableJobLedger(scope, { action: "list" });
         },
         catch: durableJobFailure,
       });

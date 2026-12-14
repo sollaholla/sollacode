@@ -146,7 +146,7 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
  * it safely, `failed` when it ran and did not pass. Run directories are removed
  * afterwards; only the receipt and its artifact copies remain.
  */
-export async function runDurableJobs(request: RunRequest): Promise<VerificationReceipt> {
+export async function runVerification(request: RunRequest): Promise<VerificationReceipt> {
   let receipt = startingReceipt(request);
   saveReceipt(request.store, receipt);
   const finish = (status: VerificationReceipt["status"], reason?: string): VerificationReceipt => {

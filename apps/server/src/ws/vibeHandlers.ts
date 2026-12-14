@@ -100,6 +100,9 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
+      // Two gates on purpose: the RPC scope (RpcAuthorization) admits only
+      // administrative sessions, and since a job runs a host command, the
+      // session must also hold terminal rights.
       [WS_METHODS.vibeDurableJobs]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeDurableJobs,

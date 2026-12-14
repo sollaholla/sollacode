@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Durable, separately owned verification processes.
+// Native tests load this file with plain `node --test` and no install, so it
+// (and everything it imports) may use only `node:`, relative and type-only imports.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -6,7 +8,6 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import type { DurableJobInput, DurableJobSnapshot } from "@t3tools/contracts";
-import { scrubServerProcessEnv } from "../process/scrubServerEnv.ts";
 import { checkoutIdentity } from "./processEvidence.ts";
 import { jobMarker } from "./posixJobs.ts";
 import { processHost, windowsJobHost, type JobProcess } from "./processHost.ts";
@@ -152,15 +153,17 @@ export async function prepareLaunch(
   )
     reject("A verified checkout separate from server state is required.");
   const secret = token();
-  const env = scrubServerProcessEnv(process.env);
-  // Provider API keys and agent sockets have no role in verification.
-  for (const key of Object.keys(env)) {
+  // Only these variables reach a job. Provider API keys, agent sockets and
+  // loader hooks (NODE_OPTIONS, LD_*, DYLD_*) have no role in verification.
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
     if (
-      !/^(?:PATH|PATHEXT|HOME|USER|USERPROFILE|USERNAME|LANG|LC_\w+|TMP|TEMP|TMPDIR|SystemRoot|WINDIR|ComSpec|ProgramData|ProgramFiles(?:\(x86\))?|ProgramW6432|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/iu.test(
+      value !== undefined &&
+      /^(?:PATH|PATHEXT|HOME|USER|USERPROFILE|USERNAME|LANG|LC_\w+|TMP|TEMP|TMPDIR|SystemRoot|WINDIR|ComSpec|ProgramData|ProgramFiles(?:\(x86\))?|ProgramW6432|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE)$/iu.test(
         key,
       )
     )
-      delete env[key];
+      env[key] = value;
   }
   env.SOLLA_JOB = windowsJobHost ? secret : jobMarker({ token: secret, thread_id: jobId });
   env.SOLLA_THREAD_ID = jobId;
