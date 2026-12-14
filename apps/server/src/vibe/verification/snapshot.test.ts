@@ -27,6 +27,7 @@ import { prepareRunDirectories, runLayout } from "./sandbox.ts";
 import {
   SnapshotRefused,
   changedPaths,
+  gitArgs,
   gitEnv,
   openObjectStore,
   checkDiskBudget,
@@ -352,6 +353,39 @@ describe("snapshots", () => {
     NodeAssert.equal(gitEnv(source, 1024, false).PATH, "/usr/bin:/bin");
     for (const env of [windows, gitEnv(source, 1024, false)])
       NodeAssert.ok(!String(env.PATH).includes(process.env.PATH ?? "\u0000"));
+  });
+
+  it("never hands git a device path for its config or hooks", () => {
+    // Git for Windows exits 128 on `\\.\nul`, the value of os.devNull there.
+    const source = { git: "C:/Tools/Git/mingw64/bin/git.exe", gitDir: "C:/g", objects: "C:/o" };
+    for (const windows of [true, false]) {
+      const env = gitEnv(source, 1024, windows);
+      NodeAssert.equal(env.GIT_CONFIG_GLOBAL, NodePath.join("C:/g", "empty-config"));
+      NodeAssert.ok(!JSON.stringify(env).toLowerCase().includes("nul"));
+    }
+    const args = gitArgs("C:/g", ["--version"]);
+    NodeAssert.ok(args.includes("core.hooksPath=" + NodePath.join("C:/g", "no-hooks")));
+    NodeAssert.ok(!args.some((arg) => arg.includes(NodeOS.devNull)));
+  });
+
+  it.skipIf(NodePath.sep !== "/")("reports why the pinned git could not run", async () => {
+    write("a.txt", "a");
+    const sha = commit();
+    const broken = NodePath.join(root, "broken-git");
+    NodeFS.writeFileSync(
+      broken,
+      '#!/bin/sh\necho "fatal: unable to access config" >&2\nexit 128\n',
+      {
+        mode: 0o755,
+      },
+    );
+    const reason = await refusal(
+      resolveCommit(
+        { ...source(), git: { path: broken, sha256: sha256Hex(NodeFS.readFileSync(broken)) } },
+        sha,
+      ),
+    );
+    NodeAssert.match(reason, /git --version failed \(exit 128\): fatal: unable to access config/u);
   });
 
   it("runs only the owner's pinned git", async () => {
