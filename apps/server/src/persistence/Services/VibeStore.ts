@@ -280,7 +280,7 @@ export interface VibeReleaseVersionRow {
   readonly workspaceRoot: string | null;
   readonly baseBranch: string | null;
   readonly releaseVersion: string;
-  readonly status: "shipping" | "shipped";
+  readonly status: "shipping" | "changes-requested" | "shipped";
   readonly createdAt: string;
   readonly shippedAt: string | null;
 }
@@ -387,10 +387,14 @@ export interface VibeStoreShape {
   readonly countActiveItems: (
     projectId: ProjectId,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
-  readonly activationBlocker: (
-    projectId: ProjectId,
-  ) => Effect.Effect<
-    { readonly itemId: VibeItemId; readonly status: VibeItemStatus } | null,
+  readonly activationBlocker: (projectId: ProjectId) => Effect.Effect<
+    {
+      readonly itemId: VibeItemId;
+      readonly title: string;
+      readonly status: VibeItemStatus;
+      readonly isDeployRecovery: boolean;
+      readonly isCapacityHold: boolean;
+    } | null,
     ProjectionRepositoryError
   >;
   readonly listProjectItemsByStatus: (
@@ -754,6 +758,15 @@ export interface VibeStoreShape {
   readonly holdQueuedDeploy: (
     releaseId: VibeReleaseId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /**
+   * Retires a still-queued deploy whose commits a newer started or successful deploy already
+   * contains. Keeps an existing Deploy Agent thread link. Returns false when the row was no
+   * longer queued, so a deploy that started meanwhile is never touched.
+   */
+  readonly supersedeQueuedDeploy: (
+    releaseId: VibeReleaseId,
+    label: string,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
   readonly recordCarrier: (
     projectId: ProjectId,
     releaseId: VibeReleaseId,

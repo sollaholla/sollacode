@@ -255,6 +255,7 @@ describe("describeSollaToolCall", () => {
         "provider_usage",
         "set_thread_model",
       ],
+      vibe_board: ["list_boards", "get_board", "check_verification_config"],
       project_actions: ["list", "add", "update"],
       project_chat: ["start", "list"],
       recommend_contact_change: ["add", "update"],

@@ -918,6 +918,8 @@ export function describeSollaToolCall(
           return described("task", "Acknowledged a release deploy failure");
         case "revoke_resource_lease":
           return described("task", "Revoked a host resource lease");
+        case "check_verification_config":
+          return described("task", "Checked the verification runner settings");
         default:
           return described("task", "Updated the Vibe board");
       }

@@ -3,6 +3,7 @@ import {
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
+  VibeItemId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -17,12 +18,15 @@ import {
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
+  formatVibePriorityBlockerRefusal,
+  formatVibeQueuedBehindBlocker,
   getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
+  isVibeReleaseOpen,
   isVibeReleaseSupersededByDeploy,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
@@ -115,6 +119,35 @@ describe("vibe columns", () => {
     expect(vibeItemHoldsAgentSlot("queued")).toBe(false);
     expect(vibeItemHoldsAgentSlot("needs-you")).toBe(false);
     expect(vibeItemHoldsAgentSlot("done")).toBe(false);
+  });
+
+  it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {
+    const itemId = VibeItemId.make("item-42");
+    expect(formatVibePriorityBlockerRefusal({ itemId, title: "Fix auth race" })).toBe(
+      "Fix auth race (item-42) is a priority merge and must land first; move it to the queue to release the hold.",
+    );
+    expect(
+      formatVibePriorityBlockerRefusal({
+        itemId,
+        title: "Fix staging deploy",
+        isDeployRecovery: true,
+      }),
+    ).toContain("priority deploy recovery item");
+    expect(
+      formatVibePriorityBlockerRefusal({
+        itemId,
+        title: "Capacity hold",
+        isDeployRecovery: true,
+        isCapacityHold: true,
+      }),
+    ).toContain("deploy recovery capacity hold");
+    expect(formatVibeQueuedBehindBlocker({ itemId, title: "Fix auth race" }, "main")).toBe(
+      "Queued to merge into main automatically once priority merge Fix auth race (item-42) lands; move it to the queue to release the hold.",
+    );
+    expect(isVibeReleaseOpen("shipping")).toBe(true);
+    expect(isVibeReleaseOpen("changes-requested")).toBe(true);
+    expect(isVibeReleaseOpen("shipped")).toBe(false);
+    expect(isVibeReleaseOpen("cancelled")).toBe(false);
   });
 });
 

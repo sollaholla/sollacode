@@ -281,7 +281,14 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
-  [WS_METHODS.vibeDurableJobs]: AuthAccessWriteScope,
+  // Durable verification jobs launch and control host commands in an item's
+  // checkout, so they share the host-operator trust boundary (`terminal:operate`)
+  // with `shellRunExecutable`, `serverSignalProcess`, and `terminalOpen`. That
+  // keeps read-only and chat-only pairings out while letting standard paired
+  // owner devices (mobile QuickConnect, LAN, and relayed remote desktops)
+  // inspect and manage durable jobs without holding `access:write` (credential
+  // minting / self-update).
+  [WS_METHODS.vibeDurableJobs]: AuthTerminalOperateScope,
   [WS_METHODS.vibeItemDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeClearDone]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeSetWorktreeRetention]: AuthOrchestrationOperateScope,

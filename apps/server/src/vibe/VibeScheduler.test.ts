@@ -83,6 +83,7 @@ import {
   VIBE_PAUSE_COMMAND_PREFIX,
   VibeStore,
   type VibeItemRecord,
+  type VibeReleaseRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { resolveVibeDeployCommit } from "./vibeGit.ts";
@@ -188,6 +189,20 @@ const runGit = (
     env: { ...process.env, ...env },
   });
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+};
+
+/** Commits on a throwaway branch, so the SHA is never an ancestor of `main`. */
+const sideCommit = (repo: string, branch = "side") => {
+  for (const args of [
+    ["checkout", "-q", "-b", branch],
+    ["commit", "-q", "--allow-empty", "--message", branch],
+  ]) {
+    const result = runGit(repo, args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+  }
+  const sha = runGit(repo, ["rev-parse", "HEAD"]).stdout.trim();
+  assert.strictEqual(runGit(repo, ["checkout", "-q", "main"]).exitCode, 0);
+  return sha;
 };
 
 const makeRepository = (root: string) => {
@@ -2916,6 +2931,7 @@ describe("Vibe repository selection", () => {
           [135, "VibeProcessSessions"],
           [136, "VibeProcessKeepOwnerQuestion"],
           [137, "VibePreInstallDrain"],
+          [138, "VibeDeploySupersededBy"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -3885,7 +3901,12 @@ describe("VibeScheduler deploy failure recovery", () => {
             deployQueuePolicy: policy,
           });
           const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
-          const older = yield* ship(world, "v1.0.0", sha);
+          // Under "Newest only" a queued release the newer deploy already contains is
+          // retired when that deploy starts. Only an uncovered one (a commit that is not on
+          // main) can still be held after the newer failure.
+          const covered = policy === "newest" ? yield* ship(world, "v0.9.0", sha) : null;
+          const olderCommit = policy === "newest" ? sideCommit(world.workspaceRoot) : sha;
+          const older = yield* ship(world, "v1.0.0", olderCommit);
           yield* TestClock.adjust(1000);
           const newer = yield* ship(world, "v1.0.1", sha);
           yield* scheduler.drain;
@@ -3898,6 +3919,11 @@ describe("VibeScheduler deploy failure recovery", () => {
           );
           const prior = Option.getOrThrow(yield* store.getRelease(older));
           assert.strictEqual(prior.deployStatus, "queued");
+          if (covered !== null) {
+            const retired = Option.getOrThrow(yield* store.getRelease(covered));
+            assert.strictEqual(retired.deployStatus, null);
+            assert.strictEqual(retired.deploySupersededBy, "v1.0.1");
+          }
           const runningId = VibeReleaseId.make("already-running");
           const otherId = VibeReleaseId.make("other-target");
           if (policy === "newest") {
@@ -3935,6 +3961,12 @@ describe("VibeScheduler deploy failure recovery", () => {
             }
             yield* scheduler.drain;
             assert.lengthOf(turnStarts(world), 1);
+            // The newer deploy failed, but the covered release stays superseded for good.
+            const retired = Option.getOrThrow(yield* store.getRelease(covered!));
+            assert.strictEqual(retired.deployStatus, null);
+            assert.strictEqual(retired.deploySupersededBy, "v1.0.1");
+            const refused = yield* Effect.flip(boards.deployRelease({ releaseId: covered! }));
+            assert.include(refused.message, "superseded by v1.0.1");
             yield* boards.deployRelease({ releaseId: older });
           }
           yield* scheduler.drain;
@@ -4013,6 +4045,12 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.deepStrictEqual(running.deployExecution?.carriedReleases, [
             { releaseId: older, label: "v2.0.0" },
           ]);
+          // The carried release was still waiting out its settle delay; it is retired as
+          // the pinned deploy starts, not left queued behind it.
+          const settled = Option.getOrThrow(yield* store.getRelease(older));
+          assert.strictEqual(settled.deployStatus, null);
+          assert.isNull(settled.deployNotBefore);
+          assert.strictEqual(settled.deploySupersededBy, "v2.0.1");
           const text = lastTurnStart(world).message.text;
           assert.include(text, sha);
           assert.include(text, "v2.0.0");
@@ -4050,7 +4088,7 @@ describe("VibeScheduler deploy failure recovery", () => {
       ),
   );
 
-  it.effect("keeps archived attempts and the first verified carrier after a held retry", () =>
+  it.effect("keeps archived attempts and the first verified carrier after a superseded retry", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
         const boards = yield* VibeBoards;
@@ -4087,13 +4125,16 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* TestClock.adjust(1000);
         const second = yield* ship(world, "v3.0.1", sha);
         yield* finish(second, "failed");
-        assert.strictEqual(
-          Option.getOrThrow(yield* store.getRelease(first)).deployStatus,
-          "approval-required",
-        );
+        // The retry was still queued when v3.0.1 pinned the same commit, so it was retired
+        // as that deploy started and stays retired after v3.0.1 fails.
+        const retired = Option.getOrThrow(yield* store.getRelease(first));
+        assert.strictEqual(retired.deployStatus, null);
+        assert.strictEqual(retired.deploySupersededBy, "v3.0.1");
         yield* boards.deployRelease({ releaseId: second });
         yield* finish(second, "succeeded");
         yield* TestClock.adjust(1000);
+        // Only a newer deploy supersedes: v3.0.2 has the same commit as the deployed v3.0.1
+        // and still deploys.
         const third = yield* ship(world, "v3.0.2", sha);
         yield* finish(third, "succeeded");
         const history = (yield* boards.releaseHistory({ projectId })).releases;
@@ -4106,6 +4147,210 @@ describe("VibeScheduler deploy failure recovery", () => {
           yield* boards.deployAttempts({ projectId, releaseId: first }),
           attempts,
         );
+      }),
+    ),
+  );
+
+  /** Commits on the fixture's `main` and returns the new SHA. */
+  const mainCommit = (repo: string, message: string) => {
+    const result = runGit(repo, ["commit", "-q", "--allow-empty", "--message", message]);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    return runGit(repo, ["rev-parse", "HEAD"]).stdout.trim();
+  };
+
+  /** Creates a shipping release now and lands its single item later, like a slow merge. */
+  const stage = Effect.fn("stageQueueFixture")(function* (world: World, version: string) {
+    const boards = yield* VibeBoards;
+    const board = yield* boards.ensureBoard(projectId);
+    const context = Option.getOrThrow(
+      yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
+    );
+    const { itemId } = yield* boards.createItem({ projectId, title: version, description: "" });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const releaseId = VibeReleaseId.make(`batch-${version}`);
+    const prepared = yield* boards.prepareRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        workspaceRoot: world.workspaceRoot,
+        baseBranch: "main",
+        releaseVersion: version as VibeReleaseRecord["releaseVersion"],
+        status: "shipping",
+        autoApproved: true,
+        itemIds: [itemId],
+        itemTitles: [version],
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: null,
+      }),
+      context,
+      board,
+    );
+    yield* boards.store.withTransaction(boards.recordRelease(prepared));
+    return { itemId, releaseId };
+  });
+  const land = Effect.fn("landQueueFixture")(function* (
+    staged: { readonly itemId: VibeItemId; readonly releaseId: VibeReleaseId },
+    commit: string,
+  ) {
+    const boards = yield* VibeBoards;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* boards.recordReleaseMember(
+      yield* getItem(staged.itemId),
+      { itemId: staged.itemId, status: "landed", commit },
+      now,
+    );
+  });
+  const finishDeploy = Effect.fn("finishDeployFixture")(function* (releaseId: VibeReleaseId) {
+    const boards = yield* VibeBoards;
+    const store = yield* VibeStore;
+    const running = Option.getOrThrow(yield* store.getRelease(releaseId));
+    assert.strictEqual(running.deployStatus, "running");
+    assert.ok(running.deployThreadId);
+    yield* boards.submitDeployResult({
+      threadId: running.deployThreadId,
+      status: "succeeded",
+      summary: "Done",
+    });
+  });
+
+  it.effect(
+    "newest retires a release created before the running newer deploy, with out-of-order shipping",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          // As in the reported board: these deploys were approved under "Every release"
+          // and the board uses "Newest only" by the time the newer deploy starts.
+          yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
+          const repo = world.workspaceRoot;
+          const r1053 = yield* stage(world, "v0.1.1053");
+          yield* TestClock.adjust(1000);
+          const r1052 = yield* stage(world, "v0.1.1052");
+          yield* TestClock.adjust(1000);
+          const r1054 = yield* stage(world, "v0.1.1054");
+          yield* TestClock.adjust(1000);
+          yield* land(r1052, mainCommit(repo, "1052"));
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 1);
+          yield* TestClock.adjust(1000);
+          yield* land(r1053, mainCommit(repo, "1053"));
+          yield* TestClock.adjust(1000);
+          yield* land(r1054, mainCommit(repo, "1054"));
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+          yield* scheduler.drain;
+          // v0.1.1052 only landed an older commit, so it does not cover v0.1.1053.
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(r1053.releaseId)).deployStatus,
+            "queued",
+          );
+          yield* finishDeploy(r1052.releaseId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 2);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(r1054.releaseId)).deployStatus,
+            "running",
+          );
+          const retired = Option.getOrThrow(yield* store.getRelease(r1053.releaseId));
+          assert.strictEqual(retired.deployStatus, null);
+          assert.strictEqual(retired.deploySupersededBy, "v0.1.1054");
+          assert.isNull(retired.deployExecution ?? null);
+          const snapshot = yield* boards.snapshot(projectId);
+          assert.strictEqual(snapshot.activeDeployCount, 1);
+          const entry = snapshot.recentReleases.find(
+            (release) => release.releaseId === r1053.releaseId,
+          );
+          assert.strictEqual(entry?.deploySupersededBy, "v0.1.1054");
+          assert.isTrue(entry?.supersededByDeploy);
+          assert.isFalse(entry?.blockedByNewerDeploy);
+          // It never runs, whether the newer deploy succeeds or a later drain looks again.
+          yield* finishDeploy(r1054.releaseId);
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 2);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(r1053.releaseId)).deploySupersededBy,
+            "v0.1.1054",
+          );
+        }),
+      ),
+  );
+
+  it.effect("repairs a queued release already covered by a running deploy after a restart", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
+        const repo = world.workspaceRoot;
+        const older = yield* ship(world, "v5.0.0", mainCommit(repo, "older"));
+        yield* TestClock.adjust(1000);
+        const uncovered = yield* ship(world, "v5.0.1", sideCommit(repo));
+        yield* TestClock.adjust(1000);
+        const newer = yield* ship(world, "v5.0.2", mainCommit(repo, "newer"));
+        yield* scheduler.drain;
+        assert.lengthOf(turnStarts(world), 1);
+        // The stuck state left by earlier servers: an older release still queued behind
+        // a newer deploy that is already running.
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(older)).deployStatus,
+          "queued",
+        );
+        yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+        const restarted = yield* makeScheduler;
+        yield* restarted.drain;
+        const repaired = Option.getOrThrow(yield* store.getRelease(older));
+        assert.strictEqual(repaired.deployStatus, null);
+        assert.strictEqual(repaired.deploySupersededBy, "v5.0.2");
+        // A release whose commit is not in the running deploy keeps waiting its turn.
+        const waiting = Option.getOrThrow(yield* store.getRelease(uncovered));
+        assert.strictEqual(waiting.deployStatus, "queued");
+        assert.isUndefined(waiting.deploySupersededBy ?? undefined);
+        assert.lengthOf(turnStarts(world), 1);
+        const refused = yield* Effect.flip(boards.deployRelease({ releaseId: older }));
+        assert.include(refused.message, "superseded by v5.0.2");
+        yield* finishDeploy(newer);
+        yield* restarted.drain;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(older)).deploySupersededBy,
+          "v5.0.2",
+        );
+      }),
+    ),
+  );
+
+  it.effect("every keeps an older queued deploy waiting and never retires it as superseded", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, autoDequeue: false, deployMode: "auto" });
+        const repo = world.workspaceRoot;
+        const older = yield* ship(world, "v6.0.0", mainCommit(repo, "older"));
+        yield* TestClock.adjust(1000);
+        const newer = yield* ship(world, "v6.0.1", mainCommit(repo, "newer"));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const waiting = Option.getOrThrow(yield* store.getRelease(older));
+        assert.strictEqual(waiting.deployStatus, "queued");
+        assert.isNull(waiting.deploySupersededBy ?? null);
+        assert.lengthOf(turnStarts(world), 1);
+        yield* finishDeploy(newer);
+        yield* scheduler.drain;
+        const cleared = Option.getOrThrow(yield* store.getRelease(older));
+        assert.strictEqual(cleared.deployStatus, null);
+        assert.isNull(cleared.deploySupersededBy ?? null);
+        assert.lengthOf(turnStarts(world), 1);
+        // History still names the newer deployed release for the person reading it.
+        const entry = (yield* boards.releaseHistory({ projectId })).releases.find(
+          (release) => release.releaseId === older,
+        );
+        assert.isTrue(entry?.supersededByDeploy);
+        assert.strictEqual(entry?.deploySupersededBy, "v6.0.1");
       }),
     ),
   );
@@ -8317,6 +8562,11 @@ describe("VibeBoards", () => {
           title: "Merged folder",
           description: "",
         });
+        const archivedNoCheckoutItem = yield* boards.createItem({
+          projectId,
+          title: "Resolved deploy recovery without checkout",
+          description: "",
+        });
 
         const saveStatus = (
           itemId: VibeItemId,
@@ -8335,6 +8585,7 @@ describe("VibeBoards", () => {
         yield* saveStatus(shippedWorktreeItem.itemId, "done", "worktree");
         yield* saveStatus(doneFolderItem.itemId, "done", "folder");
         yield* saveStatus(mergedFolderItem.itemId, "done", "folder", "deadbeef");
+        yield* saveStatus(archivedNoCheckoutItem.itemId, "done", null, null);
 
         const baseRelease = {
           projectId,
@@ -8560,6 +8811,17 @@ describe("VibeBoards", () => {
         const summary = overview.boards[0];
         assert.ok(summary?.attentionItems && summary.attentionItems.length === 1);
         assert.strictEqual(summary.attentionItems[0]?.kind, "usage-limit");
+
+        // While a board's Builder/Advisor is paused on a usage limit, keep queued items
+        // waiting cleanly in Queue instead of churning through the queue into doomed worktrees.
+        const waitingNext = yield* boards.createItem({
+          projectId,
+          title: "Stay queued during usage limit",
+          description: "Should wait until model switches.",
+        });
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(waitingNext.itemId)).status, "queued");
+        assert.isNull((yield* getItem(waitingNext.itemId)).worktreePath);
 
         // Switching the Builder model automatically revives the usage-paused item.
         yield* boards.updateBoard({ projectId, modelSelection: fallbackModel });
@@ -13103,6 +13365,68 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       ).length;
 
     it.effect(
+      "dismisses orphaned pending user-input requests when settling a Done Vibe item's idle thread",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          const sql = yield* SqlClient.SqlClient;
+          const item = yield* startItem(world, "Accepted with open question");
+          const threadId = item.workerThreadId!;
+          const reqId = "req-stale-done-item";
+          yield* askOwner(world, threadId, reqId, "Accept this item on the board?");
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* sql`
+            INSERT INTO projection_threads
+              (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode,
+               is_side_chat, pending_approval_count, pending_user_input_count)
+            VALUES (${threadId}, ${projectId}, 'Worker', ${now}, ${now}, 'full-access', 'agent', 0, 0, 1)
+            ON CONFLICT(thread_id) DO UPDATE SET pending_user_input_count = 1, settled_override = NULL, settled_at = NULL
+          `;
+          const shell = world.shells.get(threadId)!;
+          world.shells.set(threadId, {
+            ...shell,
+            session: {
+              threadId,
+              status: "stopped",
+              providerName: "mock",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: now,
+            } as never,
+            hasPendingUserInput: true,
+          });
+          const record = yield* getItem(item.itemId);
+          yield* store.saveItem({
+            ...record,
+            status: "done",
+            completedAt: now,
+            updatedAt: now,
+          });
+          yield* scheduler.drain;
+          const dismissed = world.commands.find(
+            (command) =>
+              command.type === "thread.activity.append" &&
+              command.threadId === threadId &&
+              command.activity.kind === "user-input.resolved" &&
+              (command.activity.payload as Record<string, unknown>)?.requestId === reqId,
+          );
+          assert.ok(
+            dismissed,
+            "expected stale user-input request to be dismissed when settling Done item",
+          );
+          const settled = world.commands.find(
+            (command) => command.type === "thread.settle" && command.threadId === threadId,
+          );
+          assert.ok(settled, "expected Done item thread to settle cleanly");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
       "moves a Builder to Needs you with its question once the card outlasts the bound, frees the slot, and resumes the same turn when answered",
       () => {
         const world = newWorld();
@@ -13729,12 +14053,20 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* store.saveItem({ ...blockerRecord, mergePriority: true });
 
         // Accept second while priorityBlocker owns mergePriority: must succeed immediately
-        // instead of failing with "Resolve the priority blocker".
+        // instead of failing with "Resolve the priority blocker", and note the holding item.
         const accepted = yield* boards.acceptItem({
           itemId: second.itemId,
           shipImmediately: true,
         });
         assert.strictEqual(accepted.status, "merging");
+        const acceptNotes = (yield* boards.itemDetail(second.itemId)).notes;
+        assert.isTrue(
+          acceptNotes.some(
+            (n) =>
+              n.text.includes(`Priority merge blocker (${priorityBlocker.itemId})`) &&
+              n.text.includes("move it to the queue to release the hold"),
+          ),
+        );
 
         // While priorityBlocker holds mergePriority, stepMerging must wait instead of
         // merging second ahead of the priority blocker.
@@ -13752,6 +14084,315 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(second.itemId)).status, "done");
         assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), true);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "priority-merge refusals name the holding item and how to release it, moveItem releases the hold, and kicked-back releases leave shipping",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-priority-named-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 3,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const holder = yield* startItem(world, "Fix auth race");
+        NodeFS.writeFileSync(NodePath.join(holder.worktreePath!, "auth.txt"), "v1\n");
+        const stagedOther = yield* startItem(world, "Ready staged item");
+        NodeFS.writeFileSync(NodePath.join(stagedOther.worktreePath!, "staged.txt"), "ok\n");
+        const needsYouItem = yield* startItem(world, "Paused merge item");
+
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, holder.itemId),
+          passingGrades,
+        );
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, stagedOther.itemId),
+          passingGrades,
+        );
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          itemIds: [holder.itemId],
+          releaseVersion: "v2.0.0",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(holder.itemId);
+        assert.ok(auditing.releaseThreadId);
+
+        // Put needsYouItem into merge-blocked so retryItem("front") hits requireActivation.
+        const needsYouRecord = yield* getItem(needsYouItem.itemId);
+        yield* store.saveItem({
+          ...needsYouRecord,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "Merge conflict on target.",
+            at: needsYouRecord.updatedAt,
+          },
+        });
+
+        // Release Agent kicks holder back -> holder holds mergePriority, and its release
+        // leaves "shipping" and becomes "changes-requested".
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Fix race condition before landing.",
+          issues: "Guard concurrent refresh.",
+        });
+        const kicked = yield* getItem(holder.itemId);
+        assert.strictEqual(kicked.status, "working");
+        assert.strictEqual(kicked.mergePriority, true);
+        const kickedRelease = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(kickedRelease.status, "changes-requested");
+        const previewAfterKick = yield* boards.releasePreview(projectId);
+        assert.strictEqual(
+          previewAfterKick.recentReleases.find((r) => r.releaseId === releaseId)?.status,
+          "changes-requested",
+        );
+
+        const queuedOther = yield* boards.createItem({
+          projectId,
+          title: "Queued follow-up",
+          description: "",
+        });
+        assert.strictEqual(queuedOther.status, "queued");
+
+        // Every blocked requireActivation caller names the holding item and how to release the hold.
+        const expectedBlocker = `Fix auth race (${holder.itemId}) is a priority merge and must land first; move it to the queue to release the hold.`;
+        const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
+        assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(startErr.message, expectedBlocker);
+
+        const retryErr = yield* Effect.flip(boards.retryItem(needsYouItem.itemId, "front"));
+        assert.strictEqual(retryErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(retryErr.message, expectedBlocker);
+
+        const shipErr = yield* Effect.flip(
+          boards.shipRelease({ projectId, itemIds: [stagedOther.itemId] }),
+        );
+        assert.strictEqual(shipErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(shipErr.message, expectedBlocker);
+
+        const rejectErr = yield* Effect.flip(
+          boards.rejectReleaseItem({ itemId: stagedOther.itemId, feedback: "Needs tweak" }),
+        );
+        assert.strictEqual(rejectErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(rejectErr.message, expectedBlocker);
+
+        // Moving the holding item to the queue releases mergePriority, settles its
+        // changes-requested release as cancelled, and unblocks startItem on other work.
+        const moved = yield* boards.moveItem({
+          itemId: holder.itemId,
+          beforeItemId: null,
+        });
+        assert.strictEqual(moved.status, "queued");
+        assert.strictEqual(moved.mergePriority, false);
+        const cancelledRelease = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(cancelledRelease.status, "cancelled");
+        assert.deepStrictEqual(cancelledRelease.memberOutcomes, [
+          { itemId: holder.itemId, status: "cancelled" },
+        ]);
+
+        const startedAfterRelease = yield* boards.startItem(queuedOther.itemId);
+        assert.strictEqual(startedAfterRelease.status, "working");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "kicked-back release transitions shipping -> changes-requested -> shipping -> shipped across re-review",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-kickback-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const item = yield* startItem(world, "Release audit item");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "v1\n");
+        yield* gradeAndSettle(world, yield* handInAndOpenReview(world, item.itemId), passingGrades);
+
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          releaseVersion: "v3.1.0",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.ok(auditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Polish before shipping.",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        // Builder fixes and passes re-review -> item resumes merging and release returns to shipping.
+        yield* scheduler.drain;
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "v2\n");
+        yield* gradeAndSettle(world, yield* handInAndOpenReview(world, item.itemId), passingGrades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+
+        yield* scheduler.drain;
+        const reAuditing = yield* getItem(item.itemId);
+        assert.ok(reAuditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: reAuditing.releaseThreadId,
+          verdict: "approve",
+          summary: "Clean now.",
+        });
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.ok(landed.mergedCommit);
+        const shipped = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(shipped.status, "shipped");
+        assert.strictEqual(shipped.releaseVersion, "v3.1.0");
+        assert.deepStrictEqual(shipped.landedCommits, [landed.mergedCommit]);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "moveItem preserves mergePriority and open release on a kicked-back deploy-recovery item",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-recovery-move-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 2,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const recovery = yield* startItem(world, "Fix staging deploy");
+        NodeFS.writeFileSync(NodePath.join(recovery.worktreePath!, "fix.txt"), "v1\n");
+
+        // Pass review -> stage -> attach deployRecovery + mergePriority -> ship -> Release Agent kicks back.
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, recovery.itemId),
+          passingGrades,
+        );
+        const stagedRecovery = yield* getItem(recovery.itemId);
+        assert.strictEqual(stagedRecovery.status, "ready-to-release");
+        yield* store.saveItem({
+          ...stagedRecovery,
+          mergePriority: true,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("failed-rel-1"),
+            targetBranch: "main",
+            deployThreadId: ThreadId.make("vibe-deploy:failed-rel-1"),
+            failedAt: stagedRecovery.createdAt,
+            manual: false,
+          },
+        });
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          itemIds: [recovery.itemId],
+          releaseVersion: "v3.2.0",
+        });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(recovery.itemId);
+        assert.ok(auditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Verify deploy script.",
+        });
+        assert.strictEqual((yield* getItem(recovery.itemId)).releaseDecision, "changes-requested");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        const queuedOther = yield* boards.createItem({
+          projectId,
+          title: "Unrelated queued item",
+          description: "",
+        });
+
+        // Moving the kicked-back deploy-recovery item to Queue must NOT clear mergePriority
+        // or cancel its release; the deploy-recovery board hold stays active.
+        const moved = yield* boards.moveItem({
+          itemId: recovery.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+        assert.strictEqual(moved.status, "queued");
+        assert.strictEqual(moved.mergePriority, true);
+        assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
+        assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
+        assert.include(startErr.message, `Fix staging deploy (${recovery.itemId})`);
+        assert.include(startErr.message, "priority deploy recovery item");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -14681,7 +15322,7 @@ describe("VibeScheduler pre-install drain", () => {
 
 describe("review loop stops", () => {
   const runtimeBrief = "## Acceptance\n- [execution] Targeted typecheck and lint pass";
-  const runnerReady: RunnerGate = { provenReceipts: new Set(), blockers: [], available: true };
+  const runnerReady: RunnerGate = { provenReceipts: new Map(), blockers: [], available: true };
   // What a reviewer submits when the only gap is runtime proof it cannot obtain.
   const verificationGrades: ReadonlyArray<VibeDisciplineGrade> = [
     { discipline: "Programming", grade: "A", findings: "" },
@@ -15076,4 +15717,188 @@ describe("review loop stops", () => {
       assert.strictEqual(budget.reviewRoundLimit, 1 + VIBE_DEFAULT_MAX_REVIEW_ROUNDS);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "refuses untracked x.tar at hand-in, review start, and accept while still committing a modified tracked .tgz",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          // Track an archive on main before creating the item worktree.
+          NodeFS.mkdirSync(NodePath.join(world.workspaceRoot, "apps", "mobile", "deps"), {
+            recursive: true,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(world.workspaceRoot, "apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v1\n",
+          );
+          gitOutput(world.workspaceRoot, "add", "--all");
+          gitOutput(world.workspaceRoot, "commit", "--message", "track mobile tgz");
+
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world);
+          assert.ok(item.workerThreadId && item.worktreePath && item.promptMessageId);
+          const { worktreePath } = item;
+
+          // Modify the tracked archive and also drop a new untracked x.tar.
+          NodeFS.writeFileSync(
+            NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v2\n",
+          );
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
+
+          // 1. Hand-in is refused while untracked x.tar exists.
+          const refusedSubmit = yield* Effect.result(
+            boards.submitWork({ threadId: item.workerThreadId, summary: "Done." }),
+          );
+          assert.strictEqual(refusedSubmit._tag, "Failure");
+          if (refusedSubmit._tag === "Failure") {
+            assert.include(refusedSubmit.failure.message, "x.tar");
+          }
+
+          // 2. Remove x.tar to hand in, then re-introduce x.tar before startReview commits leftovers.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Done." });
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "tar header bytes\n");
+          yield* settleTurn(world, {
+            threadId: item.workerThreadId,
+            messageId: item.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const blocked = yield* getItem(item.itemId);
+          assert.strictEqual(blocked.status, "needs-you");
+          assert.strictEqual(blocked.attention?.kind, "review-not-submitted");
+          assert.include(blocked.attention?.message ?? "", "x.tar");
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+          // The builder's real tracked edit is preserved on disk rather than dropped.
+          assert.strictEqual(
+            NodeFS.readFileSync(NodePath.join(worktreePath, "apps/mobile/deps/pkg.tgz"), "utf8"),
+            "tracked tgz v2\n",
+          );
+
+          // 3. Accepting while x.tar is still untracked also refuses and reports x.tar.
+          const refusedAccept = yield* Effect.result(boards.acceptItem({ itemId: item.itemId }));
+          assert.strictEqual(refusedAccept._tag, "Failure");
+          if (refusedAccept._tag === "Failure") {
+            assert.include(refusedAccept.failure.message, "x.tar");
+          }
+
+          // 4. Delete x.tar and retry: the modified tracked .tgz commits cleanly and review opens.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+          yield* scheduler.drain; // claim
+          yield* scheduler.drain; // resume prompt
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.ok(resumed.workerThreadId && resumed.promptMessageId);
+          yield* boards.submitWork({
+            threadId: resumed.workerThreadId,
+            summary: "Cleaned archive.",
+          });
+          yield* settleTurn(world, {
+            threadId: resumed.workerThreadId,
+            messageId: resumed.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.strictEqual(
+            gitOutput(worktreePath, "show", "HEAD:apps/mobile/deps/pkg.tgz"),
+            "tracked tgz v2",
+          );
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+          const review = Option.getOrThrow(yield* store.latestReview(item.itemId));
+          assert.strictEqual(review.status, "running");
+        }),
+      ),
+  );
+
+  it.effect(
+    "blocks review approval and landing cleanly without a changed loop when an untracked archive appears",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world);
+          assert.ok(item.worktreePath);
+          const { worktreePath } = item;
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "app.txt"), "built\n");
+
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Looks good.",
+            evidence: yield* passingEvidence(review.reviewerThreadId),
+          });
+          // Drop an untracked archive during review before the passing verdict settles.
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "stray archive\n");
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* drainSettled;
+
+          // Stops in review-commit-blocked reporting x.tar rather than looping in reviewer-edited.
+          const blocked = yield* getItem(item.itemId);
+          assert.strictEqual(blocked.status, "needs-you");
+          assert.strictEqual(blocked.attention?.kind, "review-commit-blocked");
+          assert.include(blocked.attention?.message ?? "", "x.tar");
+          assert.notInclude(
+            gitOutput(worktreePath, "ls-tree", "-r", "--name-only", "HEAD"),
+            "x.tar",
+          );
+
+          // Retrying while x.tar is still present stays review-commit-blocked (never a changed loop).
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "reviewing");
+          yield* scheduler.drain;
+          const stillBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(stillBlocked.status, "needs-you");
+          assert.strictEqual(stillBlocked.attention?.kind, "review-commit-blocked");
+          assert.include(stillBlocked.attention?.message ?? "", "x.tar");
+
+          // Removing x.tar and retrying advances cleanly to merging/landing.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "reviewing");
+          yield* scheduler.drain;
+
+          // Switch to manual release? No, auto-merge moves it to merging; drop x.tar again right
+          // before merge admission to prove landing also blocks cleanly without invalidating review.
+          const afterReview = yield* getItem(item.itemId);
+          assert.strictEqual(afterReview.status, "merging");
+          NodeFS.writeFileSync(NodePath.join(worktreePath, "x.tar"), "stray merge archive\n");
+          yield* scheduler.drain;
+
+          const mergeBlocked = yield* getItem(item.itemId);
+          assert.strictEqual(mergeBlocked.status, "needs-you");
+          assert.strictEqual(mergeBlocked.attention?.kind, "merge-blocked");
+          assert.include(mergeBlocked.attention?.message ?? "", "x.tar");
+
+          // Deleting x.tar and retrying merge finishes and lands on main without re-review.
+          NodeFS.unlinkSync(NodePath.join(worktreePath, "x.tar"));
+          assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "merging");
+          yield* scheduler.drain;
+          const landed = yield* getItem(item.itemId);
+          assert.strictEqual(landed.status, "done");
+          assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:app.txt"), "built");
+          assert.notInclude(
+            gitOutput(world.workspaceRoot, "ls-tree", "-r", "--name-only", "main"),
+            "x.tar",
+          );
+        }),
+      ),
+  );
 });

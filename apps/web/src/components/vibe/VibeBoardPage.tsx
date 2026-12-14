@@ -72,6 +72,7 @@ import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/proje
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibePriorityBlockerRefusal,
   formatVibeResourceWaitLabel,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
@@ -1044,6 +1045,7 @@ function VibeItemCard({
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
+  mergeHoldTooltip,
   isOverlay,
 }: {
   readonly item: VibeItem;
@@ -1064,6 +1066,7 @@ function VibeItemCard({
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly mergeHoldTooltip?: string | null | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
@@ -1116,9 +1119,18 @@ function VibeItemCard({
             Ready to release
           </span>
         ) : item.status === "merging" ? (
-          <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-            {item.releaseThreadId ? "Release audit…" : "Merging…"}
-          </span>
+          mergeHoldTooltip ? (
+            <span
+              title={mergeHoldTooltip}
+              className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+            >
+              Waiting to merge
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              {item.releaseThreadId ? "Release audit…" : "Merging…"}
+            </span>
+          )
         ) : (item.status === "working" || item.status === "reviewing") &&
           item.releaseApprovedAt != null ? (
           <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
@@ -3679,6 +3691,16 @@ export function VibeBoardPage({
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
         : "Other board work is paused until the blocker is resolved.");
+  const namedHoldMessage =
+    acceptHoldMessage ??
+    (blocker
+      ? formatVibePriorityBlockerRefusal({
+          itemId: blocker.itemId,
+          title: blocker.title,
+          isDeployRecovery: blocker.deployRecovery != null,
+          isCapacityHold: blocker.deployRecovery?.capacityHold === true,
+        })
+      : queueHoldMessage);
   const handleStartQueuedItem = async (
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
@@ -4324,7 +4346,7 @@ export function VibeBoardPage({
                         render={
                           <Button
                             type="button"
-                            size="icon-xs"
+                            size="xs"
                             variant="outline"
                             disabled={autoTaggingBoard || autoTagRunning}
                             aria-label={
@@ -4333,7 +4355,7 @@ export function VibeBoardPage({
                                 : "Auto-tag untagged items"
                             }
                             className={cn(
-                              "h-7 w-auto shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:w-auto sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:size-7 md:rounded-[10px] md:px-0 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                              "h-7 shrink-0 gap-1 px-1 text-[11px] sm:h-7 sm:text-[11px] @min-[440px]/header-actions:max-md:px-2 md:gap-1.5 md:rounded-[10px] md:px-2.5 md:text-xs [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
                               TOOLBAR_CONTROL_OUTLINE_SURFACE,
                             )}
                             onClick={() => void handleAutoTagBoard()}
@@ -4344,7 +4366,7 @@ export function VibeBoardPage({
                           className="hidden size-3.5 @min-[440px]/header-actions:block md:block"
                           aria-hidden="true"
                         />
-                        <span className="md:hidden">Auto-tag</span>
+                        <span>Auto-tag</span>
                       </TooltipTrigger>
                       <TooltipPopup>
                         {autoTagRunning
@@ -5704,7 +5726,7 @@ export function VibeBoardPage({
                         const startDisabled =
                           itemHeld || itemBusy || (slotsFull && swappableActiveItems.length === 0);
                         const startTooltip = itemHeld
-                          ? queueHoldMessage
+                          ? namedHoldMessage
                           : slotsFull && swappableActiveItems.length === 0
                             ? "All agent slots are currently busy with items that cannot be swapped."
                             : slotsFull
@@ -6118,6 +6140,9 @@ export function VibeBoardPage({
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                         tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
+                        mergeHoldTooltip={
+                          item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
+                        }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                       />
                     ))}
@@ -6281,7 +6306,7 @@ export function VibeBoardPage({
               ? (keep) => void changeRetention(selectedItem.itemId, keep)
               : undefined
           }
-          activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
+          activationHold={heldByBlocker(selectedItem) ? namedHoldMessage : null}
           acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}

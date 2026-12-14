@@ -1478,4 +1478,144 @@ describe("Vibe host resource leases", () => {
         }
       }),
   );
+
+  it.effect(
+    "demotes granted leases on usage-limited boards and skips them until quota recovers so other running projects are not starved",
+    () =>
+      Effect.gen(function* () {
+        const dirs = makeTempDirs();
+        try {
+          const world = makeWorld(dirs.rootA, dirs.rootB);
+          const layer = buildServerLayer({ world, runtimeEpoch: "epoch-1" });
+
+          yield* Effect.gen(function* () {
+            yield* runMigrations();
+            const store = yield* VibeStore;
+            const boards = yield* VibeBoards;
+            const scheduler = yield* VibeScheduler;
+
+            yield* boards.updateBoard({
+              projectId: projectA,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                { name: VibeHostResourceName.make("gpu-slot"), capacity: NonNegativeInt.make(1) },
+              ],
+            });
+            yield* boards.updateBoard({
+              projectId: projectB,
+              maxConcurrentAgents: NonNegativeInt.make(2),
+              hostResources: [
+                { name: VibeHostResourceName.make("gpu-slot"), capacity: NonNegativeInt.make(1) },
+              ],
+            });
+
+            const itemA1 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A initial holder",
+              description: "Holds GPU",
+            });
+            const itemA2 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A waiter",
+              description: "Waits #1",
+            });
+            const itemA3 = yield* boards.createItem({
+              projectId: projectA,
+              title: "Project A usage-limited item",
+              description: "Hits provider usage limit",
+            });
+            const itemB1 = yield* boards.createItem({
+              projectId: projectB,
+              title: "Project B running waiter",
+              description: "Waits #2 on healthy board",
+            });
+
+            yield* drainTimes(scheduler, 3);
+            let snapA = yield* boards.snapshot(projectA);
+            let snapB = yield* boards.snapshot(projectB);
+            const threadA1 = snapA.items.find((i) => i.itemId === itemA1.itemId)!.workerThreadId!;
+            const threadA2 = snapA.items.find((i) => i.itemId === itemA2.itemId)!.workerThreadId!;
+            const threadB1 = snapB.items.find((i) => i.itemId === itemB1.itemId)!.workerThreadId!;
+
+            assert.strictEqual(
+              (yield* callResourceLease(threadA1, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "granted",
+            );
+            assert.strictEqual(
+              (yield* callResourceLease(threadA2, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadA2);
+            assert.strictEqual(
+              (yield* callResourceLease(threadB1, { action: "request", resource: "gpu-slot" }))
+                .result.status,
+              "waiting",
+            );
+            finishWorkerTurn(world, threadB1);
+
+            // Fill Project A's 2nd slot with itemA3 so itemA2 stays granted (not yet claimed) on release.
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* boards.snapshot(projectA)).items.find((i) => i.itemId === itemA3.itemId)
+                ?.status,
+              "working",
+            );
+
+            // A1 releases -> A2 is granted while Project A is healthy.
+            yield* callResourceLease(threadA1, { action: "release", resource: "gpu-slot" });
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
+
+            // Now itemA3 hits a Builder provider usage limit on Project A.
+            const storedA3 = Option.getOrThrow(yield* store.getItem(itemA3.itemId));
+            yield* store.saveItem({
+              ...storedA3,
+              status: "needs-you",
+              attention: {
+                kind: "usage-limit",
+                message: "Builder paused on a usage limit. Switch models or retry later.",
+                at: "2026-12-14T18:00:00.000Z",
+              },
+              updatedAt: "2026-12-14T18:00:00.000Z",
+            });
+            yield* boards.reconcileResourceLeases();
+
+            // A2 MUST demote back to waiting (preserving FIFO seq) and running Project B's B1 MUST be granted!
+            snapB = yield* boards.snapshot(projectB);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB1.itemId);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.state, "granted");
+            assert.strictEqual(snapB.hostResources?.[0]?.queue[0]?.itemId, itemA2.itemId);
+
+            // Project B claims B1 into working.
+            yield* scheduler.drain;
+            snapB = yield* boards.snapshot(projectB);
+            assert.strictEqual(
+              snapB.items.find((i) => i.itemId === itemB1.itemId)?.status,
+              "working",
+            );
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.itemId, itemB1.itemId);
+            assert.strictEqual(snapB.hostResources?.[0]?.holders[0]?.state, "held");
+
+            // While Project A is STILL usage-limited, B1 releasing must NOT promote A2 into an unclaimable granted state.
+            yield* callResourceLease(threadB1, { action: "release", resource: "gpu-slot" });
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders.length, 0);
+            assert.strictEqual(snapA.hostResources?.[0]?.queue[0]?.itemId, itemA2.itemId);
+
+            // Clearing the usage-limited item via retry immediately makes Project A claimable again and promotes A2!
+            yield* boards.retryItem(itemA3.itemId, "front");
+            snapA = yield* boards.snapshot(projectA);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders.length, 1);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.itemId, itemA2.itemId);
+            assert.strictEqual(snapA.hostResources?.[0]?.holders[0]?.state, "granted");
+          }).pipe(Effect.provide(layer));
+        } finally {
+          dirs.cleanup();
+        }
+      }),
+  );
 });

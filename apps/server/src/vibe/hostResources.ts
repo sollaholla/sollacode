@@ -256,6 +256,18 @@ function isProcessSessionDeadForLease(input: {
   return false;
 }
 
+/**
+ * Matches boards where the Builder or Advisor model is paused on a provider usage limit,
+ * keeping `VibeScheduler.claim()` and `reconcileHostResourceLeasesTx()` in lockstep so
+ * usage-limited boards do not hold unclaimable granted leases and starve other projects.
+ */
+export function isVibeUsageLimitedAttention(attention: VibeItemRecord["attention"]): boolean {
+  return (
+    attention?.kind === "usage-limit" &&
+    /^(?:Builder|Advisor) paused on a usage limit/u.test(attention.message)
+  );
+}
+
 export interface HostResourceReconcileOutcome {
   readonly changedProjects: ReadonlySet<ProjectId>;
   readonly promotedAny: boolean;
@@ -304,6 +316,7 @@ export const reconcileHostResourceLeasesTx = (input: {
 
     const pendingInterruptsCache = new Map<ProjectId, boolean>();
     const blockerCache = new Map<ProjectId, VibeItemId | null>();
+    const usageLimitedCache = new Map<ProjectId, boolean>();
     const isWaiterClaimable = (
       projectId: ProjectId,
       itemId: VibeItemId,
@@ -313,6 +326,13 @@ export const reconcileHostResourceLeasesTx = (input: {
         const board = boardByProject.get(projectId);
         if (!board || board.status !== "running") return false;
         if (!findConfiguredBoardResource(board, resourceName)) return false;
+        let usageLimited = usageLimitedCache.get(projectId);
+        if (usageLimited === undefined) {
+          const paused = yield* store.listProjectItemsByStatus(projectId, ["needs-you"]);
+          usageLimited = paused.some((entry) => isVibeUsageLimitedAttention(entry.attention));
+          usageLimitedCache.set(projectId, usageLimited);
+        }
+        if (usageLimited) return false;
         let hasInterrupts = pendingInterruptsCache.get(projectId);
         if (hasInterrupts === undefined) {
           hasInterrupts = yield* store.hasPendingInterrupts(projectId);

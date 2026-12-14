@@ -1,4 +1,4 @@
-import { WS_METHODS, AuthTerminalOperateScope } from "@t3tools/contracts";
+import { WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -100,17 +100,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
-      // Two gates on purpose: the RPC scope (RpcAuthorization) admits only
-      // administrative sessions, and since a job runs a host command, the
-      // session must also hold terminal rights.
+      // Gated by `terminal:operate` in RpcAuthorization because durable jobs
+      // inspect and run host commands in the item's checkout.
       [WS_METHODS.vibeDurableJobs]: (input) =>
-        observeRpcEffect(
-          WS_METHODS.vibeDurableJobs,
-          ctx.authorizeEffect(AuthTerminalOperateScope, boards.durableJobs(input)),
-          {
-            "rpc.aggregate": "vibe-item",
-          },
-        ),
+        observeRpcEffect(WS_METHODS.vibeDurableJobs, boards.durableJobs(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeItemDetail]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemDetail, boards.itemDetail(input.itemId), {
           "rpc.aggregate": "vibe-item",
