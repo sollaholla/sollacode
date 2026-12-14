@@ -660,10 +660,13 @@ describe("host-worktree verification security and isolation", () => {
 
       const verifyScript = [
         "const fs = require('node:fs');",
+        "const os = require('node:os');",
+        "const path = require('node:path');",
         "if (fs.readFileSync('value.txt', 'utf8').trim() !== 'reviewed-commit') process.exit(2);",
         "if (fs.existsSync('uncommitted.txt')) process.exit(3);",
         "if (process.env.T3CODE_TEST_SECRET_TOKEN) process.exit(4);",
-        "console.log('verified-ok');",
+        `if (path.resolve(os.tmpdir()).startsWith(${JSON.stringify(NodePath.resolve(runsDirectory))})) process.exit(5);`,
+        "console.log('verified-ok TMP=' + os.tmpdir());",
       ].join(" ");
       const cmd: VerificationCommand = {
         id: "adhoc-host-check",
@@ -707,10 +710,13 @@ describe("host-worktree verification security and isolation", () => {
         }),
         true,
       );
-      // Disposable worktree must be removed and pruned from git worktree list.
+      // Disposable worktree and per-run host temp dir must be removed and pruned.
       const worktreeList = git(repo, "worktree", "list");
       NodeAssert.equal(worktreeList.includes(passed.receiptId), false);
       NodeAssert.equal(NodeFS.existsSync(NodePath.join(runsDirectory, passed.receiptId)), false);
+      const tmpMatch = /TMP=(.+)$/mu.exec(passed.stdoutTail ?? "");
+      NodeAssert.ok(tmpMatch?.[1], "expected TMP path in verification output");
+      NodeAssert.equal(NodeFS.existsSync(tmpMatch[1].trim()), false);
 
       // Mutating the Builder's worktree during verification must fail the receipt.
       const mutateScript = `require('node:fs').writeFileSync(${JSON.stringify(NodePath.join(builderWt, "value.txt"))}, 'tampered\\n')`;
