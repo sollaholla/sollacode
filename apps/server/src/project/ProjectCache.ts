@@ -96,7 +96,7 @@ def digest(value):
     return type(value) is str and re.fullmatch(r'(?:[0-9a-f]{32}|[0-9a-f]{64}|-?[0-9]{1,20})',value)
 
 def source(value):
-    return type(value) is str and re.fullmatch(r'[\w@./+ -]{1,1024}\.(?:[cm]?[jt]sx?|json)',value)
+    return type(value) is str and re.fullmatch(r'[\w@./+=()\[\]$~ -]{1,1024}\.(?:[cm]?[jt]sx?|json|css|svg|png|webp|ico|wasm|txt|md)',value)
 
 def compiler(data):
     allowed = {'version','fileNames','fileInfos','root','options','affectedFilesPendingEmit',
@@ -177,6 +177,9 @@ def compiler(data):
                     return False
             elif key=='root' and type(row) is list:
                 if len(row)!=2 or not all(map(index,row)) or row[0]>row[1]:
+                    return False
+            elif key=='affectedFilesPendingEmit' and type(row) is list:
+                if len(row)!=2 or not index(row[0]) or type(row[1]) is not int or not 0<=row[1]<=255:
                     return False
             elif not index(row):
                 return False

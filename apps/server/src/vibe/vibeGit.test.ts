@@ -1895,11 +1895,16 @@ describe("inspectVibeItemChanges", () => {
           "apps/server/tsconfig.tsbuildinfo",
           yield* encodeUnknownJson({
             version: "7.0.0-dev+effect-tsgo.0.13.2",
-            fileNames: ["./src/index.ts"],
+            fileNames: [
+              "./src/routes/settings.$.tsx",
+              "../../node_modules/.pnpm/pkg@1.0.0_patch_hash=abcd/node_modules/pkg/index.d.ts",
+            ],
             fileInfos: [
               { version: "a".repeat(32), affectsGlobalScope: true, impliedNodeFormat: 1 },
+              { version: "b".repeat(32) },
             ],
             root: [1],
+            affectedFilesPendingEmit: [[1, 17]],
             options: { strict: true, verbatimModuleSyntax: true, module: 199 },
           }),
         );
