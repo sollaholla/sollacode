@@ -13729,12 +13729,20 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* store.saveItem({ ...blockerRecord, mergePriority: true });
 
         // Accept second while priorityBlocker owns mergePriority: must succeed immediately
-        // instead of failing with "Resolve the priority blocker".
+        // instead of failing with "Resolve the priority blocker", and note the holding item.
         const accepted = yield* boards.acceptItem({
           itemId: second.itemId,
           shipImmediately: true,
         });
         assert.strictEqual(accepted.status, "merging");
+        const acceptNotes = (yield* boards.itemDetail(second.itemId)).notes;
+        assert.isTrue(
+          acceptNotes.some(
+            (n) =>
+              n.text.includes(`Priority merge blocker (${priorityBlocker.itemId})`) &&
+              n.text.includes("move it to the queue to release the hold"),
+          ),
+        );
 
         // While priorityBlocker holds mergePriority, stepMerging must wait instead of
         // merging second ahead of the priority blocker.
@@ -13752,6 +13760,220 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(second.itemId)).status, "done");
         assert.strictEqual(NodeFS.existsSync(NodePath.join(repo, "accepted-change.txt")), true);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "priority-merge refusals name the holding item and how to release it, moveItem releases the hold, and kicked-back releases leave shipping",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-priority-named-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 3,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const holder = yield* startItem(world, "Fix auth race");
+        NodeFS.writeFileSync(NodePath.join(holder.worktreePath!, "auth.txt"), "v1\n");
+        const stagedOther = yield* startItem(world, "Ready staged item");
+        NodeFS.writeFileSync(NodePath.join(stagedOther.worktreePath!, "staged.txt"), "ok\n");
+        const needsYouItem = yield* startItem(world, "Paused merge item");
+
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, holder.itemId),
+          passingGrades,
+        );
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, stagedOther.itemId),
+          passingGrades,
+        );
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          itemIds: [holder.itemId],
+          releaseVersion: "v2.0.0",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(holder.itemId);
+        assert.ok(auditing.releaseThreadId);
+
+        // Put needsYouItem into merge-blocked so retryItem("front") hits requireActivation.
+        const needsYouRecord = yield* getItem(needsYouItem.itemId);
+        yield* store.saveItem({
+          ...needsYouRecord,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "Merge conflict on target.",
+            at: needsYouRecord.updatedAt,
+          },
+        });
+
+        // Release Agent kicks holder back -> holder holds mergePriority, and its release
+        // leaves "shipping" and becomes "changes-requested".
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Fix race condition before landing.",
+          issues: "Guard concurrent refresh.",
+        });
+        const kicked = yield* getItem(holder.itemId);
+        assert.strictEqual(kicked.status, "working");
+        assert.strictEqual(kicked.mergePriority, true);
+        const kickedRelease = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(kickedRelease.status, "changes-requested");
+        const previewAfterKick = yield* boards.releasePreview(projectId);
+        assert.strictEqual(
+          previewAfterKick.recentReleases.find((r) => r.releaseId === releaseId)?.status,
+          "changes-requested",
+        );
+
+        const queuedOther = yield* boards.createItem({
+          projectId,
+          title: "Queued follow-up",
+          description: "",
+        });
+        assert.strictEqual(queuedOther.status, "queued");
+
+        // Every blocked requireActivation caller names the holding item and how to release the hold.
+        const expectedBlocker = `Fix auth race (${holder.itemId}) is a priority merge and must land first; move it to the queue to release the hold.`;
+        const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
+        assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(startErr.message, expectedBlocker);
+
+        const retryErr = yield* Effect.flip(boards.retryItem(needsYouItem.itemId, "front"));
+        assert.strictEqual(retryErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(retryErr.message, expectedBlocker);
+
+        const shipErr = yield* Effect.flip(
+          boards.shipRelease({ projectId, itemIds: [stagedOther.itemId] }),
+        );
+        assert.strictEqual(shipErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(shipErr.message, expectedBlocker);
+
+        const rejectErr = yield* Effect.flip(
+          boards.rejectReleaseItem({ itemId: stagedOther.itemId, feedback: "Needs tweak" }),
+        );
+        assert.strictEqual(rejectErr._tag, "VibeInvalidRequestError");
+        assert.strictEqual(rejectErr.message, expectedBlocker);
+
+        // Moving the holding item to the queue releases mergePriority, settles its
+        // changes-requested release as cancelled, and unblocks startItem on other work.
+        const moved = yield* boards.moveItem({
+          itemId: holder.itemId,
+          beforeItemId: null,
+        });
+        assert.strictEqual(moved.status, "queued");
+        assert.strictEqual(moved.mergePriority, false);
+        const cancelledRelease = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(cancelledRelease.status, "cancelled");
+        assert.deepStrictEqual(cancelledRelease.memberOutcomes, [
+          { itemId: holder.itemId, status: "cancelled" },
+        ]);
+
+        const startedAfterRelease = yield* boards.startItem(queuedOther.itemId);
+        assert.strictEqual(startedAfterRelease.status, "working");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "kicked-back release transitions shipping -> changes-requested -> shipping -> shipped across re-review",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-kickback-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+
+        const item = yield* startItem(world, "Release audit item");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "v1\n");
+        yield* gradeAndSettle(world, yield* handInAndOpenReview(world, item.itemId), passingGrades);
+
+        const { releaseId } = yield* boards.shipRelease({
+          projectId,
+          releaseVersion: "v3.1.0",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.ok(auditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Polish before shipping.",
+        });
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+
+        // Builder fixes and passes re-review -> item resumes merging and release returns to shipping.
+        yield* scheduler.drain;
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "v2\n");
+        yield* gradeAndSettle(world, yield* handInAndOpenReview(world, item.itemId), passingGrades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "shipping",
+        );
+
+        yield* scheduler.drain;
+        const reAuditing = yield* getItem(item.itemId);
+        assert.ok(reAuditing.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: reAuditing.releaseThreadId,
+          verdict: "approve",
+          summary: "Clean now.",
+        });
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.ok(landed.mergedCommit);
+        const shipped = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(shipped.status, "shipped");
+        assert.strictEqual(shipped.releaseVersion, "v3.1.0");
+        assert.deepStrictEqual(shipped.landedCommits, [landed.mergedCommit]);
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(

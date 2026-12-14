@@ -1125,6 +1125,71 @@ it.effect(
     }),
 );
 
+it.effect(
+  "vibe_board surfaces the named priority blocker in accept_item detail and start_item errors",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const blockerId = VibeItemId.make("item-holder-1");
+      const otherId = VibeItemId.make("item-other-2");
+      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and must land first; move it to the queue to release the hold.`;
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("user-thread-blocker"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          activationGate: () =>
+            Effect.succeed({
+              blockerId,
+              blockerTitle: "Fix auth race",
+              blockerQueued: false,
+              blockerIsDeployRecovery: false,
+              blockerIsCapacityHold: false,
+              pendingInterrupts: false,
+            }),
+          startItem: () => Effect.fail(new VibeInvalidRequestError({ detail: blockerMessage })),
+          acceptItem: () =>
+            Effect.succeed({
+              itemId: otherId,
+              projectId,
+              title: "Other item",
+              status: "merging",
+              baseBranch: "main",
+            } as unknown as VibeItem),
+        }),
+      );
+
+      const startErr = yield* handleVibeBoard({
+        action: "start_item",
+        itemId: otherId,
+      }).pipe(Effect.provide(layer), Effect.flip);
+      assert.strictEqual(startErr._tag, "VibeToolError");
+      assert.strictEqual(startErr.message, blockerMessage);
+
+      const accepted = yield* handleVibeBoard({
+        action: "accept_item",
+        itemId: otherId,
+        shipImmediately: true,
+      }).pipe(Effect.provide(layer));
+      assert.include(accepted.detail, `Fix auth race (${blockerId})`);
+      assert.include(accepted.detail, "move it to the queue to release the hold");
+    }),
+);
+
 const decodeReleaseDecisionInput = Schema.decodeUnknownEffect(VibeSubmitReleaseDecisionInput);
 
 it.effect(

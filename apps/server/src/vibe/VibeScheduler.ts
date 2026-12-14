@@ -3576,6 +3576,9 @@ export const make = Effect.gen(function* () {
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
                   if (release) yield* boards.recordRelease({ ...release, createdAt: now });
+                  else if (nextItem.status === "merging") {
+                    yield* boards.resumeItemReleases(item.projectId, nextItem.itemId);
+                  }
                   yield* store.saveItem(nextItem);
                   if (nextItem.status === "done") {
                     yield* store.deleteDeployHoldsForItem(nextItem.itemId);

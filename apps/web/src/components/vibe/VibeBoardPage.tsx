@@ -72,6 +72,7 @@ import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/proje
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibePriorityBlockerRefusal,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
   isVibeItemAcceptHeld,
@@ -3663,6 +3664,16 @@ export function VibeBoardPage({
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
         : "Other board work is paused until the blocker is resolved.");
+  const namedHoldMessage =
+    acceptHoldMessage ??
+    (blocker
+      ? formatVibePriorityBlockerRefusal({
+          itemId: blocker.itemId,
+          title: blocker.title,
+          isDeployRecovery: blocker.deployRecovery != null,
+          isCapacityHold: blocker.deployRecovery?.capacityHold === true,
+        })
+      : queueHoldMessage);
   const handleStartQueuedItem = async (
     item: VibeItem,
     replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
@@ -5674,7 +5685,7 @@ export function VibeBoardPage({
                         const startDisabled =
                           itemHeld || itemBusy || (slotsFull && swappableActiveItems.length === 0);
                         const startTooltip = itemHeld
-                          ? queueHoldMessage
+                          ? namedHoldMessage
                           : slotsFull && swappableActiveItems.length === 0
                             ? "All agent slots are currently busy with items that cannot be swapped."
                             : slotsFull
@@ -6251,7 +6262,7 @@ export function VibeBoardPage({
               ? (keep) => void changeRetention(selectedItem.itemId, keep)
               : undefined
           }
-          activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
+          activationHold={heldByBlocker(selectedItem) ? namedHoldMessage : null}
           acceptHold={acceptHoldMessage}
           releaseApproval={releaseApproval}
           targetBranch={board?.targetBranch ?? snapshot?.baseBranch ?? null}

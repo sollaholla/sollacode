@@ -122,9 +122,12 @@ import {
   compareVibeReleaseOrder,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
+  formatVibePriorityBlockerRefusal,
+  formatVibeQueuedBehindBlocker,
   getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   isVibeItemInShippedArchive,
+  isVibeReleaseOpen,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
   lowestVibeGrade,
@@ -146,6 +149,7 @@ import {
   vibeItemHasBlockedCheckoutCommit,
   vibeItemReservesAgentCapacity,
   vibeReleaseDeployScopeKey,
+  type VibeActivationBlockerInfo,
   type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
@@ -352,7 +356,10 @@ export interface VibeBoardsShape {
   readonly activationGate: (projectId: ProjectId) => Effect.Effect<
     {
       readonly blockerId: VibeItemId | null;
+      readonly blockerTitle: string | null;
       readonly blockerQueued: boolean;
+      readonly blockerIsDeployRecovery: boolean;
+      readonly blockerIsCapacityHold: boolean;
       readonly pendingInterrupts: boolean;
     },
     VibeError
@@ -375,6 +382,10 @@ export interface VibeBoardsShape {
   readonly recordRelease: (
     release: VibeReleaseRecord,
   ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
+  readonly resumeItemReleases: (
+    projectId: ProjectId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deployDirectoryIdentity: (root: string) => Effect.Effect<string | null>;
   readonly addNote: (input: {
     readonly item: VibeItemRecord;
@@ -824,7 +835,7 @@ export function toVibeReleaseHistoryEntry(
       ? { deployDrain: record.deployDrain }
       : {}),
     ...(record.carriedBy ? { carriedBy: record.carriedBy } : {}),
-    pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
+    pendingAutoDeploy: isVibeReleaseOpen(record.status) && Boolean(record.deployExecution),
     releaseId: record.releaseId,
     projectId: record.projectId,
     baseBranch: record.baseBranch,
@@ -1863,13 +1874,55 @@ export const make = Effect.gen(function* () {
     return { pending, reused };
   });
 
+  const resumeOpenReleasesForItems = Effect.fn("VibeBoards.resumeOpenReleasesForItems")(function* (
+    projectId: ProjectId,
+    resumedItemIds: ReadonlySet<VibeItemId>,
+  ) {
+    if (resumedItemIds.size === 0) return;
+    const openReleases = yield* store.listShippingReleases(projectId);
+    const candidates = openReleases.filter(
+      (release) =>
+        release.status === "changes-requested" &&
+        release.itemIds.some(
+          (id) =>
+            resumedItemIds.has(id) &&
+            !release.memberOutcomes?.some((member) => member.itemId === id),
+        ),
+    );
+    if (candidates.length === 0) return;
+    const itemsById = new Map(
+      (yield* store.listItems(projectId)).map((entry) => [entry.itemId, entry]),
+    );
+    for (const release of candidates) {
+      const outcomes = new Set(release.memberOutcomes?.map((member) => member.itemId));
+      const stillWaitingForRevision = release.itemIds.some((id) => {
+        if (outcomes.has(id) || resumedItemIds.has(id)) return false;
+        const member = itemsById.get(id);
+        return member !== undefined && member.status !== "merging" && member.status !== "done";
+      });
+      if (!stillWaitingForRevision) {
+        yield* store.saveRelease({ ...release, status: "shipping" });
+      }
+    }
+  });
+
+  const resumeItemReleases: VibeBoardsShape["resumeItemReleases"] = (projectId, itemId) =>
+    resumeOpenReleasesForItems(projectId, new Set([itemId]));
+
   const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
     release: VibeReleaseRecord,
     plan?: Effect.Success<ReturnType<typeof planRelease>>,
   ) {
     const { pending, reused } = plan ?? (yield* planRelease(release));
+    if (reused.size > 0) {
+      yield* resumeOpenReleasesForItems(release.projectId, new Set(reused.keys()));
+    }
     const first = reused.values().next().value;
-    if (first && !pending.size) return first;
+    if (first && !pending.size) {
+      return first.status === "changes-requested"
+        ? { ...first, status: "shipping" as const }
+        : first;
+    }
     const next = {
       ...release,
       itemIds: [...pending],
@@ -1930,13 +1983,31 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+  const gateBlockerInfo = (gate: {
+    readonly blockerId: VibeItemId | null;
+    readonly blockerTitle: string | null;
+    readonly blockerIsDeployRecovery: boolean;
+    readonly blockerIsCapacityHold: boolean;
+  }): VibeActivationBlockerInfo | null =>
+    gate.blockerId !== null && gate.blockerTitle !== null
+      ? {
+          itemId: gate.blockerId,
+          title: gate.blockerTitle,
+          isDeployRecovery: gate.blockerIsDeployRecovery,
+          isCapacityHold: gate.blockerIsCapacityHold,
+        }
+      : null;
+
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
     Effect.gen(function* () {
       const blocker = yield* store.activationBlocker(projectId);
       const pendingInterrupts = yield* store.hasPendingInterrupts(projectId);
       return {
         blockerId: blocker?.itemId ?? null,
+        blockerTitle: blocker?.title ?? null,
         blockerQueued: blocker?.status === "queued",
+        blockerIsDeployRecovery: blocker?.isDeployRecovery ?? false,
+        blockerIsCapacityHold: blocker?.isCapacityHold ?? false,
         pendingInterrupts,
       };
     }).pipe(Effect.mapError(storeFailure("reading the board hold")));
@@ -1953,7 +2024,7 @@ export const make = Effect.gen(function* () {
     }
     if (!vibeCanActivate(gate, itemId)) {
       return yield* new VibeInvalidRequestError({
-        detail: "Resolve the priority blocker before starting other work on this board.",
+        detail: formatVibePriorityBlockerRefusal(gateBlockerInfo(gate)),
       });
     }
   });
@@ -3009,7 +3080,16 @@ export const make = Effect.gen(function* () {
                       "Model or account was updated after pausing. Pick up right where you left off.",
                     updatedAt: now,
                   };
-            yield* store.saveItem(revived).pipe(Effect.mapError(storeFailure("resuming the item")));
+            yield* store
+              .withTransaction(
+                Effect.gen(function* () {
+                  yield* store.saveItem(revived);
+                  if (isReleasePause) {
+                    yield* resumeOpenReleasesForItems(revived.projectId, new Set([revived.itemId]));
+                  }
+                }),
+              )
+              .pipe(Effect.mapError(storeFailure("resuming the item")));
             yield* addNote({
               item: revived,
               kind: "system",
@@ -3575,13 +3655,20 @@ export const make = Effect.gen(function* () {
                 }
               }
 
+              const releasingPriorityMerge =
+                returningToQueue && item.mergePriority && !item.deployRecovery;
+              const cancellingRelease =
+                releasingPriorityMerge ||
+                (returningToQueue && item.releaseDecision === "changes-requested");
               const next: VibeItemRecord = returningToQueue
                 ? {
                     ...item,
                     ...CLEARED_REVIEW_FIELDS,
                     ...CLEARED_PROMPT_FIELDS,
                     ...CLEARED_ADVISOR_FIELDS,
-                    ...CLEARED_RELEASE_AUDIT_FIELDS,
+                    ...(cancellingRelease
+                      ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null }
+                      : CLEARED_RELEASE_AUDIT_FIELDS),
                     status: "queued",
                     position,
                     attention: null,
@@ -3595,6 +3682,9 @@ export const make = Effect.gen(function* () {
                 : { ...item, position, updatedAt: now };
 
               yield* store.saveItem(next);
+              if (cancellingRelease) {
+                yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
+              }
 
               let pausedBoard = false;
               let switchedToManual = false;
@@ -3901,8 +3991,15 @@ export const make = Effect.gen(function* () {
             ),
           ]),
         ];
+        const stillWaitingForRevision = release.itemIds.some((id) => {
+          if (outcomes.has(id)) return false;
+          const entry = items.get(id);
+          return entry !== undefined && entry.status !== "merging" && entry.status !== "done";
+        });
         const status = !release.itemIds.every((id) => outcomes.has(id))
-          ? "shipping"
+          ? release.status === "changes-requested" && stillWaitingForRevision
+            ? "changes-requested"
+            : "shipping"
           : landedCommits.length > 0
             ? "shipped"
             : "cancelled";
@@ -3943,7 +4040,12 @@ export const make = Effect.gen(function* () {
               workspaceRoot: release.workspaceRoot ?? null,
               baseBranch: release.baseBranch,
               releaseVersion: nextReleaseVersion,
-              status: status === "shipped" ? "shipped" : "shipping",
+              status:
+                status === "shipped"
+                  ? "shipped"
+                  : status === "changes-requested"
+                    ? "changes-requested"
+                    : "shipping",
               createdAt: release.createdAt,
               shippedAt: status === "shipped" ? now : null,
             });
@@ -4138,6 +4240,7 @@ export const make = Effect.gen(function* () {
                     },
                   };
                   yield* store.saveItem(resumed);
+                  yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
                   return resumed;
                 }
                 if (item.releaseDecision === "changes-requested") {
@@ -4169,6 +4272,7 @@ export const make = Effect.gen(function* () {
                     releaseNudgedAt: null,
                   };
                   yield* store.saveItem(resumed);
+                  yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
                   return resumed;
                 }
               }
@@ -4422,9 +4526,17 @@ export const make = Effect.gen(function* () {
       const boardItems = reserved.filter(
         (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
       );
-      if (!options?.ignoreMergePriority && boardItems.some((entry) => entry.mergePriority)) {
+      const priorityBlocker = !options?.ignoreMergePriority
+        ? boardItems.find((entry) => entry.mergePriority)
+        : undefined;
+      if (priorityBlocker) {
         return yield* new VibeInvalidRequestError({
-          detail: "Resolve the priority merge item before starting more work on this board.",
+          detail: formatVibePriorityBlockerRefusal({
+            itemId: priorityBlocker.itemId,
+            title: priorityBlocker.title,
+            isDeployRecovery: priorityBlocker.deployRecovery != null,
+            isCapacityHold: priorityBlocker.deployRecovery?.capacityHold === true,
+          }),
         });
       }
       const activeOnBoard = boardItems.length;
@@ -4611,7 +4723,16 @@ export const make = Effect.gen(function* () {
             ...(keepApprovedDecision ? {} : CLEARED_RELEASE_AUDIT_FIELDS),
             updatedAt: now,
           };
-          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
+          yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* store.saveItem(next);
+                if (next.status === "merging") {
+                  yield* resumeOpenReleasesForItems(item.projectId, new Set([item.itemId]));
+                }
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("retrying the item")));
           yield* addNote({
             item,
             kind: "system",
@@ -4661,6 +4782,11 @@ export const make = Effect.gen(function* () {
         const wasReleaseBlocked =
           item.attention.kind === "release-commit-blocked" ||
           item.attention.kind === "merge-blocked";
+        const cancellingRelease =
+          wasReleaseBlocked ||
+          (placement === "end" &&
+            (item.mergePriority || item.releaseDecision === "changes-requested") &&
+            !item.deployRecovery);
         const isVerificationOnlyReviewCap =
           item.attention.kind === "review-cap" &&
           /only verification findings|verification runner|attested CI/iu.test(
@@ -4689,7 +4815,7 @@ export const make = Effect.gen(function* () {
                 activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
                 reviewAcknowledgment: null,
               }),
-          ...(wasReleaseBlocked ? CLEARED_RELEASE_STATE : {}),
+          ...(cancellingRelease ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null } : {}),
           ...(wasCommitBlocked || placement === "end" ? { mergePriority: false } : {}),
           ...(item.deployRecovery
             ? { deployRecovery: { ...item.deployRecovery, manual: false } }
@@ -4719,7 +4845,7 @@ export const make = Effect.gen(function* () {
                 yield* abandonActiveReview(item, now);
               }
               yield* store.saveItem(next);
-              if (wasReleaseBlocked) {
+              if (cancellingRelease) {
                 yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
               }
             }),
@@ -5053,7 +5179,7 @@ export const make = Effect.gen(function* () {
           ? " Marked Done."
           : shouldMergeNow
             ? waitingOnPriorityBlocker
-              ? ` Queued to merge into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"} automatically once the priority blocker finishes.`
+              ? ` ${formatVibeQueuedBehindBlocker(gateBlockerInfo(gate), releaseTargetBranch ?? item.baseBranch ?? "base branch")}`
               : ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
@@ -7127,6 +7253,16 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               yield* store.saveItem(kickedBack);
+              const openReleases = yield* store.listShippingReleases(item.projectId);
+              for (const release of openReleases) {
+                if (
+                  release.status === "shipping" &&
+                  release.itemIds.includes(item.itemId) &&
+                  !release.memberOutcomes?.some((member) => member.itemId === item.itemId)
+                ) {
+                  yield* store.saveRelease({ ...release, status: "changes-requested" });
+                }
+              }
               if (!blocker) return null;
               return yield* pauseActiveItems(item.projectId, now, {
                 except: item.itemId,
@@ -7163,7 +7299,7 @@ export const make = Effect.gen(function* () {
         }
         if ("releaseId" in input && input.cancelPending) {
           const release = Option.getOrThrow(existing);
-          if (release.status !== "shipping" || !release.deployExecution) {
+          if (!isVibeReleaseOpen(release.status) || !release.deployExecution) {
             return yield* new VibeInvalidRequestError({
               detail: "This release no longer has a pending automatic deploy.",
             });
@@ -8022,6 +8158,7 @@ export const make = Effect.gen(function* () {
     scopedBoard,
     prepareRelease,
     recordRelease,
+    resumeItemReleases,
     deployDirectoryIdentity,
     itemRepositoryRoot,
     ensureBoard,

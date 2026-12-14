@@ -2950,4 +2950,67 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("renders kicked-back releases as Changes requested instead of Shipping in Release history", async () => {
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Approved"),
+      stagedItems: [],
+      shippingItems: [],
+      releaseApproval: "manual",
+      deployMode: "manual",
+    });
+
+    const kickedBackRelease: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-changes-requested" as VibeReleaseId,
+      releaseVersion: "v2.6.0",
+      status: "changes-requested",
+      autoApproved: false,
+      itemIds: ["item-kicked" as VibeItemId],
+      itemTitles: ["Fix auth race"],
+      landedCommits: [],
+      deployStatus: null,
+      deployError: null,
+      deploySummary: null,
+      deployThreadId: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      pendingAutoDeploy: false,
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              initialTab="history"
+              recentReleases={[kickedBackRelease]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(historyPanel.textContent).toContain("v2.6.0");
+      expect(historyPanel.textContent).toContain("Changes requested");
+      expect(historyPanel.textContent).toContain("Fix auth race");
+      expect(historyPanel.textContent).not.toContain("Shipping…");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

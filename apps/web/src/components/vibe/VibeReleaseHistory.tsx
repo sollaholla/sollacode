@@ -258,7 +258,9 @@ export function ReleaseHistoryRow({
                 "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
                 entry.status === "cancelled"
                   ? "border-border bg-muted text-muted-foreground"
-                  : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+                  : entry.status === "changes-requested"
+                    ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                    : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
               )}
             >
               <TagIcon className="size-2.5" aria-hidden="true" />
@@ -272,19 +274,25 @@ export function ReleaseHistoryRow({
                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                 : entry.status === "cancelled"
                   ? "bg-muted text-muted-foreground"
-                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+                  : entry.status === "changes-requested"
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
             )}
           >
             {entry.status === "shipped" ? (
               <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-            ) : entry.status === "cancelled" ? null : (
+            ) : entry.status === "cancelled" ? null : entry.status === "changes-requested" ? (
+              <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+            ) : (
               <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
             {entry.status === "shipped"
               ? "Shipped"
               : entry.status === "cancelled"
                 ? "Cancelled"
-                : "Shipping…"}
+                : entry.status === "changes-requested"
+                  ? "Changes requested"
+                  : "Shipping…"}
           </span>
           {deployBadge ||
           (blockedByNewerDeploy &&

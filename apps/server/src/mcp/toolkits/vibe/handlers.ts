@@ -11,7 +11,12 @@ import {
   type VibeItemId,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { resolveVibeAllowedTags, validateVibeAgentTags } from "@t3tools/shared/vibe";
+import {
+  formatVibeQueuedBehindBlocker,
+  resolveVibeAllowedTags,
+  validateVibeAgentTags,
+  vibeCanActivate,
+} from "@t3tools/shared/vibe";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -569,9 +574,32 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.shipImmediately != null ? { shipImmediately: input.shipImmediately } : {}),
         })
         .pipe(Effect.mapError(mapErr));
+      const holdNote =
+        item.status === "merging"
+          ? yield* boards.activationGate(item.projectId).pipe(
+              Effect.map((gate) =>
+                !vibeCanActivate(gate, item.itemId)
+                  ? formatVibeQueuedBehindBlocker(
+                      gate.blockerId !== null && gate.blockerTitle !== null
+                        ? {
+                            itemId: gate.blockerId,
+                            title: gate.blockerTitle,
+                            isDeployRecovery: gate.blockerIsDeployRecovery,
+                            isCapacityHold: gate.blockerIsCapacityHold,
+                          }
+                        : null,
+                      item.baseBranch ?? "base branch",
+                    )
+                  : null,
+              ),
+              Effect.catchCause(() => Effect.succeed(null)),
+            )
+          : null;
       return {
         action: input.action,
-        detail: `Accepted "${item.title}" (${item.status}).`,
+        detail: holdNote
+          ? `Accepted "${item.title}" (${item.status}). ${holdNote}`
+          : `Accepted "${item.title}" (${item.status}).`,
         item,
       };
     }

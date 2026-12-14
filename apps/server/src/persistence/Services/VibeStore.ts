@@ -277,7 +277,7 @@ export interface VibeReleaseVersionRow {
   readonly workspaceRoot: string | null;
   readonly baseBranch: string | null;
   readonly releaseVersion: string;
-  readonly status: "shipping" | "shipped";
+  readonly status: "shipping" | "changes-requested" | "shipped";
   readonly createdAt: string;
   readonly shippedAt: string | null;
 }
@@ -355,10 +355,14 @@ export interface VibeStoreShape {
   readonly countActiveItems: (
     projectId: ProjectId,
   ) => Effect.Effect<number, ProjectionRepositoryError>;
-  readonly activationBlocker: (
-    projectId: ProjectId,
-  ) => Effect.Effect<
-    { readonly itemId: VibeItemId; readonly status: VibeItemStatus } | null,
+  readonly activationBlocker: (projectId: ProjectId) => Effect.Effect<
+    {
+      readonly itemId: VibeItemId;
+      readonly title: string;
+      readonly status: VibeItemStatus;
+      readonly isDeployRecovery: boolean;
+      readonly isCapacityHold: boolean;
+    } | null,
     ProjectionRepositoryError
   >;
   readonly listProjectItemsByStatus: (

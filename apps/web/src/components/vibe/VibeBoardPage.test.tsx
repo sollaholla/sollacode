@@ -473,8 +473,14 @@ vi.mock("../ProjectFavicon", () => ({
 }));
 
 vi.mock("./VibeItemDetailPanel", () => ({
-  VibeItemDetailPanel: ({ item }: { item: VibeItem }) => (
-    <div role="dialog" aria-label="Item details">
+  VibeItemDetailPanel: ({
+    item,
+    activationHold,
+  }: {
+    item: VibeItem;
+    activationHold?: string | null;
+  }) => (
+    <div role="dialog" aria-label="Item details" data-activation-hold={activationHold ?? ""}>
       {item.title}
     </div>
   ),
@@ -3115,6 +3121,20 @@ describe("VibeBoardPage", () => {
       });
       const detailDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
       expect(detailDialog?.textContent).toContain("Fix release conflict");
+      expect(detailDialog?.getAttribute("data-activation-hold")).toBe("");
+
+      // Opening a held sibling item surfaces the named priority blocker and how to release it.
+      const waitingCard = Array.from(container.querySelectorAll<HTMLElement>("button")).find((el) =>
+        el.textContent?.includes("waiting"),
+      );
+      expect(waitingCard).toBeDefined();
+      await act(async () => {
+        waitingCard!.click();
+      });
+      const heldDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
+      expect(heldDialog?.getAttribute("data-activation-hold")).toBe(
+        "Fix release conflict (merge-blocker) is a priority merge and must land first; move it to the queue to release the hold.",
+      );
     } finally {
       await unmount();
       container.remove();

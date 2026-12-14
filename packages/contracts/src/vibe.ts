@@ -577,7 +577,12 @@ export const VibeReview = Schema.Struct({
 });
 export type VibeReview = typeof VibeReview.Type;
 
-export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped", "cancelled"]);
+export const VibeReleaseStatus = Schema.Literals([
+  "shipping",
+  "changes-requested",
+  "shipped",
+  "cancelled",
+]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
 
 export const VibeReleaseMemberOutcome = Schema.Union([
