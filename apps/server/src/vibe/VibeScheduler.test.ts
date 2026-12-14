@@ -37,7 +37,7 @@ import {
 } from "@t3tools/contracts";
 import { vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
-import { reviewCriteria, reviewRevision } from "./reviewEvidence.ts";
+import { reviewCriteria, reviewRevision, VERIFICATION_ONLY_TAG } from "./reviewEvidence.ts";
 import { journalPath } from "./vibeSparse.ts";
 import { type RunnerGate, VibeVerification } from "./verification/VibeVerification.ts";
 import { assert, describe, it } from "@effect/vitest";
@@ -13343,7 +13343,7 @@ describe("review loop stops", () => {
     {
       discipline: "Verification",
       grade: "A-",
-      findings: "[blocker] C1 unavailable: no runner receipt or attested CI for this commit.",
+      findings: `${VERIFICATION_ONLY_TAG} C1: no runner receipt or attested CI for this commit.`,
     },
   ];
 
