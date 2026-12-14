@@ -1,6 +1,12 @@
 // @vitest-environment happy-dom
 
-import type { EnvironmentId, HostVitals, ProjectId, VibeBoardSummary } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  HostVitals,
+  ProjectId,
+  VibeBoardSummary,
+  VibeItemId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
@@ -215,6 +221,52 @@ describe("VibeOverviewPage", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("warns when a computer's Vibe scheduler is stuck, naming the computer when several show", async () => {
+    const stall = {
+      since: "2026-12-10T08:03:25.000Z",
+      phase: "item" as const,
+      itemId: "item-stuck" as VibeItemId,
+      itemStatus: "working" as const,
+    };
+    fixture.overviewResult = AsyncResult.success({ boards: [], schedulerStall: stall });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const renderPage = () =>
+      act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+    try {
+      await renderPage();
+      const single = container.querySelectorAll('[data-testid="vibe-scheduler-stall-banner"]');
+      expect(single).toHaveLength(1);
+      expect(single[0]?.getAttribute("role")).toBe("alert");
+      expect(single[0]?.textContent).toContain("has been stuck since");
+      expect(single[0]?.textContent).toContain(": an item");
+      expect(single[0]?.textContent).toContain("No board on this computer");
+
+      fixture.configs = new Map([
+        ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
+        ["env-2", { vibeBoards: true, environment: { label: "Build Box" } }],
+      ]);
+      await renderPage();
+      const banners = [
+        ...container.querySelectorAll('[data-testid="vibe-scheduler-stall-banner"]'),
+      ].map((banner) => banner.textContent ?? "");
+      expect(banners).toHaveLength(2);
+      expect(banners[0]).toContain("Vibe on Studio Mac has been stuck");
+      expect(banners[1]).toContain("Vibe on Build Box has been stuck");
+      expect(banners[1]).toContain("No board on that computer");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 
   it("bounds long project and environment labels and opens the same scoped board", async () => {

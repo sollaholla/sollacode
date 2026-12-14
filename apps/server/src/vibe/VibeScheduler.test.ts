@@ -41,7 +41,10 @@ import { journalPath } from "./vibeSparse.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -69,13 +72,20 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { resolveVibeDeployCommit } from "./vibeGit.ts";
-import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import {
+  makeInitialReleaseRecord,
+  VIBE_SCHEDULER_STALL_MS,
+  VibeBoards,
+  VibeBoardsLive,
+} from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
+  VIBE_SCHEDULER_STALL_CHECK_MS,
+  VIBE_SCHEDULER_STALL_RELOG_MS,
   VIBE_SETTLE_STABLE_MS,
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
@@ -108,6 +118,16 @@ interface World {
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
+  /** The next shell read of `threadId` signals `entered`, then waits for `release`. */
+  stallShellOnce?:
+    | {
+        readonly threadId: ThreadId;
+        readonly entered: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+        /** Whether the wait ignores interruption, like a hung native call. */
+        readonly uninterruptible: boolean;
+      }
+    | undefined;
 }
 
 const makeShell = (
@@ -231,12 +251,18 @@ const makeLayer = (
             } satisfies OrchestrationProjectShell)
           : Option.none(),
       ),
-    getThreadShellById: (threadId) => {
-      const shell = world.shells.get(threadId);
-      return Effect.succeed(
-        shell && shell.archivedAt === null ? Option.some(shell) : Option.none(),
-      );
-    },
+    getThreadShellById: (threadId) =>
+      Effect.gen(function* () {
+        const stall = world.stallShellOnce;
+        if (stall?.threadId === threadId) {
+          world.stallShellOnce = undefined;
+          yield* Deferred.succeed(stall.entered, undefined);
+          const wait = Deferred.await(stall.release);
+          yield* stall.uninterruptible ? Effect.uninterruptible(wait) : wait;
+        }
+        const shell = world.shells.get(threadId);
+        return shell && shell.archivedAt === null ? Option.some(shell) : Option.none();
+      }),
   });
   const engine = Layer.effect(
     OrchestrationEngineService,
@@ -1502,6 +1528,25 @@ describe("VibeScheduler in a folder project", () => {
       const stopped = yield* getItem(item.itemId);
       assert.strictEqual(stopped.status, "needs-you");
       assert.strictEqual(stopped.attention?.kind, "stopped");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("starts review for handed-in work even when the builder's turn was interrupted", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Built and verified." });
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+      const reviewing = yield* getItem(item.itemId);
+      assert.strictEqual(reviewing.status, "reviewing");
+      assert.strictEqual(reviewing.reviewRound, 1);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -13029,4 +13074,156 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       );
     },
   );
+});
+
+describe("scheduler stall", () => {
+  /** Lets a board stream take a published change, pass its coalescing window and emit. */
+  const flushPushes = Effect.gen(function* () {
+    for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+    yield* TestClock.adjust(Duration.seconds(1));
+    for (let i = 0; i < 10; i++) yield* Effect.yieldNow;
+  });
+
+  /** Stalls the item's next builder-chat read until `release` completes. */
+  const stallNextStep = Effect.fn("test.stallNextStep")(function* (
+    world: World,
+    threadId: ThreadId,
+    uninterruptible = true,
+  ) {
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    world.stallShellOnce = { threadId, entered, release, uninterruptible };
+    return { entered, release };
+  });
+
+  it.effect("reports a step on the board only once it outlives the bound, and clears it", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const { entered, release } = yield* stallNextStep(world, item.workerThreadId);
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+
+      const pass = yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS));
+      assert.isUndefined((yield* boards.snapshot(projectId)).schedulerStall);
+      assert.isUndefined((yield* boards.overview).schedulerStall);
+
+      yield* TestClock.adjust(Duration.seconds(1));
+      const stall = {
+        since: startedAt,
+        phase: "item" as const,
+        itemId: item.itemId,
+        itemStatus: "working" as const,
+      };
+      assert.deepStrictEqual((yield* boards.snapshot(projectId)).schedulerStall, stall);
+      assert.deepStrictEqual((yield* boards.overview).schedulerStall, stall);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pass);
+      assert.isUndefined((yield* boards.snapshot(projectId)).schedulerStall);
+    }).pipe(Effect.scoped, Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("pushes open boards once when a stall starts and once when it clears", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const pushes: Array<boolean> = [];
+      const subscribed = yield* Deferred.make<void>();
+      yield* boards.boardStream(projectId).pipe(
+        Stream.runForEach(({ snapshot }) =>
+          Effect.sync(() => pushes.push(snapshot.schedulerStall !== undefined)).pipe(
+            Effect.andThen(Deferred.succeed(subscribed, undefined)),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      // Its first snapshot must not take the stalled read meant for the pass.
+      yield* Deferred.await(subscribed);
+      const { entered, release } = yield* stallNextStep(world, item.workerThreadId);
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      const pass = yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS - 60_000));
+      yield* scheduler.checkStall;
+      yield* flushPushes;
+      assert.notInclude(pushes, true);
+      const beforeBound = pushes.length;
+
+      yield* TestClock.adjust(Duration.millis(60_000 + VIBE_SCHEDULER_STALL_CHECK_MS));
+      yield* scheduler.checkStall;
+      yield* flushPushes;
+      yield* scheduler.checkStall;
+      yield* flushPushes;
+      assert.deepStrictEqual(pushes.slice(beforeBound), [true]);
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pass);
+      yield* flushPushes;
+      const afterPass = pushes.length;
+      yield* scheduler.checkStall;
+      yield* flushPushes;
+      assert.deepStrictEqual(pushes.slice(afterPass), [false]);
+    }).pipe(Effect.scoped, Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("repeats the stall warning every 10 minutes while stuck", () => {
+    const world = newWorld();
+    const warnings: Array<string> = [];
+    const logger = Logger.make(({ message }) => {
+      if (JSON.stringify(message).includes("vibe.scheduler.stalled")) {
+        warnings.push(JSON.stringify(message));
+      }
+    });
+    return Effect.gen(function* () {
+      yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const { entered, release } = yield* stallNextStep(world, item.workerThreadId);
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS + 1_000));
+      yield* scheduler.checkStall;
+      assert.lengthOf(warnings, 1);
+      assert.include(warnings[0], item.itemId);
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_RELOG_MS - 60_000));
+      yield* scheduler.checkStall;
+      assert.lengthOf(warnings, 1);
+      yield* TestClock.adjust(Duration.millis(60_000));
+      yield* scheduler.checkStall;
+      assert.lengthOf(warnings, 2);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(makeLayer(world)),
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+  });
+
+  it.effect("clears the step when the pass is interrupted", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const { entered } = yield* stallNextStep(world, item.workerThreadId, false);
+      const pass = yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS + 1_000));
+      assert.isNotNull(yield* boards.schedulerStall);
+      yield* Fiber.interrupt(pass);
+      assert.isNull(yield* boards.schedulerStall);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 });

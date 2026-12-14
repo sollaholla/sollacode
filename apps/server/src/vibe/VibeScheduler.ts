@@ -116,6 +116,7 @@ import {
   vibeItemTargetBranch,
   vibeThreadHasActiveTurn,
   type VibeProjectContext,
+  type VibeSchedulerStep,
 } from "./VibeBoards.ts";
 import {
   cleanUpVibeItemDetailed,
@@ -162,6 +163,9 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
+/** How often the stall watchdog looks, and how often it repeats its warning while stuck. */
+export const VIBE_SCHEDULER_STALL_CHECK_MS = 15_000;
+export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
 export { VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES } from "./vibeStoragePolicy.ts";
 /** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
 export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
@@ -265,6 +269,8 @@ export interface VibeSchedulerShape {
   readonly drain: Effect.Effect<void>;
   /** Runs one storage maintenance pass (worktree retries and old thread archival). */
   readonly runStorageMaintenance: Effect.Effect<void>;
+  /** One stall watchdog check: pushes every board when a stall starts or clears. */
+  readonly checkStall: Effect.Effect<void>;
 }
 
 export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
@@ -6379,27 +6385,49 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * Runs one part of a pass as the scheduler's current step. A pass steps every
+   * board on this host, so the boards report a step that outlives the stall
+   * bound. A stuck step never ends its span, so this record is what names it.
+   */
+  const inStep = <A, E, R>(
+    step: Omit<VibeSchedulerStep, "startedAtMs">,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((startedAtMs) => boards.setSchedulerStep({ ...step, startedAtMs })),
+      Effect.andThen(effect),
+      Effect.ensuring(boards.setSchedulerStep(null)),
+    );
+  const stepItemNow = (item: VibeItemRecord) =>
+    inStep({ phase: "item", itemId: item.itemId, itemStatus: item.status }, stepItem(item));
+
   const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
-    const activeDeploys = yield* store.listActiveDeploys();
+    const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     const runningDeployProjects = new Set<string>(
       activeDeploys
         .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
         .map((entry) => entry.projectId),
     );
-    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
-    yield* reconcileNeedsYou;
-    const active = yield* store.listActiveItems();
-    for (const item of active) yield* stepItem(item);
-    yield* claim;
+    for (const release of activeDeploys) {
+      yield* inStep(
+        { phase: "deploy", releaseId: release.releaseId },
+        stepDeploy(release, runningDeployProjects),
+      );
+    }
+    yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
+    const active = yield* inStep({ phase: "load" }, store.listActiveItems());
+    for (const item of active) yield* stepItemNow(item);
+    yield* inStep({ phase: "claim" }, claim);
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
-    const claimed = yield* store.listActiveItems();
+    const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of claimed) {
       if (
         item.status === "working" &&
         (item.workerThreadId === null || item.promptMessageId === null || item.resumeNote !== null)
       ) {
-        yield* stepItem(item);
+        yield* stepItemNow(item);
       }
     }
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
@@ -6412,7 +6440,7 @@ export const make = Effect.gen(function* () {
       if (item.advisorThreadId) activeThreadIds.add(item.advisorThreadId);
       if (item.releaseThreadId) activeThreadIds.add(item.releaseThreadId);
     }
-    const remainingDeploys = yield* store.listActiveDeploys();
+    const remainingDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     for (const release of remainingDeploys) {
       if (release.deployThreadId) activeThreadIds.add(release.deployThreadId);
     }
@@ -6430,12 +6458,42 @@ export const make = Effect.gen(function* () {
     for (const itemId of releaseMissingThreadRecoveries.keys()) {
       if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
     }
-    yield* settleRemainingDoneThreads;
+    yield* inStep({ phase: "settle" }, settleRemainingDoneThreads);
   }).pipe(
     // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
     Semaphore.withPermits(drainLock, 1),
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
     Effect.withSpan("VibeScheduler.drain"),
+  );
+
+  // Pushes every board when a step crosses the stall bound and when it clears,
+  // so open boards show the banner without other news. While stuck it logs
+  // again every 10 minutes: the stuck step's own span is never written.
+  const announced = yield* Ref.make({ stalled: false, loggedAtMs: 0 });
+  const announceStall = Effect.gen(function* () {
+    const stall = yield* boards.schedulerStall;
+    const now = yield* Clock.currentTimeMillis;
+    const previous = yield* Ref.get(announced);
+    if (
+      stall !== null &&
+      (!previous.stalled || now - previous.loggedAtMs >= VIBE_SCHEDULER_STALL_RELOG_MS)
+    ) {
+      yield* Effect.logWarning("vibe.scheduler.stalled", stall);
+      yield* Ref.update(announced, (state) => ({ ...state, loggedAtMs: now }));
+    }
+    const stalled = stall !== null;
+    if (stalled === previous.stalled) return;
+    // The store may be what hangs, and the watchdog must outlive it. A failed
+    // or late read leaves the flag unchanged, so the next check pushes again.
+    const allBoards = yield* store
+      .listBoards()
+      .pipe(Effect.timeout(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS)));
+    for (const board of allBoards) yield* boards.changed(board.projectId);
+    yield* Ref.update(announced, (state) => ({ ...state, stalled }));
+    if (!stalled) yield* Effect.logInfo("vibe.scheduler.stall-cleared");
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.stall-check-failed", { cause })),
+    Effect.withSpan("VibeScheduler.stallCheck"),
   );
 
   const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(
@@ -6514,6 +6572,11 @@ export const make = Effect.gen(function* () {
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );
       yield* Effect.forkScoped(
+        announceStall.pipe(
+          Effect.repeat(Schedule.spaced(Duration.millis(VIBE_SCHEDULER_STALL_CHECK_MS))),
+        ),
+      );
+      yield* Effect.forkScoped(
         Effect.sleep(Duration.seconds(15)).pipe(
           Effect.andThen(
             runStorageMaintenance.pipe(
@@ -6530,7 +6593,12 @@ export const make = Effect.gen(function* () {
     Effect.andThen(drainBoardWork),
     Effect.andThen(boards.reconcilePendingInterrupts),
   );
-  return { start, drain, runStorageMaintenance } satisfies VibeSchedulerShape;
+  return {
+    start,
+    drain,
+    runStorageMaintenance,
+    checkStall: announceStall,
+  } satisfies VibeSchedulerShape;
 });
 
 export const VibeSchedulerLive = Layer.effect(VibeScheduler, make);

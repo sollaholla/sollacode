@@ -16,6 +16,7 @@ import type {
   OrchestrationProjectDailyTokens,
   ProjectId,
   VibeBoardSummary,
+  VibeSchedulerStall,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -33,6 +34,8 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
+import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
+import { DEFAULT_TIMESTAMP_FORMAT } from "@t3tools/contracts/settings";
 import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
@@ -131,15 +134,27 @@ function MiniTokenSparkline({
   );
 }
 
+function sameStall(left: VibeSchedulerStall | null, right: VibeSchedulerStall | null) {
+  if (left === null || right === null) return left === right;
+  return (
+    left.since === right.since &&
+    left.phase === right.phase &&
+    left.itemId === right.itemId &&
+    left.releaseId === right.releaseId
+  );
+}
+
 function EnvironmentVibeOverviewWatcher({
   environmentId,
   onBoardsChange,
+  onStallChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly onBoardsChange: (
     environmentId: EnvironmentId,
     boards: ReadonlyMap<ProjectId, VibeBoardSummary>,
   ) => void;
+  readonly onStallChange: (environmentId: EnvironmentId, stall: VibeSchedulerStall | null) => void;
 }) {
   const overviewAtom = useMemo(
     () => vibeEnvironment.overview({ environmentId, input: {} }),
@@ -157,6 +172,17 @@ function EnvironmentVibeOverviewWatcher({
       onBoardsChange(environmentId, boards);
     }
   }, [boards, environmentId, onBoardsChange]);
+
+  // A failed result keeps its last value; a computer that dropped off must not
+  // keep reporting the stall it had then.
+  const stall = useMemo(
+    () =>
+      AsyncResult.isSuccess(overviewResult) ? (overviewResult.value.schedulerStall ?? null) : null,
+    [overviewResult],
+  );
+  useEffect(() => {
+    onStallChange(environmentId, stall);
+  }, [environmentId, onStallChange, stall]);
 
   return null;
 }
@@ -412,6 +438,23 @@ export function VibeOverviewPage() {
     [],
   );
 
+  const [stallsByEnv, setStallsByEnv] = useState<ReadonlyMap<EnvironmentId, VibeSchedulerStall>>(
+    () => new Map(),
+  );
+  const handleEnvStallChange = useCallback(
+    (environmentId: EnvironmentId, stall: VibeSchedulerStall | null) => {
+      setStallsByEnv((prev) => {
+        // Every push is a new object; keep state unless the stuck step changed.
+        if (sameStall(prev.get(environmentId) ?? null, stall)) return prev;
+        const next = new Map(prev);
+        if (stall) next.set(environmentId, stall);
+        else next.delete(environmentId);
+        return next;
+      });
+    },
+    [],
+  );
+
   const vibeEnvironments = useMemo(
     () =>
       [...configs.entries()]
@@ -620,6 +663,7 @@ export function VibeOverviewPage() {
           key={env.environmentId}
           environmentId={env.environmentId}
           onBoardsChange={handleEnvBoardsChange}
+          onStallChange={handleEnvStallChange}
         />
       ))}
       <header
@@ -729,6 +773,19 @@ export function VibeOverviewPage() {
           ) : null}
         </div>
       </header>
+
+      {vibeEnvironments.map((env) => {
+        const stall = stallsByEnv.get(env.environmentId);
+        return stall ? (
+          <VibeSchedulerStallBanner
+            key={env.environmentId}
+            stall={stall}
+            board={null}
+            timestampFormat={DEFAULT_TIMESTAMP_FORMAT}
+            {...(vibeEnvironments.length > 1 ? { hostLabel: env.label } : {})}
+          />
+        ) : null;
+      })}
 
       <div
         data-slot="vibe-overview-scrollport"

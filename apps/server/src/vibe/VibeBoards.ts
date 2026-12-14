@@ -57,6 +57,9 @@ import {
   type VibeAutoTagResult,
   type VibeBoard,
   type VibeBoardSnapshot,
+  type VibeItemStatus,
+  type VibeSchedulerPhase,
+  type VibeSchedulerStall,
   type VibeBoardStreamItem,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
@@ -149,6 +152,7 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Ref from "effect/Ref";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -297,6 +301,22 @@ export interface VibeProjectContext {
   readonly detection: VibeWorkspaceDetection;
 }
 
+/**
+ * A scheduler step still running after this long is reported on every board.
+ * It stays above the longest bound inside a step (10 minutes for a worktree
+ * removal; Git commands get 120 s each), so a slow but healthy merge is not
+ * reported as stuck.
+ */
+export const VIBE_SCHEDULER_STALL_MS = 15 * 60_000;
+
+export interface VibeSchedulerStep {
+  readonly phase: VibeSchedulerPhase;
+  readonly startedAtMs: number;
+  readonly itemId?: VibeItemId;
+  readonly itemStatus?: VibeItemStatus;
+  readonly releaseId?: VibeReleaseId;
+}
+
 export interface VibeBoardsShape {
   /** Runs `effect` holding the board lock; every read-modify-write of Vibe rows takes it. */
   readonly withLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -357,6 +377,10 @@ export interface VibeBoardsShape {
   }) => Effect.Effect<void, VibeError>;
 
   readonly snapshot: (projectId: ProjectId) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  /** Records the scheduler step now running, or `null` between steps. */
+  readonly setSchedulerStep: (step: VibeSchedulerStep | null) => Effect.Effect<void>;
+  /** The running scheduler step once it has outlived `VIBE_SCHEDULER_STALL_MS`, else `null`. */
+  readonly schedulerStall: Effect.Effect<VibeSchedulerStall | null>;
   readonly overview: Effect.Effect<VibeOverview, VibeError>;
   readonly boardStream: (projectId: ProjectId) => Stream.Stream<VibeBoardStreamItem, VibeError>;
   readonly overviewStream: Stream.Stream<VibeOverviewStreamItem, VibeError>;
@@ -1464,6 +1488,22 @@ export const make = Effect.gen(function* () {
   const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
   const takeWake = Queue.take(wakeQueue);
 
+  const schedulerStep = yield* Ref.make<VibeSchedulerStep | null>(null);
+  const setSchedulerStep: VibeBoardsShape["setSchedulerStep"] = (step) =>
+    Ref.set(schedulerStep, step);
+  const schedulerStall: VibeBoardsShape["schedulerStall"] = Effect.gen(function* () {
+    const step = yield* Ref.get(schedulerStep);
+    if (step === null) return null;
+    if ((yield* Clock.currentTimeMillis) - step.startedAtMs <= VIBE_SCHEDULER_STALL_MS) return null;
+    return {
+      since: DateTime.formatIso(DateTime.makeUnsafe(step.startedAtMs)),
+      phase: step.phase,
+      ...(step.itemId ? { itemId: step.itemId } : {}),
+      ...(step.itemStatus ? { itemStatus: step.itemStatus } : {}),
+      ...(step.releaseId ? { releaseId: step.releaseId } : {}),
+    };
+  });
+
   const isForbiddenRepository = (path: string) =>
     isForbiddenWorkspaceRootPath(path, {
       homeDir: NodeOS.homedir(),
@@ -2146,6 +2186,7 @@ export const make = Effect.gen(function* () {
         deployHolds,
         heldReleases,
         failureIds,
+        stall,
       ] = yield* Effect.all([
         store.listItems(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store
@@ -2171,6 +2212,7 @@ export const make = Effect.gen(function* () {
         store.listDeployHolds(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listHeldReleases(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         currentFailureIds(storedBoard),
+        schedulerStall,
       ]);
       const activeDeploys = activeDeploySummaries(releases);
       const activeDeployCount = NonNegativeInt.make(activeDeploys.length);
@@ -2228,6 +2270,7 @@ export const make = Effect.gen(function* () {
               )
             : Effect.succeed(toVibeItem(item)),
         ),
+        ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
         interruptStopUnconfirmed,
         ...(unconfirmedInterruptThreadIds.length > 0 ? { unconfirmedInterruptThreadIds } : {}),
@@ -2344,7 +2387,11 @@ export const make = Effect.gen(function* () {
         updatedAt: board.updatedAt,
       };
     });
-    return { boards: summaries } satisfies VibeOverview;
+    const stall = yield* schedulerStall;
+    return {
+      boards: summaries,
+      ...(stall ? { schedulerStall: stall } : {}),
+    } satisfies VibeOverview;
   });
 
   /**
@@ -7641,6 +7688,8 @@ export const make = Effect.gen(function* () {
 
   return {
     withLock,
+    setSchedulerStep,
+    schedulerStall,
     changed,
     wake,
     takeWake,

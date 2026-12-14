@@ -2961,6 +2961,40 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("warns on every board while the scheduler is stuck, naming this board's item", async () => {
+    const stuckItem: VibeItem = { ...makeItem("item-stuck-1", "working"), title: "Stuck feature" };
+    const baseSnapshot = makeSnapshot({ items: [stuckItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      schedulerStall: {
+        since: "2026-12-10T08:03:25.000Z",
+        phase: "item",
+        itemId: stuckItem.itemId,
+        itemStatus: "working",
+      },
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const banner = container.querySelector('[data-testid="vibe-scheduler-stall-banner"]');
+      expect(banner).not.toBeNull();
+      expect(banner?.getAttribute("role")).toBe("alert");
+      expect(banner?.textContent).toContain("“Stuck feature”");
+      expect(banner?.textContent).toContain("restart Solla");
+      const alerts = container.querySelector('[data-testid="vibe-board-alerts"]');
+      expect(alerts?.firstElementChild).toBe(banner);
+
+      fixture.boardResult = AsyncResult.success(baseSnapshot);
+      await render();
+      expect(container.querySelector('[data-testid="vibe-scheduler-stall-banner"]')).toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("links unconfirmed interrupted chats and lets the user confirm stopped to release the hold", async () => {
     fixture.clearInterruptHold.mockClear();
     const workerThreadId = "thread-paused-worker-1" as ThreadId;

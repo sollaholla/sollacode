@@ -636,11 +636,28 @@ export const VibeDeployAttemptsPage = Schema.Struct({
 });
 export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
 
+/** The part of a scheduler pass that is running. */
+export const VibeSchedulerPhase = Schema.Literals([
+  "load",
+  "deploy",
+  "needs-you",
+  "item",
+  "claim",
+  "settle",
+]);
+export type VibeSchedulerPhase = typeof VibeSchedulerPhase.Type;
+
+/**
+ * Host-wide: one scheduler pass steps every board in turn, so a step that
+ * never finishes stops all of them. `itemId` or `releaseId` names what the
+ * stuck step was working on; it may belong to another project's board.
+ */
 export const VibeSchedulerStall = Schema.Struct({
-  step: TrimmedNonEmptyString,
   since: IsoDateTime,
-  itemId: Schema.optionalKey(Schema.NullOr(VibeItemId)),
-  releaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+  phase: VibeSchedulerPhase,
+  itemId: Schema.optionalKey(VibeItemId),
+  itemStatus: Schema.optionalKey(VibeItemStatus),
+  releaseId: Schema.optionalKey(VibeReleaseId),
 });
 export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
 
@@ -648,7 +665,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
   items: Schema.Array(VibeItem),
-  schedulerStall: Schema.optionalKey(Schema.NullOr(VibeSchedulerStall)),
+  /** Present while a scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
   unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
@@ -737,6 +755,8 @@ export type VibeBoardSummary = typeof VibeBoardSummary.Type;
 
 export const VibeOverview = Schema.Struct({
   boards: Schema.Array(VibeBoardSummary),
+  /** Present while this computer's scheduler step has run past the stall bound. */
+  schedulerStall: Schema.optionalKey(VibeSchedulerStall),
 });
 export type VibeOverview = typeof VibeOverview.Type;
 
