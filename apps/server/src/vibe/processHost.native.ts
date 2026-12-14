@@ -5,6 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import { spawnClaudeProcessGroup } from "../provider/claudeProcessGroup.ts";
 import { darwinBoot, verifyDarwinRoot, type JobOwner } from "./posixJobs.ts";
 import {
   bindProcessSession,
@@ -189,6 +190,32 @@ if (darwinJobHost) {
       forgetProcessSession(thread, token);
       await NodeFSP.unlink(path);
       await NodeFSP.rmdir(dir);
+    }
+  });
+
+  NodeTest.test("admits a launcher started through the Claude group shell", async () => {
+    const thread = "vibe-item:claude-group";
+    const token = NodeCrypto.randomBytes(16).toString("hex");
+    const verdicts: boolean[] = [];
+    await bindProcessSession(thread, token, async (phase, pid, birth) => {
+      const ok = phase === "darwin" && (await verifyDarwinRoot(pid, birth));
+      verdicts.push(ok);
+      return ok;
+    });
+    try {
+      const child = spawnClaudeProcessGroup({
+        command: process.execPath,
+        args: ["-e", "process.stdin.resume();process.stdin.on('end',()=>process.exit(0))"],
+        env: { ...process.env, SOLLA_THREAD_ID: thread },
+        signal: AbortSignal.timeout(10000),
+      } as Parameters<typeof spawnClaudeProcessGroup>[0]);
+      const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
+      // EOF is buffered in the pipe until the provider replaces the launcher.
+      child.stdin.end();
+      NodeAssert.equal(await exited, 0);
+      NodeAssert.deepEqual(verdicts, [true]);
+    } finally {
+      forgetProcessSession(thread, token);
     }
   });
 
