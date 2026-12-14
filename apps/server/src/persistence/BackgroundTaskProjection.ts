@@ -31,11 +31,14 @@ const openTaskRows = (sql: SqlClient.SqlClient, threadId: string, since: string)
   SELECT
     task_id,
     MIN(created_at) AS started_at,
-    MAX(created_at) AS activity_at
+    MAX(created_at) AS activity_at,
+    MAX(CASE WHEN kind = 'task.started' THEN detail END) AS detail
   FROM (
     SELECT
       json_extract(payload_json, '$.taskId') AS task_id,
       json_extract(payload_json, '$.taskType') AS task_type,
+      CASE WHEN kind = 'task.started' THEN substr(json_extract(payload_json, '$.detail'), 1, 400) END
+        AS detail,
       kind,
       created_at
     FROM projection_thread_activities
@@ -100,6 +103,32 @@ export const refreshProjectionThreadBackgroundTasks = (
         WHERE activity_at >= ${freshSince}
       )
       WHERE thread_id = ${threadId}
+    `;
+  });
+
+export interface RunningBackgroundTask {
+  readonly taskId: string;
+  readonly startedAt: string;
+  readonly detail: string | null;
+}
+
+/**
+ * A thread's open tasks heard from since `freshSince`, oldest first, at most
+ * `limit`. `detail` is the description the provider gave when it started.
+ */
+export const listRunningBackgroundTasks = (
+  sql: SqlClient.SqlClient,
+  input: { readonly threadId: string; readonly freshSince: string; readonly limit: number },
+) =>
+  Effect.gen(function* () {
+    const since = isoBefore(input.freshSince, TASK_LOOKBACK_MS);
+    if (since === null) return [];
+    return yield* sql<RunningBackgroundTask>`
+      SELECT task_id AS "taskId", started_at AS "startedAt", detail
+      FROM (${openTaskRows(sql, input.threadId, since)})
+      WHERE activity_at >= ${input.freshSince}
+      ORDER BY started_at, task_id
+      LIMIT ${input.limit}
     `;
   });
 

@@ -183,6 +183,25 @@ For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and sele
 
 At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
 
+## Wait for running Vibe work before installing
+
+A deploy that installs Solla restarts it, and the restart ends the Vibe work running on that computer. By default deploys install at once. Every deploy still lists what the restart ends: the Deploy Agent's prompt carries the list and its summary repeats it, **History** shows it under the deploy, and the install scripts print the list of each computer they restart before stopping the app. A list older than 10 minutes, from a server that has stopped, prints as unavailable.
+
+The list covers Builder, Advisor and Reviewer chats of active items on that computer, including items waiting in **Needs you**:
+
+- **Background tasks** the provider still reports as running, however quiet, and tasks heard from in the last 30 minutes, named by the task's own description. A stopped or failed chat's tasks are not listed.
+- **Detached processes**: members of a chat's process job whose parent has exited, such as a batch build started with `Start-Process`, `nohup … &` or by a shell that has since ended. They are named by executable and PID only. A chat's own CLI, its tools and its foreground commands are not listed. A daemon that a tool leaves behind (a Gradle daemon, `adb` server or file monitor) is detached too, so it keeps a wait going until it exits or the wait runs out.
+
+To give that work time, set **Pre-install wait (minutes)** in **Release → Deploy** to 1–120 and select **Save wait**. Before a deploy for that directory starts, Vibe then:
+
+- holds the deploy while anything on the list is running, and starts no deploy for that project meanwhile. A deploy of another project on the same computer waits for it too, even with its own wait off, because its restart would end the same work. It never waits past that drain's deadline;
+- tells each listed chat once that a restart is pending, with its deadline, so it can finish or park its run;
+- installs as soon as nothing is left, or when the wait runs out. In that case the deploy records what was still running, each affected item gets a note naming it, and each chat is told to rerun it after the restart.
+
+If the running work cannot be read, the deploy starts at once and records the list as unavailable. **History** shows **Waiting for N running Vibe jobs** with the deadline while a deploy is held. The wait runs from when the first deploy started waiting: deploys queued meanwhile, and restarts of Solla, never extend it. With **Newest only**, all of them install once, as the newest release. Shortening the wait or setting it to 0 applies to a wait in progress. Vibe never waits on, stops or looks up a process by name; it reads the process IDs it already tracks.
+
+Processes started by a worker chat end with that chat's session job, detached or not. On Windows every Vibe chat runs inside a named job object, and stopping that job ends every member, including detached and orphaned descendants. A detached process may survive one restart and then end when its item pauses, moves on or is deleted. Do not rely on it. Long jobs that must survive a restart belong in a [durable verification job](#keep-a-verification-job-running-during-updates), which runs under its own supervisor outside Solla and is never on this list, or in the project's own supervisor outside Solla.
+
 ## Clear a failed deploy alert
 
 When a newer deploy for the same project, workspace, and branch is pending, queued, running, or complete, Vibe removes the older alert from the board and its failure count. If the replacement fails, only its alert appears for that target. A retry takes over as soon as it queues, even when you retry an earlier eligible release. **History** keeps the original outcome and logs. Clearing an alert leaves recovery items and holds unchanged.
@@ -193,7 +212,7 @@ Open **History** and use **Older releases** to browse past releases. **Retry Dep
 
 ## Interrupted jobs
 
-Updates install immediately. When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
+Updates install immediately unless the board sets a [pre-install wait](#wait-for-running-vibe-work-before-installing). When Solla restarts, Vibe checks the processes it recorded for each local agent session. If a job survived, the item activity and the agent's next prompt identify it. The agent should wait for that job to finish before repeating any incomplete checks. An interruption does not count as a passing or failing result.
 
 Pausing or retiring an item stops its owned processes, including detached tools that still carry the session identity. Windows tracks every process in the session's job. On macOS, a detached process that clears its environment is found only through a launcher or an intermediate process that Vibe recorded while it was running, so a tool started through a short-lived shell with a cleared environment may be missed. A deployment belongs to its release, so pausing one member does not cancel a shared deployment. Vibe leaves original output files in place. For a dedicated checkout, it can also save the last 8 KiB of up to four recent logs or reports per interrupted session from the checkout root, `logs`, or `reports`. It skips links and replaced checkouts.
 

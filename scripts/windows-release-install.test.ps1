@@ -236,3 +236,31 @@ if ($state.Ready -or $state.NotReady -ne 'HTTP 0') { throw "Expected 'HTTP 0', g
 $script:readyRoots = @($script:readyRoots[0], $script:readyRoots[0])
 $state = Get-ReadyState
 if ($state.Ready -or $state.NotReady -ne '2 app roots') { throw "Expected '2 app roots', got [$($state.NotReady)]" }
+
+# --- The restart-impact list is display only and never fails the install ---
+$impactDir = Join-Path ([IO.Path]::GetTempPath()) ("vibe-impact-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $impactDir | Out-Null
+try {
+  $impactFile = Join-Path $impactDir 'vibe-restart-impact.json'
+  $fresh = [datetime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+  $missing = Write-VibeRestartImpact $impactFile
+  if ($missing -notmatch 'unavailable \(no list') { throw "Expected missing list, got [$missing]" }
+  Set-Content -LiteralPath $impactFile -Value '{ not json' -Encoding UTF8
+  $broken = Write-VibeRestartImpact $impactFile
+  if ($broken -notmatch 'unavailable \(unreadable') { throw "Expected unreadable list, got [$broken]" }
+  Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('{"version":1,"checkedAt":"' + $fresh + '","entries":[' +
+    '{"role":"Builder","itemTitle":"Release\nbuild","kind":"process","label":"Unity (41)","pid":41,"startedAt":"2026-12-14T02:40:00.000Z"},' +
+    '{"role":"Reviewer","itemTitle":"Docs","kind":"background-task","label":"Run tests","startedAt":null}]}')
+  $listed = Write-VibeRestartImpact $impactFile
+  foreach ($expected in @('ends 2 running Vibe job', 'Builder chat of "Release build": detached process Unity (41), since 2026-12-14T02:40:00', 'Reviewer chat of "Docs": background task Run tests')) {
+    if (-not $listed.Contains($expected)) { throw "Missing [$expected] in [$listed]" }
+  }
+  Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('{"version":1,"checkedAt":"' + $fresh + '","entries":[]}')
+  if ((Write-VibeRestartImpact $impactFile) -notmatch 'no Vibe background tasks') { throw 'Expected an empty list' }
+  Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value '{"version":1,"checkedAt":"2026-12-14T03:00:00.000Z","entries":[]}'
+  if ((Write-VibeRestartImpact $impactFile) -notmatch 'out of date') { throw 'Expected a stale list to be refused' }
+  Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('x' * 262145)
+  if ((Write-VibeRestartImpact $impactFile) -notmatch 'too large') { throw 'Expected the size bound' }
+} finally {
+  Remove-Item -LiteralPath $impactDir -Recurse -Force
+}

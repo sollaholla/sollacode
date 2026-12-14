@@ -28,8 +28,13 @@ import {
   type TurnId,
   type VibeAttentionKind,
   type VibeBoard,
+  type VibeDeployDrain,
   type VibeError,
+  type VibeRestartImpactEntry,
+  VIBE_NOTE_MAX_LENGTH,
+  isVibeWorkerThreadId,
 } from "@t3tools/contracts";
+import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImpact.ts";
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import {
   attestedCiAvailableFor,
@@ -54,6 +59,7 @@ import {
 } from "@t3tools/shared/threadPause";
 import { liveBackgroundTasks } from "@t3tools/shared/threadWorking";
 import {
+  compareVibeReleaseOrder,
   lowestVibeGrade,
   sameVibeWorkspacePath,
   vibeItemHasBlockedCheckoutCommit,
@@ -64,6 +70,7 @@ import {
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -110,6 +117,7 @@ import type {
   VibePromptTurn,
   VibeReleaseRecord,
   VibeReviewRecord,
+  VibeStoredBoard,
   VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
@@ -158,6 +166,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
   vibeDeployAgentPrompt,
+  vibeRestartPendingPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
   reviewSubmissionPrompt,
@@ -6142,6 +6151,278 @@ export const make = Effect.gen(function* () {
     return { deployedCommit, carriedReleases };
   });
 
+  /**
+   * Vibe chats whose provider reports a live background task right now. It
+   * covers a long command that has gone quiet, which the projected task
+   * list drops after 30 minutes. Bounded by the provider-busy timeout.
+   */
+  const liveBackgroundTaskThreads = Effect.gen(function* () {
+    if (Option.isNone(providers)) return [];
+    const sessions = yield* providers.value.listSessions({ includeStale: true }).pipe(
+      Effect.timeoutOption(Duration.millis(VIBE_PROVIDER_BUSY_TIMEOUT_MS)),
+      Effect.map((opt) => Option.getOrElse(opt, () => [])),
+    );
+    return sessions.flatMap((session) =>
+      (session.activeBackgroundTaskCount ?? 0) > 0 &&
+      (isVibeWorkerThreadId(session.threadId) ||
+        isVibeAdvisorThreadId(session.threadId) ||
+        isVibeReviewThreadId(session.threadId))
+        ? [session.threadId]
+        : [],
+    );
+  });
+
+  const restartImpactNow = (nowMs: number) =>
+    liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
+
+  /** Tells each chat in `entries` that a restart is pending. Best effort, never retried. */
+  const notifyRestartPending = Effect.fn("VibeScheduler.notifyRestartPending")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+    entries: ReadonlyArray<VibeRestartImpactEntry>,
+    projectTitle: string,
+    until: string | null,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    for (const threadId of threadIds) {
+      const own = entries.filter((entry) => entry.threadId === threadId);
+      const role = own[0]?.role;
+      if (!role) continue;
+      const running = own.map((entry) => describeRestartImpactEntry(entry, nowMs));
+      const shell = Option.getOrNull(yield* getShell(threadId));
+      // A question or approval waits on the person; a message would answer it.
+      // A chat the owner stopped, or one that failed, is not woken for this.
+      if (
+        !shell ||
+        shell.hasPendingUserInput ||
+        shell.hasPendingApprovals ||
+        shell.session?.status === "stopped" ||
+        shell.session?.status === "error" ||
+        shell.session?.status === "interrupted"
+      )
+        continue;
+      const session = shell.session;
+      const activeTurnId =
+        session?.status === "running" && session.activeTurnId !== null
+          ? session.activeTurnId
+          : null;
+      yield* dispatchTurn({
+        commandId: `vibe-restart-notice:${threadId}:${randomSuffix()}`,
+        threadId,
+        messageId: MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}restart:${threadId}:${randomSuffix()}`,
+        ),
+        text: vibeRestartPendingPrompt({ projectTitle, until, running, role }),
+        ...(activeTurnId !== null ? { expectedActiveTurnId: activeTurnId } : {}),
+      }).pipe(Effect.ignoreCause({ log: true }));
+    }
+  });
+
+  /**
+   * Decides whether a ready deploy may start now. Returns the drain record to
+   * start it with, or null to hold it for a later pass. Never blocks: a held
+   * deploy is rechecked on the next pass, the bound comes from the persisted
+   * per-project drain start, and the live setting is read each time so the
+   * owner can shorten or end a wait. With the setting off it never holds.
+   */
+  /**
+   * A deploy that would start now still waits while another project on this
+   * host is draining, since its restart would end that work too. Only up to
+   * that drain's own bound, and only while something is running. The other
+   * project's gate tells the chats; this one only shows the wait.
+   */
+  const waitForOtherDrain = Effect.fn("VibeScheduler.waitForOtherDrain")(function* (
+    release: VibeReleaseRecord,
+    decision: VibeDeployDrain,
+    now: string,
+  ) {
+    if (decision.entries.length === 0) return decision;
+    const other = Option.getOrNull(yield* store.otherWaitingDeployDrain(release.projectId, now));
+    if (!other) return decision;
+    const shown: VibeDeployDrain = {
+      ...other,
+      entries: decision.entries,
+      notifiedThreadIds: decision.notifiedThreadIds,
+    };
+    yield* patchRelease(release, (current) =>
+      current.deployStatus === "queued" && !NodeUtil.isDeepStrictEqual(current.deployDrain, shown)
+        ? { ...current, deployDrain: shown }
+        : null,
+    );
+    return null;
+  });
+
+  const decidePreInstallDrain = Effect.fn("VibeScheduler.decidePreInstallDrain")(function* (
+    release: VibeReleaseRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) {
+    const minutes = yield* boards.preInstallDrainMinutes(board, context, workspaceRoot);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const now = new Date(nowMs).toISOString();
+    const entries = yield* restartImpactNow(nowMs);
+    const open =
+      minutes > 0 && entries.length > 0
+        ? yield* store.openDeployDrain(release.projectId, now)
+        : Option.getOrNull(yield* store.getDeployDrain(release.projectId));
+    const startedAt = open?.startedAt ?? now;
+    const notifiedThreadIds = open?.drain?.notifiedThreadIds ?? [];
+    if (minutes === 0) {
+      return yield* waitForOtherDrain(
+        release,
+        { state: "off", minutes: 0, startedAt, until: null, entries, notifiedThreadIds },
+        now,
+      );
+    }
+    const untilMs = Date.parse(startedAt) + minutes * 60_000;
+    const until = new Date(Number.isFinite(untilMs) ? untilMs : nowMs).toISOString();
+    if (entries.length === 0 || !(nowMs < untilMs)) {
+      return yield* waitForOtherDrain(
+        release,
+        {
+          state: entries.length === 0 ? "cleared" : "bound",
+          minutes,
+          startedAt,
+          until,
+          entries,
+          notifiedThreadIds,
+        },
+        now,
+      );
+    }
+    // Chats with work listed now; a chat already told is not told again.
+    // The list holds at most 64 entries, so no listed chat is ever dropped.
+    const running = [...new Set(entries.map((entry) => entry.threadId))];
+    const notified = new Set<string>(notifiedThreadIds);
+    const pending = running.filter((threadId) => !notified.has(threadId));
+    const drain: VibeDeployDrain = {
+      state: "waiting",
+      minutes,
+      startedAt,
+      until,
+      entries,
+      notifiedThreadIds: running.filter((threadId) => notified.has(threadId)).concat(pending),
+    };
+    // One release shows and records the project's wait: the newest held one.
+    // An older one still held in another workspace waits silently, so two
+    // held deploys never trade the record back and forth on every pass.
+    const holder =
+      open?.releaseId && open.releaseId !== release.releaseId
+        ? Option.getOrNull(yield* store.getRelease(open.releaseId))
+        : null;
+    if (holder?.deployStatus === "queued" && compareVibeReleaseOrder(holder, release) > 0) {
+      return null;
+    }
+    if (open?.releaseId !== release.releaseId || !NodeUtil.isDeepStrictEqual(open?.drain, drain)) {
+      // Record the notices before sending them, so a failed send is not repeated.
+      yield* store.updateDeployDrain(release.projectId, release.releaseId, drain);
+      if (holder) {
+        yield* patchRelease(holder, (current) =>
+          current.deployDrain?.state === "waiting" ? { ...current, deployDrain: null } : null,
+        );
+      }
+      yield* patchRelease(release, (current) =>
+        current.deployStatus === "queued" ? { ...current, deployDrain: drain } : null,
+      );
+      if (pending.length > 0) {
+        yield* Effect.logInfo("vibe.deploy.drain-waiting", {
+          releaseId: release.releaseId,
+          until,
+          waitingOn: entries.length,
+        });
+      }
+    }
+    yield* notifyRestartPending(pending, entries, context.title, until);
+    return null;
+  });
+
+  /**
+   * The gate fails open: when the running work or the setting cannot be
+   * read, the deploy starts at once, as with the setting off, and records
+   * that the list was unavailable. A broken read never holds a deploy.
+   */
+  const preInstallDrain = (
+    release: VibeReleaseRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+  ) =>
+    decidePreInstallDrain(release, board, context, workspaceRoot).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.failCause(cause)
+          : Effect.gen(function* () {
+              yield* Effect.logWarning("vibe.deploy.drain-unavailable", {
+                releaseId: release.releaseId,
+                cause,
+              });
+              return {
+                state: "unavailable",
+                minutes: 0,
+                startedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+                until: null,
+                entries: [],
+                notifiedThreadIds: [],
+              } satisfies VibeDeployDrain;
+            }),
+      ),
+    );
+
+  /**
+   * After a deploy started at the drain bound: notes on each affected item
+   * name what the restart ends, and each chat learns to rerun it afterwards.
+   */
+  const markDrainInterrupted = Effect.fn("VibeScheduler.markDrainInterrupted")(function* (
+    release: VibeReleaseRecord,
+    drain: VibeDeployDrain,
+    projectTitle: string,
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const label = displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
+    for (const itemId of new Set(drain.entries.map((entry) => entry.itemId))) {
+      const item = Option.getOrNull(yield* store.getItem(itemId));
+      if (!item) continue;
+      const lines = drain.entries
+        .filter((entry) => entry.itemId === itemId)
+        .map((entry) => describeRestartImpactEntry(entry, nowMs));
+      yield* note(
+        item,
+        clip(
+          `The deploy of ${label} restarts Solla after the ${drain.minutes}-minute pre-install drain ran out. Still running, so ended by the restart: ${lines.join("; ")}. Resume: rerun these after the restart.`,
+          VIBE_NOTE_MAX_LENGTH,
+        ),
+      );
+    }
+    yield* notifyRestartPending(
+      [...new Set(drain.entries.map((entry) => entry.threadId))],
+      drain.entries,
+      projectTitle,
+      null,
+    );
+  });
+
+  const describeDrainOutcome = (drain: VibeDeployDrain | null | undefined) => {
+    if (!drain) return null;
+    const waited = Math.max(
+      0,
+      Math.round(
+        (Date.parse(drain.until ?? drain.startedAt) - Date.parse(drain.startedAt)) / 60_000,
+      ),
+    );
+    switch (drain.state) {
+      case "off":
+        return "off; installed without waiting.";
+      case "cleared":
+        return `on (${drain.minutes} min); nothing left running, installing now.`;
+      case "bound":
+        return `on (${drain.minutes} min); waited ${waited} min, the bound ran out, so the work below ends with the restart.`;
+      case "unavailable":
+        return "could not read running Vibe work; installed without waiting.";
+      case "waiting":
+        return null;
+    }
+  };
+
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
     execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
@@ -6171,6 +6452,13 @@ export const make = Effect.gen(function* () {
       landedCommits: release.landedCommits,
       workflowFiles: execution.workflowFiles,
       customPrompt: execution.customPrompt,
+      restartImpact: (release.deployDrain?.entries ?? []).map((entry) =>
+        describeRestartImpactEntry(
+          entry,
+          Date.parse(release.deployStartedAt ?? release.createdAt) || 0,
+        ),
+      ),
+      drainOutcome: describeDrainOutcome(release.deployDrain),
     });
   };
 
@@ -6291,6 +6579,8 @@ export const make = Effect.gen(function* () {
         )
           return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
+        const drain = yield* preInstallDrain(release, board, context, workspaceRoot);
+        if (drain === null) return;
         if (!(yield* validateExecution(release))) return;
         const pin =
           execution.deployQueuePolicy === "newest"
@@ -6383,6 +6673,7 @@ export const make = Effect.gen(function* () {
               ...latest,
               deployStatus: "running",
               deployNotBefore: null,
+              deployDrain: drain,
               ...(pin
                 ? {
                     deployedCommit: pin.deployedCommit,
@@ -6403,6 +6694,11 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveRelease(next)
               .pipe(Effect.mapError(storeFailure("saving the release")));
+            // The next deploy of this project opens its own drain. A failure
+            // here must not stop this deploy; the pass's prune closes it later.
+            yield* store
+              .clearDeployDrain(release.projectId)
+              .pipe(Effect.ignoreCause({ log: true }));
             yield* boards.changed(release.projectId);
             return next;
           }),
@@ -6419,6 +6715,7 @@ export const make = Effect.gen(function* () {
         }
         runningDeployProjects.add(release.projectId);
         settleSeen.delete(deployThreadId);
+        if (drain.state === "bound") yield* markDrainInterrupted(saved, drain, context.title);
         const prompt = buildDeployPrompt(
           saved,
           saved.deployExecution ?? execution,
@@ -6637,6 +6934,31 @@ export const make = Effect.gen(function* () {
   const stepItemNow = (item: VibeItemRecord) =>
     inStep({ phase: "item", itemId: item.itemId, itemStatus: item.status }, stepItem(item));
 
+  // The restart-impact file is refreshed at most this often, and rewritten
+  // only when the list changes or the last check is getting old.
+  const RESTART_IMPACT_CHECK_MS = 15_000;
+  const RESTART_IMPACT_REWRITE_MS = 5 * 60_000;
+  let restartImpactCheckAt = 0;
+  let restartImpactWritten: { readonly body: string; readonly at: number } | null = null;
+  const refreshRestartImpactFile = Effect.gen(function* () {
+    if (Option.isNone(serverConfig) || !serverConfig.value.stateDir) return;
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (nowMs < restartImpactCheckAt) return;
+    restartImpactCheckAt = nowMs + RESTART_IMPACT_CHECK_MS;
+    const entries = yield* restartImpactNow(nowMs);
+    const body = JSON.stringify(entries);
+    if (
+      restartImpactWritten?.body === body &&
+      nowMs - restartImpactWritten.at < RESTART_IMPACT_REWRITE_MS
+    )
+      return;
+    const stateDir = serverConfig.value.stateDir;
+    yield* Effect.tryPromise(() =>
+      writeRestartImpactFile(stateDir, new Date(nowMs).toISOString(), entries),
+    );
+    restartImpactWritten = { body, at: nowMs };
+  }).pipe(Effect.ignoreCause({ log: true }));
+
   const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
     const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
@@ -6651,6 +6973,12 @@ export const make = Effect.gen(function* () {
         stepDeploy(release, runningDeployProjects),
       );
     }
+    // A drain whose project has no queued deploy left (failed, cancelled or
+    // rejected) closes, so the next deploy waits its full bound.
+    yield* inStep({ phase: "load" }, store.pruneDeployDrains()).pipe(
+      Effect.ignoreCause({ log: true }),
+    );
+    yield* refreshRestartImpactFile;
     yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);

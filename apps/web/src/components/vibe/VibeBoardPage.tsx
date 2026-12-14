@@ -6854,6 +6854,7 @@ export function VibeBoardPage({
           fallbackReleaseSelection={effectiveReviewerSelection}
           deployQueuePolicy={board?.deployQueuePolicy}
           autoDeploySettleMinutes={board?.autoDeploySettleMinutes}
+          preInstallDrainMinutes={board?.preInstallDrainMinutes}
           deployMode={board?.deployMode ?? "manual"}
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}

@@ -26,6 +26,7 @@ import {
   VibeDeployMode,
   VibeDeployQueuePolicy,
   VibeAutoDeploySettleMinutes,
+  VibePreInstallDrainMinutes,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
@@ -514,6 +515,10 @@ export const VibeBoardToolInput = Schema.Struct({
   autoDeploySettleMinutes: Schema.optional(Schema.NullOr(VibeAutoDeploySettleMinutes)).annotate({
     description:
       "For update_board: wait 0 to 240 minutes after shipping before auto-deploying with newest.",
+  }),
+  preInstallDrainMinutes: Schema.optional(Schema.NullOr(VibePreInstallDrainMinutes)).annotate({
+    description:
+      "For update_board: before a deploy restarts Solla, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host to finish. 0 (default) installs at once.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

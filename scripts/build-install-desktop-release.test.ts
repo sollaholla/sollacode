@@ -19,6 +19,8 @@ import {
   assertSufficientDiskHeadroom,
   assertSufficientReleaseDiskHeadroom,
   buildInstallerArgs,
+  formatRestartImpactReport,
+  readRestartImpactReport,
   parseProcessTable,
   parseStorageMaintenanceOutput,
   reclaimReleaseArtifacts,
@@ -37,6 +39,56 @@ import {
 } from "./build-install-desktop-release.ts";
 
 describe("build-install-desktop-release", () => {
+  it("prints the Vibe work a restart ends without ever failing the release", () => {
+    const now = Date.parse("2026-12-14T03:05:00Z");
+    expect(
+      formatRestartImpactReport('{"checkedAt":"2026-12-14T02:50:00Z","entries":[]}', now),
+    ).toContain("unavailable (the list from 2026-12-14T02:50:00Z is out of date)");
+    expect(formatRestartImpactReport(null)).toContain("unavailable (no list");
+    expect(formatRestartImpactReport("{ not json")).toContain("unavailable (unreadable");
+    expect(formatRestartImpactReport('{"entries":"x"}')).toContain("unavailable (unreadable");
+    expect(
+      formatRestartImpactReport('{"checkedAt":"2026-12-14T03:00:00Z","entries":[]}', now),
+    ).toContain("no Vibe background tasks or detached worker processes running");
+    expect(
+      formatRestartImpactReport(
+        JSON.stringify({
+          checkedAt: "2026-12-14T03:00:00Z",
+          entries: [
+            {
+              role: "Builder",
+              itemTitle: "Release\u0007build",
+              kind: "process",
+              label: "Unity (41)",
+              pid: 41,
+              startedAt: "2026-12-14T02:40:00Z",
+            },
+            { role: "Reviewer", itemTitle: "Docs", kind: "background-task", label: "Run tests" },
+            null,
+          ],
+        }),
+        now,
+      ),
+    ).toBe(
+      [
+        "Vibe restart impact (checked 2026-12-14T03:00:00Z): this restart ends 2 running Vibe job(s):",
+        '- Builder chat of "Release build": detached process Unity (41), since 2026-12-14T02:40:00Z',
+        '- Reviewer chat of "Docs": background task Run tests',
+      ].join("\n"),
+    );
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "restart-impact-"));
+    try {
+      expect(readRestartImpactReport(dir)).toContain("unavailable (no list");
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "vibe-restart-impact.json"),
+        "x".repeat(256 * 1024 + 1),
+      );
+      expect(readRestartImpactReport(dir)).toContain("too large");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("uses safe installed-app defaults when terminal-private desktop variables are absent", () => {
     expect(resolveDesktopAppPath(undefined)).toBe("/Applications/Solla Code.app");
     expect(resolveDesktopHealthUrl(undefined)).toBe("http://127.0.0.1:3773/");

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   isVibeDeployThreadId,
@@ -64,6 +65,7 @@ import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
+import { refreshProjectionThreadBackgroundTasks } from "../persistence/BackgroundTaskProjection.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
@@ -2903,6 +2905,7 @@ describe("Vibe repository selection", () => {
           [134, "VibeDuplicateReleases"],
           [135, "VibeProcessSessions"],
           [136, "VibeProcessKeepOwnerQuestion"],
+          [137, "VibePreInstallDrain"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -3964,6 +3967,7 @@ describe("VibeScheduler deploy failure recovery", () => {
             projectId,
             deployQueuePolicy: "every",
             autoDeploySettleMinutes: 0,
+            preInstallDrainMinutes: 0,
           });
           const row = Option.getOrThrow(yield* store.getRelease(newer));
           assert.strictEqual(
@@ -9396,6 +9400,15 @@ describe("VibeBoards", () => {
             deployStartedAt: failedRelease.deployStartedAt,
             deployCompletedAt: failedRelease.deployCompletedAt,
             deployFailureAcknowledgedAt: acknowledged.deployFailureAcknowledgedAt,
+            // The archived attempt keeps how its drain ended: off, nothing running.
+            deployDrain: {
+              state: "off",
+              minutes: 0,
+              startedAt: failedRelease.deployStartedAt!,
+              until: null,
+              entries: [],
+              notifiedThreadIds: [],
+            },
           },
         ]);
         assert.deepStrictEqual(
@@ -14018,6 +14031,555 @@ describe("scheduler stall", () => {
       assert.isNull(yield* boards.schedulerStall);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+});
+
+describe("VibeScheduler pre-install drain", () => {
+  const elsewhere = ProjectId.make("project-elsewhere");
+  const MINUTE = 60_000;
+
+  /**
+   * A Builder chat in another project on this host with a background task
+   * running, as a provider reports it. The scheduler never steps that item:
+   * its project has no folder here, like a board run by another project.
+   */
+  const startBackgroundTask = Effect.fn("startBackgroundTaskFixture")(function* (
+    world: World,
+    label: string,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* (yield* VibeBoards).ensureBoard(elsewhere);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const itemId = VibeItemId.make("elsewhere-build");
+    const threadId = ThreadId.make(`${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}:a`);
+    yield* sql`
+      INSERT INTO vibe_items (item_id, project_id, title, description, status, position,
+        review_round_limit, worker_thread_id, created_at, updated_at)
+      VALUES (${itemId}, ${elsewhere}, 'Release-blocking build', '', 'working', 1, 6,
+        ${threadId}, ${now}, ${now})
+    `;
+    const create = {
+      type: "thread.create",
+      commandId: CommandId.make(`fixture:${threadId}`),
+      threadId,
+      projectId: elsewhere,
+      title: "Release-blocking build",
+      modelSelection: model,
+      runtimeMode: "full-access",
+      interactionMode: "agent",
+      branch: null,
+      worktreePath: null,
+      createdAt: now,
+    } satisfies Extract<OrchestrationCommand, { type: "thread.create" }>;
+    world.shells.set(threadId, makeShell(create));
+    yield* sql`
+      INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at,
+        runtime_mode, interaction_mode, is_side_chat)
+      VALUES (${threadId}, ${elsewhere}, 'Release-blocking build', ${now}, ${now},
+        'full-access', 'agent', 0)
+    `;
+    const report = (kind: "task.started" | "task.completed", at: string) =>
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at)
+          VALUES (${`${kind}:${threadId}`}, ${threadId}, 'turn-1', 'info', ${kind}, ${kind},
+            ${JSON.stringify({ taskId: "task-1", taskType: "local_bash", detail: label })}, NULL, ${at})
+        `;
+        yield* refreshProjectionThreadBackgroundTasks(sql, threadId);
+      });
+    yield* report("task.started", now);
+    return {
+      itemId,
+      threadId,
+      finish: Effect.gen(function* () {
+        yield* report("task.completed", DateTime.formatIso(yield* DateTime.now));
+      }),
+    };
+  });
+
+  const queueDeploy = Effect.fn("queueDrainDeployFixture")(function* (
+    version: string,
+    landedCommits: ReadonlyArray<string> = [],
+  ) {
+    const boards = yield* VibeBoards;
+    const store = yield* VibeStore;
+    const releaseId = VibeReleaseId.make(`drain-${version}`);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* store.insertRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        baseBranch: "main",
+        releaseVersion: version as NonNullable<
+          ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+        >,
+        status: "shipped",
+        autoApproved: false,
+        itemIds: [],
+        itemTitles: [],
+        landedCommits,
+        createdAt: now,
+        shippedAt: now,
+      }),
+    );
+    yield* boards.deployRelease({ releaseId });
+    return releaseId;
+  });
+
+  const deployThreads = (world: World) =>
+    world.commands.filter(
+      (command) => command.type === "thread.create" && isVibeDeployThreadId(command.threadId),
+    );
+  const lastTurnStartTo = (world: World, threadId: ThreadId) => {
+    const last = turnStarts(world).findLast((command) => command.threadId === threadId);
+    assert.ok(last, "a turn was sent to the chat");
+    return last;
+  };
+  const notices = (world: World, threadId: ThreadId) =>
+    turnStarts(world).filter(
+      (command) =>
+        command.threadId === threadId && command.message.text.includes("Solla will restart"),
+    );
+
+  it.effect("off by default: installs in the same pass and names the running task", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        assert.strictEqual((yield* boards.snapshot(projectId)).board.preInstallDrainMinutes, 0);
+        const task = yield* startBackgroundTask(world, "Unity release build");
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(release.deployStatus, "running");
+        assert.strictEqual(release.deployDrain?.state, "off");
+        assert.deepStrictEqual(
+          release.deployDrain?.entries.map((entry) => [entry.kind, entry.label, entry.itemId]),
+          [["background-task", "Unity release build", task.itemId]],
+        );
+        assert.include(lastTurnStart(world).message.text, "Unity release build");
+        assert.include(lastTurnStart(world).message.text, "Pre-install drain: off");
+        assert.lengthOf(notices(world, task.threadId), 0);
+        const entry = (yield* boards.releaseHistory({ projectId })).releases.find(
+          (candidate) => candidate.releaseId === releaseId,
+        );
+        assert.strictEqual(entry?.deployDrain?.entries[0]?.label, "Unity release build");
+        assert.isTrue(Option.isNone(yield* store.getDeployDrain(projectId)));
+      }),
+    ),
+  );
+
+  it.effect("waits for a running task, tells its chat once, then installs when it ends", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard(
+          yield* decodeBoardUpdate({ projectId, preInstallDrainMinutes: 30 }),
+        );
+        const task = yield* startBackgroundTask(world, "Unity release build");
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        assert.lengthOf(notices(world, task.threadId), 1);
+        assert.include(notices(world, task.threadId)[0]!.message.text, "Unity release build");
+        const waiting = (yield* boards.releaseHistory({ projectId })).releases.find(
+          (entry) => entry.releaseId === releaseId,
+        );
+        assert.strictEqual(waiting?.deployDrain?.state, "waiting");
+        assert.strictEqual(
+          Date.parse(waiting!.deployDrain!.until!) - Date.parse(waiting!.deployDrain!.startedAt),
+          30 * MINUTE,
+        );
+        yield* TestClock.adjust(5 * MINUTE);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        assert.lengthOf(notices(world, task.threadId), 1, "a chat is told once per drain");
+        yield* task.finish;
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(release.deployDrain?.state, "cleared");
+        assert.deepStrictEqual(release.deployDrain?.entries, []);
+        assert.deepStrictEqual(release.deployDrain?.notifiedThreadIds, [task.threadId]);
+        assert.isTrue(Option.isNone(yield* store.getDeployDrain(projectId)));
+      }),
+    ),
+  );
+
+  it.effect("installs at the bound across a restart, records the task and notes its item", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 20 });
+        const task = yield* startBackgroundTask(world, "Unity release build");
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        yield* TestClock.adjust(10 * MINUTE);
+        // A restarted server keeps the original start, so the bound does not grow.
+        const restarted = yield* makeScheduler;
+        yield* restarted.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        assert.lengthOf(notices(world, task.threadId), 1);
+        yield* TestClock.adjust(10 * MINUTE - 1);
+        yield* restarted.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        yield* TestClock.adjust(1);
+        yield* restarted.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(release.deployDrain?.state, "bound");
+        assert.strictEqual(release.deployDrain?.entries[0]?.label, "Unity release build");
+        assert.include(lastTurnStart(world).message.text, "the bound ran out");
+        const notes = yield* store.listItemNotes(task.itemId, 20);
+        assert.isTrue(
+          notes.some(
+            (entry) =>
+              entry.text.includes("20-minute pre-install drain ran out") &&
+              entry.text.includes("Unity release build"),
+          ),
+        );
+        assert.isTrue(
+          turnStarts(world).some(
+            (command) =>
+              command.threadId === task.threadId &&
+              command.message.text.includes("Solla is restarting now"),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("folds three deploys queued during a drain into one newest install", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          deployQueuePolicy: "newest",
+          preInstallDrainMinutes: 30,
+        });
+        const task = yield* startBackgroundTask(world, "Unity release build");
+        const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+        const first = yield* queueDeploy("v1.0.0", [sha]);
+        yield* scheduler.drain;
+        yield* TestClock.adjust(10 * MINUTE);
+        const second = yield* queueDeploy("v1.0.1", [sha]);
+        yield* scheduler.drain;
+        yield* TestClock.adjust(10 * MINUTE);
+        const third = yield* queueDeploy("v1.0.2", [sha]);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        assert.deepStrictEqual(
+          history
+            .filter((entry) => entry.deployDrain?.state === "waiting")
+            .map((entry) => entry.releaseId),
+          [third],
+          "only the held release shows the wait",
+        );
+        assert.lengthOf(notices(world, task.threadId), 1);
+        // The bound runs from the first deploy, not the newest one.
+        yield* TestClock.adjust(10 * MINUTE);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const running = Option.getOrThrow(yield* store.getRelease(third));
+        assert.strictEqual(running.deployStatus, "running");
+        assert.strictEqual(running.deployDrain?.state, "bound");
+        assert.sameMembers(
+          (running.deployExecution?.carriedReleases ?? []).map((entry) => entry.releaseId),
+          [first, second],
+        );
+        yield* boards.submitDeployResult({
+          threadId: running.deployThreadId!,
+          status: "succeeded",
+          summary: "Installed",
+        });
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1, "the older deploys never install");
+        for (const id of [first, second]) {
+          assert.notStrictEqual(
+            Option.getOrThrow(yield* store.getRelease(id)).deployStatus,
+            "running",
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("installs at once when the owner turns the drain off mid-wait", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 120 });
+        yield* startBackgroundTask(world, "Unity release build");
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 1 });
+        yield* TestClock.adjust(MINUTE);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1, "a shorter bound applies to the wait in progress");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).deployDrain?.state,
+          "bound",
+        );
+        const next = yield* queueDeploy("v1.0.1");
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 120 });
+        const running = Option.getOrThrow(yield* store.getRelease(releaseId));
+        yield* boards.submitDeployResult({
+          threadId: running.deployThreadId!,
+          status: "succeeded",
+          summary: "Installed",
+        });
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1, "the next deploy opens a fresh drain");
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 0 });
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 2);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(next)).deployDrain?.state,
+          "off",
+        );
+      }),
+    ),
+  );
+
+  it.effect("shows one wait when deploys for two branches are held at once", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 30 });
+        yield* startBackgroundTask(world, "Unity release build");
+        const newer = yield* queueDeploy("v1.0.0");
+        const queued = Option.getOrThrow(yield* store.getRelease(newer));
+        const older = VibeReleaseId.make("drain-staging");
+        yield* store.insertRelease({
+          ...queued,
+          releaseId: older,
+          baseBranch: "staging",
+          createdAt: "1969-12-31T23:00:00.000Z",
+          shippedAt: "1969-12-31T23:00:00.000Z",
+        });
+        for (let pass = 0; pass < 3; pass++) {
+          yield* scheduler.drain;
+          yield* TestClock.adjust(MINUTE);
+        }
+        assert.lengthOf(deployThreads(world), 0);
+        const waiting = (yield* boards.releaseHistory({ projectId })).releases
+          .filter((entry) => entry.deployDrain?.state === "waiting")
+          .map((entry) => entry.releaseId);
+        assert.deepStrictEqual(waiting, [newer]);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getDeployDrain(projectId)).releaseId,
+          newer,
+        );
+      }),
+    ),
+  );
+
+  for (const minutes of [0, 30]) {
+    it.effect(`fails open when running work cannot be read (wait ${minutes} min)`, () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* boards.updateBoard({ projectId, preInstallDrainMinutes: minutes });
+          yield* startBackgroundTask(world, "Unity release build");
+          yield* sql`DROP TABLE vibe_deploy_drains`;
+          const releaseId = yield* queueDeploy("v1.0.0");
+          yield* scheduler.drain;
+          assert.lengthOf(deployThreads(world), 1, "a broken read never holds a deploy");
+          const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+          assert.strictEqual(release.deployStatus, "running");
+          assert.strictEqual(release.deployDrain?.state, "unavailable");
+          assert.include(lastTurnStart(world).message.text, "could not read running Vibe work");
+        }),
+      ),
+    );
+  }
+
+  it.effect("waits on a quiet provider task of a builder on this board without disturbing it", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 30 });
+        const item = yield* startItem(world, "Long background benchmark");
+        const workerThreadId = item.workerThreadId!;
+        yield* settleTurn(world, {
+          threadId: workerThreadId,
+          messageId: item.promptMessageId!,
+          state: "completed",
+        });
+        world.shells.set(workerThreadId, {
+          ...world.shells.get(workerThreadId)!,
+          session: {
+            threadId: workerThreadId,
+            status: "ready",
+            providerName: "claudeAgent",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          },
+        });
+        // Only the provider still knows the task: it has been quiet for 45 min.
+        world.liveBackgroundTaskThread = workerThreadId;
+        yield* TestClock.adjust(45 * MINUTE);
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 0);
+        assert.lengthOf(notices(world, workerThreadId), 1);
+        // The notice is an ordinary message: the item keeps working and is
+        // neither retried, nudged for a hand-in nor sent to Needs you.
+        yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS + 10_000));
+        yield* scheduler.drain;
+        const during = yield* getItem(item.itemId);
+        assert.strictEqual(during.status, "working");
+        assert.isNull(during.attention ?? null);
+        assert.strictEqual(during.promptMessageId, item.promptMessageId);
+        assert.lengthOf(notices(world, workerThreadId), 1);
+        yield* TestClock.adjust(30 * MINUTE);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(release.deployDrain?.state, "bound");
+        assert.deepStrictEqual(
+          release.deployDrain?.entries.map((entry) => [entry.threadId, entry.label]),
+          [[workerThreadId, "Background task"]],
+        );
+        const after = yield* getItem(item.itemId);
+        assert.strictEqual(after.status, "working");
+        assert.isNull(after.attention ?? null);
+        // The chat is told the restart ends the task and to rerun it afterwards.
+        assert.include(
+          lastTurnStartTo(world, workerThreadId).message.text,
+          "rerun what is missing",
+        );
+        world.liveBackgroundTaskThread = undefined;
+      }),
+    ),
+  );
+
+  it.effect("keeps the install scripts' restart-impact file current", () => {
+    const world = newWorld();
+    const stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-impact-state-"));
+    const config = Layer.succeed(ServerConfig, {
+      stateDir,
+      baseDir: stateDir,
+      worktreesDir: NodePath.join(stateDir, "worktrees"),
+      attachmentsDir: NodePath.join(stateDir, "attachments"),
+    } as never);
+    const read = () =>
+      JSON.parse(NodeFS.readFileSync(NodePath.join(stateDir, "vibe-restart-impact.json"), "utf8"));
+    return Effect.gen(function* () {
+      yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const task = yield* startBackgroundTask(world, "Unity release build");
+      yield* scheduler.drain;
+      assert.deepStrictEqual(
+        read().entries.map((entry: { label: string }) => entry.label),
+        ["Unity release build"],
+      );
+      yield* task.finish;
+      yield* scheduler.drain;
+      assert.lengthOf(read().entries, 1, "checked at most every 15 seconds");
+      yield* TestClock.adjust(15_000);
+      yield* scheduler.drain;
+      assert.lengthOf(read().entries, 0);
+    }).pipe(
+      Effect.provide(makeLayer(world).pipe(Layer.provideMerge(config))),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(stateDir, { recursive: true, force: true }))),
+    );
+  });
+
+  for (const ahead of [true, false]) {
+    it.effect(
+      `${ahead ? "waits for" : "ignores"} another project's drain whose bound is ${ahead ? "ahead" : "past"}`,
+      () =>
+        deployRecoveryFixture((world) =>
+          Effect.gen(function* () {
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            const sql = yield* SqlClient.SqlClient;
+            yield* startBackgroundTask(world, "Unity release build");
+            const nowMs = Date.parse(DateTime.formatIso(yield* DateTime.now));
+            const other = {
+              state: "waiting" as const,
+              minutes: 30,
+              startedAt: new Date(nowMs - 20 * MINUTE).toISOString(),
+              until: new Date(nowMs + (ahead ? 10 : -1) * MINUTE).toISOString(),
+              entries: [],
+              notifiedThreadIds: [],
+            };
+            yield* sql`INSERT INTO vibe_deploy_drains (project_id, started_at, release_id, drain_json)
+              VALUES ('project-other', ${other.startedAt}, 'other-release', ${JSON.stringify(other)})`;
+            // This board's own wait is off: only the other project's drain holds it.
+            const releaseId = yield* queueDeploy("v1.0.0");
+            yield* scheduler.drain;
+            if (!ahead) {
+              assert.lengthOf(deployThreads(world), 1);
+              return;
+            }
+            assert.lengthOf(
+              deployThreads(world),
+              0,
+              "its restart would end the other drain's work",
+            );
+            const held = Option.getOrThrow(yield* store.getRelease(releaseId));
+            assert.strictEqual(held.deployDrain?.state, "waiting");
+            assert.strictEqual(held.deployDrain?.until, other.until);
+            assert.strictEqual(held.deployDrain?.entries[0]?.label, "Unity release build");
+            // The other drain closed (its deploy started, failed or was cancelled).
+            yield* scheduler.drain;
+            assert.lengthOf(deployThreads(world), 1);
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(releaseId)).deployDrain?.state,
+              "off",
+            );
+          }),
+        ),
+    );
+  }
+
+  it.effect("closes a drain whose deploy was cancelled so the next one waits in full", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 30 });
+        yield* startBackgroundTask(world, "Unity release build");
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        assert.isTrue(Option.isSome(yield* store.getDeployDrain(projectId)));
+        const held = Option.getOrThrow(yield* store.getRelease(releaseId));
+        yield* store.saveRelease({ ...held, deployStatus: "failed", deployError: "Cancelled" });
+        yield* scheduler.drain;
+        assert.isTrue(Option.isNone(yield* store.getDeployDrain(projectId)));
+        assert.isUndefined(
+          (yield* boards.releaseHistory({ projectId })).releases.find(
+            (entry) => entry.releaseId === releaseId,
+          )?.deployDrain,
+        );
+      }),
+    ),
+  );
 });
 
 describe("review loop stops", () => {

@@ -67,6 +67,7 @@ import Migration0130 from "./Migrations/130_VibeDeletedWorktrees.ts";
 import Migration0131 from "./Migrations/131_VibeWorktreeRetention.ts";
 import Migration0135 from "./Migrations/135_VibeProcessSessions.ts";
 import Migration0136 from "./Migrations/136_VibeProcessKeepOwnerQuestion.ts";
+import Migration0137 from "./Migrations/137_VibePreInstallDrain.ts";
 import Migration0132 from "./Migrations/132_VibeReviewEvidence.ts";
 import Migration0133 from "./Migrations/133_VibeDeployQueuePolicy.ts";
 import Migration0134 from "./Migrations/134_VibeDuplicateReleases.ts";
@@ -298,6 +299,7 @@ export const migrationEntries = [
   [133, "VibeDeployQueuePolicy", Migration0133],
   [134, "VibeDuplicateReleases", Migration0134],
   [136, "VibeProcessKeepOwnerQuestion", Migration0136],
+  [137, "VibePreInstallDrain", Migration0137],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
