@@ -121,7 +121,7 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires a verified receipt from vibe_ci_receipts with source attested-ci and kind execution. Graphics require reviewer captures.",
+      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires kind execution with a Solla-proven receipt: source runner citing receipt:<id> from vibe_verification, or source attested-ci with the digest from vibe_ci_receipts. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
