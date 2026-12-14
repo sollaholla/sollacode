@@ -6,9 +6,10 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { it } from "vite-plus/test";
+import { isForbiddenWorkspaceRootPath } from "@t3tools/shared/fileView";
 
 import type { VerificationProject } from "./config.ts";
-import { sha256Hex } from "./files.ts";
+import { isWindows, sha256Hex } from "./files.ts";
 import {
   assertSandboxPassedOrDiagnose,
   expectedSandboxContainment,
@@ -60,6 +61,25 @@ it.skipIf(!codex)(
             required: true,
           },
           {
+            id: "writes-tmp",
+            argv: [
+              nodeBinary,
+              "-e",
+              "const fs = require('node:fs'); const path = require('node:path'); console.log(fs.mkdtempSync(path.join(process.argv[1], 'fixture.')));",
+              "{tmp}",
+            ],
+            timeoutSeconds: 60,
+            resultFiles: [],
+            captureStdout: true,
+          },
+          {
+            id: "prints-tmpdir",
+            argv: [nodeBinary, "-e", "console.log(process.env.TMPDIR ?? '')"],
+            timeoutSeconds: 60,
+            resultFiles: [],
+            captureStdout: true,
+          },
+          {
             id: "fails",
             argv: [nodeBinary, "-e", "process.exit(7)"],
             timeoutSeconds: 60,
@@ -85,7 +105,10 @@ it.skipIf(!codex)(
           },
         ],
       };
-      const state = NodePath.join(root, "state");
+      const homeDir = NodePath.join(root, "home-me");
+      const baseDir = NodePath.join(homeDir, ".solla-code");
+      const state = NodePath.join(baseDir, "userdata");
+      NodeFS.mkdirSync(state, { recursive: true, mode: 0o700 });
       const store = openReceiptStore(state);
       NodeAssert.ok(store);
       const run = (
@@ -97,7 +120,9 @@ it.skipIf(!codex)(
         const command = configured.commands.find((entry) => entry.id === id)!;
         return runVerification({
           store,
-          runsDirectory: NodePath.join(state, "runs"),
+          runsDirectory: NodePath.join(state, "vibe-verification", "runs"),
+          stateDir: state,
+          baseDir,
           project: configured,
           command,
           commit,
@@ -124,6 +149,61 @@ it.skipIf(!codex)(
         true,
       );
 
+      const insideDir = (candidate: string, parent: string) => {
+        const a = isWindows
+          ? NodePath.resolve(candidate).toLowerCase()
+          : NodePath.resolve(candidate);
+        const b = isWindows ? NodePath.resolve(parent).toLowerCase() : NodePath.resolve(parent);
+        const prefix = b.endsWith(NodePath.sep) ? b : b + NodePath.sep;
+        return a === b || a.startsWith(prefix);
+      };
+
+      const tmpRun = await run("writes-tmp");
+      NodeAssert.equal(tmpRun.status, "passed", tmpRun.reason);
+      const createdSubdir = (tmpRun.stdoutTail ?? "").trim();
+      NodeAssert.ok(createdSubdir.length > 0, "expected mktemp output in sandbox stdout");
+      const sandboxTmp = NodePath.dirname(createdSubdir);
+      NodeAssert.equal(
+        insideDir(sandboxTmp, state) || insideDir(sandboxTmp, baseDir),
+        false,
+        `sandbox TMPDIR must sit outside stateDir/baseDir: ${sandboxTmp}`,
+      );
+      if (!isWindows) {
+        NodeAssert.equal(
+          isForbiddenWorkspaceRootPath(sandboxTmp, { stateDir: state, baseDir, homeDir }),
+          false,
+          `sandbox TMPDIR must not be forbidden: ${sandboxTmp}`,
+        );
+        NodeAssert.equal(
+          isForbiddenWorkspaceRootPath(createdSubdir, { stateDir: state, baseDir, homeDir }),
+          false,
+          `fixture subdir under sandbox TMPDIR must not be forbidden: ${createdSubdir}`,
+        );
+      }
+      NodeAssert.equal(NodeFS.existsSync(sandboxTmp), false, "sandbox TMPDIR must be cleaned up");
+
+      const envRun = await run("prints-tmpdir");
+      NodeAssert.equal(envRun.status, "passed", envRun.reason);
+      const envTmpDir = (envRun.stdoutTail ?? "").trim();
+      NodeAssert.ok(envTmpDir.length > 0, "expected TMPDIR in sandbox stdout");
+      NodeAssert.equal(
+        insideDir(envTmpDir, state) || insideDir(envTmpDir, baseDir),
+        false,
+        `sandbox env TMPDIR must sit outside stateDir/baseDir: ${envTmpDir}`,
+      );
+      if (!isWindows) {
+        NodeAssert.equal(
+          isForbiddenWorkspaceRootPath(envTmpDir, { stateDir: state, baseDir, homeDir }),
+          false,
+          `sandbox env TMPDIR must not be forbidden: ${envTmpDir}`,
+        );
+      }
+      NodeAssert.equal(
+        NodeFS.existsSync(envTmpDir),
+        false,
+        "sandbox env TMPDIR must be cleaned up",
+      );
+
       const failed = await run("fails");
       NodeAssert.equal(failed.status, "failed");
       NodeAssert.notEqual(failed.process?.exitCode, 0);
@@ -142,7 +222,10 @@ it.skipIf(!codex)(
       NodeAssert.match(uncontained.reason ?? "", /Windows, macOS, or Linux/u);
       const stopped = await run("writes-result", {}, { signal: AbortSignal.abort() });
       NodeAssert.equal(stopped.status, "interrupted");
-      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(state, "runs")), []);
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(NodePath.join(state, "vibe-verification", "runs")),
+        [],
+      );
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

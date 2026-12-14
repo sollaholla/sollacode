@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { isWindows } from "./files.ts";
+import { isWindows, systemRoot } from "./files.ts";
 import type { VerificationReceipt } from "./receipts.ts";
 import { runLayout, sandboxArgs, sandboxEnv } from "./sandbox.ts";
 
@@ -119,19 +119,20 @@ function readSysctlText(filePath: string): string {
 }
 
 /**
- * Collects Linux kernel/userns/AppArmor diagnostics and one direct sandbox
- * probe stderr when `runSelfTest` fails on a Linux runner so CI logs record
- * the concrete failure reason rather than skipping silently.
+ * Collects host diagnostics and one direct sandbox probe stderr when
+ * `runSelfTest` fails so CI logs record the concrete failure reason rather
+ * than skipping silently.
  */
-export function diagnoseLinuxSelfTestFailure(
+export function diagnoseSandboxSelfTestFailure(
   receipt: VerificationReceipt,
   codexBinary: string,
   scratchParent: string,
 ): string {
+  const isLinux = NodeOS.type() === "Linux";
   const failedChecks = (receipt.selfTest?.checks ?? [])
     .filter((entry) => !entry.passed)
     .map((entry) => entry.name);
-  const probeRoot = NodeFS.mkdtempSync(NodePath.join(scratchParent, "linux-diag-"));
+  const probeRoot = NodeFS.mkdtempSync(NodePath.join(scratchParent, "sandbox-diag-"));
   let probeOutput = "";
   try {
     const layout = runLayout(probeRoot);
@@ -146,12 +147,15 @@ export function diagnoseLinuxSelfTestFailure(
     ]) {
       NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
+    const probeArgv = isWindows
+      ? [NodePath.join(systemRoot(), "System32", "cmd.exe"), "/c", "echo", "ok"]
+      : ["/usr/bin/true"];
     const probe = NodeChildProcess.spawnSync(
       codexBinary,
-      sandboxArgs({ readRoots: [], layout }, "solla_linux_diag", ["/usr/bin/true"], false),
+      sandboxArgs({ readRoots: [], layout }, "solla_host_diag", probeArgv, isWindows),
       {
         cwd: layout.root,
-        env: sandboxEnv(layout, {}, false),
+        env: sandboxEnv(layout, {}, isWindows),
         encoding: "utf8",
         timeout: 15_000,
       },
@@ -165,18 +169,23 @@ export function diagnoseLinuxSelfTestFailure(
     NodeFS.rmSync(probeRoot, { recursive: true, force: true });
   }
 
-  const summary = [
+  const fields = [
     `reason=${receipt.reason ?? "unknown"}`,
     `failedChecks=[${failedChecks.join(", ")}]`,
     `codexVersion=${receipt.adapter.codexVersion ?? "unknown"}`,
-    `kernel=${NodeOS.release()}/${NodeOS.machine()}`,
-    `lsm=${readSysctlText("/sys/kernel/security/lsm")}`,
-    `unprivileged_userns_clone=${readSysctlText("/proc/sys/kernel/unprivileged_userns_clone")}`,
-    `apparmor_restrict_unprivileged_userns=${readSysctlText("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")}`,
+    `os=${NodeOS.type()}/${NodeOS.release()}/${NodeOS.machine()}`,
+    ...(isLinux
+      ? [
+          `lsm=${readSysctlText("/sys/kernel/security/lsm")}`,
+          `unprivileged_userns_clone=${readSysctlText("/proc/sys/kernel/unprivileged_userns_clone")}`,
+          `apparmor_restrict_unprivileged_userns=${readSysctlText("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")}`,
+        ]
+      : []),
     `probe=(${probeOutput})`,
-  ].join("; ");
-
-  process.stderr.write(`LINUX_SANDBOX_SELF_TEST_REASON: ${summary}\n`);
+  ];
+  const summary = fields.join("; ");
+  const tag = isLinux ? "LINUX_SANDBOX_SELF_TEST_REASON" : "HOST_SANDBOX_SELF_TEST_REASON";
+  process.stderr.write(`${tag}: ${summary}\n`);
   return summary;
 }
 
@@ -185,13 +194,10 @@ export function assertSandboxPassedOrDiagnose(
   codexBinary: string,
   scratchParent: string,
 ): void {
-  if (
-    receipt.status === "unsupported" &&
-    receipt.selfTest?.passed === false &&
-    NodeOS.type() === "Linux"
-  ) {
-    const detail = diagnoseLinuxSelfTestFailure(receipt, codexBinary, scratchParent);
-    NodeAssert.fail(`Linux sandbox self-test failed on this host: ${detail}`);
+  if (receipt.status === "unsupported" && receipt.selfTest?.passed === false) {
+    const detail = diagnoseSandboxSelfTestFailure(receipt, codexBinary, scratchParent);
+    const label = NodeOS.type() === "Linux" ? "Linux" : NodeOS.type();
+    NodeAssert.fail(`${label} sandbox self-test failed on this host: ${detail}`);
   }
   NodeAssert.equal(receipt.status, "passed", receipt.reason);
 }

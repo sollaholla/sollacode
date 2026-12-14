@@ -2493,8 +2493,13 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
       expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
 
-      // Auto-apply sparkle button stays available when legacy tags are present.
-      expect(container.querySelector('button[aria-label="Auto-apply tags"]')).not.toBeNull();
+      // Auto-tag button stays visible with its "Auto-tag" label when legacy tags are present.
+      const autoTagBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Auto-tag item"]',
+      );
+      expect(autoTagBtn).not.toBeNull();
+      expect(autoTagBtn?.textContent?.trim()).toBe("Auto-tag");
+      expect(autoTagBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
 
       // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
       const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');

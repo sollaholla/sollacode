@@ -34,7 +34,8 @@ it.effect(
       try {
         const repo = NodePath.join(root, "repo");
         const builderWt = NodePath.join(root, "builder-wt");
-        const stateDir = NodePath.join(root, "state");
+        const baseDir = NodePath.join(root, ".solla-code");
+        const stateDir = NodePath.join(baseDir, "userdata");
         NodeFS.mkdirSync(repo, { recursive: true });
         NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
@@ -83,7 +84,9 @@ it.effect(
         };
         let runtimeMode: "full-access" | "approval-required" = "full-access";
         const layer = VibeVerificationLive.pipe(
-          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(ServerConfig, ServerConfig.of({ stateDir, baseDir } as never)),
+          ),
           Layer.provide(
             Layer.succeed(
               VibeStore,
@@ -112,6 +115,7 @@ it.effect(
 
           const outcome = yield* verification.runAdHoc("vibe-review:i-int-adhoc" as never, {
             argv: [NodeFS.realpathSync.native(process.execPath), "verify.mjs"],
+            criteria: ["C1"],
             waitSeconds: 60,
           });
           NodeAssert.equal(outcome.reused, false);
@@ -135,6 +139,10 @@ it.effect(
           NodeAssert.equal(gateReviewed.available, true);
           NodeAssert.deepEqual(gateReviewed.blockers, []);
           NodeAssert.equal(gateReviewed.provenReceipts.has(outcome.receipt.receiptId), true);
+          NodeAssert.deepEqual(
+            gateReviewed.provenReceipts.get(outcome.receipt.receiptId)?.criteria,
+            ["C1"],
+          );
 
           const gateBase = yield* verification.gate({
             repositoryRoot: repo,
@@ -147,6 +155,7 @@ it.effect(
           const denied = yield* Effect.flip(
             verification.runAdHoc("vibe-review:i-int-adhoc" as never, {
               argv: [NodeFS.realpathSync.native(process.execPath), "verify.mjs"],
+              criteria: ["C1"],
             }),
           );
           NodeAssert.match(denied.detail, /Full access/iu);
@@ -167,7 +176,8 @@ it.effect.skipIf(!codex)(
       const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.homedir(), ".solla-vibe-sandbox-test-"));
       try {
         const repo = NodePath.join(root, "repo");
-        const stateDir = NodePath.join(root, "state");
+        const baseDir = NodePath.join(root, ".solla-code");
+        const stateDir = NodePath.join(baseDir, "userdata");
         NodeFS.mkdirSync(repo, { recursive: true });
         NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
@@ -230,7 +240,9 @@ it.effect.skipIf(!codex)(
           VibeVerification,
           makeWith({ onSettled: () => resolveSettled() }),
         ).pipe(
-          Layer.provide(Layer.succeed(ServerConfig, ServerConfig.of({ stateDir } as never))),
+          Layer.provide(
+            Layer.succeed(ServerConfig, ServerConfig.of({ stateDir, baseDir } as never)),
+          ),
           Layer.provide(
             Layer.succeed(
               VibeStore,

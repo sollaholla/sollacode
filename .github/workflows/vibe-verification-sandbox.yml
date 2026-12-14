@@ -27,9 +27,11 @@ jobs:
       matrix:
         include:
           - label: macOS (Seatbelt)
-            os: macos-15
-            codex_asset: codex-package-aarch64-apple-darwin.tar.gz
-            codex_sha256: 3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c
+            # Match ci.yml: arm64 macOS runners are frequently unavailable/queued,
+            # while macos-26-intel runs the same Seatbelt sandbox promptly.
+            os: macos-26-intel
+            codex_asset: codex-package-x86_64-apple-darwin.tar.gz
+            codex_sha256: 2e2ab7331ff23b58c2cb3a16d9e8b63ffdafe67f206b81b8f82702b06551f18b
             codex_binary: bin/codex
           - label: Linux (Landlock)
             os: ubuntu-24.04
@@ -102,13 +104,13 @@ jobs:
             apps/server/src/vibe/verification/VibeVerification.integration.test.ts \
             2>&1 | tee -a sandbox.log
 
-      - name: Write job summary and record any Linux self-test failure reason
+      - name: Write job summary and record any sandbox self-test failure reason
         if: always()
         shell: bash
         run: |
           REASON_LINES=""
           if [ -f sandbox.log ]; then
-            REASON_LINES="$(grep 'LINUX_SANDBOX_SELF_TEST_REASON:' sandbox.log || true)"
+            REASON_LINES="$(grep -E '(LINUX|HOST)_SANDBOX_SELF_TEST_REASON:' sandbox.log || true)"
           fi
           {
             echo "### Vibe verification sandbox — ${{ matrix.label }}"
@@ -127,7 +129,7 @@ jobs:
             fi
             if [ -n "${REASON_LINES}" ]; then
               echo ""
-              echo "#### Recorded Linux self-test failure reason"
+              echo "#### Recorded sandbox self-test failure reason"
               echo '```'
               printf '%s\n' "${REASON_LINES}"
               echo '```'
@@ -135,7 +137,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
           if [ -n "${REASON_LINES}" ]; then
             while IFS= read -r line; do
-              echo "::error title=Linux sandbox self-test failed on hosted runner::${line}"
+              echo "::error title=Sandbox self-test failed on hosted runner::${line}"
             done <<< "${REASON_LINES}"
           fi
 

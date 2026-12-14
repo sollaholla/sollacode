@@ -131,7 +131,7 @@ describe("install-pinned-codex", () => {
       "apps/server/src/vibe/verification/VibeVerification.integration.test.ts",
     );
     expect(yaml).toContain("T3_TEST_CODEX_BINARY");
-    expect(yaml).toContain("LINUX_SANDBOX_SELF_TEST_REASON:");
+    expect(yaml).toContain("(LINUX|HOST)_SANDBOX_SELF_TEST_REASON:");
     expect(yaml).not.toMatch(/releases\/latest/u);
     const summaryRedirectIndex = yaml.indexOf('} >> "${GITHUB_STEP_SUMMARY}"');
     const errorAnnotationIndex = yaml.indexOf('echo "::error title=');
