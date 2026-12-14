@@ -131,6 +131,24 @@ describe("owner configuration", () => {
     );
   });
 
+  it("binds commands to criterion IDs without changing what their receipts prove", () => {
+    const command = project.commands[0]!;
+    const bound = { ...command, criteria: ["C1", "C12"] };
+    NodeAssert.equal(
+      decode({ version: 1, projects: [{ ...project, commands: [bound] }] })._tag,
+      "Success",
+    );
+    // The binding decides which criteria a receipt may be cited for, not its result.
+    NodeAssert.equal(commandHash(project, bound), commandHash(project, command));
+    for (const criteria of [[], ["c1"], ["C0"], ["C1000"], ["lint"], ["C1", "C1"]])
+      NodeAssert.equal(
+        decode({ version: 1, projects: [{ ...project, commands: [{ ...command, criteria }] }] })
+          ._tag,
+        "Failure",
+        JSON.stringify(criteria),
+      );
+  });
+
   it("refuses unknown keys, shells, scripts, relative programs and unsafe roots", () => {
     const command = project.commands[0]!;
     for (const bad of [

@@ -29,6 +29,7 @@ import {
   GitBranchIcon,
   HistoryIcon,
   RocketIcon,
+  SkipForwardIcon,
   TagIcon,
 } from "lucide-react";
 import {
@@ -67,7 +68,7 @@ function deployStatusBadge(
 ): {
   readonly label: string;
   readonly className: string;
-  readonly icon: "clock" | "upload" | "check" | "alert";
+  readonly icon: "clock" | "upload" | "check" | "alert" | "skip";
 } | null {
   if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
     return {
@@ -117,6 +118,13 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
+      if (entry.deploySupersededBy) {
+        return {
+          label: `Superseded by ${redactSensitiveTextInline(entry.deploySupersededBy)}`,
+          className: "bg-muted text-muted-foreground",
+          icon: "skip",
+        };
+      }
       if (entry.pendingAutoDeploy) {
         return {
           label: "Auto-deploy pending",
@@ -312,6 +320,8 @@ export function ReleaseHistoryRow({
                     <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
                   ) : deployBadge.icon === "alert" ? (
                     <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "skip" ? (
+                    <SkipForwardIcon className="size-2.5" aria-hidden="true" />
                   ) : (
                     <CloudUploadIcon className="size-2.5" aria-hidden="true" />
                   )}
@@ -417,7 +427,7 @@ export function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      {entry.carriedBy && supersededByDeploy ? (
+      {entry.carriedBy && supersededByDeploy && entry.carriedBy !== entry.deploySupersededBy ? (
         <div className="text-[11px] text-muted-foreground wrap-anywhere">
           Carried by <RedactedInlineText text={entry.carriedBy} />
         </div>
