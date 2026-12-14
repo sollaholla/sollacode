@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Per-launch OS ownership capabilities.
 import * as NodeCrypto from "node:crypto";
+import { darwinBoot } from "./posixJobs.ts";
+import type { LaunchPhase } from "./launchGate.ts";
 import { checkoutIdentity, partialEvidence } from "./processEvidence.ts";
 import * as NodePath from "node:path";
 import {
@@ -22,6 +24,8 @@ import {
 } from "./processHost.ts";
 
 interface Session {
+  launcher: string | null;
+  roots: string;
   token: string;
   epoch: string;
   thread_id: string;
@@ -93,6 +97,7 @@ const decodeSnapshot = Schema.decodeUnknownOption(
         executable: Schema.String,
         group: Schema.Int,
         session: Schema.optionalKey(Schema.Int),
+        darwinId: Schema.optionalKey(Schema.String),
       }),
     ).check(Schema.isMaxLength(128)),
   ),
@@ -175,6 +180,7 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       : sql`rowid>${cursor} AND (stopping=1 OR (epoch<>${epoch} AND notice IS NULL) OR ${sample ? 1 : 0}=1)`;
     const rows = yield* sql<Session & { rowid: number }>`
       SELECT rowid, token, thread_id, item_id, release_id, epoch, stopping, retiring, notice,
+        substr(roots,1,1400) AS roots, substr(launcher,1,40) AS launcher,
         CASE WHEN length(evidence)<=65536 THEN
           CASE WHEN json_valid(evidence) THEN json_array_length(evidence) END
         END AS evidence_count,
@@ -203,8 +209,24 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
       const { live, snapshot, interrupted } = observe(row, results.get(token) ?? []);
       if (!live.length && (starting.has(token) || launching.has(token))) continue;
       if (!row.stopping && row.epoch === epoch) {
-        if (snapshot !== row.snapshot)
-          yield* sql`UPDATE vibe_process_sessions SET snapshot=${snapshot} WHERE token=${token}`;
+        // Advance ancestry through observed intermediaries before they exit.
+        // Retain recent roots across short exec gaps without imposing a
+        // lifetime cap on the number of turns in a retained CLI session.
+        let roots = row.roots;
+        if (roots) {
+          const previous = roots.slice(37).split(",");
+          const births = live.flatMap((p) => (p.darwinId ? [p.darwinId] : []));
+          const anchors = new Set([...previous.slice(-16), ...births]);
+          if (anchors.size <= 48) roots = roots.slice(0, 37) + [...anchors].join(",");
+        }
+        // A wrapper may exit before assignment (for example Add-Type
+        // failed). Only a completed inspection can release its reservation.
+        const launcher =
+          row.launcher && live.some((p) => p.pid + ":" + p.started === row.launcher)
+            ? row.launcher
+            : null;
+        if (snapshot !== row.snapshot || roots !== row.roots || launcher !== row.launcher)
+          yield* sql`UPDATE vibe_process_sessions SET snapshot=${snapshot}, roots=${roots},launcher=${launcher} WHERE token=${token}`;
         continue;
       }
       const evidence =
@@ -316,6 +338,40 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     // Only the board can retire a previous server's surviving jobs.
     yield* sql`UPDATE vibe_process_sessions SET stopping=1 WHERE thread_id=${thread} AND epoch=${epoch} AND settled=0 AND stopping=0`;
   });
+  // The launcher's registration and final admission serialize with scans.
+  // The board can still commit a pause at any time. Check its stop bit in
+  // the same statement that authorizes the next step.
+  const admit = Effect.fn("VibeProcess.admit")(function* (
+    thread: string,
+    token: string,
+    phase: LaunchPhase,
+    pid: number,
+    birth: string,
+  ) {
+    const identity = pid + ":" + birth;
+    const boot = phase === "darwin" ? yield* Effect.tryPromise(darwinBoot) : "";
+    return yield* exclusive(
+      Effect.gen(function* () {
+        if (currentSession(thread) !== token) return false;
+        const active = sql`token=${token} AND thread_id=${thread} AND epoch=${epoch} AND settled=0 AND stopping=0`;
+        if (phase === "darwin") {
+          const rows = yield* sql`
+            UPDATE vibe_process_sessions SET roots=CASE WHEN roots='' THEN ${boot + ":" + birth}
+              ELSE roots || ${"," + birth} END
+            WHERE ${active} AND length(roots)-length(replace(roots,',',''))<63
+            RETURNING token`;
+          return rows.length === 1;
+        }
+        const rows =
+          phase === "pending"
+            ? yield* sql`UPDATE vibe_process_sessions SET launcher=${identity}
+            WHERE ${active} AND launcher IS NULL RETURNING token`
+            : yield* sql`UPDATE vibe_process_sessions SET launcher=NULL
+            WHERE ${active} AND launcher=${identity} RETURNING token`;
+        return rows.length === 1;
+      }),
+    );
+  });
   const start = Effect.fn("VibeProcess.start")(function* (
     thread: string,
     cwd: string | undefined,
@@ -372,7 +428,12 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
             `;
           }),
         );
-        bindProcessSession(thread, token);
+        const run = Effect.runPromiseWith(yield* Effect.context<never>());
+        yield* Effect.tryPromise(() =>
+          bindProcessSession(thread, token, (phase, pid, birth) =>
+            run(admit(thread, token, phase, pid, birth)),
+          ),
+        );
         if (!reuse) launching.add(token);
       }),
     );
@@ -433,5 +494,5 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           ),
     };
   });
-  return { start, finishLaunch, stop, sweep, recovery };
+  return { start, finishLaunch, stop, sweep, recovery, admit };
 }

@@ -15,6 +15,8 @@ export default Effect.gen(function* () {
       worktree TEXT NOT NULL,
       checkout TEXT,
       started INTEGER NOT NULL,
+      roots TEXT NOT NULL DEFAULT '',
+      launcher TEXT,
       evidence TEXT,
       snapshot TEXT NOT NULL DEFAULT '[]',
       interrupted TEXT NOT NULL DEFAULT '[]',

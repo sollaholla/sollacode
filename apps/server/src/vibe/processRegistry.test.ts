@@ -11,6 +11,7 @@ import {
   type JobProcess,
   processHost,
   windowsJobHost,
+  darwinJobHost,
   bindProcessSession,
   forgetProcessSession,
 } from "./processHost.ts";
@@ -380,6 +381,111 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       assert.include(note?.text, "No surviving processes");
     }),
   );
+  it.effect(
+    "keeps a Windows launcher pending across restart and refuses late assignment after rapid requeue",
+    () =>
+      Effect.gen(function* () {
+        const { sql, first } = yield* fixture;
+        const thread = "vibe-item:a";
+        const cwd = NodePath.resolve("fixture");
+        yield* first.start(thread, cwd);
+        yield* first.finishLaunch(thread);
+        const token = currentSession(thread);
+        assert.isDefined(token);
+        const wrapper = { ...job, group: 0, executable: "powershell.exe" };
+        const identity = wrapper.pid + ":" + wrapper.started;
+        assert.isTrue(yield* first.admit(thread, token, "pending", wrapper.pid, wrapper.started));
+        assert.isFalse(yield* first.admit(thread, token, "assigned", wrapper.pid, "999"));
+        let running = true;
+        // No job exists at this barrier. Inspection has only the durable
+        // launcher identity. A kernel job stop can't kill an unassigned PID.
+        const restarted = makeProcessRegistry(sql, "restart", {
+          inspect: async (owners) =>
+            new Map(
+              owners.map((o) => [o.token, running && o.launcher === identity ? [wrapper] : []]),
+            ),
+          stop: async () => {},
+        });
+        yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
+        yield* sql`UPDATE vibe_items SET status='working' WHERE item_id='a'`;
+        assert.isFalse(yield* first.admit(thread, token, "assigned", wrapper.pid, wrapper.started));
+        yield* restarted.sweep;
+        const [row] =
+          yield* sql`SELECT settled,launcher FROM vibe_process_sessions WHERE token=${token}`;
+        assert.equal(row?.settled, 0);
+        assert.equal(row?.launcher, identity);
+        yield* restarted.recovery(thread, { cwd }).pipe(Effect.flip);
+        assert.isUndefined(currentSession(thread));
+        running = false;
+        const resume = yield* restarted.recovery(thread, { cwd });
+        assert.include(resume?.text, "Rerun interrupted checks");
+        const next = currentSession(thread);
+        assert.isDefined(next);
+        assert.notEqual(next, token);
+        assert.isFalse(yield* first.admit(thread, token, "assigned", wrapper.pid, wrapper.started));
+        assert.isTrue(yield* restarted.admit(thread, next, "pending", wrapper.pid, "999"));
+        assert.isTrue(yield* restarted.admit(thread, next, "assigned", wrapper.pid, "999"));
+        assert.isFalse(yield* restarted.admit(thread, next, "assigned", wrapper.pid, "999"));
+        forgetProcessSession(thread, next);
+      }),
+  );
+
+  if (darwinJobHost) {
+    it.effect(
+      "recovers a clean-environment orphan from the committed Darwin launch after parent exit",
+      () =>
+        Effect.gen(function* () {
+          const { sql, first } = yield* fixture;
+          const thread = "vibe-item:a";
+          yield* first.start(thread, NodePath.resolve("fixture"));
+          const token = currentSession(thread);
+          assert.isDefined(token);
+          const env: NodeJS.ProcessEnv = { ...process.env, SOLLA_THREAD_ID: thread };
+          const script = `
+          const c=require("node:child_process").spawn(process.execPath,["-e",
+            "console.log(process.pid);setTimeout(()=>process.exit(1),15000)"],
+            {env:{},detached:true,stdio:["ignore",process.stdout,"inherit"]});
+          c.unref();
+        `;
+          const launch = ownedCommand(
+            { command: process.execPath, args: ["-e", script], shell: false },
+            env,
+          );
+          const parent = NodeChildProcess.spawn(launch.command, launch.args, {
+            env,
+            detached: true,
+            stdio: ["ignore", "pipe", "inherit"],
+          });
+          const exited = new Promise<void>((resolve) => parent.stdout.once("end", resolve));
+          const [code, pid] = yield* Effect.promise(() =>
+            Promise.all([
+              new Promise<number | null>((resolve, reject) => {
+                parent.once("exit", resolve);
+                parent.once("error", reject);
+              }),
+              new Promise<number>((resolve, reject) => {
+                parent.stdout.once("data", (d) => resolve(Number(String(d).trim())));
+                parent.stdout.once("end", () => reject(Error("No child receipt")));
+              }),
+            ]),
+          );
+          assert.equal(code, 0);
+          yield* first.finishLaunch(thread);
+          forgetProcessSession(thread, token);
+          const restarted = makeProcessRegistry(sql, "second");
+          const warning = yield* restarted.recovery(thread);
+          assert.include(warning?.text, "Surviving processes");
+          assert.include(warning?.text, String(pid));
+          yield* sql`UPDATE vibe_items SET status='queued' WHERE item_id='a'`;
+          yield* restarted.sweep;
+          yield* Effect.promise(() => exited);
+          yield* restarted.sweep;
+          const [row] = yield* sql`SELECT settled FROM vibe_process_sessions WHERE token=${token}`;
+          assert.equal(row?.settled, 1);
+        }),
+    );
+  }
+
   it.effect("closes turn admission while a paused CLI is still spawning", () =>
     Effect.gen(function* () {
       const { first, live, stopped } = yield* fixture;
@@ -635,7 +741,7 @@ it(
   async () => {
     const thread = "vibe-item:fixture";
     const token = NodeCrypto.randomBytes(16).toString("hex");
-    bindProcessSession(thread, token);
+    await bindProcessSession(thread, token, async () => true);
     const env = { ...process.env, SOLLA_THREAD_ID: thread };
     const launch = ownedCommand(
       {

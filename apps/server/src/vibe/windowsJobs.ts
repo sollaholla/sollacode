@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import type { JobOwner } from "./posixJobs.ts";
 import type { JobProcess } from "./processHost.ts";
 import type { ResolvedSpawnCommand } from "@t3tools/shared/shell";
 
@@ -59,12 +60,38 @@ public static class VibeJob {
 }
 '@
 `;
-function args(script: string) {
+// The wrapper cannot compile the helper until its PID and birth are
+// durable. A separate grant after kernel assignment is required to exec.
+// Losing the launching server at either barrier aborts the launch.
+const register = String.raw`
+$ErrorActionPreference = 'Stop'
+function Request-Admission([string]$phase) {
+  $client = New-Object Net.Sockets.TcpClient
+  try {
+    $client.Connect('127.0.0.1',[int]$env:SOLLA_GATE_PORT)
+    $stream = $client.GetStream()
+    $stream.ReadTimeout = 15000
+    $birth = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc()
+    $request = [Text.Encoding]::ASCII.GetBytes("$env:SOLLA_GATE_KEY $phase $PID $birth" + [char]10)
+    $stream.Write($request,0,$request.Length)
+    $reply = New-Object byte[] 65
+    $n = 0
+    while ($n -lt 65) {
+      $read = $stream.Read($reply,$n,65-$n)
+      if (!$read) { throw 'Admission denied' }
+      $n += $read
+    }
+    if ([Text.Encoding]::ASCII.GetString($reply) -cne ($env:SOLLA_GATE_GRANT + [char]10)) { throw 'Invalid grant' }
+  } finally { $client.Dispose() }
+}
+Request-Admission pending
+`;
+function args(script: string, before = "") {
   return [
     "-NoProfile",
     "-NonInteractive",
     "-EncodedCommand",
-    Buffer.from(prelude + script, "utf16le").toString("base64"),
+    Buffer.from(before + prelude + script, "utf16le").toString("base64"),
   ];
 }
 
@@ -85,9 +112,12 @@ export function windowsJobCommand(
   return {
     command: powershell,
     shell: false,
-    args: args(String.raw`
+    args: args(
+      String.raw`
 $job = [VibeJob]::Create("Local\SollaVibe-$env:SOLLA_JOB")
 if ($job -eq [IntPtr]::Zero -or ![VibeJob]::AssignProcessToJobObject($job,[Diagnostics.Process]::GetCurrentProcess().Handle)) { throw 'Cannot join job' }
+Request-Admission assigned
+Remove-Item Env:SOLLA_GATE_PORT, Env:SOLLA_GATE_KEY, Env:SOLLA_GATE_GRANT
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.UseShellExecute = $false
 $info.FileName = $env:SOLLA_JOB_FILE
@@ -96,15 +126,42 @@ Remove-Item Env:SOLLA_JOB, Env:SOLLA_JOB_FILE, Env:SOLLA_JOB_ARGS -ErrorAction S
 $child = [Diagnostics.Process]::Start($info)
 $child.WaitForExit()
 exit $child.ExitCode
-`),
+`,
+      register,
+    ),
   };
 }
 
-export async function windowsJobs(tokens: readonly string[], witness?: JobProcess) {
+export async function windowsJobs(
+  tokens: readonly string[],
+  witness?: JobProcess,
+  owners: readonly JobOwner[] = [],
+) {
   if (witness && tokens.length !== 1) throw Error("Expected a single job to stop");
+  const pending = owners.flatMap(({ token, launcher }) => {
+    if (!launcher) return [];
+    if (!/^[1-9]\d{0,9}:[1-9]\d{0,19}$/u.test(launcher)) throw Error("Invalid launch identity");
+    return [token + ":" + launcher];
+  });
   const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
     powershell,
     args(String.raw`
+# An empty job is not proof of exit during Add-Type or assignment.
+# Pending witnesses are for observation only, never PID termination.
+$waiting = @{}
+if ($env:SOLLA_WAITING) {
+  foreach ($record in $env:SOLLA_WAITING.Split(',')) {
+    $key,$number,$birth = $record.Split(':')
+    try {
+      $p = [Diagnostics.Process]::GetProcessById([int]$number)
+      if ([string]$p.StartTime.ToFileTimeUtc() -ceq $birth) {
+        $waiting[$key] = $number
+        [Console]::WriteLine("$key $number $birth " + $p.MainModule.FileName)
+      }
+    } catch [ArgumentException] { continue }
+      finally { if ($null -ne $p) { $p.Dispose(); $p = $null } }
+  }
+}
 foreach ($token in $env:SOLLA_JOBS.Split(',')) {
   $job = [VibeJob]::Open("Local\SollaVibe-$token", ($env:SOLLA_STOP -eq 'yes'))
   if ($job -eq [IntPtr]::Zero) { continue }
@@ -113,6 +170,7 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
     # during the scan, the pending stop will retry with a fresh snapshot.
     $stop = $env:SOLLA_STOP -eq 'yes'
     foreach ($id in [VibeJob]::Members($job)) {
+      if ($waiting[$token] -ceq [string]$id) { continue }
       if ($stop -and [string]$id -cne $env:SOLLA_PID) { continue }
       try {
         $p = [Diagnostics.Process]::GetProcessById($id)
@@ -144,6 +202,7 @@ foreach ($token in $env:SOLLA_JOBS.Split(',')) {
       env: {
         ...process.env,
         SOLLA_JOBS: tokens.join(","),
+        SOLLA_WAITING: pending.join(","),
         SOLLA_STOP: witness ? "yes" : "no",
         SOLLA_PID: String(witness?.pid ?? ""),
         SOLLA_STARTED: witness?.started ?? "",

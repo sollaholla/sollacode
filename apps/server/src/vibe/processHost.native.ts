@@ -3,12 +3,14 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeTest from "node:test";
+import { darwinBoot, type JobOwner } from "./posixJobs.ts";
 import {
   bindProcessSession,
   forgetProcessSession,
   ownedCommand,
   processHost,
   windowsJobHost,
+  darwinJobHost,
 } from "./processHost.ts";
 
 // The launcher exits before inspection. Only its detached child keeps stdout
@@ -19,24 +21,34 @@ const launcher = String.raw`
   if (process.platform === "linux") {
     for (let i=0; i<11; i++) env["LARGE"+i] = "x".repeat(100*1024);
   }
-  Object.assign(env, process.env);
+  if (process.platform !== "darwin") Object.assign(env, process.env);
   const child = spawn(process.execPath, ["-e", "process.stdout.write(String(process.pid));setTimeout(()=>process.exit(2),60000)"],
     { detached:true, windowsHide:true, env, stdio:["ignore",process.stdout,"inherit"] });
   child.unref();
 `;
 
 async function fixture(label: string) {
-  const owner = {
+  const owner: JobOwner = {
     token: NodeCrypto.randomBytes(16).toString("hex"),
     thread_id: "vibe-item:" + label,
   };
   const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
-  bindProcessSession(owner.thread_id, owner.token);
+  const phases: string[] = [];
+  await bindProcessSession(owner.thread_id, owner.token, async (phase, pid, birth) => {
+    phases.push(phase);
+    if (phase === "darwin") owner.roots = (await darwinBoot()) + ":" + birth;
+    if (phase === "pending") owner.launcher = pid + ":" + birth;
+    if (phase === "assigned") {
+      if (owner.launcher !== pid + ":" + birth) return false;
+      owner.launcher = null;
+    }
+    return true;
+  });
   const command = ownedCommand(
     { command: process.execPath, args: ["-e", launcher], shell: false },
     env,
   );
-  forgetProcessSession(owner.thread_id, owner.token);
+
   const parent = NodeChildProcess.spawn(command.command, command.args, {
     env,
     detached: !windowsJobHost,
@@ -57,7 +69,10 @@ async function fixture(label: string) {
       parent.stdout.once("end", () => reject(Error("Missing detached child")));
     }),
   ]);
+  forgetProcessSession(owner.thread_id, owner.token);
   NodeAssert.equal(exit, 0);
+  if (windowsJobHost) NodeAssert.deepEqual(phases, ["pending", "assigned"]);
+  if (darwinJobHost) NodeAssert.deepEqual(phases, ["darwin"]);
   NodeAssert.ok(Number.isSafeInteger(pid) && pid > 1);
   return { owner, pid, ended };
 }
@@ -68,9 +83,10 @@ NodeTest.test(
   async (t) => {
     const a = await fixture("one");
     const b = await fixture("two");
+    t.diagnostic("Both provider launchers exited before inspection.");
     const metrics = { scans: 0, bytes: 0, skipped: 0 };
     const began = performance.now();
-    const inspect = () => processHost.inspect([a.owner, b.owner], [a.pid, b.pid], metrics);
+    const inspect = () => processHost.inspect([a.owner, b.owner], undefined, metrics);
     const saved = await inspect();
     const first = saved.get(a.owner.token)?.find((p) => p.pid === a.pid);
     const second = saved.get(b.owner.token)?.find((p) => p.pid === b.pid);
@@ -116,3 +132,69 @@ NodeTest.test(
     }
   },
 );
+
+if (windowsJobHost)
+  NodeTest.test(
+    "a Windows wrapper held before assignment cannot launch after revocation",
+    {
+      timeout: 45000,
+    },
+    async (t) => {
+      const owner: JobOwner = {
+        thread_id: "vibe-item:barrier",
+        token: NodeCrypto.randomBytes(16).toString("hex"),
+      };
+      const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
+      const registered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<boolean>();
+      await bindProcessSession(owner.thread_id, owner.token, async (phase, pid, birth) => {
+        if (phase !== "pending") return false;
+        owner.launcher = pid + ":" + birth;
+        registered.resolve();
+        return resume.promise;
+      });
+      const command = ownedCommand(
+        {
+          command: process.execPath,
+          args: ["-e", "console.log('unexpected provider start')"],
+          shell: false,
+        },
+        env,
+      );
+      const wrapper = NodeChildProcess.spawn(command.command, command.args, {
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let output = false;
+      wrapper.stdout.on("data", () => {
+        output = true;
+      });
+      const ended = new Promise<number | null>((resolve, reject) => {
+        wrapper.once("error", reject);
+        wrapper.once("close", resolve);
+      });
+      try {
+        await Promise.race([
+          registered.promise,
+          ended.then(() => {
+            throw Error("Exited before registration");
+          }),
+        ]);
+        const live = await processHost.inspect([owner]);
+        NodeAssert.equal(live.get(owner.token)?.[0]?.pid, wrapper.pid);
+        forgetProcessSession(owner.thread_id, owner.token);
+        resume.resolve(true);
+        NodeAssert.notEqual(await ended, 0);
+        NodeAssert.equal(output, false);
+        NodeAssert.equal((await processHost.inspect([owner])).size, 0);
+        t.diagnostic(
+          "Pending launcher observed before assignment. Admission revoked, wrapper exited without provider.",
+        );
+      } finally {
+        forgetProcessSession(owner.thread_id, owner.token);
+        resume.resolve(false);
+        if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill();
+      }
+    },
+  );

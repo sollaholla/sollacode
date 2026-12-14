@@ -40,7 +40,7 @@ export function spawnClaudeProcessGroup(options: SpawnOptions): SpawnedProcess {
   }
   const child = NodeChildProcess.spawn(
     "/bin/sh",
-    ["-c", CLAUDE_GROUP_WATCH_SCRIPT, "solla-claude", options.command, ...options.args],
+    ["-c", CLAUDE_GROUP_WATCH_SCRIPT, "solla-claude", launch.command, ...launch.args],
     {
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       env: options.env,
