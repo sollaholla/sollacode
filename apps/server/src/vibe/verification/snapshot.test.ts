@@ -839,6 +839,18 @@ describe("receipts", () => {
     NodeAssert.equal(await readReceipt(store, "b".repeat(32)), undefined);
     NodeAssert.equal(await readReceipt(store, "../x"), undefined);
   });
+
+  it("keeps an ad-hoc receipt's criterion IDs and refuses one with anything else", async () => {
+    const bound = { ...base(), receiptId: "6".repeat(32), adHoc: true, criteria: ["C1", "C12"] };
+    saveReceipt(store, bound);
+    NodeAssert.deepEqual(await readReceipt(store, bound.receiptId), bound);
+    for (const [index, criteria] of [[], ["lint"], ["C0"], ["C1", "C1"]].entries()) {
+      const receiptId = String(index).repeat(32).replace(/^./u, "e");
+      const file = NodePath.join(store.receipts, receiptId + ".json");
+      NodeFS.writeFileSync(file, JSON.stringify({ ...bound, receiptId, criteria }));
+      NodeAssert.equal(await readReceipt(store, receiptId), undefined);
+    }
+  });
 });
 
 describe("result collection", () => {
