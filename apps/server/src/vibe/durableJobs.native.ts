@@ -25,6 +25,7 @@ process.stdout.write("done-" + "x".repeat(70 * 1024) + "-tail");
 `;
 
 // Another session's process gives no exit event, so check it for a bounded time.
+// A killed process stays a zombie until its parent reaps it; it has exited.
 async function gone(pid: number, what: string) {
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
@@ -32,6 +33,8 @@ async function gone(pid: number, what: string) {
     } catch {
       return;
     }
+    if (linux && /\) Z /u.test(await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8").catch(() => "")))
+      return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   NodeAssert.fail(`${what} (process ${pid}) still runs`);
@@ -194,8 +197,7 @@ NodeTest.test("cancel ends every descendant of the job", { timeout: 90000 }, asy
   await durableJobs(f.scope, { action: "cancel", jobId: "tree" });
   await f.status("tree", "cancelled");
   NodeAssert.ok(pids.every((pid) => pid > 1));
-  for (const pid of pids)
-    NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
+  for (const pid of pids) await gone(pid, "job descendant");
 });
 
 NodeTest.test("with the feature off, restart recovery and launches change nothing", async (t) => {
@@ -271,6 +273,6 @@ NodeTest.test(
     }
     await recoverDurableJobs(f.scope.root);
     await f.status("mismatch", "lost");
-    NodeAssert.throws(() => process.kill(pid, 0), `process ${pid} still runs`);
+    await gone(pid, "the lost job's command");
   },
 );
