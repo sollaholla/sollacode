@@ -179,7 +179,7 @@ describe("windows SSH desktop release", () => {
     expect(installer).toContain("$taskDefinition.Principal.LogonType = 3");
     expect(installer).toContain("-EncodedCommand $encodedLaunchScript");
     expect(installer).toContain("$taskFolder.DeleteTask($taskName, 0)");
-    expect(installer).toContain("$explorerSessionIds -contains $rootSessionId");
+    expect(installer).toContain("$explorerSessionIds -notcontains $rootSessionId");
     expect(installer).not.toContain("New-Object -ComObject Shell.Application");
     // The installer wait is bounded and scoped to the installer itself: an
     // unbounded Start-Process -Wait hung a release on an invisible dialog.

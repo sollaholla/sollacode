@@ -216,3 +216,23 @@ $script:installerFinishes = $false
 $script:holderError = $false
 $script:holders = @()
 Assert-Throws { Invoke-SilentInstaller -Path 'C:\stage\setup.exe' -TimeoutSeconds 600 } 'did not finish within 600 seconds.*Stopped: unknown \(CIM unavailable\)'
+
+# --- Readiness names the first unmet condition ---
+$script:readyRoots = @([pscustomobject]@{ ProcessId = 500; ParentProcessId = 1; SessionId = 1; CommandLine = '"C:\Example\Solla Code.exe" --auto-resume' })
+$script:httpStatus = 200
+function Get-AppRoots { $script:readyRoots }
+function Get-Process($Name) { [pscustomobject]@{ SessionId = 1 } }
+function Get-NetTCPConnection { [pscustomobject]@{ OwningProcess = 501 } }
+function Get-LocalHttpStatus { $script:httpStatus }
+function Get-CimInstance($ClassName, $Filter) {
+  if ($Filter -eq 'ProcessId = 501') { return [pscustomobject]@{ ProcessId = 501; ParentProcessId = 500; ExecutablePath = $appExecutable } }
+  [pscustomobject]@{ ProcessId = 1; Name = 'svchost.exe' }
+}
+$state = Get-ReadyState
+if (-not $state.Ready -or $null -ne $state.NotReady) { throw "Expected ready, got [$($state.NotReady)]" }
+$script:httpStatus = 0
+$state = Get-ReadyState
+if ($state.Ready -or $state.NotReady -ne 'HTTP 0') { throw "Expected 'HTTP 0', got [$($state.NotReady)]" }
+$script:readyRoots = @($script:readyRoots[0], $script:readyRoots[0])
+$state = Get-ReadyState
+if ($state.Ready -or $state.NotReady -ne '2 app roots') { throw "Expected '2 app roots', got [$($state.NotReady)]" }

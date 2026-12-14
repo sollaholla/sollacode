@@ -381,18 +381,21 @@ function Get-ReadyState {
   } else {
     $null
   }
-  $ready =
-    $roots.Count -eq 1 -and
-    $roots[0].CommandLine -match '(?:^|\s)--auto-resume(?:\s|$)' -and
-    $explorerSessionIds -contains $rootSessionId -and
-    $listenerProcessIds.Count -eq 1 -and
-    $null -ne $listenerProcess -and
-    $listenerProcess.ExecutablePath -eq $appExecutable -and
-    [int]$listenerProcess.ParentProcessId -eq [int]$roots[0].ProcessId -and
-    $httpStatus -eq 200
+  # The first unmet condition, so a failed check says what it waited for.
+  $notReady =
+    if ($roots.Count -ne 1) { "$($roots.Count) app roots" }
+    elseif ($roots[0].CommandLine -notmatch '(?:^|\s)--auto-resume(?:\s|$)') { 'root without --auto-resume' }
+    elseif ($explorerSessionIds -notcontains $rootSessionId) { 'root outside the desktop session' }
+    elseif ($listenerProcessIds.Count -ne 1) { "$($listenerProcessIds.Count) listeners" }
+    elseif ($null -eq $listenerProcess -or $listenerProcess.ExecutablePath -ne $appExecutable) { 'listener is not the app' }
+    elseif ([int]$listenerProcess.ParentProcessId -ne [int]$roots[0].ProcessId) { 'listener is not a child of the root' }
+    elseif ($httpStatus -ne 200) { "HTTP $httpStatus" }
+    else { $null }
+  $ready = $null -eq $notReady
 
   [pscustomobject]@{
     Ready = $ready
+    NotReady = $notReady
     Roots = $roots
     RootParent = $rootParent
     RootSessionId = $rootSessionId
@@ -638,6 +641,7 @@ Start-Sleep -Seconds 10
 $stableDeadline = (Get-Date).AddSeconds(60)
 $consecutiveStableChecks = 0
 $missedStableChecks = 0
+$missedReasons = @{}
 do {
   $stableState = Get-ReadyState
   if ($stableState.Ready) {
@@ -645,6 +649,7 @@ do {
   } else {
     $consecutiveStableChecks = 0
     $missedStableChecks++
+    $missedReasons[$stableState.NotReady] = 1 + [int]$missedReasons[$stableState.NotReady]
   }
   if ($consecutiveStableChecks -lt 6) {
     Start-Sleep -Milliseconds 500
@@ -652,7 +657,7 @@ do {
 } while ($consecutiveStableChecks -lt 6 -and (Get-Date) -lt $stableDeadline)
 if ($consecutiveStableChecks -lt 6) {
   $rootSummary = @($stableState.Roots | ForEach-Object { "PID $($_.ProcessId), session $($_.SessionId), parent $($_.ParentProcessId): $($_.CommandLine)" }) -join '; '
-  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed). Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
+  throw "Windows release lost its durable --auto-resume process or health check ($consecutiveStableChecks of 6 consecutive healthy samples, $missedStableChecks missed: $(@($missedReasons.Keys | ForEach-Object { "$_ x$($missedReasons[$_])" }) -join ', ')). Roots: $rootSummary; Explorer sessions: $($stableState.ExplorerSessionIds -join ','); listeners: $($stableState.ListenerProcessIds -join ','); HTTP: $($stableState.HttpStatus)"
 }
 
 [pscustomobject]@{
