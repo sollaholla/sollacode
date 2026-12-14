@@ -2857,6 +2857,7 @@ describe("Vibe repository selection", () => {
           [132, "VibeReviewEvidence"],
           [133, "VibeDeployQueuePolicy"],
           [134, "VibeDuplicateReleases"],
+          [135, "VibeProcessSessions"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
