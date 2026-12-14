@@ -75,10 +75,28 @@ describe("reviewerPolicy", () => {
       isAllowedVibeReviewerShellCommand("git -C /Users/me/worktree status --short", threadId),
     ).toBe(true);
 
-    // Windows PowerShell syntax used by AGY reviewers on Windows (`$env:...`, `;`, `&`, `Set-Location`, `Write-Output`).
+    // Windows PowerShell syntax used by AGY reviewers on Windows (`$env:...`, `;`, `&`, `Set-Location`, `Write-Output`, `node.exe`, `call-base64`, `2>&1`, `| Out-String`).
     expect(
       isAllowedVibeReviewerShellCommand(
         `$env:ELECTRON_RUN_AS_NODE = '1'; & "C:\\Users\\me\\AppData\\Local\\Programs\\solla-code\\Solla Code.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" list`,
+        threadId,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" call vibe_verification '{\\"action\\":\\"list\\"}'`,
+        threadId,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" call-base64 vibe_submit_review eyJncmFkZXMiOltdfQ==`,
+        threadId,
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `$env:ELECTRON_RUN_AS_NODE='1'; & "C:\\Users\\me\\AppData\\Local\\Programs\\solla-code\\Solla Code.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" list 2>&1 | Out-String && git status --short`,
         threadId,
       ),
     ).toBe(true);
@@ -90,18 +108,43 @@ describe("reviewerPolicy", () => {
     ).toBe(true);
     expect(
       isAllowedVibeReviewerShellCommand(
-        `Set-Location "C:\\Users\\me\\.solla-code\\worktrees\\acme\\vibe-item-123"; git status --short; git rev-parse HEAD; git log -n 5 --oneline; git diff --stat main..HEAD`,
+        `Set-Location "C:\\Users\\me\\.solla-code\\worktrees\\acme\\vibe-item-123"; where.exe node; git status --short; git rev-parse HEAD; git log -n 5 --oneline; git diff --stat main..HEAD`,
         threadId,
       ),
     ).toBe(true);
 
-    // Reject foreign thread helpers, command chaining with unsafe commands, writes, background &, env leaks, and arbitrary tools.
+    // Reject foreign thread helpers, non-runtime executables reading the helper, unsafe pipes/redirects, writes, background &, env leaks, and arbitrary tools.
     expect(
       isAllowedVibeReviewerShellCommand(
         `ELECTRON_RUN_AS_NODE=1 '/Applications/Solla Code.app/Contents/MacOS/Solla Code' '/Users/me/.solla-code/userdata/mcp-tools/thread-other.cjs' list`,
         threadId,
       ),
     ).toBe(false);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `cat '/Users/me/.solla-code/userdata/mcp-tools/thread-vibe-review_item-123.cjs' list`,
+        threadId,
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" list > leak.txt`,
+        threadId,
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" list | Out-File leak.txt`,
+        threadId,
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedVibeReviewerShellCommand(
+        `& "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\.solla-code\\userdata\\mcp-tools\\thread-vibe-review_item-123.cjs" list | Out-String -Width 200`,
+        threadId,
+      ),
+    ).toBe(false);
+    expect(isAllowedVibeReviewerShellCommand(`| Out-String`, threadId)).toBe(false);
     expect(isAllowedVibeReviewerShellCommand("git status && rm -rf /tmp/example", threadId)).toBe(
       false,
     );
