@@ -4023,6 +4023,12 @@ describe("VibeScheduler deploy failure recovery", () => {
           assert.deepStrictEqual(running.deployExecution?.carriedReleases, [
             { releaseId: older, label: "v2.0.0" },
           ]);
+          // The carried release was still waiting out its settle delay; it is retired as
+          // the pinned deploy starts, not left queued behind it.
+          const settled = Option.getOrThrow(yield* store.getRelease(older));
+          assert.strictEqual(settled.deployStatus, null);
+          assert.isNull(settled.deployNotBefore);
+          assert.strictEqual(settled.deploySupersededBy, "v2.0.1");
           const text = lastTurnStart(world).message.text;
           assert.include(text, sha);
           assert.include(text, "v2.0.0");
@@ -4105,8 +4111,9 @@ describe("VibeScheduler deploy failure recovery", () => {
         yield* boards.deployRelease({ releaseId: second });
         yield* finish(second, "succeeded");
         yield* TestClock.adjust(1000);
-        // A release with nothing new is already covered by v3.0.1's deploy, so give it a commit.
-        const third = yield* ship(world, "v3.0.2", mainCommit(world.workspaceRoot, "third"));
+        // Only a newer deploy supersedes: v3.0.2 has the same commit as the deployed v3.0.1
+        // and still deploys.
+        const third = yield* ship(world, "v3.0.2", sha);
         yield* finish(third, "succeeded");
         const history = (yield* boards.releaseHistory({ projectId })).releases;
         const held = history.find((entry) => entry.releaseId === first);
@@ -4293,7 +4300,7 @@ describe("VibeScheduler deploy failure recovery", () => {
     ),
   );
 
-  it.effect("every keeps an older queued deploy waiting and never labels it superseded", () =>
+  it.effect("every keeps an older queued deploy waiting and never retires it as superseded", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {
         const boards = yield* VibeBoards;

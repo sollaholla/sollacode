@@ -811,11 +811,13 @@ export function toVibeReleaseHistoryEntry(
     readonly blockedByNewerDeploy?: boolean | undefined;
   },
 ): VibeReleaseHistoryEntry {
+  // Rows retired before the label was persisted fall back to the stable carrier, then to
+  // the newest deployed release.
   const supersededBy =
     record.deploySupersededBy ??
     (options?.supersededByDeploy &&
     (record.deployStatus === null || record.deployStatus === "approval-required")
-      ? (options.supersededBy ?? null)
+      ? (record.carriedBy ?? options.supersededBy ?? null)
       : null);
   return {
     ...(record.deployStatus === "failed" &&
@@ -2090,19 +2092,19 @@ export const make = Effect.gen(function* () {
           findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
           findNewerActiveDeployFromMap(release, latestActiveByScope, scope),
-        /** Started deploys and the newest successful one in the release's own scope. */
+        /**
+         * Strictly newer releases in the same scope whose deploy is running. A newer
+         * successful deploy is already handled by `findSuperseding`.
+         */
         coveringCandidates: (release: VibeReleaseRecord): ReadonlyArray<VibeReleaseId> => {
           const key = vibeReleaseDeployScopeKey(release, scope);
-          const ids = activeDeploys.flatMap((entry) =>
+          return activeDeploys.flatMap((entry) =>
             entry.deployStatus === "running" &&
-            entry.releaseId !== release.releaseId &&
+            compareVibeReleaseOrder(release, entry) < 0 &&
             vibeReleaseDeployScopeKey(entry, scope) === key
               ? [entry.releaseId]
               : [],
           );
-          const deployed = latestDeployedByScope.get(key);
-          if (deployed && deployed.releaseId !== release.releaseId) ids.push(deployed.releaseId);
-          return ids;
         },
       };
     });
@@ -2208,9 +2210,10 @@ export const make = Effect.gen(function* () {
 
   /**
    * True when every landed commit of `release` is an ancestor of (or equal to) a commit that
-   * `carrier`'s started or successful deploy contains: its pinned commit, or for an unpinned
-   * deploy its own landed commits. Branch HEAD at dispatch contains those, so this never
-   * over-claims. Malformed SHAs, oversized inputs and Git errors count as not covered.
+   * `carrier`'s started deploy contains: its pinned commit, or for an unpinned deploy its own
+   * landed commits. Branch HEAD at dispatch contains those, so this never over-claims.
+   * Malformed SHAs, oversized inputs and Git errors count as not covered; only Git's definite
+   * "not an ancestor" answer is cached, so a transient error is retried on the next drain.
    */
   const deployCovers = Effect.fn("VibeBoards.deployCovers")(function* (
     release: VibeReleaseRecord,
@@ -2237,20 +2240,28 @@ export const make = Effect.gen(function* () {
     if (notCoveredCache.has(cacheKey)) return false;
     for (const sha of commits) {
       let contained = false;
+      let definite = true;
       for (const tip of tips) {
-        contained =
-          sha === tip ||
-          (yield* git
-            .run(workspaceRoot, ["merge-base", "--is-ancestor", sha, tip], { maxOutputBytes: 1024 })
-            .pipe(
-              Effect.map((result) => result.exitCode === 0),
-              Effect.orElseSucceed(() => false),
-            ));
+        const exitCode =
+          sha === tip
+            ? 0
+            : yield* git
+                .run(workspaceRoot, ["merge-base", "--is-ancestor", sha, tip], {
+                  maxOutputBytes: 1024,
+                })
+                .pipe(
+                  Effect.map((result) => result.exitCode),
+                  Effect.orElseSucceed(() => -1),
+                );
+        contained = exitCode === 0;
         if (contained) break;
+        if (exitCode !== 1) definite = false;
       }
       if (!contained) {
-        if (notCoveredCache.size >= notCoveredCacheLimit) notCoveredCache.clear();
-        notCoveredCache.add(cacheKey);
+        if (definite) {
+          if (notCoveredCache.size >= notCoveredCacheLimit) notCoveredCache.clear();
+          notCoveredCache.add(cacheKey);
+        }
         return false;
       }
     }
@@ -2280,10 +2291,8 @@ export const make = Effect.gen(function* () {
         if (
           carrier === null ||
           carrier.status !== "shipped" ||
-          !(
-            (carrier.deployStatus === "running" && carrier.deployThreadId !== null) ||
-            carrier.deployStatus === "succeeded"
-          )
+          carrier.deployStatus !== "running" ||
+          carrier.deployThreadId === null
         )
           continue;
         if (yield* deployCovers(release, carrier, workspaceRoot))
