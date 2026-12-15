@@ -252,6 +252,7 @@ import {
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
   isManagedVibeWorktreePath,
+  isUnlockedRegisteredVibeWorktree,
   isValidVibeBranchName,
   isMissingPathError,
   listLocalBranches,
@@ -1486,6 +1487,33 @@ export const make = Effect.gen(function* () {
       return file.isFile() ? `${dir.dev}:${dir.ino}:${file.ino}:${file.ctimeNs}` : null;
     }).pipe(Effect.catch((error) => Effect.succeed(isMissingPathError(error) ? null : undefined)));
 
+  // If a prior interrupted removal already deleted `<wt>/.git` while leaving
+  // the exact same directory inode (`dir.dev:dir.ino`) behind (either empty or
+  // still listed in Git's worktree registry for this branch), keep the
+  // deletion record alive so the next maintenance sweep finishes removal.
+  const matchesPartialDeletedCheckout = (record: DeletedWorktree): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const parts = record.checkoutId.split(":");
+      if (parts.length !== 4) return false;
+      const expectedDirKey = `${parts[0]}:${parts[1]}`;
+      const dirStat = yield* Effect.tryPromise(() =>
+        NodeFSP.lstat(record.worktreePath, { bigint: true }),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+      if (`${dirStat.dev}:${dirStat.ino}` !== expectedDirKey) return false;
+      const hasDotGit = yield* pathExistsOnDisk(NodePath.join(record.worktreePath, ".git"));
+      if (hasDotGit) return false;
+      const entries = yield* Effect.tryPromise(() => NodeFSP.readdir(record.worktreePath)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (entries !== null && entries.length === 0) return true;
+      return yield* isUnlockedRegisteredVibeWorktree(git, {
+        root: record.repositoryRoot,
+        worktree: record.worktreePath,
+        branch: record.branch,
+      });
+    });
+
   // Missing or replaced checkouts invalidate a deletion record permanently.
   // A failed stat (permissions, I/O) only defers this attempt.
   const checkDeletion = Effect.fn("vibe.checkDeletion")(function* (
@@ -1495,6 +1523,7 @@ export const make = Effect.gen(function* () {
     const id = yield* checkoutIdAt(record.worktreePath);
     if (id === undefined) return "unavailable" as const;
     if (id === record.checkoutId) return "current" as const;
+    if (id === null && (yield* matchesPartialDeletedCheckout(record))) return "current" as const;
     if (!dryRun)
       yield* store.forgetDeletedWorktree(record).pipe(Effect.ignoreCause({ log: false }));
     return "obsolete" as const;
@@ -1606,10 +1635,11 @@ export const make = Effect.gen(function* () {
       );
       if (yield* matcher.matches(worktreePath)) return false;
       if (deleted) {
-        return (
-          (yield* checkoutIdAt(worktreePath)) === item.checkoutId &&
-          (yield* store.isCurrentDeletion(item))
-        );
+        const currentId = yield* checkoutIdAt(worktreePath);
+        const matchesCheckout =
+          currentId === item.checkoutId ||
+          (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+        return matchesCheckout && (yield* store.isCurrentDeletion(item));
       }
       const latest = yield* store.getItem(item.itemId);
       if (options?.ignoreKeepFlag !== true && Option.isSome(latest) && latest.value.keepWorktree)
@@ -7131,12 +7161,17 @@ export const make = Effect.gen(function* () {
             const ref = yield* git
               .run(item.worktreePath, ["symbolic-ref", "--quiet", "HEAD"])
               .pipe(Effect.orElseSucceed(() => null));
-            if (
-              ref?.exitCode !== 0 ||
-              ref.stdoutTruncated ||
-              ref.stdout.trim() !== `refs/heads/${item.branch}`
-            )
-              return null;
+            const matchesRef =
+              ref?.exitCode === 0 &&
+              !ref.stdoutTruncated &&
+              ref.stdout.trim() === `refs/heads/${item.branch}`;
+            if (!matchesRef) {
+              const currentId = yield* checkoutIdAt(item.worktreePath);
+              const matchesRemnant =
+                currentId === item.checkoutId ||
+                (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+              if (!matchesRemnant) return null;
+            }
           }
           const removableCleanly = !!(
             !item.keepWorktree &&

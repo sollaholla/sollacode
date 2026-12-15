@@ -18497,6 +18497,90 @@ describe("automatic finished Vibe worktree lifecycle cleanup", () => {
         yield* scheduler.runStorageMaintenance;
         assert.isTrue(NodeFS.existsSync(activeWt));
         assert.isTrue(NodeFS.existsSync(stagedWt));
+
+        // 7. Real-Git persistent lock on both a shipped Done item and a deleted item
+        // (where real `git worktree remove --force` deletes `.git/worktrees/<name>`
+        // before exiting non-zero) defers cleanly and recovers on the next maintenance sweep.
+        if ((process.getuid?.() ?? 0) !== 0) {
+          const lockedShipped = yield* boards.createItem({
+            projectId,
+            title: "Shipped with transient OS lock",
+            description: "Deferred sweep after real git partial failure",
+            keepWorktree: false,
+          });
+          const lockedShippedWt = NodePath.join(bucketDir, "vibe-locked-shipped-sweep");
+          git(repo, "worktree", "add", "-b", "vibe/locked-shipped-sweep", lockedShippedWt, "main");
+          const shippedLockedDir = NodePath.join(lockedShippedWt, "locked-build");
+          NodeFS.mkdirSync(shippedLockedDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(shippedLockedDir, "artifact.bin"), "locked\n");
+          NodeFS.chmodSync(shippedLockedDir, 0o555);
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(lockedShipped.itemId)),
+            status: "done",
+            workspaceKind: "worktree",
+            repositoryRoot: repo,
+            branch: "vibe/locked-shipped-sweep",
+            baseBranch: "main",
+            worktreePath: lockedShippedWt,
+            mergedCommit: mainCommit,
+            completedAt: ts,
+          });
+
+          const lockedDeleted = yield* boards.createItem({
+            projectId,
+            title: "Deleted with transient OS lock",
+            description: "Deleted record survives partial removal until lock clears",
+            keepWorktree: false,
+          });
+          const lockedDeletedWt = NodePath.join(bucketDir, "vibe-locked-deleted-sweep");
+          git(repo, "worktree", "add", "-b", "vibe/locked-deleted-sweep", lockedDeletedWt, "main");
+          const deletedLockedDir = NodePath.join(lockedDeletedWt, "locked-build");
+          NodeFS.mkdirSync(deletedLockedDir, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(deletedLockedDir, "artifact.bin"), "locked\n");
+          NodeFS.chmodSync(deletedLockedDir, 0o555);
+          yield* store.saveItem({
+            ...Option.getOrThrow(yield* store.getItem(lockedDeleted.itemId)),
+            status: "needs-you",
+            workspaceKind: "worktree",
+            repositoryRoot: repo,
+            branch: "vibe/locked-deleted-sweep",
+            baseBranch: "main",
+            worktreePath: lockedDeletedWt,
+          });
+
+          yield* Effect.gen(function* () {
+            // First attempts fail on the chmod 0o555 subdir after real Git unregisters admin dirs.
+            yield* boards.deleteItem(lockedDeleted.itemId);
+            yield* scheduler.runStorageMaintenance;
+            assert.isTrue(NodeFS.existsSync(lockedShippedWt));
+            assert.isTrue(NodeFS.existsSync(lockedDeletedWt));
+            assert.strictEqual(
+              (yield* getItem(lockedShipped.itemId)).worktreePath,
+              lockedShippedWt,
+            );
+            assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 1);
+
+            // Unlock both subdirs and run the next maintenance sweep: both recover completely.
+            NodeFS.chmodSync(shippedLockedDir, 0o755);
+            NodeFS.chmodSync(deletedLockedDir, 0o755);
+            yield* scheduler.runStorageMaintenance;
+
+            assert.isFalse(NodeFS.existsSync(lockedShippedWt));
+            assert.strictEqual(git(repo, "branch", "--list", "vibe/locked-shipped-sweep"), "");
+            assert.isNull((yield* getItem(lockedShipped.itemId)).worktreePath);
+
+            assert.isFalse(NodeFS.existsSync(lockedDeletedWt));
+            assert.strictEqual(git(repo, "branch", "--list", "vibe/locked-deleted-sweep"), "");
+            assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (NodeFS.existsSync(shippedLockedDir)) NodeFS.chmodSync(shippedLockedDir, 0o755);
+                if (NodeFS.existsSync(deletedLockedDir)) NodeFS.chmodSync(deletedLockedDir, 0o755);
+              }),
+            ),
+          );
+        }
       }).pipe(
         Effect.provide(
           makeLayer(world, { realGit: true, worktreesDir }).pipe(
