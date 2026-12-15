@@ -6643,7 +6643,7 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             assert.deepEqual(abandoned.memberOutcomes, [
               { itemId: item.itemId, status: outcome === "delete" ? "removed" : "cancelled" },
             ]);
-            assert.isTrue(NodeFS.existsSync(checkout));
+            assert.strictEqual(NodeFS.existsSync(checkout), outcome !== "delete");
             if (outcome === "delete")
               assert.isTrue(Option.isNone(yield* store.getItem(item.itemId)));
             else {
@@ -9695,10 +9695,9 @@ describe("VibeBoards", () => {
 
         // Ship a release in manual deploy mode -> lands cleanly, does NOT auto-launch Deploy Agent.
         const item = yield* startItem(world, "Ship feature for manual deploy");
-        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nlocal-cache/\n");
-        const cache = NodePath.join(item.worktreePath!, "local-cache");
-        NodeFS.mkdirSync(cache);
-        NodeFS.writeFileSync(NodePath.join(cache, "result"), "keep until the owner finishes");
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\n.env\n");
+        const localSecret = NodePath.join(item.worktreePath!, ".env");
+        NodeFS.writeFileSync(localSecret, "SECRET=keep-until-owner-finishes\n");
         NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "one\ntwo\n");
         const review = yield* handInAndOpenReview(world, item.itemId);
         yield* gradeAndSettle(world, review, passingGrades);
@@ -9747,9 +9746,9 @@ describe("VibeBoards", () => {
         assert.include(deployTurn.message.text, "v1.4.0");
         assert.include(deployTurn.message.text, "present_ship_it");
 
-        // The owner clears the ignored output after merge. Deployment retries retirement.
-        assert.isTrue(NodeFS.existsSync(cache));
-        NodeFS.rmSync(cache, { recursive: true });
+        // The owner clears the sensitive ignored file after merge. Deployment retries retirement.
+        assert.isTrue(NodeFS.existsSync(localSecret));
+        NodeFS.rmSync(localSecret);
         // Deploy Agent reports success via MCP tool.
         yield* boards.submitDeployResult({
           threadId: runningRelease.deployThreadId,
