@@ -12,8 +12,10 @@
  */
 import {
   SharedBackendError,
+  type ProviderInstanceId,
   type ServerSettings,
   type ServerSettingsPatch,
+  type SharedBackendConcurrency,
   type SharedBackendRotatePoolInput,
   type SharedBackendSetConcurrencyInput,
   type SharedBackendStatusSnapshot,
@@ -53,7 +55,17 @@ function toSharedBackendError(message: string, cause: unknown): SharedBackendErr
   });
 }
 
-function buildConcurrencyPatch(input: SharedBackendSetConcurrencyInput): ServerSettingsPatch {
+type ValidatedConcurrencyInput =
+  | {
+      readonly instanceId: ProviderInstanceId;
+      readonly maxActiveThreads: SharedBackendConcurrency | null;
+    }
+  | {
+      readonly instanceId?: null | undefined;
+      readonly maxActiveThreads: SharedBackendConcurrency;
+    };
+
+function buildConcurrencyPatch(input: ValidatedConcurrencyInput): ServerSettingsPatch {
   if (input.instanceId !== undefined && input.instanceId !== null) {
     return {
       sharedBackend: {
@@ -64,10 +76,6 @@ function buildConcurrencyPatch(input: SharedBackendSetConcurrencyInput): ServerS
         },
       },
     };
-  }
-  if (input.maxActiveThreads === null) {
-    // Guarded by schema filter; defensive check for direct callers.
-    throw new Error("Global maxActiveThreads cannot be null.");
   }
   return {
     sharedBackend: {
@@ -134,7 +142,6 @@ export const makeSharedBackendService = Effect.fn("SharedBackendService.make")(f
     Effect.gen(function* () {
       const subscription = yield* PubSub.subscribe(changesPubSub);
       const settings = yield* readSettings();
-      yield* Ref.set(lastFingerprintRef, fingerprintFromSettings(settings));
       const latest = yield* buildSnapshotFromSettings(settings);
       return {
         latest,
@@ -146,17 +153,24 @@ export const makeSharedBackendService = Effect.fn("SharedBackendService.make")(f
   const setConcurrency: SharedBackendServiceShape["setConcurrency"] = Effect.fn(
     "SharedBackendService.setConcurrency",
   )(function* (input: SharedBackendSetConcurrencyInput) {
-    if (
-      input.maxActiveThreads === null &&
-      (input.instanceId === undefined || input.instanceId === null)
-    ) {
+    let validatedInput: ValidatedConcurrencyInput;
+    if (input.instanceId !== undefined && input.instanceId !== null) {
+      validatedInput = {
+        instanceId: input.instanceId,
+        maxActiveThreads: input.maxActiveThreads,
+      };
+    } else if (input.maxActiveThreads !== null) {
+      validatedInput = {
+        maxActiveThreads: input.maxActiveThreads,
+      };
+    } else {
       return yield* new SharedBackendError({
         message: "Global Shared Backend concurrency cannot be null.",
       });
     }
     return yield* publishMutex.withPermits(1)(
       Effect.gen(function* () {
-        const patch = buildConcurrencyPatch(input);
+        const patch = buildConcurrencyPatch(validatedInput);
         const updatedSettings = yield* serverSettings
           .updateSettings(patch)
           .pipe(
@@ -201,12 +215,16 @@ export const makeSharedBackendService = Effect.fn("SharedBackendService.make")(f
     );
   });
 
+  // Acquire the settings change subscription synchronously before reading
+  // initial settings so transitions emitted before the background fiber starts
+  // are never dropped.
+  const settingsChanges = yield* serverSettings.subscribeChanges;
   const initialSettings = yield* serverSettings.getSettings.pipe(Effect.option);
   if (initialSettings._tag === "Some") {
     yield* Ref.set(lastFingerprintRef, fingerprintFromSettings(initialSettings.value));
   }
 
-  yield* Stream.runForEach(serverSettings.streamChanges, (nextSettings) =>
+  yield* Stream.runForEach(settingsChanges, (nextSettings) =>
     publishMutex.withPermits(1)(publishForSettingsUnlocked(nextSettings)).pipe(Effect.asVoid),
   ).pipe(Effect.forkScoped);
 

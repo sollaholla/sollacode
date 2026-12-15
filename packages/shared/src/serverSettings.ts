@@ -136,6 +136,8 @@ function mergeModelSelectionOptionsById(input: {
   return [...merged.entries()].map(([id, value]) => ({ id, value }));
 }
 
+const FORBIDDEN_INSTANCE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function mergeSharedBackendSettings(
   current: SharedBackendSettings,
   patch: NonNullable<ServerSettingsPatch["sharedBackend"]>,
@@ -144,6 +146,7 @@ function mergeSharedBackendSettings(
   if (patch.instances !== undefined) {
     const nextInstances: Record<string, SharedBackendInstanceConfig> = { ...current.instances };
     for (const [instanceId, instancePatch] of Object.entries(patch.instances)) {
+      if (FORBIDDEN_INSTANCE_KEYS.has(instanceId)) continue;
       if (instancePatch === null) {
         delete nextInstances[instanceId];
         continue;

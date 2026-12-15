@@ -763,5 +763,20 @@ describe("serverSettings helpers", () => {
       },
     });
     expect(step4.sharedBackend.instances[agyId]).toBeUndefined();
+
+    // Prototype-pollution keys in sharedBackend.instances are ignored defensively.
+    const hostileInstances = JSON.parse(
+      '{"__proto__":{"maxActiveThreads":8},"constructor":{"maxActiveThreads":8},"prototype":{"maxActiveThreads":8}}',
+    ) as NonNullable<
+      NonNullable<Parameters<typeof applyServerSettingsPatch>[1]["sharedBackend"]>["instances"]
+    >;
+    const step5 = applyServerSettingsPatch(step4, {
+      sharedBackend: {
+        instances: hostileInstances,
+      },
+    });
+    expect(Object.hasOwn(step5.sharedBackend.instances, "__proto__")).toBe(false);
+    expect(Object.hasOwn(step5.sharedBackend.instances, "constructor")).toBe(false);
+    expect(Object.hasOwn(step5.sharedBackend.instances, "prototype")).toBe(false);
   });
 });
