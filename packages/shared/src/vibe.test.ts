@@ -1365,7 +1365,6 @@ describe("unknown future VibeItemStatus fallbacks", () => {
     const unknownItem = {
       status: "waiting-deploy",
       attention: null,
-      deployRecovery: undefined,
       reviewRound: 1,
       submittedSummary: "Done",
       worktreePath: "/Users/me/wt",
