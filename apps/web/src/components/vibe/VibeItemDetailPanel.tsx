@@ -604,7 +604,14 @@ function VibeReviewCard({
               className="space-y-1 text-xs leading-relaxed text-foreground"
             >
               {checks.map((check) => (
-                <li key={check.criterion}>{vibeCheckLabel(check, review.ciReceipts)}</li>
+                <li
+                  key={check.criterion}
+                  className={
+                    check.status === "waived" ? "text-amber-600 dark:text-amber-400" : undefined
+                  }
+                >
+                  {vibeCheckLabel(check, review.ciReceipts)}
+                </li>
               ))}
             </ul>
           ) : null}

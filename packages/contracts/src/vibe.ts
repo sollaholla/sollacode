@@ -551,6 +551,7 @@ const EvidenceLabels = Schema.Array(EvidenceLabel).check(Schema.isMaxLength(128)
 /** Who captured a graphics view. */
 const EvidenceSource = Schema.Literals(["reviewer", "builder"]);
 const EvidenceStatus = Schema.Literals(["passed", "failed", "skipped", "unavailable"]);
+const CheckEvidenceStatus = Schema.Literals([...EvidenceStatus.literals, "waived"]);
 
 const ReportedCheck = Schema.Struct({
   criterion: EvidenceLabel,
@@ -558,7 +559,7 @@ const ReportedCheck = Schema.Struct({
   kind: Schema.optionalKey(Schema.Literals(["inspection", "execution"])),
   // `runner` checks name a verification runner receipt that Solla itself checks.
   source: Schema.Literals([...EvidenceSource.literals, "runner", "attested-ci"]),
-  status: EvidenceStatus,
+  status: CheckEvidenceStatus,
 });
 
 export const VibeReviewSubmission = Schema.Struct({
