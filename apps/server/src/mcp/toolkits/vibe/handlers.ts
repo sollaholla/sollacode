@@ -645,13 +645,19 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },
         )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Queued "${item.title}" on the Vibe board.`,
+        detail:
+          item.nextRunAt != null
+            ? `Scheduled "${item.title}" on the Vibe board (next run at ${item.nextRunAt}).`
+            : item.schedule != null && item.schedule.enabled === false
+              ? `Added "${item.title}" to the Vibe board with a paused schedule.`
+              : `Queued "${item.title}" on the Vibe board.`,
         item,
       };
     }
@@ -716,13 +722,21 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
             ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
             ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true },
         )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated "${item.title}".`,
+        detail:
+          input.schedule === null
+            ? `Updated "${item.title}" (schedule cleared).`
+            : input.schedule !== undefined && item.nextRunAt != null
+              ? `Updated "${item.title}" (next run at ${item.nextRunAt}).`
+              : input.schedule !== undefined && item.schedule?.enabled === false
+                ? `Updated "${item.title}" (schedule paused).`
+                : `Updated "${item.title}".`,
         item,
       };
     }

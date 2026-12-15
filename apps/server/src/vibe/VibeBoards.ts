@@ -14,12 +14,14 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
+  IsoDateTime,
   isVibeDeployThreadId,
   isVibeThreadId,
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ThreadId,
+  VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEFAULT_TARGET_GRADE,
@@ -37,6 +39,7 @@ import {
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
+  VIBE_STEER_THREAD_ID_PREFIX,
   VIBE_TAG_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
   VibeItemId,
@@ -58,6 +61,9 @@ import {
   type VibeAutoTagResult,
   type VibeBoard,
   type VibeBoardSnapshot,
+  type VibeBoardSteerInput,
+  type VibeBoardSteerResult,
+  type VibeBoardSteeringState,
   type VibeItemStatus,
   type VibeSchedulerPhase,
   type VibeSchedulerStall,
@@ -79,6 +85,7 @@ import {
   type VibeItemAttestInput,
   type VibeItemAttestResult,
   type VibeItemCreateInput,
+  type VibeItemSchedule,
   type DurableJobInput,
   type DurableJobSnapshot,
   type DurableJobControl,
@@ -159,6 +166,7 @@ import {
   compareVibeReleaseOrder,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
+  formatVibeItemStatusLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
   getVibeItemAcceptIneligibilityReason,
@@ -190,6 +198,17 @@ import {
   type VibeActivationBlockerInfo,
   type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
+import {
+  computeInitialVibeNextRunAt,
+  computeNextVibeRunAt,
+  countAdditionalElapsedVibeRuns,
+  isVibeItemSchedulePaused,
+  isVibeScheduleEnabled,
+  isVibeScheduleRecurring,
+  normalizeVibeScheduleIso,
+  validateAndNormalizeVibeItemSchedule,
+  vibeSchedulesEqual,
+} from "@t3tools/shared/vibeSchedule";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -272,6 +291,7 @@ import {
   resolveVibeDirectory,
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
+import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
@@ -289,6 +309,7 @@ import {
   extractQueuedSteeringSection,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
+  vibeBoardSteerPrompt,
   vibeWorkerReleaseKickbackPrompt,
 } from "./vibePrompts.ts";
 import {
@@ -311,6 +332,106 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/**
+ * Grace window after `steerBoard` dispatches `thread.create` + `thread.turn.start`
+ * before the projection has observed the new session or turn. Any terminal session
+ * or turn state clears `active` immediately without waiting for this window.
+ */
+export const VIBE_BOARD_STEER_DISPATCH_GRACE_MS = 15_000;
+
+type BoardSteeringShell = Pick<
+  OrchestrationThreadShell,
+  "archivedAt" | "session" | "latestTurn" | "pendingWork" | "backgroundTasks"
+>;
+
+/**
+ * Pure projection of a board's live steering state from persisted `vibe_boards`
+ * columns and the steering chat's current thread shell.
+ *
+ * Delegates working detection to canonical `isThreadWorking` so server and
+ * client agree on background tasks, pending work, and terminal session states
+ * (`error`, `stopped`, `interrupted`), ensuring `"Steering"` clears cleanly on
+ * completion, error, stop, archive, deletion, or stale unstarted dispatch — and
+ * reactivates automatically when the user sends a follow-up turn.
+ */
+export function resolveVibeBoardSteeringState(input: {
+  readonly board: Pick<
+    VibeStoredBoard,
+    "steeringThreadId" | "steeringStartedAt" | "steeringPromptSummary" | "steeringActive"
+  >;
+  readonly shell: BoardSteeringShell | null;
+  readonly nowMs: number;
+}): { readonly state: VibeBoardSteeringState | null; readonly threadDeleted: boolean } {
+  const threadId = input.board.steeringThreadId ?? null;
+  const startedAt = input.board.steeringStartedAt ?? null;
+  if (threadId === null || startedAt === null) {
+    return { state: null, threadDeleted: false };
+  }
+  const startedAtMs = Date.parse(startedAt);
+  const withinGrace =
+    input.board.steeringActive === true &&
+    Number.isFinite(startedAtMs) &&
+    input.nowMs - startedAtMs < VIBE_BOARD_STEER_DISPATCH_GRACE_MS;
+
+  if (input.shell === null) {
+    if (withinGrace) {
+      return {
+        state: {
+          active: true,
+          threadId,
+          startedAt,
+          promptSummary: input.board.steeringPromptSummary ?? null,
+        },
+        threadDeleted: false,
+      };
+    }
+    return { state: null, threadDeleted: true };
+  }
+
+  const shell = input.shell;
+  if (shell.archivedAt !== null) {
+    return {
+      state: {
+        active: false,
+        threadId,
+        startedAt,
+        promptSummary: input.board.steeringPromptSummary ?? null,
+      },
+      threadDeleted: false,
+    };
+  }
+
+  if (isThreadWorking(shell, input.nowMs)) {
+    return {
+      state: {
+        active: true,
+        threadId,
+        startedAt,
+        promptSummary: input.board.steeringPromptSummary ?? null,
+      },
+      threadDeleted: false,
+    };
+  }
+
+  const sessionStatus = shell.session?.status;
+  const hasTerminalStatus =
+    sessionStatus === "error" ||
+    sessionStatus === "stopped" ||
+    sessionStatus === "interrupted" ||
+    sessionStatus === "ready" ||
+    (shell.latestTurn !== null && shell.latestTurn.state !== "running");
+
+  const active = !hasTerminalStatus && withinGrace;
+  return {
+    state: {
+      active,
+      threadId,
+      startedAt,
+      promptSummary: input.board.steeringPromptSummary ?? null,
+    },
+    threadDeleted: false,
+  };
+}
 
 const deployFailureReasons = {
   build: "The release build failed.",
@@ -539,6 +660,11 @@ export interface VibeBoardsShape {
     options?: { readonly replaceItemId?: VibeItemId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly steerItem: (input: VibeItemSteerInput) => Effect.Effect<VibeItemSteerResult, VibeError>;
+  readonly steerBoard: (
+    input: VibeBoardSteerInput,
+  ) => Effect.Effect<VibeBoardSteerResult, VibeError>;
+  /** Reconciles persisted board steering flags against live steering thread shells and notifies subscribers on transitions. */
+  readonly reconcileBoardSteering: () => Effect.Effect<void>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly durableJobs: (input: DurableJobInput) => Effect.Effect<DurableJobSnapshot, VibeError>;
   readonly workerDurableJobs: (
@@ -701,6 +827,8 @@ export interface VibeBoardsShape {
   ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
   /** Reconciles same-board merge waits against live item statuses (merged, cancelled, deleted). */
   readonly reconcileMergeWaits: (projectId?: ProjectId) => Effect.Effect<void>;
+  /** Reconciles due scheduled/recurring items in place without duplicating items or bursting runs. */
+  readonly reconcileSchedules: () => Effect.Effect<void>;
   /** MCP: active worker declares that it is waiting for another item on the same board to merge. */
   readonly requestMergeWait: (input: {
     readonly threadId: ThreadId;
@@ -757,6 +885,11 @@ export function toVibeItem(
   mergeWait?: VibeItemMergeWait | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
+  const hasScheduleMetadata =
+    record.schedule != null ||
+    record.nextRunAt != null ||
+    record.lastTriggeredAt != null ||
+    (record.scheduleRunCount ?? 0) > 0;
   return {
     itemId: record.itemId,
     projectId: record.projectId,
@@ -800,6 +933,14 @@ export function toVibeItem(
     builderModelSelection: record.builderModelSelection ?? null,
     advisorModelSelection: record.advisorModelSelection ?? null,
     reviewerModelSelection: record.reviewerModelSelection ?? null,
+    ...(hasScheduleMetadata
+      ? {
+          schedule: record.schedule ?? null,
+          nextRunAt: record.nextRunAt ?? null,
+          lastTriggeredAt: record.lastTriggeredAt ?? null,
+          scheduleRunCount: NonNegativeInt.make(record.scheduleRunCount ?? 0),
+        }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     startedAt: record.startedAt,
@@ -895,13 +1036,28 @@ const isBuilderDispatchFailure = (
   item.promptMessageId !== null;
 
 /** Keep a queued retry's original delivery until the scheduler checks it under the board lock. */
-export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemRecord => ({
-  ...item,
-  status: "working",
-  startedAt: item.startedAt ?? now,
-  promptMessageId: item.resumeNote ? item.promptMessageId : null,
-  updatedAt: now,
-});
+export const startQueuedItem = (item: VibeItemRecord, now: string): VibeItemRecord => {
+  const isFreshRun = item.startedAt === null && item.workerThreadId === null;
+  const scheduleUpdates =
+    isFreshRun && item.schedule != null
+      ? {
+          nextRunAt:
+            item.schedule.kind === "once" || !isVibeScheduleEnabled(item.schedule)
+              ? null
+              : computeNextVibeRunAt(item.schedule, now),
+          lastTriggeredAt: IsoDateTime.make(now),
+          scheduleRunCount: NonNegativeInt.make((item.scheduleRunCount ?? 0) + 1),
+        }
+      : {};
+  return {
+    ...item,
+    ...scheduleUpdates,
+    status: "working",
+    startedAt: item.startedAt ?? now,
+    promptMessageId: item.resumeNote ? item.promptMessageId : null,
+    updatedAt: now,
+  };
+};
 
 /** A startup warning can outlive its delivery. Reuse only this builder prompt's receipt. */
 export const hasBuilderDelivery = (store: VibeStoreShape, item: VibeItemRecord) => {
@@ -3259,9 +3415,11 @@ export const make = Effect.gen(function* () {
           toVibeItemMergeWait(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
         );
       }
+      const steering = yield* resolveBoardSteering(storedBoard);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
+        steering: steering.state,
         items: yield* Effect.forEach(items, (item) => {
           const wait =
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
@@ -3314,9 +3472,11 @@ export const make = Effect.gen(function* () {
     });
 
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
+    const now = yield* nowIso;
     const [
       boards,
       statusCounts,
+      scheduledCounts,
       reviewCounts,
       activeTitles,
       attentionItems,
@@ -3325,12 +3485,14 @@ export const make = Effect.gen(function* () {
     ] = yield* Effect.all([
       store.listBoards(),
       store.statusCounts(),
+      store.scheduledCounts(now),
       store.reviewCounts(),
       store.activeTitles(),
       store.attentionItems(),
       store.deployAlertCandidates(),
       store.activeDeployCounts(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const scheduledByProject = new Map(scheduledCounts.map((row) => [row.projectId, row.count]));
     const candidatesByProject = Map.groupBy(candidates, (row) => row.projectId);
     const failuresByProject = new Map<ProjectId, ReadonlyArray<VibeDeployAlertCandidate>>();
     for (const board of boards) {
@@ -3338,6 +3500,13 @@ export const make = Effect.gen(function* () {
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
     const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
+    const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
+    for (const board of boards) {
+      if (board.steeringThreadId != null) {
+        const resolved = yield* resolveBoardSteering(board);
+        steeringByProject.set(board.projectId, resolved.state);
+      }
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
@@ -3358,6 +3527,7 @@ export const make = Effect.gen(function* () {
       const readyToRelease = count("ready-to-release");
       const waitingResource = count("waiting-resource");
       const waitingMerge = count("waiting-merge");
+      const scheduled = scheduledByProject.get(board.projectId) ?? 0;
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -3375,6 +3545,7 @@ export const make = Effect.gen(function* () {
         targetGrade: board.targetGrade,
         counts: {
           queued: count("queued"),
+          ...(scheduled > 0 ? { scheduled } : {}),
           working: count("working"),
           ...(waitingResource > 0 ? { waitingResource } : {}),
           ...(waitingMerge > 0 ? { waitingMerge } : {}),
@@ -3400,6 +3571,9 @@ export const make = Effect.gen(function* () {
           })),
         activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
+        ...(steeringByProject.has(board.projectId)
+          ? { steering: steeringByProject.get(board.projectId) ?? null }
+          : {}),
         updatedAt: board.updatedAt,
       };
     });
@@ -4209,6 +4383,10 @@ export const make = Effect.gen(function* () {
       | "priority"
       | "tags"
       | "attachments"
+      | "schedule"
+      | "nextRunAt"
+      | "lastTriggeredAt"
+      | "scheduleRunCount"
       | "createdAt"
       | "updatedAt"
     > &
@@ -4223,6 +4401,10 @@ export const make = Effect.gen(function* () {
     builderModelSelection: input.builderModelSelection ?? null,
     advisorModelSelection: input.advisorModelSelection ?? null,
     reviewerModelSelection: input.reviewerModelSelection ?? null,
+    schedule: input.schedule ?? null,
+    nextRunAt: input.nextRunAt ?? null,
+    lastTriggeredAt: input.lastTriggeredAt ?? null,
+    scheduleRunCount: input.scheduleRunCount ?? NonNegativeInt.make(0),
     status: "queued",
     workerThreadId: null,
     advisorThreadId: null,
@@ -4284,6 +4466,15 @@ export const make = Effect.gen(function* () {
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const now = yield* nowIso;
+        let normalizedSchedule: VibeItemSchedule | null = null;
+        if (input.schedule !== undefined && input.schedule !== null) {
+          const validated = validateAndNormalizeVibeItemSchedule(input.schedule, now);
+          if (!validated.ok) {
+            return yield* new VibeInvalidRequestError({ detail: validated.detail });
+          }
+          normalizedSchedule = validated.schedule;
+        }
+        const initialNextRunAt = computeInitialVibeNextRunAt(normalizedSchedule, now);
         const itemId = VibeItemId.make(NodeCrypto.randomUUID());
         const cappedUploads = input.attachments?.slice(0, VIBE_MAX_ITEM_ATTACHMENTS);
         const uploadedAttachments = yield* persistUploadedAttachments(itemId, cappedUploads);
@@ -4332,6 +4523,10 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          schedule: normalizedSchedule,
+          nextRunAt: initialNextRunAt,
+          lastTriggeredAt: null,
+          scheduleRunCount: NonNegativeInt.make(0),
           createdAt: now,
           updatedAt: now,
         });
@@ -4405,6 +4600,41 @@ export const make = Effect.gen(function* () {
         const nextAttachments = [...keptAttachments, ...addedAttachments];
 
         const now = yield* nowIso;
+        let schedulePatch:
+          | {
+              readonly schedule: VibeItemSchedule | null;
+              readonly nextRunAt: IsoDateTime | null;
+            }
+          | undefined;
+        if (input.schedule !== undefined) {
+          if (input.schedule === null) {
+            schedulePatch = { schedule: null, nextRunAt: null };
+          } else {
+            const validated = validateAndNormalizeVibeItemSchedule(input.schedule, now);
+            if (!validated.ok) {
+              return yield* new VibeInvalidRequestError({ detail: validated.detail });
+            }
+            const nextSchedule = validated.schedule;
+            let nextRunAt: IsoDateTime | null;
+            if (!isVibeScheduleEnabled(nextSchedule)) {
+              nextRunAt = null;
+            } else if (vibeSchedulesEqual(item.schedule, nextSchedule) && item.nextRunAt != null) {
+              nextRunAt = item.nextRunAt;
+            } else if (
+              item.status === "queued" &&
+              item.startedAt === null &&
+              item.workerThreadId === null
+            ) {
+              nextRunAt = computeInitialVibeNextRunAt(nextSchedule, now);
+            } else if (nextSchedule.kind === "once") {
+              nextRunAt =
+                item.status === "done" ? normalizeVibeScheduleIso(nextSchedule.runAt) : null;
+            } else {
+              nextRunAt = computeNextVibeRunAt(nextSchedule, now);
+            }
+            schedulePatch = { schedule: nextSchedule, nextRunAt };
+          }
+        }
         let next: VibeItemRecord = {
           ...item,
           ...(input.title !== undefined ? { title: input.title } : {}),
@@ -4421,6 +4651,7 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          ...(schedulePatch !== undefined ? schedulePatch : {}),
           attachments: nextAttachments,
           updatedAt: now,
         };
@@ -4637,7 +4868,9 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.tap(({ next, roleModelsChanged }) =>
-        roleModelsChanged ? finishChange(next.projectId) : changed(next.projectId),
+        roleModelsChanged || input.schedule !== undefined
+          ? finishChange(next.projectId)
+          : changed(next.projectId),
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );
@@ -6128,6 +6361,10 @@ export const make = Effect.gen(function* () {
           }
           yield* requireActivation(item.projectId, itemId);
           const now = yield* nowIso;
+          const wasScheduledAhead =
+            item.startedAt === null &&
+            item.workerThreadId === null &&
+            (isVibeItemSchedulePaused(item) || (item.nextRunAt != null && item.nextRunAt > now));
 
           if (options?.replaceItemId !== undefined) {
             if (options.replaceItemId === itemId) {
@@ -6234,7 +6471,9 @@ export const make = Effect.gen(function* () {
             yield* addNote({
               item: started,
               kind: "system",
-              text: `Started from the queue (swapped with "${replaceItem.title}").`,
+              text: wasScheduledAhead
+                ? `Started ahead of schedule (swapped with "${replaceItem.title}").`
+                : `Started from the queue (swapped with "${replaceItem.title}").`,
             });
             return started;
           }
@@ -6245,7 +6484,9 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: started,
             kind: "system",
-            text: "Started manually from the queue.",
+            text: wasScheduledAhead
+              ? "Started manually ahead of schedule."
+              : "Started manually from the queue.",
           });
           return started;
         }),
@@ -7605,6 +7846,249 @@ export const make = Effect.gen(function* () {
         ...(yield* measureWorktrees(serverConfig.value.worktreesDir, [...rows.values()])),
       };
     });
+
+  const resolveBoardSteering = (board: VibeStoredBoard) =>
+    Effect.gen(function* () {
+      const threadId = board.steeringThreadId ?? null;
+      if (threadId === null || board.steeringStartedAt == null) {
+        return { state: null as VibeBoardSteeringState | null, threadDeleted: false };
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const shell = yield* projections
+        .getThreadShellById(threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      return resolveVibeBoardSteeringState({
+        board,
+        shell: Option.getOrNull(shell),
+        nowMs,
+      });
+    });
+
+  const reconcileBoardSteering: VibeBoardsShape["reconcileBoardSteering"] = () =>
+    Effect.gen(function* () {
+      const allBoards = yield* store
+        .listBoards()
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeStoredBoard> => []));
+      for (const board of allBoards) {
+        if (board.steeringThreadId == null && !board.steeringActive) continue;
+        const resolved = yield* resolveBoardSteering(board);
+        const shouldClear = resolved.threadDeleted || resolved.state === null;
+        const nextActive = resolved.state?.active ?? false;
+        const needsUpdate =
+          (shouldClear &&
+            (board.steeringThreadId != null ||
+              board.steeringStartedAt != null ||
+              board.steeringPromptSummary != null ||
+              board.steeringActive === true)) ||
+          (!shouldClear && nextActive !== Boolean(board.steeringActive));
+        if (!needsUpdate) continue;
+        const updatedProjectId = yield* withLock(
+          Effect.gen(function* () {
+            const latestOpt = yield* store
+              .getBoard(board.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeStoredBoard>()));
+            if (Option.isNone(latestOpt)) return null;
+            const latest = latestOpt.value;
+            const latestResolved = yield* resolveBoardSteering(latest);
+            const clearLatest = latestResolved.threadDeleted || latestResolved.state === null;
+            const nextLatestActive = latestResolved.state?.active ?? false;
+            const stillNeedsUpdate =
+              (clearLatest &&
+                (latest.steeringThreadId != null ||
+                  latest.steeringStartedAt != null ||
+                  latest.steeringPromptSummary != null ||
+                  latest.steeringActive === true)) ||
+              (!clearLatest && nextLatestActive !== Boolean(latest.steeringActive));
+            if (!stillNeedsUpdate) return null;
+            const now = yield* nowIso;
+            yield* store
+              .updateBoardSteering({
+                projectId: latest.projectId,
+                steeringThreadId: clearLatest ? null : (latest.steeringThreadId ?? null),
+                steeringStartedAt: clearLatest ? null : (latest.steeringStartedAt ?? null),
+                steeringPromptSummary: clearLatest ? null : (latest.steeringPromptSummary ?? null),
+                steeringActive: clearLatest ? false : nextLatestActive,
+                updatedAt: now,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return latest.projectId;
+          }),
+        );
+        if (updatedProjectId !== null) {
+          yield* changed(updatedProjectId);
+        }
+      }
+    });
+
+  const steerBoard: VibeBoardsShape["steerBoard"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const prompt = input.prompt.trim();
+        if (prompt.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Enter a board steering instruction before submitting.",
+          });
+        }
+        if (Option.isNone(engine)) {
+          return yield* new VibeOperationError({
+            operation: "starting board steering",
+            detail: "Orchestration engine is unavailable on this host.",
+          });
+        }
+        const context = yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const existingSteering = yield* resolveBoardSteering(board);
+        if (existingSteering.state?.active) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Board steering is already running. Open the steering chat to send follow-ups.",
+          });
+        }
+
+        let modelSelection: ModelSelection | null =
+          input.modelSelection ??
+          board.modelSelection ??
+          context.defaultModelSelection ??
+          board.advisorModelSelection;
+        if (modelSelection === null) {
+          const latestModel = yield* store
+            .latestProjectModelSelection(input.projectId)
+            .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+          modelSelection = Option.getOrNull(latestModel);
+        }
+        if (modelSelection === null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Choose a Builder or Advisor model on the Vibe board before starting board steering.",
+          });
+        }
+
+        const openStatuses = [
+          "working",
+          "reviewing",
+          "waiting-resource",
+          "waiting-merge",
+          "merging",
+          "ready-to-release",
+          "needs-you",
+          "queued",
+        ] as const;
+        const openItemRecords = yield* store
+          .listProjectItemsByStatus(input.projectId, [...openStatuses])
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+        const statusOrder = new Map<string, number>(
+          openStatuses.map((status, index) => [status, index]),
+        );
+        const orderedOpenItems = [...openItemRecords].toSorted(
+          (left, right) =>
+            (statusOrder.get(left.status) ?? 99) - (statusOrder.get(right.status) ?? 99) ||
+            left.position - right.position,
+        );
+        const STEER_OPEN_ITEMS_LIMIT = 40;
+        const preloadedOpenItems = orderedOpenItems
+          .slice(0, STEER_OPEN_ITEMS_LIMIT)
+          .map((entry) => ({
+            itemId: entry.itemId,
+            status: entry.status,
+            title: entry.title,
+            itemType: entry.itemType ?? null,
+            priority: entry.priority ?? null,
+            tags: entry.tags ?? [],
+            workerThreadId: entry.workerThreadId,
+          }));
+        const openItemsTruncatedCount = Math.max(
+          0,
+          orderedOpenItems.length - preloadedOpenItems.length,
+        );
+
+        const steerId = NodeCrypto.randomBytes(6).toString("hex");
+        const threadId = ThreadId.make(
+          `${VIBE_STEER_THREAD_ID_PREFIX}${input.projectId}:${steerId}`,
+        );
+        const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? prompt;
+        const promptSummary = clip(firstLine, VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH);
+        const title = clip(`Steer: ${firstLine}`, 80);
+        const now = yield* nowIso;
+
+        yield* engine.value
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`vibe-board-steer-thread:${threadId}`),
+            threadId,
+            projectId: input.projectId,
+            title: title as VibeItem["title"],
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "creating board steering chat",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}board-steer:${steerId}`);
+        yield* engine.value
+          .dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`vibe-board-steer-turn:${steerId}`),
+            threadId,
+            message: {
+              messageId,
+              role: "user",
+              text: vibeBoardSteerPrompt({
+                projectTitle: context.title,
+                prompt,
+                boardStatus: board.status,
+                allowedTags: resolveVibeAllowedTags(board.allowedTags),
+                openItems: preloadedOpenItems,
+                openItemsTruncatedCount,
+              }),
+              inputOrigin: "agent-loop",
+              attachments: [],
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "starting board steering turn",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        yield* store
+          .updateBoardSteering({
+            projectId: input.projectId,
+            steeringThreadId: threadId,
+            steeringStartedAt: now,
+            steeringPromptSummary: promptSummary,
+            steeringActive: true,
+            updatedAt: now,
+          })
+          .pipe(Effect.mapError(storeFailure("saving board steering state")));
+
+        yield* changed(input.projectId);
+        const steering: VibeBoardSteeringState = {
+          active: true,
+          threadId,
+          startedAt: now,
+          promptSummary,
+        };
+        return { threadId, steering } satisfies VibeBoardSteerResult;
+      }),
+    );
 
   const autoIntake: VibeBoardsShape["autoIntake"] = (input) =>
     Effect.gen(function* () {
@@ -9867,6 +10351,249 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const reconcileSchedules: VibeBoardsShape["reconcileSchedules"] = () =>
+    Effect.gen(function* () {
+      const now = yield* nowIso;
+      const dueItems = yield* store
+        .listDueScheduledItems(now)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+      if (dueItems.length === 0) return;
+
+      const boardCache = new Map<ProjectId, VibeStoredBoard | null>();
+      const liveProjectCache = new Map<ProjectId, boolean>();
+      const deployHoldsCache = new Map<ProjectId, ReadonlySet<VibeItemId>>();
+      const durableHoldsCache = new Map<ProjectId, ReadonlySet<string>>();
+
+      const changedProjects = new Set<ProjectId>();
+      const notesToAdd: Array<{ readonly item: VibeItemRecord; readonly text: string }> = [];
+      const worktreesToClean: Array<{
+        readonly item: VibeItemRecord;
+        readonly record: DeletedWorktree | null;
+      }> = [];
+
+      for (const candidate of dueItems) {
+        let isLive = liveProjectCache.get(candidate.projectId);
+        if (isLive === undefined) {
+          const ctx = yield* projectContext(candidate.projectId).pipe(
+            Effect.orElseSucceed(() => Option.none()),
+          );
+          isLive = Option.isSome(ctx);
+          liveProjectCache.set(candidate.projectId, isLive);
+        }
+        if (!isLive) continue;
+
+        let board = boardCache.get(candidate.projectId);
+        if (board === undefined) {
+          board = Option.getOrNull(
+            yield* store
+              .getBoard(candidate.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+          );
+          boardCache.set(candidate.projectId, board);
+        }
+        if (board === null || board.status !== "running") continue;
+
+        const outcome = yield* withLock(
+          Effect.gen(function* () {
+            const latest = Option.getOrNull(
+              yield* store
+                .getItem(candidate.itemId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            );
+            if (
+              latest === null ||
+              latest.schedule == null ||
+              !isVibeScheduleEnabled(latest.schedule) ||
+              latest.nextRunAt == null ||
+              latest.nextRunAt > now
+            ) {
+              return null;
+            }
+            const latestBoard = Option.getOrNull(
+              yield* store
+                .getBoard(latest.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            );
+            if (latestBoard === null || latestBoard.status !== "running") return null;
+
+            const schedule = latest.schedule;
+            const isRecurring = isVibeScheduleRecurring(schedule);
+            const extraMissed = isRecurring
+              ? countAdditionalElapsedVibeRuns(schedule, latest.nextRunAt, now)
+              : 0;
+
+            if (
+              latest.status === "queued" &&
+              latest.startedAt === null &&
+              latest.workerThreadId === null
+            ) {
+              if (!isRecurring || extraMissed === 0) {
+                return null;
+              }
+              const updated: VibeItemRecord = {
+                ...latest,
+                nextRunAt: IsoDateTime.make(now),
+                updatedAt: IsoDateTime.make(now),
+              };
+              yield* store.saveItem(updated);
+              return {
+                item: updated,
+                noteText:
+                  extraMissed === 1
+                    ? "Coalesced an overlapping scheduled trigger while item was already queued."
+                    : `Coalesced ${extraMissed} overlapping scheduled triggers while item was already queued.`,
+                cleanup: null as {
+                  readonly item: VibeItemRecord;
+                  readonly record: DeletedWorktree | null;
+                } | null,
+              };
+            }
+
+            if (latest.status === "done") {
+              let deployHolds = deployHoldsCache.get(latest.projectId);
+              if (deployHolds === undefined) {
+                const rows = yield* store
+                  .listDeployHolds(latest.projectId)
+                  .pipe(Effect.orElseSucceed(() => []));
+                deployHolds = new Set(rows.map((row) => row.itemId));
+                deployHoldsCache.set(latest.projectId, deployHolds);
+              }
+              let durableHolds = durableHoldsCache.get(latest.projectId);
+              if (durableHolds === undefined) {
+                durableHolds = yield* durableJobHolds(latest.projectId).pipe(
+                  Effect.orElseSucceed(() => new Set<string>()),
+                );
+                durableHoldsCache.set(latest.projectId, durableHolds);
+              }
+              const isHeld = deployHolds.has(latest.itemId) || durableHolds.has(latest.itemId);
+
+              if (!isHeld) {
+                const bounds = yield* store.queuePositionBounds(latest.projectId);
+                const priorWorktreeRecord =
+                  latest.worktreePath !== null && !latest.keepWorktree
+                    ? yield* deletionRecord(latest).pipe(Effect.orElseSucceed(() => null))
+                    : null;
+                const invalidatedThrough = Math.max(
+                  latest.reviewInvalidatedThroughRound ?? 0,
+                  latest.reviewRound,
+                );
+                const { deployRecovery: _clearedDeployRecovery, ...baseItem } = latest;
+                const rearmed: VibeItemRecord = {
+                  ...baseItem,
+                  status: "queued",
+                  position: (bounds.max ?? 0) + 1,
+                  workerThreadId: null,
+                  advisorThreadId: null,
+                  workspaceKind: null,
+                  repositoryRoot: null,
+                  releaseTargetBranch: null,
+                  branch: null,
+                  baseBranch: null,
+                  worktreePath: null,
+                  activeReviewId: null,
+                  reviewInvalidatedThroughRound:
+                    invalidatedThrough > 0 ? NonNegativeInt.make(invalidatedThrough) : null,
+                  reviewRoundLimit: NonNegativeInt.make(
+                    latest.reviewRound + latestBoard.maxReviewRounds,
+                  ),
+                  promptText: null,
+                  promptMessageId: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: NonNegativeInt.make(0),
+                  resumeNote: null,
+                  submittedSummary: null,
+                  submittedAt: null,
+                  advisorPromptMessageId: null,
+                  advisorPromptDispatchedAt: null,
+                  advisorPromptAttempts: NonNegativeInt.make(0),
+                  advisorReason: null,
+                  attention: null,
+                  mergedCommit: null,
+                  acceptedReleaseId: null,
+                  releaseApprovedAt: null,
+                  releaseThreadId: null,
+                  releaseDecision: null,
+                  releaseSummary: null,
+                  releaseVersion: null,
+                  mergePriority: false,
+                  releaseAudit: null,
+                  reviewAcknowledgment: null,
+                  releasePromptMessageId: null,
+                  releasePromptDispatchedAt: null,
+                  releasePromptAttempts: NonNegativeInt.make(0),
+                  releaseWorkspaceFingerprint: null,
+                  releaseNudgedAt: null,
+                  releaseConflictFiles: [],
+                  startedAt: null,
+                  completedAt: null,
+                  nextRunAt: IsoDateTime.make(now),
+                  updatedAt: IsoDateTime.make(now),
+                };
+                yield* store.withTransaction(
+                  Effect.gen(function* () {
+                    if (priorWorktreeRecord) {
+                      yield* store.rememberDeletedWorktree(priorWorktreeRecord);
+                    }
+                    yield* store.saveItem(rearmed);
+                  }),
+                );
+                const nextRunNumber = (latest.scheduleRunCount ?? 0) + 1;
+                const noteText =
+                  extraMissed > 0
+                    ? `Schedule triggered (run #${nextRunNumber}); coalesced ${extraMissed} missed ${extraMissed === 1 ? "run" : "runs"} into a single queued run.`
+                    : `Schedule triggered (run #${nextRunNumber}); re-queued in place.`;
+                return {
+                  item: rearmed,
+                  noteText,
+                  cleanup:
+                    priorWorktreeRecord !== null
+                      ? { item: latest, record: priorWorktreeRecord }
+                      : null,
+                };
+              }
+            }
+
+            const nextFutureRunAt = isRecurring ? computeNextVibeRunAt(schedule, now) : null;
+            const coalesced: VibeItemRecord = {
+              ...latest,
+              nextRunAt: nextFutureRunAt,
+              updatedAt: IsoDateTime.make(now),
+            };
+            yield* store.saveItem(coalesced);
+            const statusLabel = formatVibeItemStatusLabel(latest.status).toLowerCase();
+            const skippedCount = 1 + extraMissed;
+            const noteText = nextFutureRunAt
+              ? `Skipped ${skippedCount === 1 ? "overlapping scheduled run" : `${skippedCount} overlapping scheduled runs`} (item is ${statusLabel}); next run at ${nextFutureRunAt}.`
+              : `Skipped overlapping scheduled run (item is ${statusLabel}).`;
+            return { item: coalesced, noteText, cleanup: null };
+          }),
+        ).pipe(Effect.orElseSucceed(() => null));
+
+        if (outcome !== null) {
+          changedProjects.add(outcome.item.projectId);
+          notesToAdd.push({ item: outcome.item, text: outcome.noteText });
+          if (outcome.cleanup !== null) {
+            worktreesToClean.push(outcome.cleanup);
+          }
+        }
+      }
+
+      for (const entry of worktreesToClean) {
+        yield* cleanUpItemReviewWorktreeBestEffort(entry.item);
+        if (entry.record) {
+          yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(entry.record));
+        }
+      }
+      for (const entry of notesToAdd) {
+        yield* addNote({ item: entry.item, kind: "system", text: entry.text }).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
+      for (const projectId of changedProjects) {
+        yield* changed(projectId);
+      }
+    });
+
   return {
     withLock,
     beginSchedulerStep,
@@ -9906,6 +10633,8 @@ export const make = Effect.gen(function* () {
     retryItem,
     startItem,
     steerItem,
+    steerBoard,
+    reconcileBoardSteering,
     acceptItem,
     attestCriterion,
     itemImages,
@@ -9950,6 +10679,7 @@ export const make = Effect.gen(function* () {
     resourceLeaseStatus,
     revokeResourceLease,
     reconcileMergeWaits,
+    reconcileSchedules,
     requestMergeWait,
     clearWorkerMergeWait,
     mergeWaitStatus,

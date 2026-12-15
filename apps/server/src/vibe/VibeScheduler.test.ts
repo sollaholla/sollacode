@@ -2969,6 +2969,11 @@ describe("Vibe repository selection", () => {
           [136, "VibeProcessKeepOwnerQuestion"],
           [137, "VibePreInstallDrain"],
           [138, "VibeDeploySupersededBy"],
+          [139, "VibeHostResourceLeases"],
+          [140, "VibeMergeWaits"],
+          [141, "VibeBoardSteering"],
+          [142, "VibeItemSchedules"],
+          [143, "VibeItemRoleModels"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>

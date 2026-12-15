@@ -7,13 +7,22 @@ import {
   VIBE_KNOWN_ITEM_STATUSES,
   VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
   VIBE_STEER_MESSAGE_MAX_LENGTH,
+  VIBE_STEER_THREAD_ID_PREFIX,
   VibeBoard,
   VibeBoardSnapshot,
+  VibeBoardSteerInput,
+  VibeBoardSteerResult,
+  VibeBoardSteeringState,
   VibeBoardStreamItem,
+  VibeBoardSummary,
   VibeItem,
+  isVibeReadOnlyThreadId,
+  isVibeSteerThreadId,
+  isVibeThreadId,
   VibeItemAttestInput,
   VibeItemCreateInput,
   VibeItemMoveInput,
+  VibeItemSchedule,
   VibeItemStartInput,
   VibeItemStatus,
   VibeItemSteerInput,
@@ -529,5 +538,140 @@ describe("Vibe per-ticket role model overrides", () => {
     expect(reset.builderModelSelection).toBeNull();
     expect(reset.reviewerModelSelection).toBeNull();
     expect(reset.advisorModelSelection).toBeNull();
+  });
+});
+
+describe("board-level Vibe steering contracts", () => {
+  it("recognizes vibe-steer thread prefixes as Vibe and read-only threads", () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:abc123`;
+    expect(isVibeSteerThreadId(steerThreadId)).toBe(true);
+    expect(isVibeThreadId(steerThreadId)).toBe(true);
+    expect(isVibeReadOnlyThreadId(steerThreadId)).toBe(true);
+    expect(isVibeSteerThreadId("vibe-intake:proj-acme:abc123")).toBe(false);
+    expect(isVibeSteerThreadId("thread-ordinary")).toBe(false);
+  });
+
+  it("validates VibeBoardSteerInput, VibeBoardSteerResult, and VibeBoardSteeringState", () => {
+    const decodeInput = Schema.decodeUnknownSync(VibeBoardSteerInput);
+    const decodeResult = Schema.decodeUnknownSync(VibeBoardSteerResult);
+    const decodeState = Schema.decodeUnknownSync(VibeBoardSteeringState);
+    const decodeSummary = Schema.decodeUnknownSync(VibeBoardSummary);
+
+    const parsedInput = decodeInput({
+      projectId: "proj-acme",
+      prompt: "  Clean up outdated tickets  ",
+    });
+    expect(parsedInput.prompt).toBe("Clean up outdated tickets");
+    expect(() => decodeInput({ projectId: "proj-acme", prompt: "   " })).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1),
+      }),
+    ).toThrow();
+
+    const steering = decodeState({
+      active: true,
+      threadId: `${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:run1`,
+      startedAt: "2026-12-15T10:00:00.000Z",
+      promptSummary: "Clean up outdated tickets",
+    });
+    expect(steering.active).toBe(true);
+    expect(steering.threadId).toBe(`${VIBE_STEER_THREAD_ID_PREFIX}proj-acme:run1`);
+
+    const parsedResult = decodeResult({
+      threadId: steering.threadId,
+      steering,
+    });
+    expect(parsedResult.steering.active).toBe(true);
+
+    const summary = decodeSummary({
+      projectId: "proj-acme",
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 1, working: 0, reviewing: 0, done: 0, needsYou: 0 },
+      reviewsPassed: 0,
+      reviewsFailed: 0,
+      activeTitles: [],
+      steering,
+      updatedAt: "2026-12-15T10:00:00.000Z",
+    });
+    expect(summary.steering?.active).toBe(true);
+    expect(summary.steering?.threadId).toBe(steering.threadId);
+  });
+});
+
+describe("Vibe item schedule contracts", () => {
+  const decodeSchedule = Schema.decodeUnknownSync(VibeItemSchedule);
+  const decodeCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+  it("decodes one-time, interval, daily, weekly, and cron schedules", () => {
+    expect(decodeSchedule({ kind: "once", runAt: "2026-12-20T14:00:00.000Z" })).toEqual({
+      kind: "once",
+      runAt: "2026-12-20T14:00:00.000Z",
+    });
+
+    expect(
+      decodeSchedule({
+        kind: "interval",
+        everyMinutes: 60,
+        startAt: "2026-12-20T14:00:00.000Z",
+        enabled: true,
+      }),
+    ).toEqual({
+      kind: "interval",
+      everyMinutes: 60,
+      startAt: "2026-12-20T14:00:00.000Z",
+      enabled: true,
+    });
+
+    expect(
+      decodeSchedule({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" }),
+    ).toEqual({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" });
+
+    expect(
+      decodeSchedule({
+        kind: "weekly",
+        weekdays: [1, 3, 5],
+        hour: 8,
+        minute: 0,
+        timezone: "UTC",
+        enabled: false,
+      }),
+    ).toEqual({
+      kind: "weekly",
+      weekdays: [1, 3, 5],
+      hour: 8,
+      minute: 0,
+      timezone: "UTC",
+      enabled: false,
+    });
+
+    expect(decodeSchedule({ kind: "cron", expression: "0 9 * * 1-5", timezone: "UTC" })).toEqual({
+      kind: "cron",
+      expression: "0 9 * * 1-5",
+      timezone: "UTC",
+    });
+  });
+
+  it("rejects out-of-range schedule fields and supports null clearing in update", () => {
+    expect(() => decodeSchedule({ kind: "interval", everyMinutes: 0 })).toThrow();
+    expect(() => decodeSchedule({ kind: "daily", hour: 24, minute: 0, timezone: "UTC" })).toThrow();
+    expect(() =>
+      decodeSchedule({ kind: "weekly", weekdays: [], hour: 9, minute: 0, timezone: "UTC" }),
+    ).toThrow();
+
+    const created = decodeCreate({
+      projectId: "proj-acme",
+      title: "Weekly audit",
+      description: "Audit dependencies",
+      schedule: { kind: "weekly", weekdays: [1], hour: 9, minute: 0, timezone: "UTC" },
+    });
+    expect(created.schedule?.kind).toBe("weekly");
+
+    const cleared = decodeUpdate({ itemId: "item-1", schedule: null });
+    expect(cleared.schedule).toBeNull();
   });
 });

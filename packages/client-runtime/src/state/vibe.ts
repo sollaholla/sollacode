@@ -67,6 +67,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeBoardUpdate,
       scheduler: mutationScheduler,
     }),
+    steerBoard: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:board-steer",
+      tag: WS_METHODS.vibeBoardSteer,
+      scheduler: mutationScheduler,
+    }),
     createItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-create",
       tag: WS_METHODS.vibeItemCreate,

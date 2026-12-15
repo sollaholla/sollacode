@@ -52,6 +52,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeBoardUpdate, thenWake(boards.updateBoard(input)), {
           "rpc.aggregate": "vibe-board",
         }),
+      [WS_METHODS.vibeBoardSteer]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeBoardSteer, thenWake(boards.steerBoard(input)), {
+          "rpc.aggregate": "vibe-board",
+        }),
       [WS_METHODS.vibeItemCreate]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemCreate, thenWake(boards.createItem(input)), {
           "rpc.aggregate": "vibe-item",

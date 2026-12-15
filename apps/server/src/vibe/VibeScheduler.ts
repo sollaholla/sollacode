@@ -24,6 +24,7 @@ import {
   VibeReviewId,
   isVibeAdvisorThreadId,
   isVibeReviewThreadId,
+  isVibeSteerThreadId,
   isVibeThreadId,
   type ChatAttachment,
   type ModelSelection,
@@ -510,10 +511,16 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
   switch (event.type) {
     case "thread.session-set":
       return (
-        isVibeThreadId(event.payload.threadId) &&
-        event.payload.session.status !== "running" &&
-        event.payload.session.status !== "starting"
+        isVibeSteerThreadId(event.payload.threadId) ||
+        (isVibeThreadId(event.payload.threadId) &&
+          event.payload.session.status !== "running" &&
+          event.payload.session.status !== "starting")
       );
+    case "thread.turn-start-requested":
+    case "thread.turn-interrupt-requested":
+    case "thread.session-stop-requested":
+    case "thread.unarchived":
+      return isVibeSteerThreadId(event.payload.threadId);
     case "thread.turn-diff-completed":
     case "thread.user-input-response-requested":
     case "thread.archived":
@@ -1832,10 +1839,11 @@ export const make = Effect.gen(function* () {
     board: VibeBoard,
     context: VibeProjectContext,
     openFindings: ReadonlyArray<VibeDisciplineGrade>,
+    isFreshThread = false,
   ): string => {
     const brief = itemBrief(item, board, context);
     if (
-      item.promptSeq === 0 &&
+      (item.promptSeq === 0 || isFreshThread) &&
       (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote))
     ) {
       return vibeWorkerStartPrompt(brief, null, item.resumeNote);
@@ -2197,7 +2205,10 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (board.reuseChats !== false) {
-        const canonical = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}`);
+        const runSuffix = (item.scheduleRunCount ?? 0) > 1 ? `:run-${item.scheduleRunCount}` : "";
+        const canonical = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}${runSuffix}`,
+        );
         const reusable = yield* resolveReusableThread(canonical);
         if (reusable.kind === "reuse-active" || reusable.kind === "create-canonical") {
           return canonical;
@@ -2277,7 +2288,11 @@ export const make = Effect.gen(function* () {
                   `${current.itemId}:${current.reviewRound}:${current.deployRecovery.deployThreadId ?? current.deployRecovery.failedAt}`,
                 )
                 .digest("hex")
-            : current.itemId;
+            : (current.scheduleRunCount ?? 0) > 1
+              ? NodeCrypto.createHash("sha256")
+                  .update(`${current.itemId}:run:${current.scheduleRunCount}`)
+                  .digest("hex")
+              : current.itemId;
           const branch = vibeBranchName(current.title, workspaceKey);
           const attemptWorktreeSetup = Effect.gen(function* () {
             const startCommit = storagePolicy(item.projectId)
@@ -2487,16 +2502,20 @@ export const make = Effect.gen(function* () {
   const sendWorkerPrompt = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       if (item.workerThreadId === null) return;
-      if (Option.isNone(yield* getShell(item.workerThreadId))) {
+      const workerShell = yield* getShell(item.workerThreadId);
+      if (Option.isNone(workerShell)) {
         // Defer to stepWorking, which cleanly replaces archived/deleted idle Builder chats.
         yield* boards.wake;
         return;
       }
+      const isFreshThread = workerShell.value.latestTurn === null;
       const openFindings =
-        item.promptSeq > 0
+        item.promptSeq > 0 && !isFreshThread
           ? yield* store.latestReview(item.itemId).pipe(
               Effect.map((latest) =>
-                Option.isSome(latest) && latest.value.status === "failed"
+                Option.isSome(latest) &&
+                latest.value.status === "failed" &&
+                latest.value.round > (item.reviewInvalidatedThroughRound ?? 0)
                   ? latest.value.grades
                   : [],
               ),
@@ -2519,7 +2538,7 @@ export const make = Effect.gen(function* () {
             ? latest.resumeNote && latest.resumeNote.trim().length > 0
               ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
               : latest.promptText
-            : defaultWorkerPrompt(latest, board, context, openFindings);
+            : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
         return {
           ...latest,
           promptSeq: seq,
@@ -2564,7 +2583,10 @@ export const make = Effect.gen(function* () {
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
       if (board.reuseChats !== false) {
-        const canonical = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}`);
+        const runSuffix = (item.scheduleRunCount ?? 0) > 1 ? `:run-${item.scheduleRunCount}` : "";
+        const canonical = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}${runSuffix}`,
+        );
         const reusable = yield* resolveReusableThread(canonical);
         if (reusable.kind === "create-canonical") {
           reviewerThreadId = canonical;
@@ -3571,7 +3593,7 @@ export const make = Effect.gen(function* () {
       }
       if (item.promptMessageId === null) {
         if (
-          item.promptSeq === 0 &&
+          (item.promptSeq === 0 || shell.value.latestTurn === null) &&
           (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote)) &&
           item.promptText === null &&
           resolveItemAdvisorModel(item, board) !== null
@@ -6594,7 +6616,9 @@ export const make = Effect.gen(function* () {
             if (occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity)
               continue;
             if (board.autoDequeue === false) continue;
-            const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
+            const claimNow = yield* nowIso;
+            const nextId =
+              gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId, claimNow));
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
@@ -8062,10 +8086,12 @@ export const make = Effect.gen(function* () {
     yield* stepPhaseNow("needs-you", reconcileNeedsYou);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
+    yield* inStep({ phase: "load" }, boards.reconcileBoardSteering());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
+    yield* inStep({ phase: "claim" }, boards.reconcileSchedules());
     yield* stepPhaseNow("claim", claim.pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
