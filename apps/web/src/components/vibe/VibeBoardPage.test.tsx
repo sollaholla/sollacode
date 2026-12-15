@@ -9741,4 +9741,325 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps card footer pills, branch badges, and action buttons non-overlapping and clickable across narrow/wide desktop, mobile, and light/dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const queuedItem: VibeItem = {
+        ...makeItem("footer-queued", "queued"),
+        title: "Tighten shader warmup queue",
+        workerThreadId: "vibe-item:footer-queued" as ThreadId,
+        branch: "vibe/tighten-shader-warmup-queue-1001",
+      };
+      const workingItem: VibeItem = {
+        ...makeItem("footer-working", "working"),
+        title: "Cut terrain shader fragment compile time",
+        priority: "high",
+        tags: ["Perf", "testing"],
+        workerThreadId: "vibe-item:footer-working" as ThreadId,
+        branch: "vibe/cut-terrain-shader-fragment-compile-2002",
+      };
+      const workingCompactItem: VibeItem = {
+        ...makeItem("footer-working-compact", "working"),
+        title: "Keep wide footer on one compact row",
+        workerThreadId: "vibe-item:footer-working-compact" as ThreadId,
+        branch: null,
+      };
+      const waitingMergeItem: VibeItem = {
+        ...makeItem("footer-waiting-merge", "waiting-merge"),
+        title: "Sync streaming LOD cache after merge",
+        workerThreadId: "vibe-item:footer-waiting-merge" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-waiting-merge" as ThreadId,
+        branch: "vibe/sync-streaming-lod-cache-3003",
+        mergeWait: {
+          targetItemId: "footer-working" as VibeItemId,
+          targetItemTitle: "Cut terrain shader fragment compile time",
+          reason: "Needs shader refactor merged first",
+          state: "waiting",
+          resolution: null,
+          requestedAt: "2026-12-10T10:00:00.000Z",
+          readyAt: null,
+        },
+      };
+      const reviewingItem: VibeItem = {
+        ...makeItem("footer-reviewing", "reviewing"),
+        title: "Verify narrow Kanban footer wrapping",
+        workerThreadId: "vibe-item:footer-reviewing" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-reviewing" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/verify-narrow-kanban-footer-4004",
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("footer-needs-you", "needs-you"),
+        title: "Confirm telemetry retention default",
+        workerThreadId: "vibe-item:footer-needs-you" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-needs-you" as ThreadId,
+        reviewRound: 1,
+        branch: "vibe/confirm-telemetry-retention-5005",
+        attention: {
+          kind: "owner-question",
+          message: "Choose default retention window before continuing.",
+          at: "2026-12-10T10:05:00.000Z",
+        },
+      };
+      const doneItem: VibeItem = {
+        ...makeItem("footer-done", "done"),
+        title: "Compact workflow chat pills on cards",
+        workerThreadId: "vibe-item:footer-done" as ThreadId,
+        releaseThreadId: "vibe-release:footer-done" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/compact-workflow-chat-pills-6006",
+        attachments: [
+          {
+            type: "image",
+            id: "att-1",
+            name: "before.png",
+            mimeType: "image/png",
+            sizeBytes: 1200,
+          },
+        ],
+      };
+
+      const reviewingReview: VibeReview = {
+        reviewId: "rev-footer-reviewing" as VibeReview["reviewId"],
+        itemId: reviewingItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-reviewing" as ThreadId,
+        status: "running",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "B+", findings: "Check narrow wrapping." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: null,
+      };
+      const needsYouReview: VibeReview = {
+        reviewId: "rev-footer-needs-you" as VibeReview["reviewId"],
+        itemId: needsYouItem.itemId,
+        round: 1,
+        reviewerThreadId: "vibe-review:footer-needs-you" as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "UX", grade: "C+", findings: "Needs owner answer." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:02:00.000Z",
+      };
+      const doneReview: VibeReview = {
+        reviewId: "rev-footer-done" as VibeReview["reviewId"],
+        itemId: doneItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-done" as ThreadId,
+        status: "passed",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "A+", findings: "Clean layout." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:04:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            queuedItem,
+            workingItem,
+            workingCompactItem,
+            waitingMergeItem,
+            reviewingItem,
+            needsYouItem,
+            doneItem,
+          ],
+          reviews: [reviewingReview, needsYouReview, doneReview],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      const assertCardFooterGeometry = (itemId: string, contextLabel: string) => {
+        const focusButton = container.querySelector<HTMLButtonElement>(`#vibe-item-card-${itemId}`);
+        expect(focusButton, `${contextLabel}: missing card ${itemId}`).not.toBeNull();
+        const card = focusButton!.closest<HTMLElement>("div.group")!;
+        card.scrollIntoView({ block: "center", inline: "center" });
+        const cardRect = card.getBoundingClientRect();
+        expect(cardRect.width, `${contextLabel}: card ${itemId} visible`).toBeGreaterThan(0);
+        expect(
+          card.scrollWidth,
+          `${contextLabel}: card ${itemId} must not overflow horizontally`,
+        ).toBeLessThanOrEqual(card.clientWidth + 1);
+
+        const footer = card.querySelector<HTMLElement>('[data-slot="vibe-card-footer"]');
+        expect(footer, `${contextLabel}: missing footer for ${itemId}`).not.toBeNull();
+
+        // Collect every visible leaf pill/control inside the footer.
+        const items: Array<{ readonly el: HTMLElement; readonly label: string }> = [];
+        for (const el of footer!.querySelectorAll<HTMLElement>("a, button, span")) {
+          // Skip inner spans nested inside an anchor, button, or pill span.
+          if (el.tagName === "SPAN" && el.parentElement?.closest("a, button, span")) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const label =
+            el.getAttribute("aria-label") ??
+            el.getAttribute("title") ??
+            el.textContent?.trim() ??
+            el.tagName;
+          items.push({ el, label });
+        }
+        expect(items.length, `${contextLabel}: footer items for ${itemId}`).toBeGreaterThan(0);
+
+        for (let i = 0; i < items.length; i += 1) {
+          const current = items[i]!;
+          const rect = current.el.getBoundingClientRect();
+          expect(
+            rect.left,
+            `${contextLabel} ${itemId}: "${current.label}" inside card left`,
+          ).toBeGreaterThanOrEqual(cardRect.left - 0.5);
+          expect(
+            rect.right,
+            `${contextLabel} ${itemId}: "${current.label}" inside card right`,
+          ).toBeLessThanOrEqual(cardRect.right + 0.5);
+          expect(
+            rect.bottom,
+            `${contextLabel} ${itemId}: "${current.label}" inside card bottom`,
+          ).toBeLessThanOrEqual(cardRect.bottom + 0.5);
+
+          if (current.el.matches("a, button")) {
+            expect(
+              rect.height,
+              `${contextLabel} ${itemId}: "${current.label}" stays compact (not 44px bloated)`,
+            ).toBeLessThanOrEqual(26);
+            expect(
+              rect.height,
+              `${contextLabel} ${itemId}: "${current.label}" stays legible`,
+            ).toBeGreaterThanOrEqual(20);
+
+            // Verify every SVG icon inside the link/button fits inside its box.
+            for (const icon of current.el.querySelectorAll<SVGElement>("svg")) {
+              const iconRect = icon.getBoundingClientRect();
+              expect(
+                iconRect.right,
+                `${contextLabel} ${itemId}: icon inside "${current.label}"`,
+              ).toBeLessThanOrEqual(rect.right + 0.5);
+            }
+
+            // Verify center point is unobstructed and clickable.
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            if (cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight) {
+              const hit = document.elementFromPoint(cx, cy);
+              expect(
+                hit !== null && current.el.contains(hit),
+                `${contextLabel} ${itemId}: "${current.label}" unobstructed at center (hit ${hit?.outerHTML.slice(0, 80)})`,
+              ).toBe(true);
+            }
+          }
+
+          for (let j = i + 1; j < items.length; j += 1) {
+            const other = items[j]!;
+            const otherRect = other.el.getBoundingClientRect();
+            const overlapX =
+              Math.min(rect.right, otherRect.right) - Math.max(rect.left, otherRect.left);
+            const overlapY =
+              Math.min(rect.bottom, otherRect.bottom) - Math.max(rect.top, otherRect.top);
+            expect(
+              Math.min(overlapX, overlapY),
+              `${contextLabel} ${itemId}: "${current.label}" overlaps "${other.label}"`,
+            ).toBeLessThanOrEqual(0);
+            // Enforce positive spacing on whichever axis separates the two controls (no crowding).
+            const gapX = Math.max(
+              0,
+              Math.max(rect.left, otherRect.left) - Math.min(rect.right, otherRect.right),
+            );
+            const gapY = Math.max(
+              0,
+              Math.max(rect.top, otherRect.top) - Math.min(rect.bottom, otherRect.bottom),
+            );
+            expect(
+              Math.max(gapX, gapY),
+              `${contextLabel} ${itemId}: "${current.label}" crowds "${other.label}"`,
+            ).toBeGreaterThanOrEqual(3);
+          }
+        }
+      };
+
+      try {
+        const allItemIds = [
+          queuedItem.itemId,
+          workingItem.itemId,
+          workingCompactItem.itemId,
+          waitingMergeItem.itemId,
+          reviewingItem.itemId,
+          needsYouItem.itemId,
+          doneItem.itemId,
+        ];
+
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Narrow and wide desktop widths (columns hit min-w-[15rem] at 768/1024/1160 and expand at 1600)
+          for (const width of [768, 1024, 1160, 1600] as const) {
+            await act(async () => page.viewport(width, 900));
+            await render();
+            for (const itemId of allItemIds) {
+              assertCardFooterGeometry(itemId, `${theme} desktop ${width}px`);
+            }
+          }
+
+          // At wide desktop width (1600px), a compact footer stays on a single row.
+          const compactFooter = container
+            .querySelector<HTMLButtonElement>(`#vibe-item-card-${workingCompactItem.itemId}`)!
+            .closest<HTMLElement>("div.group")!
+            .querySelector<HTMLElement>('[data-slot="vibe-card-footer"]')!;
+          const compactChatRect = compactFooter
+            .querySelector<HTMLAnchorElement>("a")!
+            .getBoundingClientRect();
+          const compactSteerRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Steer "]')!
+            .getBoundingClientRect();
+          expect(
+            Math.abs(compactChatRect.top - compactSteerRect.top),
+            `${theme} desktop 1600px compact footer stays single-row`,
+          ).toBeLessThanOrEqual(2);
+
+          // Narrow mobile widths across every lane tab
+          const mobileLaneMap = [
+            { tab: /^Queue/, ids: [queuedItem.itemId] },
+            { tab: /^Needs you/, ids: [needsYouItem.itemId] },
+            {
+              tab: /^In progress/,
+              ids: [workingItem.itemId, workingCompactItem.itemId, waitingMergeItem.itemId],
+            },
+            { tab: /^In review/, ids: [reviewingItem.itemId] },
+            { tab: /^Done/, ids: [doneItem.itemId] },
+          ] as const;
+
+          for (const width of [320, 375] as const) {
+            await act(async () => page.viewport(width, 812));
+            await render();
+            for (const lane of mobileLaneMap) {
+              await act(async () => page.getByRole("tab", { name: lane.tab }).click());
+              for (const itemId of lane.ids) {
+                assertCardFooterGeometry(itemId, `${theme} mobile ${width}px`);
+              }
+            }
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+          }
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

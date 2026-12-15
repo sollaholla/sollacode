@@ -1116,7 +1116,12 @@ function VibeItemCard({
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
-  const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
+  const hasMetadataRow = Boolean(
+    item.reviewRound > 0 ||
+    (lowest && item.status !== "done") ||
+    item.branch ||
+    attachmentsCount > 0,
+  );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
   const hasQuickAction =
@@ -1310,9 +1315,13 @@ function VibeItemCard({
             </span>
           ) : null}
           {item.branch ? (
-            <span className="hidden min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex">
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className="hidden min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+            >
               <GitBranchIcon className="size-2.5 shrink-0" />
-              <span className="truncate">{item.branch}</span>
+              <span className="min-w-0 truncate">{item.branch}</span>
             </span>
           ) : null}
         </div>
@@ -1393,40 +1402,48 @@ function VibeItemCard({
         )}
       </div>
       {hasFooterRow ? (
-        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {hasWorkflowChats && environmentId && workflowChats ? (
-              <VibeCardWorkflowChatActions
-                environmentId={environmentId}
-                itemTitle={item.title}
-                workflowChats={workflowChats}
-              />
-            ) : null}
-            {item.reviewRound > 0 ? (
-              <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                Round {item.reviewRound}
-              </span>
-            ) : null}
-            {lowest && item.status !== "done" ? (
-              <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
-                Last {lowest}
-              </span>
-            ) : null}
-            {attachmentsCount > 0 ? (
-              <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                <PaperclipIcon className="size-2.5" />
-                {attachmentsCount}
-              </span>
-            ) : null}
-            {item.branch ? (
-              <span className="hidden min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex">
-                <GitBranchIcon className="size-2.5 shrink-0" />
-                <span className="truncate">{item.branch}</span>
-              </span>
-            ) : null}
-          </div>
+        <div
+          data-slot="vibe-card-footer"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+        >
+          {hasWorkflowChats && environmentId && workflowChats ? (
+            <VibeCardWorkflowChatActions
+              environmentId={environmentId}
+              itemTitle={item.title}
+              workflowChats={workflowChats}
+            />
+          ) : null}
+          {item.reviewRound > 0 ? (
+            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              Round {item.reviewRound}
+            </span>
+          ) : null}
+          {lowest && item.status !== "done" ? (
+            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+              Last {lowest}
+            </span>
+          ) : null}
+          {attachmentsCount > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              <PaperclipIcon className="size-2.5 shrink-0" />
+              {attachmentsCount}
+            </span>
+          ) : null}
+          {item.branch ? (
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className="hidden min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+            >
+              <GitBranchIcon className="size-2.5 shrink-0" />
+              <span className="min-w-0 truncate">{item.branch}</span>
+            </span>
+          ) : null}
           {hasQuickAction ? (
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div
+              data-slot="vibe-card-footer-actions"
+              className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
+            >
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
               {onClearMergeWait ? (
                 <Button
