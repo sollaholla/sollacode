@@ -25,6 +25,7 @@ import {
   isWindowsAppAliasStub,
   makeWith,
   resolveVerificationRunsDirectory,
+  sameVerificationRepositoryRoot,
   windowsNpmCliCandidates,
   windowsNpmCodexCandidates,
   windowsPnpmCandidates,
@@ -770,6 +771,14 @@ describe("VibeVerification runs", () => {
         false,
       ),
       "/Users/me/.solla-code/userdata/vibe-verification/runs",
+    );
+
+    NodeAssert.equal(sameVerificationRepositoryRoot("D:/Acme", "D:\\Acme", true), true);
+    NodeAssert.equal(sameVerificationRepositoryRoot("d:/acme/", "D:\\Acme", true), true);
+    NodeAssert.equal(sameVerificationRepositoryRoot("D:/Acme", "D:\\Other", true), false);
+    NodeAssert.equal(
+      sameVerificationRepositoryRoot("/Users/me/Acme/", "/Users/me/Acme", false),
+      true,
     );
   });
 });

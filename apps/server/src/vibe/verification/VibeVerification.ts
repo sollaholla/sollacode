@@ -55,6 +55,32 @@ export class VibeVerificationError extends Data.TaggedError("VibeVerificationErr
 const MAX_ARTIFACT_TEXT = 64 * 1024;
 const MAX_CHANGED_PATHS = 500;
 
+/**
+ * Compares two repository root paths across separator and (on Windows) drive/case
+ * differences, e.g. `"D:/Example"` in `vibe-verification.json` vs `"D:\\Example"`
+ * stored on an ad-hoc receipt.
+ */
+export function sameVerificationRepositoryRoot(
+  left: string,
+  right: string,
+  windows: boolean = isWindows,
+): boolean {
+  if (left === right) return true;
+  const normalize = (value: string) => {
+    const slashed = windows ? value.replaceAll("\\", "/") : value;
+    const trimmed = slashed.replace(/\/+$/u, "") || "/";
+    return windows ? trimmed.toLowerCase() : trimmed;
+  };
+  if (normalize(left) === normalize(right)) return true;
+  const leftReal = realPathSafe(left);
+  const rightReal = realPathSafe(right);
+  return (
+    leftReal !== undefined &&
+    rightReal !== undefined &&
+    normalize(leftReal) === normalize(rightReal)
+  );
+}
+
 export interface VerificationCommandView {
   readonly id: string;
   readonly required: boolean;
@@ -1113,7 +1139,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
           if (!adHoc) return { enabled: false, reason: setup.reason, commands: [] };
           const allReceipts = (yield* io(() => listReceipts(adHoc.store))).filter(
             (r) =>
-              r.adHoc === true && r.repositoryRoot === adHoc.repositoryRoot && r.commit === commit,
+              r.adHoc === true &&
+              sameVerificationRepositoryRoot(r.repositoryRoot, adHoc.repositoryRoot) &&
+              r.commit === commit,
           );
           const adHocReceipts: ReceiptSummary[] = [];
           for (const receipt of allReceipts) {
@@ -1139,8 +1167,8 @@ export const makeWith = (options: VerificationOptions = {}) =>
               ),
             )
           : undefined;
-        const receipts = (yield* io(() => listReceipts(setup.store))).filter(
-          (receipt) => receipt.repositoryRoot === project.repositoryRoot,
+        const receipts = (yield* io(() => listReceipts(setup.store))).filter((receipt) =>
+          sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot),
         );
         const commands: VerificationCommandView[] = [];
         for (const command of project.commands) {
@@ -1211,14 +1239,15 @@ export const makeWith = (options: VerificationOptions = {}) =>
         }
         const receipt = yield* io(() => readReceipt(receiptStore, receiptId));
         const realRepo = item.repositoryRoot ? realPathSafe(item.repositoryRoot) : undefined;
-        const allowedRoots = new Set(
-          [
-            "project" in setup ? setup.project.repositoryRoot : undefined,
-            realRepo,
-            item.repositoryRoot ?? undefined,
-          ].filter((v): v is string => Boolean(v)),
-        );
-        if (!receipt || !allowedRoots.has(receipt.repositoryRoot))
+        const allowedRoots = [
+          "project" in setup ? setup.project.repositoryRoot : undefined,
+          realRepo,
+          item.repositoryRoot ?? undefined,
+        ].filter((v): v is string => Boolean(v));
+        if (
+          !receipt ||
+          !allowedRoots.some((root) => sameVerificationRepositoryRoot(receipt.repositoryRoot, root))
+        )
           return yield* fail("No such receipt for this repository.");
         return yield* io(async () => ({
           receipt,
@@ -1495,7 +1524,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           const receipts = (await listReceipts(adHoc.store)).filter(
             (receipt) =>
               receipt.adHoc === true &&
-              receipt.repositoryRoot === adHoc.repositoryRoot &&
+              sameVerificationRepositoryRoot(receipt.repositoryRoot, adHoc.repositoryRoot) &&
               receipt.commit === commit,
           );
           for (const receipt of receipts) {
@@ -1529,7 +1558,9 @@ export const makeWith = (options: VerificationOptions = {}) =>
       const proven = new Map<string, ProvenReceipt>();
       const blockers: string[] = [];
       const receipts = (await listReceipts(setup.store)).filter(
-        (receipt) => receipt.repositoryRoot === project.repositoryRoot && receipt.commit === commit,
+        (receipt) =>
+          sameVerificationRepositoryRoot(receipt.repositoryRoot, project.repositoryRoot) &&
+          receipt.commit === commit,
       );
       for (const command of project.commands) {
         const hash = commandHash(project, command);
