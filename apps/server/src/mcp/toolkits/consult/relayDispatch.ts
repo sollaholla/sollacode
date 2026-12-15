@@ -15,6 +15,11 @@ import { RelayedEnvironments } from "../../../relay/RelayedEnvironments.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { handleAsk } from "./askAction.ts";
 import {
+  handleRespondApproval,
+  handleRespondUserInput,
+  handleSetRuntimeMode,
+} from "./controlActions.ts";
+import {
   ANOTHER_CHAT_LABEL,
   COMPUTER_CALL_TIMEOUT_MS,
   COMPUTER_LIST_TIMEOUT_MS,
@@ -68,6 +73,12 @@ const runConsult = Effect.fn("WorkspaceConsult.run")(function* (
       return yield* handleSearchThreads(actor, input);
     case "ask":
       return yield* handleAsk(actor, input, askLog, waits, directReplies);
+    case "set_runtime_mode":
+      return yield* handleSetRuntimeMode(actor, input);
+    case "respond_approval":
+      return yield* handleRespondApproval(actor, input);
+    case "respond_user_input":
+      return yield* handleRespondUserInput(actor, input);
   }
 });
 
@@ -94,8 +105,13 @@ const callComputerAs = Effect.fn("WorkspaceConsult.callComputerAs")(function* (
     delegated: false,
     managesAgents,
   };
-  // Only a question needs to say who is asking and how far it has come.
-  if (input.action !== "ask") {
+  // Only questions and thread-control actions need caller identity and access ceiling.
+  const needsCallerIdentity =
+    input.action === "ask" ||
+    input.action === "set_runtime_mode" ||
+    input.action === "respond_approval" ||
+    input.action === "respond_user_input";
+  if (!needsCallerIdentity) {
     return yield* callConnectedComputer(source, { input: rest, caller: base }, timeoutMs);
   }
   const projection = yield* ProjectionSnapshotQuery;

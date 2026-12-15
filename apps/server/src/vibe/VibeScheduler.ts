@@ -38,6 +38,7 @@ import {
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
 import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImpact.ts";
+import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlActions.ts";
 import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
@@ -1387,6 +1388,44 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+
+  const upgradeReviewerToFullAccess = Effect.fn("VibeScheduler.upgradeReviewerToFullAccess")(
+    function* (threadId: ThreadId, shell: OrchestrationThreadShell) {
+      if (shell.hasPendingApprovals) {
+        const detail = yield* projections
+          .getThreadDetailById(threadId, { messageLimit: 0, activityLimit: 200 })
+          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
+        if (Option.isSome(detail)) {
+          const pending = pendingApprovalsFromActivities(detail.value.activities);
+          for (const entry of pending) {
+            yield* engine
+              .dispatch({
+                type: "thread.approval.respond",
+                commandId: CommandId.make(
+                  `vibe-reviewer-approve:${threadId}:${entry.requestId}:${randomSuffix()}`,
+                ),
+                threadId,
+                requestId: entry.requestId,
+                decision: "acceptForSession",
+                createdAt: yield* nowIso,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+      }
+      if (shell.runtimeMode !== "full-access") {
+        yield* engine
+          .dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(`vibe-reviewer-mode:${threadId}:${randomSuffix()}`),
+            threadId,
+            runtimeMode: "full-access",
+            createdAt: yield* nowIso,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+    },
+  );
 
   const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
     if (Option.isNone(providers)) return false;
@@ -4604,6 +4643,12 @@ export const make = Effect.gen(function* () {
         );
         return;
       }
+      if (
+        Option.isSome(shell) &&
+        (shell.value.runtimeMode !== "full-access" || shell.value.hasPendingApprovals)
+      ) {
+        yield* upgradeReviewerToFullAccess(review.reviewerThreadId, shell.value);
+      }
       // A settings update must not revive a stopped reviewer before reconciliation.
       if (
         Option.isSome(shell) &&
@@ -7720,7 +7765,27 @@ export const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
+  let upgradedLegacyReviewerThreads = false;
+  const upgradeLegacyReviewerThreadsOnce = Effect.gen(function* () {
+    if (upgradedLegacyReviewerThreads) return;
+    upgradedLegacyReviewerThreads = true;
+    const snapshot = yield* projections
+      .getShellSnapshot()
+      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (snapshot === null) return;
+    for (const thread of snapshot.threads) {
+      if (
+        thread.archivedAt === null &&
+        isVibeReviewThreadId(thread.id) &&
+        (thread.runtimeMode !== "full-access" || thread.hasPendingApprovals)
+      ) {
+        yield* upgradeReviewerToFullAccess(thread.id, thread);
+      }
+    }
+  });
+
   const drainBoardWork = Effect.gen(function* () {
+    yield* upgradeLegacyReviewerThreadsOnce;
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
     const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     const runningDeployProjects = new Set<string>(

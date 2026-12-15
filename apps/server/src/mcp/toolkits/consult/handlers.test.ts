@@ -1,6 +1,7 @@
 import { makeRemoteThreadId, parseRemoteThreadId } from "@t3tools/shared/relayedEnvironments";
 import { assert, it } from "@effect/vitest";
 import {
+  ApprovalRequestId,
   EnvironmentId,
   MessageId,
   ORCHESTRATOR_THREAD_ID,
@@ -175,6 +176,7 @@ const makeHarness = (options: {
   /** What the asked thread looks like while `ask` waits for its reply. */
   readonly shellById?: unknown;
   readonly messages?: ReadonlyArray<unknown>;
+  readonly activities?: ReadonlyArray<unknown>;
   /** The chats whose messages reached each thread's current work, oldest first. */
   readonly senders?: Readonly<Record<string, ThreadId | ReadonlyArray<ThreadId>>>;
   /** Threads whose current work a delegation reached. */
@@ -285,6 +287,7 @@ const makeHarness = (options: {
         detailReads.push(readOptions);
         return Option.some({
           messages: state.messages,
+          activities: options.activities ?? [],
           proposedPlans: [],
           taskTitle: null,
         } as never);
@@ -2377,5 +2380,191 @@ it.effect(
       assert.strictEqual(refused.code, "usage_limit");
       assert.strictEqual(refused.usageLimit?.resetsAt, resetAt);
       assert.include(refused.message, "Do not keep retrying");
+    }),
+);
+
+it.effect(
+  "Full Access owner chats can switch another thread's runtimeMode, approve pending requests, and answer question cards",
+  () =>
+    Effect.gen(function* () {
+      const reviewerId = ThreadId.make("vibe-review:item-42");
+      const workerId = ThreadId.make("vibe-item:item-42:abc");
+      const ownerThread = threadShell({
+        id: agentThreadId,
+        projectId: agentsProjectId,
+        title: "Owner chat",
+        runtimeMode: "full-access",
+      });
+      const restrictedCaller = threadShell({
+        id: notesThreadId,
+        title: "Supervised chat",
+        runtimeMode: "approval-required",
+      });
+      const reviewerThread = threadShell({
+        id: reviewerId,
+        title: "Reviewer: Fix widget",
+        runtimeMode: "approval-required",
+        hasPendingApprovals: true,
+      });
+      const workerThread = threadShell({
+        id: workerId,
+        title: "Fix widget",
+        runtimeMode: "full-access",
+        hasPendingUserInput: true,
+      });
+      const harness = makeHarness({
+        threads: [ownerThread, restrictedCaller, reviewerThread, workerThread],
+        activities: [
+          {
+            id: "act-1",
+            tone: "approval",
+            kind: "approval.requested",
+            summary: "Command approval requested",
+            payload: { requestId: "req-approve-1", requestKind: "command", detail: "git status" },
+            turnId: null,
+            createdAt: iso,
+          },
+          {
+            id: "act-2",
+            tone: "approval",
+            kind: "user-input.requested",
+            summary: "Question",
+            payload: {
+              requestId: "req-input-1",
+              questions: [
+                {
+                  id: "q-next",
+                  question: "How should I proceed?",
+                  options: [
+                    { label: "Wait for config" },
+                    { label: "The fix is applied — resubmit now" },
+                  ],
+                },
+              ],
+            },
+            turnId: null,
+            createdAt: iso,
+          },
+        ],
+      });
+
+      // read_thread exposes runtimeMode + open approvals/questions.
+      const read = yield* consult({ action: "read_thread", threadId: workerId }, harness.layer);
+      assert.strictEqual(read.runtimeMode, "full-access");
+      assert.strictEqual(read.pendingUserInputs?.[0]?.requestId, "req-input-1");
+      assert.deepStrictEqual(read.pendingUserInputs?.[0]?.questions[0]?.options, [
+        "Wait for config",
+        "The fix is applied — resubmit now",
+      ]);
+
+      // Non-full-access callers and Vibe background callers are refused.
+      const supervisedErr = yield* Effect.flip(
+        consult(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          harness.layer,
+          { caller: notesThreadId },
+        ),
+      );
+      assert.strictEqual(supervisedErr._tag, "WorkspaceConsultRefusedError");
+      const vibeWorkerErr = yield* Effect.flip(
+        consult(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          harness.layer,
+          { caller: workerId },
+        ),
+      );
+      assert.strictEqual(vibeWorkerErr._tag, "WorkspaceConsultRefusedError");
+
+      // Full Access owner chat switches reviewer to full-access and auto-approves its pending request.
+      const upgraded = yield* consult(
+        { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+        harness.layer,
+      );
+      assert.strictEqual(upgraded.runtimeMode, "full-access");
+      assert.deepStrictEqual(upgraded.resolvedRequestIds, [
+        ApprovalRequestId.make("req-approve-1"),
+      ]);
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.approval.respond" &&
+            cmd.threadId === reviewerId &&
+            cmd.requestId === "req-approve-1" &&
+            cmd.decision === "acceptForSession",
+        ),
+      );
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.runtime-mode.set" &&
+            cmd.threadId === reviewerId &&
+            cmd.runtimeMode === "full-access",
+        ),
+      );
+
+      // Full Access owner chat answers the worker's open question card by 1-based optionIndex.
+      const answered = yield* consult(
+        { action: "respond_user_input", threadId: workerId, optionIndex: 2 },
+        harness.layer,
+      );
+      assert.deepStrictEqual(answered.resolvedRequestIds, [ApprovalRequestId.make("req-input-1")]);
+      assert.isTrue(
+        harness.commands.some(
+          (cmd) =>
+            cmd.type === "thread.user-input.respond" &&
+            cmd.threadId === workerId &&
+            cmd.requestId === "req-input-1" &&
+            cmd.answers["q-next"] === "The fix is applied — resubmit now",
+        ),
+      );
+
+      // Remote caller without full-access is refused; with full-access succeeds.
+      const remoteRefused = yield* Effect.flip(
+        fromRemote(
+          { action: "set_runtime_mode", threadId: reviewerId, runtimeMode: "full-access" },
+          remoteCaller({ runtimeMode: "approval-required" }),
+          harness.layer,
+        ),
+      );
+      assert.strictEqual(remoteRefused._tag, "WorkspaceConsultRefusedError");
+      const remoteOk = yield* fromRemote(
+        { action: "respond_approval", threadId: reviewerId, decision: "accept" },
+        remoteCaller({ runtimeMode: "full-access" }),
+        harness.layer,
+      );
+      assert.deepStrictEqual(remoteOk.resolvedRequestIds, [
+        ApprovalRequestId.make("req-approve-1"),
+      ]);
+
+      // Credential requests remain strictly refused for agents.
+      const credHarness = makeHarness({
+        threads: [ownerThread, workerThread],
+        activities: [
+          {
+            id: "act-cred",
+            tone: "approval",
+            kind: "user-input.requested",
+            summary: "Credential request",
+            payload: {
+              requestId: "req-cred-1",
+              credentialRequest: {
+                origin: "https://example.com",
+                mode: "password",
+                reason: "Sign in to Example",
+              },
+              questions: [{ id: "token", question: "Enter token" }],
+            },
+            turnId: null,
+            createdAt: iso,
+          },
+        ],
+      });
+      const credRefused = yield* Effect.flip(
+        consult(
+          { action: "respond_user_input", threadId: workerId, answerText: "secret" },
+          credHarness.layer,
+        ),
+      );
+      assert.strictEqual(credRefused._tag, "WorkspaceConsultRefusedError");
     }),
 );

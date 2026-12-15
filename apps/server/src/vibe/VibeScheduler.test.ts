@@ -137,6 +137,8 @@ interface World {
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
+  /** Optional activities per thread for `getThreadDetailById` in approval/user-input tests. */
+  activities?: Map<ThreadId, ReadonlyArray<unknown>> | undefined;
   /** Optional observer invoked on every `getThreadShellById` read. */
   onShellRead?: ((threadId: ThreadId) => void) | undefined;
   /** Optional hook invoked before each mocked `GitVcsDriver.execute` call. */
@@ -318,6 +320,24 @@ const makeLayer = (
         const shell = world.shells.get(threadId);
         return shell && shell.archivedAt === null ? Option.some(shell) : Option.none();
       }),
+    getShellSnapshot: () =>
+      Effect.succeed({
+        snapshotSequence: 1,
+        projects: [],
+        threads: [...world.shells.values()],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      } as never),
+    getThreadDetailById: (threadId) =>
+      Effect.succeed(
+        world.shells.has(threadId)
+          ? Option.some({
+              messages: [],
+              activities: world.activities?.get(threadId) ?? [],
+              proposedPlans: [],
+              taskTitle: null,
+            } as never)
+          : Option.none(),
+      ),
   });
   const engine = Layer.effect(
     OrchestrationEngineService,
@@ -16993,5 +17013,75 @@ describe("owner-attested criteria", () => {
           assert.isFalse(NodeFS.existsSync(review2Thread.worktreePath));
         }),
       ),
+  );
+
+  it.effect(
+    "automatically upgrades legacy approval-required reviewer threads to full-access and clears pending approvals",
+    () => {
+      const world = newWorld();
+      const legacyReviewerId = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}legacy-item`);
+      world.shells.set(legacyReviewerId, {
+        id: legacyReviewerId,
+        projectId,
+        title: "Reviewer: Legacy item",
+        isSideChat: true,
+        sideChatParentThreadId: null,
+        modelSelection: model,
+        runtimeMode: "approval-required",
+        interactionMode: "agent",
+        branch: null,
+        worktreePath: null,
+        latestTurn: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        pendingWork: null,
+        session: null,
+        latestUserMessageAt: null,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+      } as unknown as OrchestrationThreadShell);
+      world.activities = new Map([
+        [
+          legacyReviewerId,
+          [
+            {
+              id: "act-legacy-1",
+              tone: "approval",
+              kind: "approval.requested",
+              summary: "Command approval requested",
+              payload: { requestId: "req-legacy-1", requestKind: "command", detail: "git diff" },
+              turnId: null,
+              createdAt: "2026-01-01T00:00:01.000Z",
+            },
+          ],
+        ],
+      ]);
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.approval.respond" &&
+              cmd.threadId === legacyReviewerId &&
+              cmd.requestId === "req-legacy-1" &&
+              cmd.decision === "acceptForSession",
+          ),
+        );
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.runtime-mode.set" &&
+              cmd.threadId === legacyReviewerId &&
+              cmd.runtimeMode === "full-access",
+          ),
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
   );
 });
