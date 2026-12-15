@@ -51,6 +51,7 @@ import {
   resolveDesktopBuildIconAssets,
   resolveDesktopProductName,
   resolveDesktopExtraResources,
+  resolveDirTargetOutputSpec,
   resolveMacSpeechTranscriberTargets,
   resolveDesktopReleaseChannel,
   resolveDesktopWebAssetBrand,
@@ -844,4 +845,113 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       );
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "disables remote signing timestamps only on local unsigned macOS builds and supports compression override",
+    () =>
+      Effect.gen(function* () {
+        const localMac = yield* createBuildConfig(
+          "mac",
+          "arm64",
+          "dir",
+          "1.2.3",
+          false,
+          undefined,
+          {
+            skipNpmRebuild: true,
+          },
+        );
+        const signedMac = yield* createBuildConfig("mac", "arm64", "dmg", "1.2.3", true, {
+          entitlementsPath: "/tmp/entitlements.mac.plist",
+        });
+        const fastWin = yield* createBuildConfig("win", "x64", "nsis", "1.2.3", false, undefined, {
+          compression: "store",
+        });
+        const defaultWin = yield* createBuildConfig(
+          "win",
+          "x64",
+          "nsis",
+          "1.2.3",
+          false,
+          undefined,
+        );
+
+        assert.equal((localMac.mac as Record<string, unknown>).timestamp, "none");
+        assert.equal(localMac.npmRebuild, false);
+        assert.notProperty(signedMac.mac as Record<string, unknown>, "timestamp");
+        assert.notProperty(signedMac, "npmRebuild");
+        assert.equal(fastWin.compression, "store");
+        assert.notProperty(defaultWin, "compression");
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("resolves cache directory, no-cache, and compression flags from CLI and env", () =>
+    Effect.gen(function* () {
+      const fromEnv = yield* resolveBuildOptions({
+        platform: Option.some("win"),
+        target: Option.none(),
+        arch: Option.some("x64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                T3CODE_DESKTOP_COMPRESSION: "store",
+                T3CODE_DESKTOP_CACHE_DIR: ".solla-cache/custom-desktop",
+              },
+            }),
+          ),
+        ),
+      );
+      assert.equal(fromEnv.compression, "store");
+      assert.isTrue(fromEnv.cacheDir?.endsWith(".solla-cache/custom-desktop"));
+
+      const disabled = yield* resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.none(),
+        skipBuild: Option.none(),
+        keepStage: Option.none(),
+        signed: Option.none(),
+        verbose: Option.none(),
+        wslPrebuild: Option.none(),
+        resourceMonitorPrebuild: Option.none(),
+        payloadManifestOut: Option.none(),
+        builderTimeoutMinutes: Option.none(),
+        noCache: Option.some(true),
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      assert.isUndefined(disabled.cacheDir);
+    }),
+  );
+
+  it("resolves unpacked output locations for --target dir across platforms", () => {
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("mac", "arm64", "1.2.3"), {
+      candidateSourcePaths: ["mac-arm64/Solla Code.app", "mac/Solla Code.app"],
+      outputName: "Solla-Code-1.2.3-arm64.app",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("mac", "x64", "1.2.3"), {
+      candidateSourcePaths: ["mac/Solla Code.app", "mac-x64/Solla Code.app"],
+      outputName: "Solla-Code-1.2.3-x64.app",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("win", "x64", "1.2.3"), {
+      candidateSourcePaths: ["win-unpacked"],
+      outputName: "Solla-Code-1.2.3-x64-unpacked",
+    });
+    assert.deepStrictEqual(resolveDirTargetOutputSpec("linux", "x64", "1.2.3"), {
+      candidateSourcePaths: ["linux-unpacked", "linux-x64-unpacked"],
+      outputName: "Solla-Code-1.2.3-x64-unpacked",
+    });
+  });
 });

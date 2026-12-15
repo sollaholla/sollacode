@@ -108,9 +108,15 @@ if [[ -z "$source_app" || ! -d "$source_app" ]]; then
 fi
 
 # An extracted zip is already this script's own copy: rename it instead of
-# copying 700MB again. A .app or a mounted .dmg is someone else's, so copy it.
+# copying 700MB again. For a .app on APFS, try a copy-on-write clone first
+# (~30ms and zero extra bytes) before falling back to ditto.
 if [[ "$artifact_kind" == "zip" ]]; then
   /bin/mv "$source_app" "$verified_app"
+elif [[ "$artifact_kind" == "app" ]]; then
+  if ! /bin/cp -cR "$source_app" "$verified_app" 2>/dev/null; then
+    /bin/rm -rf "$verified_app"
+    /usr/bin/ditto "$source_app" "$verified_app"
+  fi
 else
   /usr/bin/ditto "$source_app" "$verified_app"
 fi
@@ -438,7 +444,11 @@ print "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ') Solla Code $version is healthy at $
 # Only retire older packages after the installed app passes its health check.
 maintenance="$target_app/Contents/Resources/app.asar/apps/desktop/dist-electron/storage-maintenance.cjs"
 if [[ -f "$target_app/Contents/Resources/app.asar" ]]; then
-  maintenance_args=(--artifact "$artifact")
+  if [[ "$artifact_kind" == "app" && "${artifact_real:h:t}" == "mac" && "${artifact_real:h:h:t}" == "release" ]]; then
+    maintenance_args=(--release-root "${artifact_real:h:h}")
+  else
+    maintenance_args=(--artifact "$artifact")
+  fi
   if [[ -n "$settings_path" ]]; then
     maintenance_args+=(--settings "$settings_path")
   fi

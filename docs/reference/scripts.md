@@ -10,12 +10,12 @@
 - Pass dev-runner flags directly after the root task name, for example:
   `vp run dev --home-dir /tmp/t3code-dev`
 - `vp run start` - Runs the production server (serves built web app as static files).
-- `vp run build` - Builds the application and package workspaces selected by the root `build` script.
+- `vp run build` - Builds the application and package workspaces selected by the root `build` script. `@t3tools/web#build`, `t3#build`, and `@t3tools/desktop#build` use `vp run` task caching (bypass with `vp run --no-cache ...`). `@t3tools/web#build` also maintains a content-addressed Brotli-11 asset precompression cache under `.solla-cache/precompress-br` (disable with `T3CODE_PRECOMPRESS_CACHE=0`, override path with `T3CODE_PRECOMPRESS_CACHE_DIR`) and writes `.solla-cache/web-build-manifest.json` so `t3#build` copies only the current build's client assets.
 - `vp run typecheck` - Strict TypeScript checks for all packages.
 - `vp run test` - Runs workspace tests.
 - `vp run --filter @t3tools/web test` - Runs web unit tests and headless Chromium geometry checks. Run `pnpm --filter @t3tools/web exec playwright install chromium --only-shell` once after installing dependencies or updating Playwright. On Linux, add `--with-deps` if the browser's system libraries are missing.
 - `node apps/server/scripts/t3-sqlite-state.ts <query|exec> --base-dir <path> ...` - Inspects or seeds an isolated Solla Code SQLite database; writes create a private backup first.
-- `vp run dist:desktop:artifact -- --platform <mac|linux|win> --target <target> --arch <arch>` - Builds a desktop artifact for a specific platform/target/arch.
+- `vp run dist:desktop:artifact -- --platform <mac|linux|win> --target <target> --arch <arch>` - Builds a desktop artifact for a specific platform/target/arch. Supports `--target dir` for unpacked local app output, `--compression <store|normal|maximum>` (`T3CODE_DESKTOP_COMPRESSION`), `--no-cache` (`T3CODE_DESKTOP_NO_CACHE`), and `--cache-dir <dir>` (`T3CODE_DESKTOP_CACHE_DIR`). By default, local builds reuse content-addressed caches under `.solla-cache/desktop-build` for the `resource-monitor` Rust binary, Apple native speech helper, generated desktop icons, and staged production `node_modules` (keyed on lockfile, manifests, patches, Electron version, and native sources), and skip remote Apple timestamp-server requests (`--timestamp=none`) for unsigned local macOS builds while keeping `--signed` / CI release builds untouched.
 - `node scripts/rerun-unassigned-jobs.ts` - Reruns workflow jobs GitHub cancelled without starting, until a runner takes them. Run by `.github/workflows/rerun-unassigned-jobs.yml`; reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `RUN_ID`.
 - `node scripts/smoke-packaged-desktop.ts --platform <mac|linux|win> --artifacts <dir> [--skip-desktop]` - Installs the one artifact of that platform in `<dir>`, boots its server, spawns a terminal shell, and (unless skipped) launches the whole app. The release workflow runs it on every build.
 - `vp run dist:desktop:dmg` - Builds a shareable macOS `.dmg` into `./release`.
@@ -26,9 +26,9 @@
 ### Running desktop builds at the same time
 
 Two desktop builds from one checkout, such as a Mac zip and a Windows installer, can run at once.
-Only the first phase writes shared files: `vp run build:desktop` writes `apps/*/dist`, and the brand
-step rewrites `apps/server/dist/client`. Each build then copies those into its own temporary stage
-and runs electron-builder from there. `scripts/build-desktop-artifact.ts` takes that phase in turns
+Only the first phase writes shared files: `vp run build:desktop` writes `apps/*/dist`. Each build
+then copies those into its own temporary stage, applies web client branding inside the stage, and
+runs electron-builder from there. `scripts/build-desktop-artifact.ts` takes that phase in turns
 using the lock directory `release/.desktop-build.lock`. A second build logs `Waiting for another
 build's build phase to finish` and starts once the first logs `Build phase done; shared outputs
 released`, usually within a minute; the slow electron-builder phases then overlap. A lock left by a
@@ -87,7 +87,17 @@ one to answer it.
 For a machine that is not discoverable through Tailscale, set
 `T3CODE_WINDOWS_SSH_TARGET=user@host`. Multiple comma-separated targets are tried in order;
 `T3CODE_WINDOWS_SSH_USER` supplies a username when targets omit one. Set the target to `off` to
-disable Windows discovery explicitly.
+disable Windows discovery explicitly. Local Windows SSH releases default to `--compression store`
+(`T3CODE_WINDOWS_LOCAL_COMPRESSION=store|normal|maximum`) for fast packaging over LAN/Tailscale,
+upload the installer, guarded script, and payload manifest in a single `scp` batch, and skip
+recompiling/restarting `SollaElevationService` when its source hash is unchanged and the service is
+already running.
+
+Local macOS installs default to direct `.app` bundle packaging (`--target dir`, staged via APFS
+copy-on-write cloning in `install-solla-code-update.sh`) so local releases skip creating and
+double-extracting a `.zip` archive; older local `.app` bundles for the same architecture in
+`release/mac/` are pruned before each build. Set `T3CODE_LOCAL_RELEASE_FORMAT=zip` to produce the
+archived `.zip` instead.
 
 The Windows package always includes both the Windows x64 resource monitor and the Linux x64
 `node-pty` payload required by WSL. By default the action uses the checked Windows resource-monitor

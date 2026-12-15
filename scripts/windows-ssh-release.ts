@@ -233,8 +233,22 @@ export function resolveWindowsSshDestinations(input: {
   );
 }
 
+export type WindowsLocalCompression = "store" | "normal" | "maximum";
+
+export function resolveWindowsLocalCompression(
+  configuredValue: string | undefined,
+): WindowsLocalCompression {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value) return "store";
+  if (value === "store" || value === "normal" || value === "maximum") return value;
+  throw new Error(
+    `The configured Windows local release compression is invalid: ${configuredValue ?? ""} (expected "store", "normal", or "maximum").`,
+  );
+}
+
 export function buildWindowsArtifactArgs(input: {
   readonly artifactBuildScript: string;
+  readonly compression?: WindowsLocalCompression;
   readonly outputDirectory: string;
   readonly payloadManifestOut: string;
   readonly resourceMonitorPrebuild: string;
@@ -256,7 +270,16 @@ export function buildWindowsArtifactArgs(input: {
     input.wslPrebuild,
     "--payload-manifest-out",
     input.payloadManifestOut,
+    ...(input.compression !== undefined ? ["--compression", input.compression] : []),
   ];
+}
+
+export function buildWindowsScpArgs(input: {
+  readonly destination: string;
+  readonly localPaths: ReadonlyArray<string>;
+  readonly remoteDirectory: string;
+}): ReadonlyArray<string> {
+  return [...SSH_OPTIONS, ...input.localPaths, `${input.destination}:${input.remoteDirectory}/`];
 }
 
 export async function runWindowsThenMacRelease(input: {
@@ -366,17 +389,18 @@ async function discoverWindowsSshProbe(): Promise<WindowsSshProbe | undefined> {
     users,
   });
 
-  for (const destination of destinations) {
-    const result = await runCommandCapture("ssh", [
-      ...SSH_OPTIONS,
-      destination,
-      WINDOWS_PROBE_COMMAND,
-    ]).catch(() => undefined);
-    if (!result || result.exitCode !== 0) continue;
-    const probe = parseProbeOutput(destination, result.stdout);
-    if (probe) return probe;
-  }
-  return undefined;
+  const probeResults = await Promise.all(
+    destinations.map(async (destination) => {
+      const result = await runCommandCapture("ssh", [
+        ...SSH_OPTIONS,
+        destination,
+        WINDOWS_PROBE_COMMAND,
+      ]).catch(() => undefined);
+      if (!result || result.exitCode !== 0) return undefined;
+      return parseProbeOutput(destination, result.stdout);
+    }),
+  );
+  return probeResults.find((probe): probe is WindowsSshProbe => probe !== undefined);
 }
 
 function assertExistingFile(filePath: string, description: string): string {
@@ -633,16 +657,19 @@ async function createRemoteDirectory(probe: WindowsSshProbe, relativePath: strin
   await runCommand("ssh", [...SSH_OPTIONS, probe.destination, command]);
 }
 
-async function copyToWindows(
+async function copyFilesToWindows(
   probe: WindowsSshProbe,
-  localPath: string,
-  remoteRelativePath: string,
+  localPaths: ReadonlyArray<string>,
+  remoteDirectory: string,
 ): Promise<void> {
-  await runCommand("scp", [
-    ...SSH_OPTIONS,
-    localPath,
-    `${probe.destination}:${remoteRelativePath}`,
-  ]);
+  await runCommand(
+    "scp",
+    buildWindowsScpArgs({
+      destination: probe.destination,
+      localPaths,
+      remoteDirectory,
+    }),
+  );
 }
 
 async function cleanRemoteDirectory(probe: WindowsSshProbe, relativePath: string): Promise<void> {
@@ -723,10 +750,15 @@ export async function installWindowsReleaseOverSshIfAvailable(
     // an earlier build of the same version.
     const payloadManifestPath = NodePath.join(temporaryDirectory, WINDOWS_PAYLOAD_MANIFEST);
 
+    const compression = resolveWindowsLocalCompression(
+      context.buildEnvironment.T3CODE_WINDOWS_LOCAL_COMPRESSION ??
+        process.env.T3CODE_WINDOWS_LOCAL_COMPRESSION,
+    );
     await runCommand(
       process.execPath,
       buildWindowsArtifactArgs({
         artifactBuildScript: context.artifactBuildScript,
+        compression,
         outputDirectory,
         payloadManifestOut: payloadManifestPath,
         resourceMonitorPrebuild,
@@ -741,25 +773,22 @@ export async function installWindowsReleaseOverSshIfAvailable(
     const payloadSummary = readWindowsPayloadManifest(payloadManifestPath)
       .files.map((file) => `${NodePath.posix.basename(file.path)} ${file.sha256.slice(0, 12)}`)
       .join(", ");
-    const installerSha256 = await sha256(artifactPath);
-
-    await createRemoteDirectory(probe, remoteDirectory);
-    remoteDirectoryCreated = true;
     const installerName = NodePath.basename(artifactPath);
     const installerScriptPath = assertExistingFile(
       NodePath.join(context.repoRoot, "scripts", WINDOWS_INSTALLER_SCRIPT),
       "The Windows guarded installer",
     );
-    await copyToWindows(probe, artifactPath, `${remoteDirectory}/${installerName}`);
-    await copyToWindows(
+
+    const [installerSha256] = await Promise.all([
+      sha256(artifactPath),
+      createRemoteDirectory(probe, remoteDirectory).then(() => {
+        remoteDirectoryCreated = true;
+      }),
+    ]);
+    await copyFilesToWindows(
       probe,
-      installerScriptPath,
-      `${remoteDirectory}/${WINDOWS_INSTALLER_SCRIPT}`,
-    );
-    await copyToWindows(
-      probe,
-      payloadManifestPath,
-      `${remoteDirectory}/${WINDOWS_PAYLOAD_MANIFEST}`,
+      [artifactPath, installerScriptPath, payloadManifestPath],
+      remoteDirectory,
     );
 
     const installerCommand = buildWindowsInstallCommand({

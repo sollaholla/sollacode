@@ -731,6 +731,18 @@ function Sync-SollaElevationService {
   New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
   $binaryPath = Join-Path $targetDir 'SollaElevationService.exe'
   $stagedPath = Join-Path $targetDir 'SollaElevationService.staging.exe'
+  $hashMarkerPath = Join-Path $targetDir 'SollaElevationService.cs.sha256'
+
+  $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+  if ($null -ne $existing -and $existing.Status -eq 'Running' -and
+      (Test-Path -LiteralPath $binaryPath -PathType Leaf) -and
+      (Test-Path -LiteralPath $hashMarkerPath -PathType Leaf)) {
+    $recordedHash = (Get-Content -LiteralPath $hashMarkerPath -Raw -Encoding UTF8).Trim().ToLowerInvariant()
+    if ($recordedHash -ceq $sourceHash) {
+      return 'unchanged-running'
+    }
+  }
 
   & $cscPath /nologo /target:exe /optimize+ /platform:x64 `
     /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
@@ -765,6 +777,7 @@ function Sync-SollaElevationService {
   if ($null -eq $svc -or $svc.Status -ne 'Running') {
     throw "$serviceName did not enter Running state."
   }
+  Set-Content -LiteralPath $hashMarkerPath -Value $sourceHash -Encoding ASCII -NoNewline
   return 'running'
 }
 

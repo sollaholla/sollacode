@@ -2,11 +2,12 @@
 
 // @effect-diagnostics nodeBuiltinImport:off - Standalone electron-builder orchestration; runs under plain node, not an Effect runtime.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
-import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { HostProcessArchitecture, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
@@ -19,6 +20,17 @@ import {
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
 import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
+import {
+  computeIconsCacheKey,
+  computeMacSpeechTranscriberCacheKey,
+  computeResourceMonitorCacheKey,
+  computeStageDepsCacheKey,
+  copyTreeFast,
+  populateCacheDirAtomic,
+  pruneCacheEntries,
+  resolveDesktopCacheDir,
+  touchCacheEntry,
+} from "./lib/desktop-build-cache.ts";
 import { desktopBuildLock, desktopBuildLockDir } from "./lib/desktop-build-lock.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
@@ -49,6 +61,8 @@ const DESKTOP_APP_ID = "com.sollacode.app";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
+const BuildCompression = Schema.Literals(["store", "normal", "maximum"]);
+export type BuildCompression = typeof BuildCompression.Type;
 
 const WorkspaceConfig = Schema.Struct({
   catalog: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -155,6 +169,9 @@ interface BuildCliInput {
   readonly resourceMonitorPrebuild: Option.Option<string>;
   readonly payloadManifestOut: Option.Option<string>;
   readonly builderTimeoutMinutes: Option.Option<number>;
+  readonly compression?: Option.Option<BuildCompression>;
+  readonly noCache?: Option.Option<boolean>;
+  readonly cacheDir?: Option.Option<string>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -599,6 +616,8 @@ interface ResolvedBuildOptions {
   readonly resourceMonitorPrebuild: string | undefined;
   readonly payloadManifestOut: string | undefined;
   readonly builderTimeoutMinutes: number;
+  readonly compression: BuildCompression | undefined;
+  readonly cacheDir: string | undefined;
 }
 
 interface StagePackageJson {
@@ -860,6 +879,9 @@ const BuildEnvConfig = Config.all({
     BuilderTimeoutMinutes,
     "T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES",
   ).pipe(Config.option),
+  compression: Config.schema(BuildCompression, "T3CODE_DESKTOP_COMPRESSION").pipe(Config.option),
+  noCache: Config.boolean("T3CODE_DESKTOP_NO_CACHE").pipe(Config.withDefault(false)),
+  cacheDir: Config.string("T3CODE_DESKTOP_CACHE_DIR").pipe(Config.option),
 });
 
 const resolveBooleanFlag = (flag: Option.Option<boolean>, envValue: boolean) =>
@@ -919,6 +941,17 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     env.builderTimeoutMinutes,
     DEFAULT_BUILDER_TIMEOUT_MINUTES,
   );
+  const compression =
+    Option.getOrUndefined(input.compression ?? Option.none()) ??
+    Option.getOrUndefined(env.compression);
+  const noCache = resolveBooleanFlag(input.noCache ?? Option.none(), env.noCache);
+  const configuredCacheDir =
+    Option.getOrUndefined(input.cacheDir ?? Option.none()) ?? Option.getOrUndefined(env.cacheDir);
+  const cacheDir = resolveDesktopCacheDir({
+    repoRoot,
+    noCache,
+    ...(configuredCacheDir !== undefined ? { cacheDir: configuredCacheDir } : {}),
+  });
 
   return {
     platform,
@@ -935,6 +968,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     payloadManifestOut:
       payloadManifestOut === undefined ? undefined : path.resolve(repoRoot, payloadManifestOut),
     builderTimeoutMinutes,
+    compression,
+    cacheDir,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -1022,14 +1057,29 @@ export function resolveMacSpeechTranscriberTargets(
   return [arch === "arm64" ? "arm64-apple-macosx26.0" : "x86_64-apple-macosx26.0"];
 }
 
+const probeToolVersion = Effect.fn("probeToolVersion")(function* (
+  command: string,
+  args: ReadonlyArray<string>,
+  cwd: string,
+) {
+  const result = yield* spawnAndCollectOutput(ChildProcess.make(command, args, { cwd })).pipe(
+    Effect.orElseSucceed(() => ({ stdout: "", stderr: "", exitCode: 1 })),
+  );
+  if (result.exitCode !== 0) return undefined;
+  const firstLine = (result.stdout || result.stderr).trim().split(/\r?\n/)[0]?.trim();
+  return firstLine || undefined;
+});
+
 const stageMacSpeechTranscriber = Effect.fn("stageMacSpeechTranscriber")(function* (input: {
   readonly repoRoot: string;
   readonly stageResourcesDir: string;
   readonly platform: typeof BuildPlatform.Type;
   readonly arch: typeof BuildArch.Type;
   readonly verbose: boolean;
+  readonly cacheDir: string | undefined;
 }) {
-  if (input.platform !== "mac") return;
+  if (input.platform !== "mac") return { cached: false };
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sourcePath = path.join(
     input.repoRoot,
@@ -1037,43 +1087,103 @@ const stageMacSpeechTranscriber = Effect.fn("stageMacSpeechTranscriber")(functio
   );
   const outputPath = path.join(input.stageResourcesDir, "macos-speech-transcriber");
   const targets = resolveMacSpeechTranscriberTargets(input.arch);
-  const targetOutputs: string[] = [];
 
-  for (const target of targets) {
-    const targetOutput =
-      targets.length === 1
-        ? outputPath
-        : `${outputPath}.${target.startsWith("arm64") ? "arm64" : "x64"}`;
-    yield* runCommand(
-      ChildProcess.make(
-        "/usr/bin/xcrun",
-        [
-          "swiftc",
-          "-parse-as-library",
-          sourcePath,
-          "-o",
-          targetOutput,
-          "-framework",
-          "Speech",
-          "-framework",
-          "AVFoundation",
-          "-target",
-          target,
-        ],
-        { cwd: input.repoRoot },
-      ),
-      { label: `swiftc MacSpeechTranscriber (${target})`, verbose: input.verbose },
+  let cacheEntryDir: string | undefined;
+  let cacheBucketDir: string | undefined;
+  if (input.cacheDir !== undefined) {
+    const swiftcVersion = yield* probeToolVersion(
+      "/usr/bin/xcrun",
+      ["swiftc", "--version"],
+      input.repoRoot,
     );
-    targetOutputs.push(targetOutput);
+    if (swiftcVersion !== undefined) {
+      const cacheKey = computeMacSpeechTranscriberCacheKey({
+        repoRoot: input.repoRoot,
+        arch: input.arch,
+        targets,
+        swiftcVersion,
+      });
+      cacheBucketDir = path.join(input.cacheDir, "macos-speech-transcriber");
+      cacheEntryDir = path.join(cacheBucketDir, cacheKey);
+      const cachedBinary = path.join(cacheEntryDir, "macos-speech-transcriber");
+      if (yield* fs.exists(cachedBinary)) {
+        yield* fs.copyFile(cachedBinary, outputPath);
+        yield* fs.chmod(outputPath, 0o755);
+        touchCacheEntry(cacheEntryDir);
+        yield* Effect.log(
+          `[desktop-artifact] Reused cached Apple native speech helper (${input.arch}).`,
+        );
+        return { cached: true };
+      }
+    }
   }
+
+  const targetOutputs = yield* Effect.forEach(
+    targets,
+    (target) =>
+      Effect.gen(function* () {
+        const targetOutput =
+          targets.length === 1
+            ? outputPath
+            : `${outputPath}.${target.startsWith("arm64") ? "arm64" : "x64"}`;
+        yield* runCommand(
+          ChildProcess.make(
+            "/usr/bin/xcrun",
+            [
+              "swiftc",
+              "-parse-as-library",
+              sourcePath,
+              "-o",
+              targetOutput,
+              "-framework",
+              "Speech",
+              "-framework",
+              "AVFoundation",
+              "-target",
+              target,
+            ],
+            { cwd: input.repoRoot },
+          ),
+          { label: `swiftc MacSpeechTranscriber (${target})`, verbose: input.verbose },
+        );
+        return targetOutput;
+      }),
+    { concurrency: "unbounded" },
+  );
 
   if (targetOutputs.length > 1) {
     yield* runCommand(
       ChildProcess.make("/usr/bin/lipo", ["-create", ...targetOutputs, "-output", outputPath]),
       { label: "lipo MacSpeechTranscriber", verbose: input.verbose },
     );
+    yield* Effect.forEach(
+      targetOutputs,
+      (file) => fs.remove(file, { force: true }).pipe(Effect.ignore),
+      { concurrency: "unbounded" },
+    );
   }
+
+  if (cacheEntryDir && cacheBucketDir) {
+    const entryDir = cacheEntryDir;
+    const bucketDir = cacheBucketDir;
+    yield* Effect.tryPromise(() =>
+      populateCacheDirAtomic(entryDir, (tempDir) => {
+        const targetFile = path.join(tempDir, "macos-speech-transcriber");
+        NodeFS.copyFileSync(outputPath, targetFile);
+        NodeFS.chmodSync(targetFile, 0o755);
+      }),
+    ).pipe(
+      Effect.tap(() =>
+        Effect.sync(() =>
+          pruneCacheEntries(bucketDir, { prefix: `mac-${input.arch}-`, maxEntries: 4 }),
+        ),
+      ),
+      Effect.ignore,
+    );
+  }
+
   yield* Effect.log(`[desktop-artifact] Staged Apple native speech helper (${input.arch}).`);
+  return { cached: false };
 });
 
 const stageWindowsElevationService = Effect.fn("stageWindowsElevationService")(function* (input: {
@@ -1101,13 +1211,18 @@ const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* (input:
   readonly arch: typeof BuildArch.Type;
   readonly verbose: boolean;
   readonly prebuildPath: string | undefined;
+  readonly cacheDir: string | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const manifestPath = path.join(input.repoRoot, "native/resource-monitor/Cargo.toml");
   const executableName = resourceMonitorExecutableName(input.platform);
   const rustTargets = resolveResourceMonitorRustTargets(input.platform, input.arch);
-  const builtBinaries: string[] = [];
+  const destinationDirectory = path.join(input.stageResourcesDir, "resource-monitor");
+  const destinationPath = path.join(destinationDirectory, executableName);
+
+  yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
+  yield* fs.makeDirectory(destinationDirectory, { recursive: true });
 
   if (input.prebuildPath !== undefined) {
     if (!(yield* fs.exists(input.prebuildPath))) {
@@ -1118,55 +1233,107 @@ const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* (input:
         arch: input.arch,
       });
     }
-    builtBinaries.push(input.prebuildPath);
+    yield* fs.copyFile(input.prebuildPath, destinationPath);
+    if (input.platform !== "win") {
+      yield* fs.chmod(destinationPath, 0o755);
+    }
     yield* Effect.log(
       `[desktop-artifact] Reusing resource-monitor prebuild: ${input.prebuildPath}`,
     );
-  } else {
-    for (const rustTarget of rustTargets) {
-      const spawnCommand = yield* resolveSpawnCommand("cargo", [
-        "build",
-        "--locked",
-        "--release",
-        "--manifest-path",
-        manifestPath,
-        "--target",
-        rustTarget,
-      ]);
-      yield* runCommand(
-        ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-          cwd: input.repoRoot,
-          shell: spawnCommand.shell,
-        }),
-        {
-          label: `cargo build resource monitor (${rustTarget})`,
-          verbose: input.verbose,
-        },
-      );
+    return { cached: true };
+  }
 
-      const binaryPath = path.join(
-        input.repoRoot,
-        "native/resource-monitor/target",
-        rustTarget,
-        "release",
-        executableName,
-      );
-      if (!(yield* fs.exists(binaryPath))) {
-        return yield* new ResourceMonitorBuildOutputMissingError({
-          binaryPath,
-          rustTarget,
-          platform: input.platform,
-          arch: input.arch,
-        });
+  let cacheEntryDir: string | undefined;
+  let cacheBucketDir: string | undefined;
+  if (input.cacheDir !== undefined) {
+    const rustcCommand = yield* resolveSpawnCommand("rustc", ["--version"]);
+    const rustcVersion = yield* probeToolVersion(
+      rustcCommand.command,
+      rustcCommand.args,
+      input.repoRoot,
+    );
+    if (rustcVersion !== undefined) {
+      const cacheKey = computeResourceMonitorCacheKey({
+        repoRoot: input.repoRoot,
+        platform: input.platform,
+        arch: input.arch,
+        rustTargets,
+        rustcVersion,
+      });
+      cacheBucketDir = path.join(input.cacheDir, "resource-monitor");
+      cacheEntryDir = path.join(cacheBucketDir, cacheKey);
+      const cachedBinary = path.join(cacheEntryDir, executableName);
+      if (yield* fs.exists(cachedBinary)) {
+        yield* fs.copyFile(cachedBinary, destinationPath);
+        if (input.platform !== "win") {
+          yield* fs.chmod(destinationPath, 0o755);
+        }
+        // Keep cargo's conventional output path populated when single-target so
+        // CI steps collecting native/resource-monitor/target/... always find it.
+        if (rustTargets.length === 1) {
+          const targetBinaryPath = path.join(
+            input.repoRoot,
+            "native/resource-monitor/target",
+            rustTargets[0]!,
+            "release",
+            executableName,
+          );
+          if (!(yield* fs.exists(targetBinaryPath))) {
+            yield* fs.makeDirectory(path.dirname(targetBinaryPath), { recursive: true });
+            yield* fs.copyFile(cachedBinary, targetBinaryPath);
+            if (input.platform !== "win") {
+              yield* fs.chmod(targetBinaryPath, 0o755);
+            }
+          }
+        }
+        touchCacheEntry(cacheEntryDir);
+        yield* Effect.log(
+          `[desktop-artifact] Reused cached resource-monitor binary (${input.platform}/${input.arch}).`,
+        );
+        return { cached: true };
       }
-      builtBinaries.push(binaryPath);
     }
   }
 
-  const destinationDirectory = path.join(input.stageResourcesDir, "resource-monitor");
-  const destinationPath = path.join(destinationDirectory, executableName);
-  yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
-  yield* fs.makeDirectory(destinationDirectory, { recursive: true });
+  const builtBinaries: string[] = [];
+  for (const rustTarget of rustTargets) {
+    const spawnCommand = yield* resolveSpawnCommand("cargo", [
+      "build",
+      "--locked",
+      "--release",
+      "--manifest-path",
+      manifestPath,
+      "--target",
+      rustTarget,
+    ]);
+    yield* runCommand(
+      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+        cwd: input.repoRoot,
+        shell: spawnCommand.shell,
+      }),
+      {
+        label: `cargo build resource monitor (${rustTarget})`,
+        verbose: input.verbose,
+      },
+    );
+
+    const binaryPath = path.join(
+      input.repoRoot,
+      "native/resource-monitor/target",
+      rustTarget,
+      "release",
+      executableName,
+    );
+    if (!(yield* fs.exists(binaryPath))) {
+      return yield* new ResourceMonitorBuildOutputMissingError({
+        binaryPath,
+        rustTarget,
+        platform: input.platform,
+        arch: input.arch,
+      });
+    }
+    builtBinaries.push(binaryPath);
+  }
 
   if (builtBinaries.length === 1) {
     yield* fs.copyFile(builtBinaries[0]!, destinationPath);
@@ -1183,6 +1350,32 @@ const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* (input:
   if (input.platform !== "win") {
     yield* fs.chmod(destinationPath, 0o755);
   }
+
+  if (cacheEntryDir && cacheBucketDir) {
+    const entryDir = cacheEntryDir;
+    const bucketDir = cacheBucketDir;
+    yield* Effect.tryPromise(() =>
+      populateCacheDirAtomic(entryDir, (tempDir) => {
+        const targetFile = path.join(tempDir, executableName);
+        NodeFS.copyFileSync(destinationPath, targetFile);
+        if (input.platform !== "win") {
+          NodeFS.chmodSync(targetFile, 0o755);
+        }
+      }),
+    ).pipe(
+      Effect.tap(() =>
+        Effect.sync(() =>
+          pruneCacheEntries(bucketDir, {
+            prefix: `${input.platform}-${input.arch}-`,
+            maxEntries: 4,
+          }),
+        ),
+      ),
+      Effect.ignore,
+    );
+  }
+
+  return { cached: false };
 });
 
 function generateMacIconSet(
@@ -1198,22 +1391,29 @@ function generateMacIconSet(
     yield* fs.makeDirectory(iconsetDir, { recursive: true });
 
     const iconSizes = [16, 32, 128, 256, 512] as const;
-    for (const size of iconSizes) {
-      yield* runCommand(
-        ChildProcess.make(
-          {},
-        )`sips -z ${size} ${size} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}.png`)}`,
-        { label: `sips icon ${size}x${size}`, verbose },
-      );
-
-      const retinaSize = size * 2;
-      yield* runCommand(
-        ChildProcess.make(
-          {},
-        )`sips -z ${retinaSize} ${retinaSize} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}@2x.png`)}`,
-        { label: `sips icon ${size}x${size}@2x`, verbose },
-      );
-    }
+    const resizeTasks = iconSizes.flatMap((size) => [
+      {
+        dimension: size,
+        outPath: path.join(iconsetDir, `icon_${size}x${size}.png`),
+        label: `sips icon ${size}x${size}`,
+      },
+      {
+        dimension: size * 2,
+        outPath: path.join(iconsetDir, `icon_${size}x${size}@2x.png`),
+        label: `sips icon ${size}x${size}@2x`,
+      },
+    ]);
+    yield* Effect.forEach(
+      resizeTasks,
+      (task) =>
+        runCommand(
+          ChildProcess.make(
+            {},
+          )`sips -z ${task.dimension} ${task.dimension} ${sourcePng} --out ${task.outPath}`,
+          { label: task.label, verbose },
+        ),
+      { concurrency: "unbounded" },
+    );
 
     yield* runCommand(ChildProcess.make({})`iconutil -c icns ${iconsetDir} -o ${targetIcns}`, {
       label: "iconutil icns",
@@ -1222,7 +1422,12 @@ function generateMacIconSet(
   });
 }
 
-function stageMacIcons(stageResourcesDir: string, sourcePng: string, verbose: boolean) {
+function stageMacIcons(
+  stageResourcesDir: string,
+  sourcePng: string,
+  verbose: boolean,
+  cacheDir: string | undefined,
+) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1233,23 +1438,69 @@ function stageMacIcons(stageResourcesDir: string, sourcePng: string, verbose: bo
       });
     }
 
+    const iconPngPath = path.join(stageResourcesDir, "icon.png");
+    const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
+
+    let cacheEntryDir: string | undefined;
+    let cacheBucketDir: string | undefined;
+    if (cacheDir !== undefined) {
+      const cacheKey = computeIconsCacheKey({ platform: "mac", sourcePath: sourcePng });
+      cacheBucketDir = path.join(cacheDir, "icons");
+      cacheEntryDir = path.join(cacheBucketDir, cacheKey);
+      const cachedPng = path.join(cacheEntryDir, "icon.png");
+      const cachedIcns = path.join(cacheEntryDir, "icon.icns");
+      if ((yield* fs.exists(cachedPng)) && (yield* fs.exists(cachedIcns))) {
+        yield* Effect.all(
+          [fs.copyFile(cachedPng, iconPngPath), fs.copyFile(cachedIcns, iconIcnsPath)],
+          { concurrency: "unbounded" },
+        );
+        touchCacheEntry(cacheEntryDir);
+        yield* Effect.log("[desktop-artifact] Reused cached macOS icon set.");
+        return { cached: true };
+      }
+    }
+
     const tmpRoot = yield* fs.makeTempDirectoryScoped({
       prefix: "t3code-icon-build-",
     });
 
-    const iconPngPath = path.join(stageResourcesDir, "icon.png");
-    const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
+    yield* Effect.all(
+      [
+        runCommand(ChildProcess.make({})`sips -z 512 512 ${sourcePng} --out ${iconPngPath}`, {
+          label: "sips mac icon",
+          verbose,
+        }),
+        generateMacIconSet(sourcePng, iconIcnsPath, tmpRoot, path, verbose),
+      ],
+      { concurrency: "unbounded" },
+    );
 
-    yield* runCommand(ChildProcess.make({})`sips -z 512 512 ${sourcePng} --out ${iconPngPath}`, {
-      label: "sips mac icon",
-      verbose,
-    });
+    if (cacheEntryDir && cacheBucketDir) {
+      const entryDir = cacheEntryDir;
+      const bucketDir = cacheBucketDir;
+      yield* Effect.tryPromise(() =>
+        populateCacheDirAtomic(entryDir, (tempDir) => {
+          NodeFS.copyFileSync(iconPngPath, path.join(tempDir, "icon.png"));
+          NodeFS.copyFileSync(iconIcnsPath, path.join(tempDir, "icon.icns"));
+        }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => pruneCacheEntries(bucketDir, { prefix: "mac-", maxEntries: 6 })),
+        ),
+        Effect.ignore,
+      );
+    }
 
-    yield* generateMacIconSet(sourcePng, iconIcnsPath, tmpRoot, path, verbose);
+    return { cached: false };
   });
 }
 
-function stageLinuxIcons(stageResourcesDir: string, sourcePng: string, verbose: boolean) {
+function stageLinuxIcons(
+  stageResourcesDir: string,
+  sourcePng: string,
+  verbose: boolean,
+  cacheDir: string | undefined,
+) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1261,18 +1512,60 @@ function stageLinuxIcons(stageResourcesDir: string, sourcePng: string, verbose: 
     }
 
     const iconPath = path.join(stageResourcesDir, "icon.png");
-    yield* fs.copyFile(sourcePng, iconPath);
-
     const iconsDir = path.join(stageResourcesDir, "icons");
+
+    let cacheEntryDir: string | undefined;
+    let cacheBucketDir: string | undefined;
+    if (cacheDir !== undefined) {
+      const cacheKey = computeIconsCacheKey({
+        platform: "linux",
+        sourcePath: sourcePng,
+        sizes: LINUX_ICON_SIZES,
+      });
+      cacheBucketDir = path.join(cacheDir, "icons");
+      cacheEntryDir = path.join(cacheBucketDir, cacheKey);
+      const cachedIcon = path.join(cacheEntryDir, "icon.png");
+      const cachedIconsDir = path.join(cacheEntryDir, "icons");
+      if ((yield* fs.exists(cachedIcon)) && (yield* fs.exists(cachedIconsDir))) {
+        yield* fs.copyFile(cachedIcon, iconPath);
+        yield* Effect.sync(() => copyTreeFast(cachedIconsDir, iconsDir));
+        touchCacheEntry(cacheEntryDir);
+        yield* Effect.log("[desktop-artifact] Reused cached Linux icon set.");
+        return { cached: true };
+      }
+    }
+
+    yield* fs.copyFile(sourcePng, iconPath);
     yield* fs.makeDirectory(iconsDir, { recursive: true });
-    for (const iconSize of LINUX_ICON_SIZES) {
-      yield* stageLinuxIconSize(
-        sourcePng,
-        path.join(iconsDir, `${iconSize}x${iconSize}.png`),
-        iconSize,
-        verbose,
+    yield* Effect.forEach(
+      LINUX_ICON_SIZES,
+      (iconSize) =>
+        stageLinuxIconSize(
+          sourcePng,
+          path.join(iconsDir, `${iconSize}x${iconSize}.png`),
+          iconSize,
+          verbose,
+        ),
+      { concurrency: "unbounded" },
+    );
+
+    if (cacheEntryDir && cacheBucketDir) {
+      const entryDir = cacheEntryDir;
+      const bucketDir = cacheBucketDir;
+      yield* Effect.tryPromise(() =>
+        populateCacheDirAtomic(entryDir, (tempDir) => {
+          NodeFS.copyFileSync(iconPath, path.join(tempDir, "icon.png"));
+          copyTreeFast(iconsDir, path.join(tempDir, "icons"));
+        }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => pruneCacheEntries(bucketDir, { prefix: "linux-", maxEntries: 6 })),
+        ),
+        Effect.ignore,
       );
     }
+
+    return { cached: false };
   });
 }
 
@@ -1512,6 +1805,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         readonly identity?: string;
       }
     | undefined,
+  options?: {
+    readonly compression?: BuildCompression;
+    readonly skipNpmRebuild?: boolean;
+  },
 ) {
   const buildConfig: Record<string, unknown> = {
     appId: DESKTOP_APP_ID,
@@ -1522,6 +1819,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     directories: {
       buildResources: "apps/desktop/resources",
     },
+    ...(options?.compression !== undefined ? { compression: options.compression } : {}),
+    ...(options?.skipNpmRebuild ? { npmRebuild: false } : {}),
     // Only the Windows WSL backend needs files outside the asar (see
     // WINDOWS_ASAR_UNPACK); macOS and Linux stay packed — smart unpack
     // extracts native libraries, which fff-node finds in app.asar.unpacked.
@@ -1548,12 +1847,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       // Local builds prefer a stable Apple Development identity so TCC grants
       // survive rebuilds, then fall back to ad-hoc signing. Either route keeps
       // Electron's entitlements and sealed resources intact; `codesign --deep`
-      // after the fact breaks them.
+      // after the fact breaks them. Skip remote Apple timestamp requests on
+      // unsigned local builds (`--timestamp=none`) to avoid ~15s of sequential
+      // network round trips per build; signed/notarized builds keep default timestamps.
       ...(!signed
         ? {
             identity: macSigning?.identity ?? LOCAL_MAC_ADHOC_IDENTITY,
             hardenedRuntime: true,
             gatekeeperAssess: false,
+            timestamp: "none",
           }
         : {}),
       ...(macSigning?.entitlementsPath
@@ -1669,20 +1971,160 @@ const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(f
   stageResourcesDir: string,
   iconAssets: DesktopBuildIconAssets,
   verbose: boolean,
+  cacheDir: string | undefined,
 ) {
   if (platform === "mac") {
-    yield* stageMacIcons(stageResourcesDir, iconAssets.macIconPng, verbose);
-    return;
+    return yield* stageMacIcons(stageResourcesDir, iconAssets.macIconPng, verbose, cacheDir);
   }
 
   if (platform === "linux") {
-    yield* stageLinuxIcons(stageResourcesDir, iconAssets.linuxIconPng, verbose);
-    return;
+    return yield* stageLinuxIcons(stageResourcesDir, iconAssets.linuxIconPng, verbose, cacheDir);
   }
 
   if (platform === "win") {
     yield* stageWindowsIcons(stageResourcesDir, iconAssets.windowsIconIco);
   }
+  return { cached: false };
+});
+
+export interface DirTargetOutputSpec {
+  readonly candidateSourcePaths: ReadonlyArray<string>;
+  readonly outputName: string;
+}
+
+export function resolveDirTargetOutputSpec(
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+  version: string,
+): DirTargetOutputSpec {
+  if (platform === "mac") {
+    const bundleName = `${resolveDesktopProductName(version)}.app`;
+    const dirs = arch === "x64" ? ["mac", "mac-x64"] : [`mac-${arch}`, "mac"];
+    return {
+      candidateSourcePaths: dirs.map((dir) => NodePath.join(dir, bundleName)),
+      outputName: `Solla-Code-${version}-${arch}.app`,
+    };
+  }
+  if (platform === "win") {
+    return {
+      candidateSourcePaths: [windowsUnpackedDirName(arch === "arm64" ? "arm64" : "x64")],
+      outputName: `Solla-Code-${version}-${arch}-unpacked`,
+    };
+  }
+  const dirs =
+    arch === "arm64"
+      ? ["linux-arm64-unpacked", "linux-unpacked"]
+      : ["linux-unpacked", "linux-x64-unpacked"];
+  return {
+    candidateSourcePaths: dirs,
+    outputName: `Solla-Code-${version}-${arch}-unpacked`,
+  };
+}
+
+const stageProductionDependencies = Effect.fn("stageProductionDependencies")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageAppDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly electronVersion: string;
+  readonly packageManager: string;
+  readonly dependencies: Record<string, unknown>;
+  readonly stageWorkspaceConfig: StageWorkspaceConfig;
+  readonly patchFiles: ReadonlyArray<string>;
+  readonly verbose: boolean;
+  readonly cacheDir: string | undefined;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcessPlatform;
+  const hostArch = yield* HostProcessArchitecture;
+  const stageNodeModules = path.join(input.stageAppDir, "node_modules");
+
+  let cacheEntryDir: string | undefined;
+  let cacheBucketDir: string | undefined;
+  if (input.cacheDir !== undefined) {
+    const cacheKey = computeStageDepsCacheKey({
+      repoRoot: input.repoRoot,
+      platform: input.platform,
+      arch: input.arch,
+      hostPlatform,
+      hostArch,
+      electronVersion: input.electronVersion,
+      packageManager: input.packageManager,
+      dependencies: input.dependencies,
+      stageWorkspaceConfig: input.stageWorkspaceConfig,
+      patchFiles: input.patchFiles,
+    });
+    cacheBucketDir = path.join(input.cacheDir, "stage-deps");
+    cacheEntryDir = path.join(cacheBucketDir, cacheKey);
+    const cachedNodeModules = path.join(cacheEntryDir, "node_modules");
+    if (yield* fs.exists(cachedNodeModules)) {
+      if (input.platform === "win") {
+        // Windows stages a WSL node-pty prebuild inside node_modules/node-pty,
+        // so give each stage its own independent copy instead of symlinking.
+        yield* Effect.sync(() => copyTreeFast(cachedNodeModules, stageNodeModules, hostPlatform));
+      } else {
+        // macOS and Linux builds never mutate node_modules once native modules
+        // are cached with `npmRebuild: false`, so symlinking avoids copying and
+        // later deleting tens of thousands of files.
+        yield* Effect.sync(() => {
+          NodeFS.rmSync(stageNodeModules, { recursive: true, force: true });
+          NodeFS.symlinkSync(cachedNodeModules, stageNodeModules, "dir");
+        });
+      }
+      touchCacheEntry(cacheEntryDir);
+      yield* Effect.log(
+        `[desktop-artifact] Reused cached staged production dependencies (${input.platform}/${input.arch}).`,
+      );
+      return {
+        cached: true,
+        persistAfterBuilder: undefined,
+      };
+    }
+  }
+
+  yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
+  const installCommand = localVpCommand(input.repoRoot, [...STAGE_INSTALL_ARGS]);
+  yield* runCommand(
+    ChildProcess.make(installCommand.command, installCommand.args, {
+      cwd: input.stageAppDir,
+      shell: installCommand.shell,
+    }),
+    { label: "vp install --prod", verbose: input.verbose },
+  );
+
+  const persistCache =
+    cacheEntryDir && cacheBucketDir
+      ? (() => {
+          const entryDir = cacheEntryDir;
+          const bucketDir = cacheBucketDir;
+          return Effect.tryPromise(() =>
+            populateCacheDirAtomic(entryDir, (tempDir) => {
+              copyTreeFast(stageNodeModules, path.join(tempDir, "node_modules"), hostPlatform);
+            }),
+          ).pipe(
+            Effect.tap(() =>
+              Effect.sync(() =>
+                pruneCacheEntries(bucketDir, {
+                  prefix: `${input.platform}-${input.arch}-`,
+                  maxEntries: 2,
+                }),
+              ),
+            ),
+            Effect.ignore,
+          );
+        })()
+      : undefined;
+
+  // On Windows, persist before stageWslNodePtyPrebuild mutates node-pty;
+  // on macOS/Linux, persist after electron-builder runs @electron/rebuild so
+  // cached node_modules already contains Electron-ABI-matched native binaries.
+  if (input.platform === "win" && persistCache !== undefined) {
+    yield* persistCache;
+    return { cached: false, persistAfterBuilder: undefined };
+  }
+
+  return { cached: false, persistAfterBuilder: persistCache };
 });
 
 // Stage the prebuilt Linux node-pty binary into the packaged app so the WSL
@@ -1878,10 +2320,15 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
-  // Building writes the checkout's shared dist folders, and branding rewrites
-  // one of them; once copied into this build's own stage, nothing below
-  // touches them. Take that phase in turns so a Mac and a Windows build can
-  // otherwise run at the same time (scripts/lib/desktop-build-lock.ts).
+  const totalStartMs = performance.now();
+  let buildPhaseMs = 0;
+  let stageCopyMs = 0;
+
+  // Building writes the checkout's shared dist folders. Once copied into this
+  // build's own stage, nothing below touches them (branding is applied inside
+  // the stage so shared build outputs remain clean and cacheable). Take that
+  // phase in turns so a Mac and a Windows build can otherwise run at the same
+  // time (scripts/lib/desktop-build-lock.ts).
   yield* Effect.scoped(
     Effect.gen(function* () {
       yield* desktopBuildLock({
@@ -1889,6 +2336,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         platform: options.platform,
       });
       if (!options.skipBuild) {
+        const buildStartMs = performance.now();
         yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
         const spawnCommand = localVpCommand(repoRoot, ["run", "build:desktop"]);
         yield* runCommand(
@@ -1904,6 +2352,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
           }),
           { label: "vp run build:desktop", verbose: options.verbose },
         );
+        buildPhaseMs = performance.now() - buildStartMs;
       }
 
       const requiredBuildInputs = [
@@ -1928,73 +2377,47 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         });
       }
 
-      const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-      yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-      yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
-      yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
-
+      const stageCopyStartMs = performance.now();
       yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
       yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
 
       yield* Effect.log("[desktop-artifact] Staging release app...");
       // Keep the upstream copyright and permission notice in every desktop artifact.
-      yield* fs.copyFile(path.join(repoRoot, "LICENSE"), path.join(stageAppDir, "LICENSE"));
-      yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
-      yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
-      yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
+      yield* Effect.all(
+        [
+          fs.copyFile(path.join(repoRoot, "LICENSE"), path.join(stageAppDir, "LICENSE")),
+          Effect.sync(() =>
+            copyTreeFast(
+              distDirs.desktopDist,
+              path.join(stageAppDir, "apps/desktop/dist-electron"),
+              hostPlatform,
+            ),
+          ),
+          Effect.sync(() =>
+            copyTreeFast(distDirs.desktopResources, stageResourcesDir, hostPlatform),
+          ),
+          Effect.sync(() =>
+            copyTreeFast(
+              distDirs.serverDist,
+              path.join(stageAppDir, "apps/server/dist"),
+              hostPlatform,
+            ),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      stageCopyMs = performance.now() - stageCopyStartMs;
       yield* Effect.log("[desktop-artifact] Build phase done; shared outputs released.");
     }),
   );
-  yield* stageResourceMonitor({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-    prebuildPath: options.resourceMonitorPrebuild,
-  });
-  yield* stageMacSpeechTranscriber({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
-  yield* stageWindowsElevationService({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-  });
 
-  yield* assertPlatformBuildResources(
-    options.platform,
-    stageResourcesDir,
-    {
-      macIconPng: path.join(repoRoot, iconAssets.macIconPng),
-      linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
-      windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
-    },
-    options.verbose,
-  );
-
-  // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
-  yield* fs.copy(stageResourcesDir, path.join(stageAppDir, "apps/desktop/prod-resources"));
+  const prepStartMs = performance.now();
+  const stagedClientDir = path.join(stageAppDir, "apps/server/dist/client");
+  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
 
   const repoEnv = loadRepoEnv({ repoRoot });
   const macEntitlementsPath =
     options.platform === "mac" ? path.join(stageAppDir, "entitlements.mac.plist") : undefined;
-  const localMacSigningIdentity =
-    options.platform === "mac" && !options.signed
-      ? yield* resolveLocalMacSigningIdentity(repoEnv.T3CODE_MACOS_LOCAL_SIGNING_IDENTITY)
-      : undefined;
-  if (localMacSigningIdentity === LOCAL_MAC_ADHOC_IDENTITY) {
-    yield* Effect.logWarning(
-      "[desktop-artifact] No stable macOS code-signing identity was found. Privacy grants may need to be renewed after each ad-hoc signed rebuild. Set T3CODE_MACOS_LOCAL_SIGNING_IDENTITY or install an Apple Development certificate.",
-    );
-  }
-  if (macEntitlementsPath) {
-    yield* fs.writeFileString(macEntitlementsPath, MAC_ENTITLEMENTS);
-  }
 
   const stageDependencies = {
     ...resolvedServerDependencies,
@@ -2020,6 +2443,132 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     workspacePatchedDependencies,
     stageDependencies,
   );
+  const stageWorkspaceConfig = createStageWorkspaceConfig({
+    platform: options.platform,
+    arch: options.arch,
+    allowBuilds: workspaceAllowBuilds,
+    patchedDependencies: stagePatchedDependencies,
+    overrides: resolvedOverrides,
+  });
+
+  // Write the manifest inputs needed for `vp install --prod` first so dependency
+  // installation/restoration can overlap with native helpers, icons, branding,
+  // and signing identity discovery.
+  const initialStagePackageJson = {
+    name: "solla-code",
+    license: "MIT",
+    version: appVersion,
+    private: true,
+    packageManager: rootPackageJson.packageManager,
+    dependencies: stageDependencies,
+    devDependencies: {
+      electron: electronVersion,
+    },
+  };
+  const [initialPackageJsonString, stageWorkspaceConfigString] = yield* Effect.all([
+    encodeJsonString(initialStagePackageJson),
+    encodeStageWorkspaceConfig(stageWorkspaceConfig),
+  ]);
+  yield* Effect.all(
+    [
+      fs.writeFileString(path.join(stageAppDir, "package.json"), `${initialPackageJsonString}\n`),
+      fs.writeFileString(path.join(stageAppDir, "pnpm-workspace.yaml"), stageWorkspaceConfigString),
+      Object.keys(stagePatchedDependencies).length > 0
+        ? Effect.sync(() =>
+            copyTreeFast(
+              path.join(repoRoot, "patches"),
+              path.join(stageAppDir, "patches"),
+              hostPlatform,
+            ),
+          )
+        : Effect.void,
+      macEntitlementsPath ? fs.writeFileString(macEntitlementsPath, MAC_ENTITLEMENTS) : Effect.void,
+    ],
+    { concurrency: "unbounded" },
+  );
+
+  const [
+    resourceMonitorResult,
+    speechResult,
+    _winElevation,
+    iconsResult,
+    localMacSigningIdentity,
+    depsResult,
+  ] = yield* Effect.all(
+    [
+      stageResourceMonitor({
+        repoRoot,
+        stageResourcesDir,
+        platform: options.platform,
+        arch: options.arch,
+        verbose: options.verbose,
+        prebuildPath: options.resourceMonitorPrebuild,
+        cacheDir: options.cacheDir,
+      }),
+      stageMacSpeechTranscriber({
+        repoRoot,
+        stageResourcesDir,
+        platform: options.platform,
+        arch: options.arch,
+        verbose: options.verbose,
+        cacheDir: options.cacheDir,
+      }),
+      stageWindowsElevationService({
+        repoRoot,
+        stageResourcesDir,
+        platform: options.platform,
+      }),
+      assertPlatformBuildResources(
+        options.platform,
+        stageResourcesDir,
+        {
+          macIconPng: path.join(repoRoot, iconAssets.macIconPng),
+          linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
+          windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
+        },
+        options.verbose,
+        options.cacheDir,
+      ),
+      options.platform === "mac" && !options.signed
+        ? resolveLocalMacSigningIdentity(repoEnv.T3CODE_MACOS_LOCAL_SIGNING_IDENTITY)
+        : Effect.sync((): string | undefined => undefined),
+      stageProductionDependencies({
+        repoRoot,
+        stageAppDir,
+        platform: options.platform,
+        arch: options.arch,
+        electronVersion,
+        packageManager: rootPackageJson.packageManager,
+        dependencies: stageDependencies,
+        stageWorkspaceConfig,
+        patchFiles: Object.values(stagePatchedDependencies),
+        verbose: options.verbose,
+        cacheDir: options.cacheDir,
+      }),
+      Effect.gen(function* () {
+        yield* applyWebBrandAssets(webAssetBrand, stagedClientDir);
+        yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+        yield* validateBundledClientAssets(stagedClientDir);
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+
+  // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
+  yield* Effect.sync(() =>
+    copyTreeFast(
+      stageResourcesDir,
+      path.join(stageAppDir, "apps/desktop/prod-resources"),
+      hostPlatform,
+    ),
+  );
+
+  if (localMacSigningIdentity === LOCAL_MAC_ADHOC_IDENTITY) {
+    yield* Effect.logWarning(
+      "[desktop-artifact] No stable macOS code-signing identity was found. Privacy grants may need to be renewed after each ad-hoc signed rebuild. Set T3CODE_MACOS_LOCAL_SIGNING_IDENTITY or install an Apple Development certificate.",
+    );
+  }
+
   const stagePackageJson: StagePackageJson = {
     name: "solla-code",
     license: "MIT",
@@ -2043,6 +2592,10 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
             ...(localMacSigningIdentity ? { identity: localMacSigningIdentity } : {}),
           }
         : undefined,
+      {
+        ...(options.compression !== undefined ? { compression: options.compression } : {}),
+        ...(depsResult.cached && options.platform !== "win" ? { skipNpmRebuild: true } : {}),
+      },
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -2052,32 +2605,6 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
   yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${stagePackageJsonString}\n`);
-  const stageWorkspaceConfig = createStageWorkspaceConfig({
-    platform: options.platform,
-    arch: options.arch,
-    allowBuilds: workspaceAllowBuilds,
-    patchedDependencies: stagePatchedDependencies,
-    overrides: resolvedOverrides,
-  });
-  const stageWorkspaceConfigString = yield* encodeStageWorkspaceConfig(stageWorkspaceConfig);
-  yield* fs.writeFileString(
-    path.join(stageAppDir, "pnpm-workspace.yaml"),
-    stageWorkspaceConfigString,
-  );
-
-  if (Object.keys(stagePatchedDependencies).length > 0) {
-    yield* fs.copy(path.join(repoRoot, "patches"), path.join(stageAppDir, "patches"));
-  }
-
-  yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
-  const installCommand = localVpCommand(repoRoot, [...STAGE_INSTALL_ARGS]);
-  yield* runCommand(
-    ChildProcess.make(installCommand.command, installCommand.args, {
-      cwd: stageAppDir,
-      shell: installCommand.shell,
-    }),
-    { label: "vp install --prod", verbose: options.verbose },
-  );
 
   // WSL is Windows-only, so only the Windows artifact carries the Linux backend
   // binary; other platforms ignore the prebuild input.
@@ -2088,6 +2615,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       prebuildPath: options.wslPrebuild,
     });
   }
+  const prepMs = performance.now() - prepStartMs;
 
   // electron-builder treats several set-but-empty variables (e.g. CSC_LINK="")
   // as enabled, so copy the host env and scrub empty values instead of relying
@@ -2126,6 +2654,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
         : `${buildEnv.DEBUG},electron-builder,electron-builder:*`;
   }
 
+  const builderStartMs = performance.now();
   yield* Effect.log(
     `[desktop-artifact] Building ${options.platform}/${options.target} (arch=${options.arch}, version=${appVersion})...`,
   );
@@ -2162,6 +2691,11 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       timeoutMinutes: options.builderTimeoutMinutes,
     },
   );
+  const builderMs = performance.now() - builderStartMs;
+
+  if (depsResult.persistAfterBuilder !== undefined) {
+    yield* depsResult.persistAfterBuilder;
+  }
 
   const stageDistDir = path.join(stageAppDir, "dist");
   if (!(yield* fs.exists(stageDistDir))) {
@@ -2185,18 +2719,47 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     });
   }
 
+  const copyStartMs = performance.now();
   const stageEntries = yield* fs.readDirectory(stageDistDir);
   yield* fs.makeDirectory(options.outputDir, { recursive: true });
 
   const copiedArtifacts: string[] = [];
-  for (const entry of stageEntries) {
-    const from = path.join(stageDistDir, entry);
-    const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
-    if (!stat || stat.type !== "File") continue;
+  if (options.target === "dir") {
+    const dirSpec = resolveDirTargetOutputSpec(options.platform, options.arch, appVersion);
+    let sourceDirPath: string | undefined;
+    for (const candidate of dirSpec.candidateSourcePaths) {
+      const resolvedCandidate = path.join(stageDistDir, candidate);
+      if (yield* fs.exists(resolvedCandidate)) {
+        sourceDirPath = resolvedCandidate;
+        break;
+      }
+    }
+    if (sourceDirPath !== undefined) {
+      const targetPath = path.join(options.outputDir, dirSpec.outputName);
+      yield* Effect.sync(() => {
+        if (!options.keepStage) {
+          NodeFS.rmSync(targetPath, { recursive: true, force: true });
+          try {
+            NodeFS.renameSync(sourceDirPath, targetPath);
+            return;
+          } catch {
+            // Fall through to fast copy across filesystems/volumes.
+          }
+        }
+        copyTreeFast(sourceDirPath, targetPath, hostPlatform);
+      });
+      copiedArtifacts.push(targetPath);
+    }
+  } else {
+    for (const entry of stageEntries) {
+      const from = path.join(stageDistDir, entry);
+      const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
+      if (!stat || stat.type !== "File") continue;
 
-    const to = path.join(options.outputDir, entry);
-    yield* fs.copyFile(from, to);
-    copiedArtifacts.push(to);
+      const to = path.join(options.outputDir, entry);
+      yield* fs.copyFile(from, to);
+      copiedArtifacts.push(to);
+    }
   }
 
   if (copiedArtifacts.length === 0) {
@@ -2207,6 +2770,19 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     });
   }
 
+  const copyMs = performance.now() - copyStartMs;
+  const totalMs = performance.now() - totalStartMs;
+  const cacheHits = [
+    resourceMonitorResult.cached ? "resource-monitor" : undefined,
+    speechResult.cached ? "speech-helper" : undefined,
+    iconsResult.cached ? "icons" : undefined,
+    depsResult.cached ? "stage-deps" : undefined,
+  ].filter((entry): entry is string => entry !== undefined);
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
+
+  yield* Effect.log(
+    `[desktop-artifact] Timings: build=${seconds(buildPhaseMs)}, stage-copy=${seconds(stageCopyMs)}, prep+deps=${seconds(prepMs)} (cache: ${cacheHits.join(",") || "none"}), electron-builder=${seconds(builderMs)}, output=${seconds(copyMs)}, total=${seconds(totalMs)}`,
+  );
   yield* Effect.log("[desktop-artifact] Done. Artifacts:").pipe(
     Effect.annotateLogs({ artifacts: copiedArtifacts }),
   );
@@ -2277,6 +2853,24 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.withSchema(BuilderTimeoutMinutes),
     Flag.withDescription(
       `Stop electron-builder and fail if it runs longer than this, default ${DEFAULT_BUILDER_TIMEOUT_MINUTES} (env: T3CODE_DESKTOP_BUILDER_TIMEOUT_MINUTES).`,
+    ),
+    Flag.optional,
+  ),
+  compression: Flag.choice("compression", BuildCompression.literals).pipe(
+    Flag.withDescription(
+      "Override electron-builder compression level (store/normal/maximum; env: T3CODE_DESKTOP_COMPRESSION).",
+    ),
+    Flag.optional,
+  ),
+  noCache: Flag.boolean("no-cache").pipe(
+    Flag.withDescription(
+      "Disable the local desktop build cache for native helpers, icons, and staged dependencies (env: T3CODE_DESKTOP_NO_CACHE).",
+    ),
+    Flag.optional,
+  ),
+  cacheDir: Flag.string("cache-dir").pipe(
+    Flag.withDescription(
+      "Override the local desktop build cache directory (env: T3CODE_DESKTOP_CACHE_DIR).",
     ),
     Flag.optional,
   ),

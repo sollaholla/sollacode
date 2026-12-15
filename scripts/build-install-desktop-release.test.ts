@@ -19,7 +19,9 @@ import {
   assertSufficientDiskHeadroom,
   assertSufficientReleaseDiskHeadroom,
   buildInstallerArgs,
+  buildMacArtifactArgs,
   formatRestartImpactReport,
+  pruneStaleLocalMacAppBundles,
   readRestartImpactReport,
   parseProcessTable,
   parseStorageMaintenanceOutput,
@@ -30,6 +32,7 @@ import {
   resolveDesktopHealthUrl,
   resolveDesktopRuntimePids,
   resolveForbidVersionDowngrade,
+  resolveLocalMacReleaseFormat,
   resolveMacBuildArch,
   resolveMinDiskHeadroomBytes,
   resolveReleaseArtifactPath,
@@ -1434,6 +1437,70 @@ describe("build-install-desktop-release", () => {
       }
     } finally {
       NodeFS.rmSync(e2eRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults local macOS release installs to direct .app packaging and prunes stale local .app bundles", () => {
+    expect(resolveLocalMacReleaseFormat(undefined)).toBe("app");
+    expect(resolveLocalMacReleaseFormat("")).toBe("app");
+    expect(resolveLocalMacReleaseFormat("app")).toBe("app");
+    expect(resolveLocalMacReleaseFormat("dir")).toBe("app");
+    expect(resolveLocalMacReleaseFormat("zip")).toBe("zip");
+    expect(() => resolveLocalMacReleaseFormat("dmg")).toThrow(/release format is invalid/);
+
+    expect(
+      resolveReleaseArtifactPath({
+        repoRoot: "/repo",
+        version: "0.1.177",
+        architecture: "arm64",
+        format: "app",
+      }),
+    ).toBe("/repo/release/mac/Solla-Code-0.1.177-arm64.app");
+
+    expect(
+      buildMacArtifactArgs({
+        artifactBuildScript: "/repo/scripts/build-desktop-artifact.ts",
+        architecture: "arm64",
+        format: "app",
+        outputDirectory: "/repo/release/mac",
+        skipBuild: true,
+      }),
+    ).toEqual([
+      "/repo/scripts/build-desktop-artifact.ts",
+      "--platform",
+      "mac",
+      "--target",
+      "dir",
+      "--arch",
+      "arm64",
+      "--output-dir",
+      "/repo/release/mac",
+      "--skip-build",
+    ]);
+
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-local-mac-apps-"));
+    try {
+      const oldArm = NodePath.join(dir, "Solla-Code-0.1.100-arm64.app");
+      const keepArm = NodePath.join(dir, "Solla-Code-0.1.101-arm64.app");
+      const otherArch = NodePath.join(dir, "Solla-Code-0.1.100-x64.app");
+      const zipArchive = NodePath.join(dir, "Solla-Code-0.1.100-arm64.zip");
+      NodeFS.mkdirSync(oldArm);
+      NodeFS.mkdirSync(keepArm);
+      NodeFS.mkdirSync(otherArch);
+      NodeFS.writeFileSync(zipArchive, "zip");
+
+      const removed = pruneStaleLocalMacAppBundles({
+        outputDirectory: dir,
+        architecture: "arm64",
+        preservePath: keepArm,
+      });
+      expect(removed).toEqual([NodePath.resolve(oldArm)]);
+      expect(NodeFS.existsSync(oldArm)).toBe(false);
+      expect(NodeFS.existsSync(keepArm)).toBe(true);
+      expect(NodeFS.existsSync(otherArch)).toBe(true);
+      expect(NodeFS.existsSync(zipArchive)).toBe(true);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

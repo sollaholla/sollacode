@@ -8,8 +8,10 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildWindowsArtifactArgs,
   buildWindowsInstallCommand,
+  buildWindowsScpArgs,
   parseConfiguredWindowsSshTargets,
   parseTailscaleWindowsHosts,
+  resolveWindowsLocalCompression,
   resolveWindowsSshDestinations,
   resolveWindowsSshUsers,
   runWindowsThenMacRelease,
@@ -251,5 +253,41 @@ describe("windows SSH desktop release", () => {
     for (const line of messageBoxes) expect(line).toMatch(/\/SD ID\w+$/);
     expect(include).toContain("SetErrorLevel 2");
     expect(include).toContain("IfErrors 0 +3");
+  });
+
+  it("supports fast local compression overrides and batches scp transfers into a single connection", () => {
+    expect(resolveWindowsLocalCompression(undefined)).toBe("store");
+    expect(resolveWindowsLocalCompression("")).toBe("store");
+    expect(resolveWindowsLocalCompression("normal")).toBe("normal");
+    expect(resolveWindowsLocalCompression("maximum")).toBe("maximum");
+    expect(() => resolveWindowsLocalCompression("fast")).toThrow(/compression is invalid/);
+
+    expect(
+      buildWindowsArtifactArgs({
+        artifactBuildScript: "/repo/scripts/build-desktop-artifact.ts",
+        compression: "store",
+        outputDirectory: "/repo/release/win",
+        payloadManifestOut: "/repo/release/.tmp/windows-payload.json",
+        resourceMonitorPrebuild: "/tmp/t3-resource-monitor.exe",
+        wslPrebuild: "/tmp/pty.node",
+      }),
+    ).toContain("--compression");
+
+    const scpArgs = buildWindowsScpArgs({
+      destination: "dev@win-host",
+      localPaths: ["/tmp/a.exe", "/tmp/install.ps1", "/tmp/manifest.json"],
+      remoteDirectory: "t3code-release-abc",
+    });
+    expect(scpArgs.slice(-4)).toEqual([
+      "/tmp/a.exe",
+      "/tmp/install.ps1",
+      "/tmp/manifest.json",
+      "dev@win-host:t3code-release-abc/",
+    ]);
+
+    const installerUrl = new URL("./windows-release-install.ps1", import.meta.url);
+    const installer = NodeFS.readFileSync(installerUrl, "utf8");
+    expect(installer).toContain("SollaElevationService.cs.sha256");
+    expect(installer).toContain("return 'unchanged-running'");
   });
 });

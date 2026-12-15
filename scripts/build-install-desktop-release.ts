@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
 // This release helper is a Node entry point that has to outlive the Electron
 // environment it was launched from while it schedules the guarded installer.
 import * as NodeChildProcess from "node:child_process";
@@ -766,6 +766,19 @@ export function resolveConfiguredDesktopPid(configuredPid: string | undefined): 
   return pid;
 }
 
+export type LocalMacReleaseFormat = "app" | "zip";
+
+export function resolveLocalMacReleaseFormat(
+  configuredFormat: string | undefined,
+): LocalMacReleaseFormat {
+  const value = configuredFormat?.trim().toLowerCase();
+  if (!value || value === "app" || value === "dir") return "app";
+  if (value === "zip") return "zip";
+  throw new Error(
+    `The configured local macOS release format is invalid: ${configuredFormat ?? ""} (expected "app" or "zip").`,
+  );
+}
+
 export function resolveMacBuildArch(architecture: string): "arm64" | "x64" {
   if (architecture === "arm64" || architecture === "x64") return architecture;
   throw new Error(`Local macOS release installs do not support architecture "${architecture}".`);
@@ -775,16 +788,70 @@ export function resolveReleaseArtifactPath(input: {
   readonly repoRoot: string;
   readonly version: string;
   readonly architecture: "arm64" | "x64";
+  readonly format?: LocalMacReleaseFormat;
 }): string {
   // Each platform builds into its own folder, so a Mac and a Windows build can
   // run at once without electron-builder's files colliding, and release
   // retention keeps the newest few of each.
+  const extension = input.format === "app" ? "app" : "zip";
   return NodePath.join(
     input.repoRoot,
     "release",
     "mac",
-    `Solla-Code-${input.version}-${input.architecture}.zip`,
+    `Solla-Code-${input.version}-${input.architecture}.${extension}`,
   );
+}
+
+export function buildMacArtifactArgs(input: {
+  readonly artifactBuildScript: string;
+  readonly architecture: "arm64" | "x64";
+  readonly format: LocalMacReleaseFormat;
+  readonly outputDirectory: string;
+  readonly skipBuild: boolean;
+}): ReadonlyArray<string> {
+  return [
+    input.artifactBuildScript,
+    "--platform",
+    "mac",
+    "--target",
+    input.format === "app" ? "dir" : "zip",
+    "--arch",
+    input.architecture,
+    "--output-dir",
+    input.outputDirectory,
+    // The Windows package already built the shared server, web, and
+    // desktop output from this exact working tree. Reuse it for the Mac
+    // package instead of compiling the same platform-neutral inputs twice.
+    ...(input.skipBuild ? ["--skip-build"] : []),
+  ];
+}
+
+const LOCAL_MAC_APP_PATTERN = /^Solla-Code-[^/\\]+-(arm64|x64)\.app$/;
+
+/**
+ * Removes older local direct-install `.app` bundles for `architecture` in
+ * `outputDirectory` before creating the next one so local installs never
+ * accumulate multi-hundred-megabyte app directories.
+ */
+export function pruneStaleLocalMacAppBundles(input: {
+  readonly outputDirectory: string;
+  readonly architecture: "arm64" | "x64";
+  readonly preservePath?: string;
+}): ReadonlyArray<string> {
+  if (!NodeFS.existsSync(input.outputDirectory)) return [];
+  const preserveResolved =
+    input.preservePath !== undefined ? NodePath.resolve(input.preservePath) : undefined;
+  const removed: Array<string> = [];
+  for (const entry of NodeFS.readdirSync(input.outputDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const match = LOCAL_MAC_APP_PATTERN.exec(entry.name);
+    if (!match || match[1] !== input.architecture) continue;
+    const entryPath = NodePath.resolve(input.outputDirectory, entry.name);
+    if (preserveResolved !== undefined && entryPath === preserveResolved) continue;
+    NodeFS.rmSync(entryPath, { recursive: true, force: true });
+    removed.push(entryPath);
+  }
+  return removed;
 }
 
 export function parseProcessTable(output: string): ReadonlyArray<ProcessRow> {
@@ -1050,7 +1117,13 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   if (resolveForbidVersionDowngrade(process.env.T3CODE_FORBID_VERSION_DOWNGRADE)) {
     assertNotDowngradingInstalledApp({ appPath, checkoutVersion: version });
   }
-  const artifactPath = resolveReleaseArtifactPath({ repoRoot, version, architecture });
+  const releaseFormat = resolveLocalMacReleaseFormat(process.env.T3CODE_LOCAL_RELEASE_FORMAT);
+  const artifactPath = resolveReleaseArtifactPath({
+    repoRoot,
+    version,
+    architecture,
+    format: releaseFormat,
+  });
   const logPath = NodePath.join(repoRoot, "release", "desktop-release-install.log");
 
   const buildEnvironment = { ...process.env };
@@ -1115,37 +1188,43 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
         reclaimSpace: reclaimReleaseSpace,
         reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
       });
+      const macOutputDir = NodePath.dirname(artifactPath);
+      if (releaseFormat === "app") {
+        pruneStaleLocalMacAppBundles({
+          outputDirectory: macOutputDir,
+          architecture,
+        });
+      }
+      const macBuildStartMs = performance.now();
       process.stdout.write(
-        `Building Solla Code ${version} for macOS ${architecture} in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
+        `Building Solla Code ${version} for macOS ${architecture} (${releaseFormat}) in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
       );
       await runCommand(
         process.execPath,
-        [
+        buildMacArtifactArgs({
           artifactBuildScript,
-          "--platform",
-          "mac",
-          "--target",
-          "zip",
-          "--arch",
           architecture,
-          "--output-dir",
-          NodePath.dirname(artifactPath),
-          // The Windows package already built the shared server, web, and
-          // desktop output from this exact working tree. Reuse it for the Mac
-          // package instead of compiling the same platform-neutral inputs twice.
-          ...(windowsBuilt ? ["--skip-build"] : []),
-        ],
+          format: releaseFormat,
+          outputDirectory: macOutputDir,
+          skipBuild: windowsBuilt,
+        }),
         { cwd: repoRoot, env: buildEnvironment, stdio: "inherit" },
       );
       if (!NodeFS.existsSync(artifactPath)) {
         throw new Error(`The release build completed without producing ${artifactPath}.`);
       }
+      const macBuildSeconds = ((performance.now() - macBuildStartMs) / 1000).toFixed(2);
 
+      const preflightStartMs = performance.now();
       process.stdout.write("Verifying the release bundle before installation...\n");
       await runCommand(
         "/bin/zsh",
         [installerPath, "--mode", "preflight", "--artifact", artifactPath, "--target", appPath],
         { cwd: repoRoot, env: buildEnvironment, stdio: "inherit" },
+      );
+      const preflightSeconds = ((performance.now() - preflightStartMs) / 1000).toFixed(2);
+      process.stdout.write(
+        `macOS local release timings: package=${macBuildSeconds}s, preflight=${preflightSeconds}s.\n`,
       );
 
       const { backendPid, desktopPid } = readDesktopRuntime();
