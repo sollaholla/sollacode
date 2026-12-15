@@ -4931,12 +4931,12 @@ export function VibeBoardPage({
           data-slot="vibe-board-scrollport"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
         >
-          {/* Top bar: single-row on mobile (identity + status light + top-right overflow menu); preserves desktop layout */}
+          {/* Top bar: single-row on mobile (identity + status light + top-right overflow menu) and clean primary bar on desktop */}
           <header
             data-slot="vibe-project-header"
             ref={boardHeaderRef}
             tabIndex={-1}
-            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:justify-start md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
+            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:gap-x-2 md:gap-y-2 md:px-4 md:py-2.5 2xl:px-5"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5 md:flex-initial">
               <SidebarTrigger
@@ -4962,30 +4962,10 @@ export function VibeBoardPage({
               ) : null}
               <h1
                 title={project?.title ?? "Vibe board"}
-                className="min-w-0 text-sm font-semibold tracking-tight text-foreground max-md:truncate md:wrap-anywhere"
+                className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground md:max-w-[14rem] @4xl/header-actions:max-w-[18rem] @6xl/header-actions:max-w-none"
               >
                 {project?.title ?? "Vibe board"}
               </h1>
-              {snapshot ? (
-                <span
-                  className={cn(
-                    "hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground",
-                    snapshot.usesWorktrees ? "2xl:inline-flex" : "lg:inline-flex",
-                  )}
-                >
-                  {snapshot.usesWorktrees ? (
-                    <>
-                      <GitBranchIcon className="size-3" />
-                      Worktrees
-                    </>
-                  ) : (
-                    <>
-                      <FolderIcon className="size-3" />
-                      Shared folder
-                    </>
-                  )}
-                </span>
-              ) : null}
             </div>
 
             {!board ? (
@@ -5413,50 +5393,13 @@ export function VibeBoardPage({
                   </Popover>
                 </div>
 
-                {/* Desktop inline controls (preserved layout matching main) */}
+                {/* Desktop primary actions: project tools + Release / Pause / New item */}
                 <div className="hidden min-w-0 flex-wrap items-center gap-1.5 md:flex">
-                  <div className="flex items-center gap-1">
-                    {renderConcurrentAgentsSelect()}
-                    {renderTargetGradeSelect()}
-                  </div>
-
                   {!mobileLayout && projectControls ? (
                     <>
-                      <div className="mx-0.5 h-5 w-px bg-border/80" />
                       <div className="flex items-center">{projectControls}</div>
+                      <div className="mx-0.5 h-5 w-px bg-border/80" />
                     </>
-                  ) : null}
-
-                  <div className="mx-0.5 h-5 w-px bg-border/80" />
-
-                  {untaggedItemCount > 0 ? (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={autoTaggingBoard || autoTagRunning}
-                            aria-label={
-                              autoTagRunning
-                                ? "Auto-tag is already running"
-                                : "Auto-tag untagged items"
-                            }
-                            className={cn(VIBE_TOPBAR_OUTLINE_BUTTON_CLASS, "gap-1.5")}
-                            onClick={() => void handleAutoTagBoard()}
-                          />
-                        }
-                      >
-                        <SparklesIcon className="size-3.5" aria-hidden="true" />
-                        <span>Auto-tag</span>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {autoTagRunning
-                          ? "Auto-apply is already running…"
-                          : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                      </TooltipPopup>
-                    </Tooltip>
                   ) : null}
 
                   <Button
@@ -5542,13 +5485,16 @@ export function VibeBoardPage({
             )}
           </header>
 
-          {/* Compact desktop summary & utility bar (collapsed models summary, live usage, and filter toggle) */}
+          {/* Compact desktop configuration & utility bar (models, concurrency/grade, usage, and board tools) */}
           {board ? (
             <div
               data-slot="vibe-board-summary-bar"
-              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-5 py-1.5 md:flex"
+              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-4 py-1.5 md:flex 2xl:px-5"
             >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div
+                data-slot="vibe-board-summary-config"
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+              >
                 <Tooltip disabled={modelsSettingsOpen}>
                   <TooltipTrigger
                     render={
@@ -5560,10 +5506,10 @@ export function VibeBoardPage({
                         aria-controls="vibe-board-model-settings"
                         onClick={() => setModelsSettingsOpen((prev) => !prev)}
                         className={cn(
-                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[10px] border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                           modelsSettingsOpen || dirtyRoleCount > 0
                             ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                            : "border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-background",
+                            : "border-[var(--line-strong)] bg-background/80 text-foreground hover:border-foreground/60 hover:bg-background",
                         )}
                       />
                     }
@@ -5681,8 +5627,11 @@ export function VibeBoardPage({
                   </div>
                 ) : null}
 
+                {renderConcurrentAgentsSelect("bg-background/80 dark:bg-background/80")}
+                {renderTargetGradeSelect("bg-background/80 dark:bg-background/80")}
+
                 {!mobileLayout && envProviders.length > 0 ? (
-                  <div className="min-w-0 max-w-full shrink-0">
+                  <div className="relative ml-0.5 flex min-w-0 max-w-full shrink-0 items-center pl-2.5 before:absolute before:left-0 before:top-1/2 before:h-4 before:w-px before:-translate-y-1/2 before:bg-border/75 empty:hidden">
                     <ProviderUsageBar
                       environmentId={environmentId}
                       providers={envProviders}
@@ -5700,7 +5649,10 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div
+                data-slot="vibe-board-summary-tools"
+                className="flex shrink-0 flex-wrap items-center gap-1.5"
+              >
                 <button
                   type="button"
                   data-testid="vibe-board-steer-button"
@@ -5709,16 +5661,48 @@ export function VibeBoardPage({
                   }
                   onClick={() => setBoardSteerOpen(true)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     boardSteeringActive
                       ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
                   )}
                 >
                   <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Steer</span>
                 </button>
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
+                {untaggedItemCount > 0 ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={autoTaggingBoard || autoTagRunning}
+                          aria-label={
+                            autoTagRunning
+                              ? "Auto-tag is already running"
+                              : "Auto-tag untagged items"
+                          }
+                          className={cn(
+                            VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
+                            "gap-1.5 bg-background/80 dark:bg-background/80",
+                          )}
+                          onClick={() => void handleAutoTagBoard()}
+                        />
+                      }
+                    >
+                      <SparklesIcon className="size-3.5" aria-hidden="true" />
+                      <span>Auto-tag</span>
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {autoTagRunning
+                        ? "Auto-apply is already running…"
+                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <button
                     ref={desktopFilterToggleRef}
@@ -5728,10 +5712,10 @@ export function VibeBoardPage({
                     aria-controls="vibe-board-tag-filters"
                     onClick={() => setDesktopFilterOpen((prev) => !prev)}
                     className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                       desktopFilterOpen || activeTagFilterCount > 0
                         ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                        : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                        : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
                     )}
                   >
                     <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -5768,10 +5752,29 @@ export function VibeBoardPage({
             <div
               id="vibe-board-model-settings"
               ref={settingsScrollRef}
-              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-5"
+              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-4 2xl:px-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {snapshot ? (
+                    <span
+                      data-slot="vibe-workspace-mode-badge"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    >
+                      {snapshot.usesWorktrees ? (
+                        <>
+                          <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Worktrees
+                        </>
+                      ) : (
+                        <>
+                          <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Shared folder
+                        </>
+                      )}
+                    </span>
+                  ) : null}
+
                   {rolePresets.length > 0 ? (
                     <div className="flex min-w-0 flex-wrap items-center gap-1">
                       <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
