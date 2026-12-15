@@ -1,6 +1,7 @@
 import { splitPromptIntoComposerSegments } from "./composer-editor-mentions";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import { isSupportedImageFile } from "./lib/heicImage";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "skill";
 export type ComposerSlashCommand =
@@ -405,7 +406,7 @@ export function classifyComposerFileIntake(
   let error: string | null = null;
   let slots = options.imageSlotsUsed;
   for (const file of files) {
-    if (!file.type.toLowerCase().startsWith("image/")) {
+    if (!isSupportedImageFile(file)) {
       const path = options.resolvePath(file);
       if (path !== null) {
         referencedPaths.push(path);

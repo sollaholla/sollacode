@@ -17098,6 +17098,238 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it("auto-resolves open user-question and stale provider question cards on direct human chat replies without sweeping automated prompts", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const userQuestionId = asApprovalRequestId("user-question:builder-q-1");
+
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-question-req-1"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-user-question-req-1"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: userQuestionId,
+          questions: [
+            {
+              id: "confirm",
+              header: "Confirm",
+              question: "Proceed with option A?",
+              options: [],
+            },
+          ],
+        },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    // An automated agent-loop prompt (e.g. a queued Vibe prompt) must NOT resolve the owner question.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-automated-prompt-does-not-resolve"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("vibe:item-1:1"),
+        role: "user",
+        inputOrigin: "agent-loop",
+        text: "Continue working on this item.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+    await harness.drain();
+    const afterAutomated = (await harness.readModel()).threads.find(
+      (entry) => entry.id === "thread-1",
+    );
+    expect(
+      afterAutomated?.activities.some(
+        (activity) =>
+          activity.kind === "user-input.resolved" &&
+          typeof activity.payload === "object" &&
+          activity.payload !== null &&
+          (activity.payload as Record<string, unknown>).requestId === userQuestionId,
+      ),
+    ).toBe(false);
+
+    // A direct human chat reply resolves the open user-question card and delivers the reply.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-resolves-user-question"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user-msg-answers-question"),
+        role: "user",
+        text: "Yes, go with option A.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return (
+        thread?.activities.some(
+          (activity) =>
+            activity.kind === "user-input.resolved" &&
+            typeof activity.payload === "object" &&
+            activity.payload !== null &&
+            (activity.payload as Record<string, unknown>).requestId === userQuestionId,
+        ) === true
+      );
+    });
+
+    // A stale native provider question (adapter reports unknown pending request)
+    // is also resolved by a direct human reply / inline steer.
+    const staleProviderRequestId = asApprovalRequestId("antigravity:inst-1:100:1");
+    harness.respondToUserInput.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "antigravity",
+          method: "respondToUserInput",
+          detail: `Unknown pending user-input request: ${staleProviderRequestId}`,
+        }),
+      ),
+    );
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-stale-provider-q-req"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-stale-provider-q-req"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: staleProviderRequestId,
+          questions: [
+            {
+              id: "target",
+              header: "Target",
+              question: "Deploy to staging first?",
+              options: [],
+            },
+          ],
+        },
+        turnId: TurnId.make("turn-stale-1"),
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-resolves-stale-provider-q"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("vibe-steer:item-1:abc123"),
+        role: "user",
+        text: "Yes, deploy to staging first.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find((entry) => entry.id === "thread-1");
+      return (
+        thread?.activities.some(
+          (activity) =>
+            activity.kind === "user-input.resolved" &&
+            typeof activity.payload === "object" &&
+            activity.payload !== null &&
+            (activity.payload as Record<string, unknown>).requestId === staleProviderRequestId,
+        ) === true
+      );
+    });
+  });
+
+  it("routes a direct human chat reply into respondToUserInput when a native provider question callback is live", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const liveRequestId = asApprovalRequestId("antigravity:inst-live:200:1");
+
+    // Start an initial turn so a live provider session exists on thread-1.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-live-session-start"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("msg-initial-live"),
+        role: "user",
+        text: "Start working",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    const sendsBeforeReply = harness.sendTurn.mock.calls.length;
+
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-live-provider-q-req"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("act-live-provider-q-req"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "User input requested",
+        payload: {
+          requestId: liveRequestId,
+          questions: [
+            {
+              id: "approach",
+              header: "Approach",
+              question: "Keep backwards compatibility?",
+              options: [],
+            },
+          ],
+        },
+        turnId: TurnId.make("turn-1"),
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-human-reply-to-live-provider-q"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user-msg-live-answer"),
+        role: "user",
+        text: "Yes, keep backwards compatibility.",
+        attachments: [],
+      },
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      createdAt: now,
+    });
+
+    await waitFor(() => harness.respondToUserInput.mock.calls.length === 1);
+    await harness.drain();
+    expect(harness.respondToUserInput).toHaveBeenCalledWith({
+      threadId: ThreadId.make("thread-1"),
+      requestId: liveRequestId,
+      answers: { approach: "Yes, keep backwards compatibility." },
+    });
+    // Delivered straight to the waiting callback without sending a duplicate turn.
+    expect(harness.sendTurn.mock.calls.length).toBe(sendsBeforeReply);
+  });
+
   it("tells the agent the vault id of an entered login, in a fresh turn, without a secret", async () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";

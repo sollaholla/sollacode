@@ -377,6 +377,48 @@ describe("Vibe pipeline efficiency optimizations", () => {
         },
       } as OrchestrationEvent),
     );
+    // Human chat replies and inline steers on Vibe owner-question threads wake immediately,
+    // while Vibe's own prompts and Agent continuations do not.
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-start-requested",
+        payload: {
+          threadId: ThreadId.make("vibe-item:1:a"),
+          messageId: MessageId.make("user-msg-1"),
+        },
+      } as OrchestrationEvent),
+    );
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-start-requested",
+        payload: {
+          threadId: ThreadId.make("vibe-item:1:a"),
+          messageId: MessageId.make("vibe-steer:1:abcdef"),
+        },
+      } as OrchestrationEvent),
+    );
+    assert.isFalse(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-start-requested",
+        payload: {
+          threadId: ThreadId.make("vibe-item:1:a"),
+          messageId: MessageId.make("vibe:1:1"),
+        },
+      } as OrchestrationEvent),
+    );
+    assert.isFalse(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-start-requested",
+        payload: {
+          threadId: ThreadId.make("vibe-item:1:a"),
+          messageId: MessageId.make("agent-auto-resume-message:vibe-item:1:a:turn-1"),
+        },
+      } as OrchestrationEvent),
+    );
 
     // Board-level steering threads wake immediately on start, active/terminal session changes, interrupts, and archive/delete.
     const steerThreadId = ThreadId.make("vibe-steer:proj-1:run-1");

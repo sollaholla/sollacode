@@ -1,11 +1,8 @@
-import { CommandId, EventId, type TurnId } from "@t3tools/contracts";
+import { ApprovalRequestId, CommandId, EventId, type TurnId } from "@t3tools/contracts";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isResumePrompt } from "@t3tools/shared/resumePrompt";
-import {
-  isResponseApprovalResponseMessageId,
-  RESPONSE_APPROVAL_QUESTION_ID,
-} from "@t3tools/shared/responseApprovalPrompt";
+import { isResponseApprovalResponseMessageId } from "@t3tools/shared/responseApprovalPrompt";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,9 +22,11 @@ import {
 } from "../../agentModeContinuation.ts";
 import { providerTextOf } from "../../messageSender.ts";
 import {
+  buildChatReplyUserInputAnswers,
   canReplaceThreadTitle,
-  findOpenResponseApprovalRequestIds,
+  findOpenChatReplyUserInputRequests,
   isPersonIntentMessage,
+  isUserInputContinuationMessageId,
   providerInteractionMode,
   threadMessageWindowMayBeTruncated,
   turnStartKeyForEvent,
@@ -138,35 +137,45 @@ export function makeTurnStartHandlers(
         .pipe(Effect.ignoreCause({ log: true }));
     }
 
-    // A real chat reply supersedes any open auto-captured waiting-for-approval
-    // card on this thread so replying directly in the composer clears both
-    // the card and its pending push notification.
-    if (
+    // A real human chat reply (or inline Vibe steer) supersedes any open
+    // question card on this thread so replying directly clears both the card
+    // and any pending Vibe "Needs you" / push state.
+    const isDirectHumanChatReply =
       isPersonIntentMessage(message) &&
-      !isResponseApprovalResponseMessageId(String(message.id))
-    ) {
-      const openResponseApprovalIds = findOpenResponseApprovalRequestIds(thread.activities);
-      for (const requestId of openResponseApprovalIds) {
-        yield* orchestrationEngine
-          .dispatch({
-            type: "thread.activity.append",
-            commandId: CommandId.make(`server:response-approval-resolved:${requestId}`),
-            threadId: event.payload.threadId,
-            activity: {
-              id: EventId.make(`response-approval-resolved:${requestId}`),
-              tone: "info",
-              kind: "user-input.resolved",
-              summary: "Answered in chat",
-              payload: {
-                requestId,
-                answers: { [RESPONSE_APPROVAL_QUESTION_ID]: message.text },
-              },
-              turnId: null,
-              createdAt: event.payload.createdAt,
+      message.inputOrigin !== "agent-loop" &&
+      !isUserInputContinuationMessageId(String(message.id));
+    const openChatReplyQuestions = isDirectHumanChatReply
+      ? findOpenChatReplyUserInputRequests(thread.activities)
+      : [];
+    const resolveQuestionCardInChat = (request: (typeof openChatReplyQuestions)[number]) => {
+      const idPrefix =
+        request.kind === "response-approval"
+          ? "response-approval-resolved"
+          : "user-input-chat-resolved";
+      return orchestrationEngine
+        .dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.make(`server:${idPrefix}:${request.requestId}`),
+          threadId: event.payload.threadId,
+          activity: {
+            id: EventId.make(`${idPrefix}:${request.requestId}`),
+            tone: "info",
+            kind: "user-input.resolved",
+            summary: "Answered in chat",
+            payload: {
+              requestId: request.requestId,
+              answers: buildChatReplyUserInputAnswers(request, message.text),
             },
+            turnId: null,
             createdAt: event.payload.createdAt,
-          })
-          .pipe(Effect.ignoreCause({ log: true }));
+          },
+          createdAt: event.payload.createdAt,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+    };
+    for (const request of openChatReplyQuestions) {
+      if (request.kind === "response-approval" || request.kind === "durable-question") {
+        yield* resolveQuestionCardInChat(request);
       }
     }
 
@@ -236,6 +245,115 @@ export function makeTurnStartHandlers(
       requestedProviderInstanceId !== undefined &&
       requestedProviderInstanceId !== currentProviderInstanceId;
     const steerTargetsLiveSession = !replacesSession;
+
+    // Native provider question cards (e.g. ask_question / AskUserQuestion) hold
+    // an active callback in the adapter. Claim the turn-delivery obligation
+    // before routing the reply into that callback (matching live steering) so
+    // a slow adapter cannot double-deliver the same message, and revert it to
+    // pending if the callback is stale and fallback turn delivery is needed.
+    const openProviderQuestions = openChatReplyQuestions.filter(
+      (request) => request.kind === "provider-question",
+    );
+    if (openProviderQuestions.length > 0) {
+      const canSwallowDelivery =
+        liveProviderSession !== undefined &&
+        !replacesSession &&
+        (message.attachments?.length ?? 0) === 0;
+      const answerObligationKey = {
+        threadId: event.payload.threadId,
+        sourceTurnId: activeTurnWorkSourceId(event.payload.messageId),
+        kind: "active-turn-recovery",
+      } as const;
+      let claimedObligation: { readonly obligationId: string; readonly attempt: number } | null =
+        null;
+      if (canSwallowDelivery) {
+        const parked = yield* threadWorkObligations.getByKey(answerObligationKey);
+        if (
+          Option.isSome(parked) &&
+          (parked.value.state === "pending" ||
+            parked.value.state === "claimed" ||
+            parked.value.state === "executing" ||
+            parked.value.state === "sleeping")
+        ) {
+          const claimed = yield* threadWorkObligations
+            .transition({
+              obligationId: parked.value.obligationId,
+              expectedState: parked.value.state,
+              expectedAttempt: parked.value.attempt,
+              state: "completed",
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+              updatedAt: yield* nowIso,
+            })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (claimed) {
+            claimedObligation = {
+              obligationId: parked.value.obligationId,
+              attempt: parked.value.attempt,
+            };
+          }
+        }
+      }
+      let answeredLiveProviderQuestion = false;
+      for (const request of openProviderQuestions) {
+        if (liveProviderSession !== undefined && !replacesSession) {
+          const delivered = yield* providerService
+            .respondToUserInput({
+              threadId: event.payload.threadId,
+              requestId: ApprovalRequestId.make(request.requestId),
+              answers: buildChatReplyUserInputAnswers(request, message.text),
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(false),
+              ),
+            );
+          if (delivered) {
+            answeredLiveProviderQuestion = true;
+            continue;
+          }
+        }
+        yield* resolveQuestionCardInChat(request);
+      }
+      if (answeredLiveProviderQuestion && canSwallowDelivery) {
+        if (claimedObligation !== null) {
+          yield* threadWorkObligations
+            .transition({
+              obligationId: claimedObligation.obligationId,
+              expectedState: "completed",
+              expectedAttempt: claimedObligation.attempt,
+              expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+              state: "completed",
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: null,
+              updatedAt: yield* nowIso,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        return;
+      }
+      if (claimedObligation !== null) {
+        yield* threadWorkObligations
+          .transition({
+            obligationId: claimedObligation.obligationId,
+            expectedState: "completed",
+            expectedAttempt: claimedObligation.attempt,
+            expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+            state: "pending",
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            updatedAt: yield* nowIso,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+    }
 
     // Cleanup can use the provider's existing input channel, but must never
     // replace or stop an active turn to make room for housekeeping.

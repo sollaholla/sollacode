@@ -56,22 +56,47 @@ layer("105_OpenUserInputAndSparkTeamIndexes", (it) => {
           "act-req-4",
         ]);
 
-        // Post-migration insert triggers settle req-1 and open req-5 automatically.
+        // Post-migration insert triggers settle req-1 and open req-5 plus sensitive
+        // non-question cards (credential, action approval, contact change).
         yield* sql`
           INSERT INTO projection_thread_activities (
             activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
           ) VALUES
             ('act-res-1', 'thread-1', NULL, 'info', 'user-input.resolved', 'Answered 1', '{"requestId":"req-1"}', '2026-01-01T00:00:08.000Z'),
-            ('act-req-5', 'thread-1', NULL, 'info', 'user-input.requested', 'Ask 5', '{"requestId":"req-5"}', '2026-01-01T00:00:09.000Z')
+            ('act-req-5', 'thread-1', NULL, 'info', 'user-input.requested', 'Ask 5', '{"requestId":"req-5"}', '2026-01-01T00:00:09.000Z'),
+            ('act-cred-1', 'thread-1', NULL, 'approval', 'user-input.requested', 'Sign in', '{"requestId":"credential-request:c-1"}', '2026-01-01T00:00:09.100Z'),
+            ('act-action-1', 'thread-1', NULL, 'approval', 'user-input.requested', 'Approve', '{"requestId":"action-approval:a-1"}', '2026-01-01T00:00:09.200Z'),
+            ('act-contact-1', 'thread-1', NULL, 'approval', 'user-input.requested', 'Contact', '{"requestId":"contact-change:k-1"}', '2026-01-01T00:00:09.300Z')
         `;
         const openAfter = yield* openUserInputActivityIds(sql, "thread-1");
         assert.deepEqual(openAfter.map((row) => row.activity_id).toSorted(), [
+          "act-action-1",
+          "act-contact-1",
+          "act-cred-1",
           "act-req-4",
           "act-req-5",
         ]);
 
-        // Once a newer turn starts on the thread after a previous turn's question,
-        // those older un-answered requests are superseded and no longer reported open.
+        // An unstarted pending turn placeholder (turn_id IS NULL) must not hide any open card.
+        yield* sql`
+          INSERT INTO projection_turns (
+            thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json
+          ) VALUES (
+            'thread-1', NULL, 'msg-pending', 'pending', '2026-01-01T00:00:09.500Z', '[]'
+          )
+        `;
+        const openAfterPending = yield* openUserInputActivityIds(sql, "thread-1");
+        assert.deepEqual(openAfterPending.map((row) => row.activity_id).toSorted(), [
+          "act-action-1",
+          "act-contact-1",
+          "act-cred-1",
+          "act-req-4",
+          "act-req-5",
+        ]);
+
+        // Once a newer concrete turn starts on the thread after a previous turn's question,
+        // ordinary prior-turn questions are superseded, while explicit sensitive cards stay
+        // open until resolved.
         yield* sql`
           INSERT INTO projection_turns (
             thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json
@@ -80,7 +105,22 @@ layer("105_OpenUserInputAndSparkTeamIndexes", (it) => {
           )
         `;
         const openAfterNewerTurn = yield* openUserInputActivityIds(sql, "thread-1");
-        assert.deepEqual(openAfterNewerTurn, []);
+        assert.deepEqual(openAfterNewerTurn.map((row) => row.activity_id).toSorted(), [
+          "act-action-1",
+          "act-contact-1",
+          "act-cred-1",
+        ]);
+
+        // Explicitly resolving the sensitive cards closes them.
+        yield* sql`
+          INSERT INTO projection_thread_activities (
+            activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at
+          ) VALUES
+            ('act-cred-1-res', 'thread-1', NULL, 'info', 'user-input.resolved', 'Resolved', '{"requestId":"credential-request:c-1"}', '2026-01-01T00:00:11.000Z'),
+            ('act-action-1-res', 'thread-1', NULL, 'info', 'user-input.resolved', 'Resolved', '{"requestId":"action-approval:a-1"}', '2026-01-01T00:00:11.100Z'),
+            ('act-contact-1-res', 'thread-1', NULL, 'info', 'user-input.resolved', 'Resolved', '{"requestId":"contact-change:k-1"}', '2026-01-01T00:00:11.200Z')
+        `;
+        assert.deepEqual(yield* openUserInputActivityIds(sql, "thread-1"), []);
 
         const openPlan = yield* sql<{ readonly detail: string }>`
           EXPLAIN QUERY PLAN ${openUserInputActivityIds(sql, "thread-1")}

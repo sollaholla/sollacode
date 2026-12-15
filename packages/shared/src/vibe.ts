@@ -654,7 +654,7 @@ export function formatVibeItemStatusLabel(status: VibeItemStatus): string {
     case "merging":
       return "Merging";
     case "done":
-      return "Done";
+      return "Staged";
     case "needs-you":
       return "Needs you";
     default: {
@@ -852,7 +852,7 @@ export function getVibeItemAcceptIneligibilityReason(
     return "Retry the recovery item or handle the deployment from Release History before clearing the hold.";
   }
   if (item.status === "done") {
-    return "This item is already done.";
+    return "This item is already staged.";
   }
   if (item.status === "merging") {
     return "This item is already merging into its base branch.";
@@ -956,20 +956,20 @@ export function describeVibeAcceptOutcome(input: {
       : `Accepts the current worktree state on ${branchLabel} as-is.`;
   } else {
     snapshotSummary = willStopActiveTurn
-      ? `Stops this item's active ${activeRoleLabel} turn and marks the current workspace state Done.`
-      : "Accepts this item's current work and marks it Done.";
+      ? `Stops this item's active ${activeRoleLabel} turn and marks the current workspace state Staged.`
+      : "Accepts this item's current work and marks it Staged.";
   }
 
   let destinationSummary: string;
   if (!isWorktree) {
-    destinationSummary = "Moves this item straight to Done.";
+    destinationSummary = "Moves this item straight to Staged.";
   } else if (willAutoMerge) {
     destinationSummary =
       activeMergeCount > 0
         ? `Safely queues behind ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`} to auto-merge into ${effectiveTargetBranch}.`
         : `Queues for Auto-merge into ${effectiveTargetBranch}.`;
   } else {
-    destinationSummary = `Stages on ${branchLabel} in Done (Ready to release) until you ship into ${effectiveTargetBranch} from Release.`;
+    destinationSummary = `Stages on ${branchLabel} in the Staged lane (Ready to release) until you ship into ${effectiveTargetBranch} from Release.`;
   }
 
   let pipelineSafetySummary: string;
@@ -989,7 +989,7 @@ export function describeVibeAcceptOutcome(input: {
     ? `Round ${targetReview.round}${lowest ? ` (${lowest})` : ""}`
     : "current work";
   const nextStepShort = !isWorktree
-    ? "mark Done"
+    ? "move to Staged"
     : willAutoMerge
       ? `queue for Auto-merge into ${effectiveTargetBranch}`
       : "stage in Release";

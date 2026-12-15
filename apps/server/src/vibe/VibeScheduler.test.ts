@@ -14674,6 +14674,284 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         }).pipe(Effect.provide(makeLayer(world)));
       },
     );
+
+    const recordHumanReply = (threadId: ThreadId, messageId: string, text: string) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          INSERT INTO projection_thread_messages
+            (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at, input_origin)
+          VALUES (${messageId}, ${threadId}, NULL, 'user', ${text}, 0, ${now}, ${now}, NULL)
+        `;
+      });
+
+    it.effect(
+      "exits Needs you when the owner replies directly in the Builder chat even if hasPendingUserInput lags, and progresses into review once the follow-up turn finishes",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Reply directly in Builder chat");
+          const threadId = item.workerThreadId!;
+          yield* askOwner(world, threadId, "user-question:chat-reply-1", "Ship with option A?");
+          yield* settleTurn(world, {
+            threadId,
+            messageId: item.promptMessageId!,
+            state: "completed",
+            reply: "Waiting for your decision.",
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+
+          // User replies directly in the Builder chat while hasPendingUserInput is still true.
+          yield* TestClock.adjust(Duration.seconds(1));
+          const replyMessageId = "user-reply-option-a";
+          yield* recordHumanReply(threadId, replyMessageId, "Yes, ship with option A.");
+          yield* scheduler.drain;
+
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.isNull(resumed.attention);
+          // Reconciler also emitted user-input.resolved to clean up the stale card.
+          const resolvedCmd = world.commands.find(
+            (command) =>
+              command.type === "thread.activity.append" &&
+              command.threadId === threadId &&
+              command.activity.kind === "user-input.resolved" &&
+              (command.activity.payload as Record<string, unknown>)?.requestId ===
+                "user-question:chat-reply-1",
+          );
+          assert.ok(resolvedCmd, "expected stale question card to be resolved");
+
+          // Builder runs and finishes the follow-up turn with requested_at strictly BEFORE
+          // user-input.resolved is stamped (realistic wall-clock ordering when reconciliation
+          // or provider callbacks resolve milliseconds after the user message arrived).
+          yield* settleTurn(world, {
+            threadId,
+            messageId: replyMessageId,
+            state: "completed",
+            reply: "Implemented option A and verified.\n\nAGENT_STOP",
+          });
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* answerOwner(world, threadId, "user-question:chat-reply-1");
+          yield* drainSettled;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.ok(reviewing.activeReviewId);
+          assert.strictEqual(reviewing.submittedSummary, "Implemented option A and verified.");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "immediately clears Needs you on inline Steer, never bounces back while pending flag lags, and progresses into review when the steered turn finishes",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Answer via Steer");
+          const threadId = item.workerThreadId!;
+          yield* askOwner(world, threadId, "user-question:steer-1", "Keep old flag?");
+          yield* settleTurn(world, {
+            threadId,
+            messageId: item.promptMessageId!,
+            state: "completed",
+            reply: "Waiting for guidance.",
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "owner-question");
+
+          yield* TestClock.adjust(Duration.seconds(1));
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Drop the old flag and finish up.",
+          });
+          assert.strictEqual(steered.delivery, "thread");
+          assert.strictEqual(steered.threadId, threadId);
+          assert.strictEqual(steered.item.status, "working");
+          assert.isNull(steered.item.attention);
+
+          // Even if the scheduler drains immediately while shell.hasPendingUserInput is still true,
+          // the steer message dispatched by steerItem prevents bouncing back into Needs you.
+          const steerMessageId = lastTurnStart(world).message.messageId;
+          yield* scheduler.drain;
+          const stillWorking = yield* getItem(item.itemId);
+          assert.strictEqual(stillWorking.status, "working");
+          assert.isNull(stillWorking.attention);
+
+          // Builder completes the steered turn and hands off to review.
+          yield* answerOwner(world, threadId, "user-question:steer-1");
+          yield* settleTurn(world, {
+            threadId,
+            messageId: steerMessageId,
+            state: "completed",
+            reply: "Removed the old flag and ran tests.\n\nAGENT_STOP",
+          });
+          yield* drainSettled;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.ok(reviewing.activeReviewId);
+          assert.strictEqual(reviewing.submittedSummary, "Removed the old flag and ran tests.");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "reconciles and advances to review when the Builder already resumed and completed its answer turn before the scheduler drains",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Fast answer and finish");
+          const threadId = item.workerThreadId!;
+          yield* askOwner(world, threadId, "user-question:fast-1", "Confirm API shape?");
+          yield* settleTurn(world, {
+            threadId,
+            messageId: item.promptMessageId!,
+            state: "completed",
+            reply: "Asked the owner about API shape.",
+          });
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+
+          // Structured answer closes the card AND the Builder completes its follow-up turn
+          // before the scheduler gets a chance to drain.
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* answerOwner(world, threadId, "user-question:fast-1");
+          yield* settleTurn(world, {
+            threadId,
+            messageId: "user-question-response:user-question:fast-1",
+            state: "completed",
+            reply: "Updated API shape per owner answer.\n\nAGENT_STOP",
+          });
+
+          yield* drainSettled;
+          yield* scheduler.drain;
+          const reviewing = yield* getItem(item.itemId);
+          assert.strictEqual(reviewing.status, "reviewing");
+          assert.isNull(reviewing.attention);
+          assert.strictEqual(reviewing.submittedSummary, "Updated API shape per owner answer.");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
+      "clears Needs you on vibe_submit_work after a direct chat reply even while hasPendingUserInput still lags",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Submit after chat reply");
+          const threadId = item.workerThreadId!;
+          yield* runningTurn(world, item);
+          yield* askOwner(world, threadId, "antigravity:inst-1:100:1", "Proceed?");
+          yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+
+          // User replies in chat while hasPendingUserInput has not flipped yet.
+          yield* TestClock.adjust(Duration.seconds(1));
+          yield* recordHumanReply(threadId, "msg-proceed", "Yes, proceed.");
+          yield* boards.submitWork({
+            threadId,
+            summary: "Completed after owner confirmation.",
+          });
+          const afterSubmit = yield* getItem(item.itemId);
+          assert.strictEqual(afterSubmit.status, "working");
+          assert.isNull(afterSubmit.attention);
+          assert.strictEqual(afterSubmit.submittedSummary, "Completed after owner confirmation.");
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect("routes inline Steer to a parked Reviewer question and reopens the review", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const { item: revItem, review } = yield* parkReviewerQuestion(
+          world,
+          "Steer parked reviewer",
+          "user-question:rev-steer",
+        );
+        const revSteered = yield* boards.steerItem({
+          itemId: revItem.itemId,
+          message: "Yes, staging is in scope.",
+        });
+        assert.strictEqual(revSteered.delivery, "thread");
+        assert.strictEqual(revSteered.threadId, review.reviewerThreadId);
+        assert.strictEqual(revSteered.item.status, "reviewing");
+        assert.isNull(revSteered.item.attention);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "running",
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
+
+    it.effect("keeps Needs you when steering an item blocked on a credential sign-in card", () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const credItem = yield* startItem(world, "Steer does not bypass credential prompt");
+        yield* runningTurn(world, credItem);
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+            INSERT INTO projection_thread_activities
+              (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, created_at,
+               user_input_request_id)
+            VALUES ('ask-cred-guard', ${credItem.workerThreadId!}, NULL, 'approval', 'user-input.requested',
+              'Sign in', ${encodeJson({ requestId: "credential-request:guard-1", credentialRequest: { kind: "person" } })},
+              ${now}, 'credential-request:guard-1')
+          `;
+        const shell = world.shells.get(credItem.workerThreadId!)!;
+        world.shells.set(credItem.workerThreadId!, { ...shell, hasPendingUserInput: true });
+        yield* TestClock.adjust(Duration.millis(VIBE_OWNER_QUESTION_BOUND_MS + 1));
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(credItem.itemId)).status, "needs-you");
+
+        yield* TestClock.adjust(Duration.seconds(1));
+        const credSteered = yield* boards.steerItem({
+          itemId: credItem.itemId,
+          message: "I will sign in shortly.",
+        });
+        assert.strictEqual(credSteered.item.status, "needs-you");
+        assert.strictEqual(credSteered.item.attention?.kind, "owner-question");
+
+        // Even once ProjectionPipeline projects both a pending turn start and a concrete
+        // steer turn row into projection_turns, the unresolved credential card stays open
+        // and reconcileNeedsYou must NOT clear Needs you.
+        const steerNow = DateTime.formatIso(yield* DateTime.now);
+        const steerMsgId = lastTurnStart(world).message.messageId;
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES
+            (${credItem.workerThreadId!}, NULL, ${steerMsgId}, 'pending', ${steerNow}, '[]'),
+            (${credItem.workerThreadId!}, 'turn-cred-steer', ${steerMsgId}, 'running', ${steerNow}, '[]')
+        `;
+        yield* scheduler.drain;
+        const stillBlocked = yield* getItem(credItem.itemId);
+        assert.strictEqual(stillBlocked.status, "needs-you");
+        assert.strictEqual(stillBlocked.attention?.kind, "owner-question");
+      }).pipe(Effect.provide(makeLayer(world)));
+    });
   });
 
   it.effect(

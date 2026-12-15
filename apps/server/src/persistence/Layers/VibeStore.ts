@@ -64,6 +64,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
+import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
@@ -1869,19 +1870,70 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     `,
     });
 
-    // agentAutoResumeIds embeds the parent turn ID in the next prompt.
-    // Read just the suffix of this chat once, even for a long continuation chain.
+    // agentAutoResumeIds embeds the parent turn ID in the next prompt; owner
+    // question answers, inline steers, and direct chat replies after a resolved
+    // question also continue the item's work.
     const builderContinuationRow = SqlSchema.findOneOption({
-      Request: Schema.Struct({ threadId: ThreadId, turnId: TurnId, since: IsoDateTime }),
+      Request: Schema.Struct({
+        threadId: ThreadId,
+        turnId: TurnId,
+        since: IsoDateTime,
+        itemId: Schema.optionalKey(VibeItemId),
+      }),
       Result: Schema.Struct({ turnId: TurnId, state: Schema.String }),
-      execute: ({ threadId, turnId, since }) => sql`
-      WITH RECURSIVE candidates AS MATERIALIZED (
+      execute: ({ threadId, turnId, since, itemId }) => sql`
+      WITH RECURSIVE
+      question_window AS (
+        SELECT COALESCE(
+          (
+            SELECT MIN(created_at)
+            FROM projection_thread_activities
+            WHERE thread_id = ${threadId}
+              AND kind = 'user-input.requested'
+              AND created_at >= ${since}
+          ),
+          ${since}
+        ) AS first_question_at
+        WHERE EXISTS (
+          SELECT 1
+          FROM projection_thread_activities AS resolved
+          WHERE resolved.thread_id = ${threadId}
+            AND resolved.kind = 'user-input.resolved'
+            AND resolved.created_at >= ${since}
+        )
+      ),
+      candidates AS MATERIALIZED (
         SELECT row_id, turn_id, pending_message_id, state, requested_at
         FROM projection_turns
         WHERE thread_id = ${threadId} AND requested_at >= ${since}
-          AND turn_id IS NOT NULL AND pending_message_id LIKE 'agent-auto-resume-message:%'
-      ), chain(turn_id) AS (
+          AND turn_id IS NOT NULL
+          AND pending_message_id IS NOT NULL
+          AND (
+            pending_message_id LIKE 'agent-auto-resume-message:%'
+            OR pending_message_id LIKE 'user-question-response:%'
+            OR pending_message_id LIKE 'user-input-response:%'
+            OR pending_message_id LIKE 'response-approval-response:%'
+            OR pending_message_id LIKE 'action-approval-response:%'
+            OR (${itemId === undefined ? sql`0` : sql`pending_message_id LIKE ${`vibe-steer:${itemId}:%`}`})
+            OR (
+              (SELECT first_question_at FROM question_window) IS NOT NULL
+              AND requested_at >= (SELECT first_question_at FROM question_window)
+              AND EXISTS (
+                SELECT 1 FROM projection_thread_messages AS msg
+                WHERE msg.thread_id = ${threadId}
+                  AND msg.message_id = projection_turns.pending_message_id
+                  AND msg.role = 'user'
+                  AND (msg.input_origin IS NULL OR msg.input_origin != 'agent-loop')
+                  AND msg.message_id NOT LIKE 'vibe:%'
+              )
+            )
+          )
+      ),
+      chain(turn_id) AS (
         SELECT ${turnId}
+        UNION
+        SELECT child.turn_id FROM candidates child
+        WHERE child.pending_message_id NOT LIKE 'agent-auto-resume-message:%'
         UNION
         SELECT child.turn_id FROM candidates child JOIN chain parent
           ON child.pending_message_id = 'agent-auto-resume-message:' || ${threadId} || ':' || parent.turn_id
@@ -2987,6 +3039,28 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       getBuilderContinuation: (input) =>
         builderContinuationRow(input).pipe(
           Effect.mapError(mapStoreError("VibeStore.getBuilderContinuation")),
+        ),
+      listOpenUserInputRequests: (threadId) =>
+        loadOpenUserInputRequestsForThread(threadId).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.mapError(mapStoreError("VibeStore.listOpenUserInputRequests")),
+        ),
+      hasHumanReplyAfter: ({ threadId, since }) =>
+        sql<{ readonly found: number }>`
+          SELECT 1 AS found
+          FROM projection_thread_messages
+          WHERE thread_id = ${threadId}
+            AND role = 'user'
+            AND created_at > ${since}
+            AND (input_origin IS NULL OR input_origin != 'agent-loop')
+            AND message_id NOT LIKE 'vibe:%'
+            AND message_id NOT LIKE 'agent-auto-resume-message:%'
+            AND message_id NOT LIKE 'startup-auto-resume-message:%'
+            AND message_id NOT LIKE 'response-request-nudge:%'
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.mapError(mapStoreError("VibeStore.hasHumanReplyAfter")),
         ),
       latestAssistantMessage: (input) =>
         latestAssistantRow(input).pipe(

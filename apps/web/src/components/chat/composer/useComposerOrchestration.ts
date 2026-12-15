@@ -162,6 +162,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
 
   const attachments = useComposerAttachmentsAndTransfer({
     composerDraftTarget,
+    environmentId,
     draftKey: draft.draftKey,
     activeThreadId,
     composerImages: draft.composerImages,

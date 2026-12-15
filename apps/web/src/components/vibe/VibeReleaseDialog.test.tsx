@@ -139,6 +139,7 @@ vi.mock("../ChatMarkdown", async (importOriginal) => {
 });
 
 import { CodeExternalFolderDialog } from "../code/CodeExternalFolderDialog";
+import { toastManager } from "../ui/toast";
 import { TooltipProvider } from "../ui/tooltip";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 
@@ -2431,13 +2432,26 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           "[role='group'][aria-label='Release approval mode'] button",
         ),
       );
-      await act(async () => {
-        toggleButtonsAfterReturn[1]!.click();
-      });
-      expect(fixture.noopCommand).toHaveBeenCalledWith({
-        environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, releaseApproval: "manual" },
-      });
+      const toastSpy = vi.spyOn(toastManager, "add");
+      try {
+        await act(async () => {
+          toggleButtonsAfterReturn[1]!.click();
+        });
+        expect(fixture.noopCommand).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, releaseApproval: "manual" },
+        });
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "success",
+            title: "Manual release enabled",
+            description:
+              "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
+          }),
+        );
+      } finally {
+        toastSpy.mockRestore();
+      }
     } finally {
       await act(async () => {
         root.unmount();

@@ -873,14 +873,14 @@ describe("VibeBoardPage", () => {
         await render();
         if (inBrowser) {
           const { page } = await import("vite-plus/test/browser");
-          await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+          await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
           const panel = banner()!.parentElement!;
           expect(panel.offsetWidth).toBeGreaterThan(0);
           expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
         }
         expect(banner()?.parentElement?.textContent).toContain("2 active deployments");
         expect(banner()?.parentElement?.nextElementSibling?.textContent).toContain(
-          "Nothing done yet",
+          "Nothing staged yet",
         );
         const staged = makeSnapshot({
           status: "paused",
@@ -1655,7 +1655,7 @@ describe("VibeBoardPage", () => {
         ["Needs you", "needs-you"],
         ["In progress", "working"],
         ["In review", "reviewing"],
-        ["Done", "done"],
+        ["Staged", "done"],
       ] as const;
       const items = tabs.flatMap(([, status]) =>
         Array.from({ length: 28 }, (_, index) => ({
@@ -1716,7 +1716,7 @@ describe("VibeBoardPage", () => {
       const { render, unmount } = renderBoard(container);
       try {
         await render();
-        await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+        await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
         const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
         const archive = view.element();
         const scrollport = archive.closest<HTMLElement>(boardScrollportSelector);
@@ -3318,9 +3318,9 @@ describe("VibeBoardPage", () => {
         expect(button.textContent).not.toContain("Deploying");
       }
 
-      // Done column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).
+      // Staged column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).
       const doneHeading = Array.from(container.querySelectorAll("span")).find(
-        (el) => el.textContent === "Done",
+        (el) => el.textContent === "Staged",
       );
       expect(doneHeading?.nextElementSibling?.textContent?.trim()).toBe("2");
       expect(container.textContent).toContain("Shipped archive (1)");
@@ -5295,7 +5295,7 @@ describe("VibeBoardPage", () => {
         cleanupPanel!.querySelector('section[aria-label="Kept worktrees on disk"]'),
       ).not.toBeNull();
       expect(
-        cleanupPanel!.querySelector('section[aria-label="Finished Done archive"]'),
+        cleanupPanel!.querySelector('section[aria-label="Finished Staged archive"]'),
       ).not.toBeNull();
 
       const perWorktree = cleanupPanel!.querySelectorAll<HTMLButtonElement>(
@@ -5323,7 +5323,7 @@ describe("VibeBoardPage", () => {
       });
 
       const clearDoneBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent?.includes("Clear 1 done"),
+        (btn) => btn.textContent?.includes("Clear 1 finished"),
       );
       expect(clearDoneBtn).toBeDefined();
       await act(async () => {
@@ -5393,7 +5393,7 @@ describe("VibeBoardPage", () => {
 
       const acceptMenuItem = Array.from(
         document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-      ).find((el) => el.textContent?.includes("Accept as Done"));
+      ).find((el) => el.textContent?.includes("Accept as Staged"));
       expect(acceptMenuItem).toBeDefined();
       await act(async () => acceptMenuItem!.click());
 
@@ -5538,9 +5538,9 @@ describe("VibeBoardPage", () => {
       expect(dialog!.textContent).toContain("1 active deploy");
       expect(dialog!.textContent).toContain("1 deploy-held item");
       // Clearable done count excludes the deploy-held done item (2 clearable, not 3).
-      expect(dialog!.textContent).toContain("Clear 2 done");
+      expect(dialog!.textContent).toContain("Clear 2 finished");
       expect(dialog!.textContent).toContain(
-        "1 done item linked to an active deploy hold will be kept.",
+        "1 finished item linked to an active deploy hold will be kept.",
       );
 
       // No dead-end "Remove ... clean worktrees" button when 0 clean worktrees are removable.
@@ -5963,7 +5963,7 @@ describe("VibeBoardPage", () => {
           if (width < 768) {
             const doneTab = Array.from(
               container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-            ).find((btn) => btn.firstElementChild?.textContent === "Done");
+            ).find((btn) => btn.firstElementChild?.textContent === "Staged");
             expect(doneTab).toBeDefined();
             await act(async () => doneTab!.click());
           }
@@ -5984,7 +5984,7 @@ describe("VibeBoardPage", () => {
           assertPaddedDialogAlignment(cleanupDialog!, width, [
             ":scope > div",
             'section[aria-label="Kept worktrees on disk"]',
-            'section[aria-label="Finished Done archive"]',
+            'section[aria-label="Finished Staged archive"]',
           ]);
           expect(cleanupDialog!.textContent).toContain("Owner unknown");
           const rows = cleanupDialog!.querySelectorAll("details");
@@ -6075,7 +6075,7 @@ describe("VibeBoardPage", () => {
 
           const acceptMenuItem = Array.from(
             document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-          ).find((el) => el.textContent?.includes("Accept as Done"));
+          ).find((el) => el.textContent?.includes("Accept as Staged"));
           expect(acceptMenuItem).toBeDefined();
           await act(async () => acceptMenuItem!.click());
 
@@ -9632,7 +9632,7 @@ describe("VibeBoardPage", () => {
       expect(workingHandle).not.toBeNull();
       expect(
         container.querySelector(
-          'button[aria-label="Drag Priority working blocker to Queue or Done"]',
+          'button[aria-label="Drag Priority working blocker to Queue or Staged"]',
         ),
       ).toBeNull();
 
@@ -9642,13 +9642,13 @@ describe("VibeBoardPage", () => {
       expect(reviewingHandle).not.toBeNull();
       expect(
         container.querySelector(
-          'button[aria-label="Drag Priority reviewing blocker to Queue or Done"]',
+          'button[aria-label="Drag Priority reviewing blocker to Queue or Staged"]',
         ),
       ).toBeNull();
 
-      // Needs-you mergePriority item has no drag-to-Done handle and no mobile Accept action menu.
+      // Needs-you mergePriority item has no drag-to-Staged handle and no mobile Accept action menu.
       expect(
-        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Done"]'),
+        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Staged"]'),
       ).toBeNull();
       expect(
         container.querySelector('button[aria-label="Reorder or move Priority needs-you blocker"]'),
@@ -9656,13 +9656,13 @@ describe("VibeBoardPage", () => {
 
       // Merging item has no drag handle or move/accept menu.
       expect(
-        container.querySelector('button[aria-label="Drag Currently merging ticket to Done"]'),
+        container.querySelector('button[aria-label="Drag Currently merging ticket to Staged"]'),
       ).toBeNull();
       expect(
         container.querySelector('button[aria-label="Reorder or move Currently merging ticket"]'),
       ).toBeNull();
 
-      // Mobile actions menu on priorityWorking omits "Accept as Done…".
+      // Mobile actions menu on priorityWorking omits "Accept as Staged…".
       const priorityWorkingMenuBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Reorder or move Priority working blocker"]',
       );
@@ -9672,7 +9672,7 @@ describe("VibeBoardPage", () => {
         document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
       ).map((el) => el.textContent ?? "");
       expect(menuLabels.some((label) => label.includes("Stop & return to queue"))).toBe(true);
-      expect(menuLabels.some((label) => label.includes("Accept as Done"))).toBe(false);
+      expect(menuLabels.some((label) => label.includes("Accept as Staged"))).toBe(false);
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
@@ -9699,7 +9699,7 @@ describe("VibeBoardPage", () => {
         await act(async () => eligibleMenuBtn!.click());
         const acceptMenuItem = Array.from(
           document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-        ).find((el) => el.textContent?.includes("Accept as Done"));
+        ).find((el) => el.textContent?.includes("Accept as Staged"));
         expect(acceptMenuItem).toBeDefined();
         await act(async () => acceptMenuItem!.click());
 
@@ -10161,7 +10161,7 @@ describe("VibeBoardPage", () => {
           // Narrow mobile width
           await act(async () => page.viewport(375, 760));
           await render();
-          await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+          await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
           const mobileBanner = container.querySelector<HTMLElement>(
             '[data-slot="vibe-manual-deploy-banner"]',
           )!;
@@ -10550,7 +10550,7 @@ describe("VibeBoardPage", () => {
               Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
             ).toBeLessThanOrEqual(0.5);
 
-            await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+            await act(async () => page.getByRole("tab", { name: /^Staged/ }).click());
             const mobileDoneHeader = container.querySelector<HTMLElement>(
               '[data-slot="vibe-done-column-header"]',
             )!;
@@ -10944,7 +10944,7 @@ describe("VibeBoardPage", () => {
               ids: [workingItem.itemId, workingCompactItem.itemId, waitingMergeItem.itemId],
             },
             { tab: /^In review/, ids: [reviewingItem.itemId] },
-            { tab: /^Done/, ids: [doneItem.itemId] },
+            { tab: /^Staged/, ids: [doneItem.itemId] },
           ] as const;
 
           for (const width of [320, 375] as const) {
@@ -11407,4 +11407,71 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("clears the Needs you column and stale Builder question banner once answered via Steer", async () => {
+    const pausedItem: VibeItem = {
+      ...makeItem("builder-q-item", "needs-you"),
+      title: "Fix build-and-launch timing",
+      workerThreadId: "vibe-item:builder-q-item" as ThreadId,
+      attention: {
+        kind: "owner-question",
+        message: 'The Builder asked: "Keep the existing timeout?" Answer it in the Builder chat.',
+        at: "2026-12-10T10:05:00.000Z",
+      },
+    };
+    const resumedItem: VibeItem = {
+      ...pausedItem,
+      status: "working",
+      attention: null,
+      updatedAt: "2026-12-10T10:06:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [pausedItem] }));
+    fixture.steerItem.mockImplementationOnce(async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [resumedItem] }));
+      return {
+        _tag: "Success" as const,
+        value: {
+          delivery: "thread" as const,
+          threadId: pausedItem.workerThreadId,
+          item: resumedItem,
+        },
+      };
+    });
+
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      expect(container.textContent).toContain("Needs you");
+      expect(container.textContent).toContain('The Builder asked: "Keep the existing timeout?"');
+
+      const steerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Fix build-and-launch timing"]',
+      )!;
+      await act(async () => steerBtn.click());
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(textarea, "Yes, keep the existing timeout.");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const form = textarea.closest("form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await render();
+
+      expect(fixture.steerItem).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain(
+        'The Builder asked: "Keep the existing timeout?"',
+      );
+      expect(container.textContent).toContain("Fix build-and-launch timing");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

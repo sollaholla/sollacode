@@ -41,6 +41,13 @@ const clipboardMock = {
 
 vi.mock("expo-clipboard", () => clipboardMock);
 
+const imagePickerMock = {
+  requestMediaLibraryPermissionsAsync: vi.fn(),
+  launchImageLibraryAsync: vi.fn(),
+};
+
+vi.mock("expo-image-picker", () => imagePickerMock);
+
 vi.mock("./uuid", () => ({
   uuidv4: () => "attachment-id",
 }));
@@ -49,6 +56,7 @@ import {
   convertPastedImagesToAttachments,
   isOwnedPastedImageUri,
   pasteComposerClipboard,
+  pickComposerImages,
   toUploadChatImageAttachments,
 } from "./composerImages";
 
@@ -153,5 +161,59 @@ describe("pasteComposerClipboard", () => {
     expect(result.text).toBe("move this draft");
     expect(result.images).toHaveLength(1);
     expect(result.images[0]?.dataUrl).toBe("data:image/png;base64,aGVsbG8=");
+  });
+});
+
+describe("HEIC/HEIF mobile support", () => {
+  beforeEach(() => {
+    files.clear();
+    imagePickerMock.requestMediaLibraryPermissionsAsync.mockReset();
+    imagePickerMock.launchImageLibraryAsync.mockReset();
+  });
+
+  it("preserves image/heic and image/heif MIME types for pasted URIs (including query strings)", async () => {
+    const heicUri = "file:///private/var/mobile/photos/IMG_0001.heic";
+    const heifUri = "file:///private/var/mobile/photos/IMG_0002.HEIF?rev=1";
+    files.set(heicUri, { base64: "aGVsbG8=", deleted: false });
+    files.set(heifUri, { base64: "aGVsbG8=", deleted: false });
+
+    const attachments = await convertPastedImagesToAttachments({
+      uris: [heicUri, heifUri],
+      existingCount: 0,
+    });
+
+    expect(attachments).toHaveLength(2);
+    expect(attachments[0]?.mimeType).toBe("image/heic");
+    expect(attachments[1]?.mimeType).toBe("image/heif");
+  });
+
+  it("infers image/heic and image/heif in pickComposerImages when asset.mimeType is omitted", async () => {
+    imagePickerMock.requestMediaLibraryPermissionsAsync.mockResolvedValue({ granted: true });
+    imagePickerMock.launchImageLibraryAsync.mockResolvedValue({
+      canceled: false,
+      assets: [
+        {
+          uri: "file:///photos/IMG_0100.heic",
+          fileName: "IMG_0100.heic",
+          mimeType: undefined,
+          base64: "aGVsbG8=",
+          fileSize: 5,
+        },
+        {
+          uri: "file:///photos/IMG_0101.heif",
+          fileName: "IMG_0101.heif",
+          mimeType: "",
+          base64: "aGVsbG8=",
+          fileSize: 5,
+        },
+      ],
+    });
+
+    const result = await pickComposerImages({ existingCount: 0 });
+
+    expect(result.error).toBeNull();
+    expect(result.images).toHaveLength(2);
+    expect(result.images[0]?.mimeType).toBe("image/heic");
+    expect(result.images[1]?.mimeType).toBe("image/heif");
   });
 });

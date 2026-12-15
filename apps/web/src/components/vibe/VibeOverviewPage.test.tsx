@@ -1329,16 +1329,16 @@ describe("VibeOverviewPage", () => {
         "1 release deployment in progress · Scheduler paused",
       );
 
-      // Merging card keeps Review at 0 (not merging, not readyToRelease), Done at 3, and active agents at 1.
+      // Merging card keeps Review at 0 (not merging, not readyToRelease), Staged at 3, and active agents at 1.
       const mergingCard = byTitle.get("Acme Merging")!;
       expect(mergingCard.textContent).toContain("1/ 2 agents");
       expect(mergingCard.textContent).toContain("0Review");
       expect(mergingCard.textContent).not.toContain("ready");
-      expect(mergingCard.textContent).toContain("3Done");
+      expect(mergingCard.textContent).toContain("3Staged");
 
-      // Shipped card has Done at 0 but still shows its passed-reviews summary with green check icon.
+      // Shipped card has Staged at 0 but still shows its passed-reviews summary with green check icon.
       const shippedCard = byTitle.get("Acme Shipped")!;
-      expect(shippedCard.textContent).toContain("0Done");
+      expect(shippedCard.textContent).toContain("0Staged");
       expect(shippedCard.textContent).toContain("4 passed · 1 revised");
       expect(shippedCard.querySelector("svg.text-emerald-500")).not.toBeNull();
 

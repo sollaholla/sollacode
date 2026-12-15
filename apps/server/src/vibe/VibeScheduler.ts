@@ -100,14 +100,20 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { isResponseApprovalRequestId } from "@t3tools/shared/responseApprovalPrompt";
+import { isUserQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
 import { isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
 import {
+  isChatReplySupersedeableUserInputRequestId,
   loadOpenUserInputRequestsForThread,
   userInputRequestText,
+  type OpenUserInputRequest,
 } from "../agentMode/openUserInputRequests.ts";
+import { isAgentAutoResumeMessageId } from "../orchestration/agentModeContinuation.ts";
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
@@ -516,6 +522,12 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
           event.payload.session.status !== "starting")
       );
     case "thread.turn-start-requested":
+      return (
+        isVibeSteerThreadId(event.payload.threadId) ||
+        (isVibeOwnerQuestionThread(event.payload.threadId) &&
+          !event.payload.messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX) &&
+          !isAgentAutoResumeMessageId(event.payload.messageId))
+      );
     case "thread.turn-interrupt-requested":
     case "thread.session-stop-requested":
     case "thread.unarchived":
@@ -1613,18 +1625,75 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Returns true when every open `user-input.requested` card on `threadId` is
+   * an ordinary question already superseded by a subsequent human reply in chat
+   * (or inline Vibe steer). Cleans up stale/durable open cards so
+   * `pending_user_input_count` cannot stay stuck above zero.
+   */
+  const resolveAnsweredOwnerQuestions = (
+    threadId: ThreadId,
+    open: ReadonlyArray<OpenUserInputRequest>,
+    chat: OrchestrationThreadShell,
+  ) =>
+    Effect.gen(function* () {
+      if (open.length === 0) return false;
+      if (!open.every((entry) => isChatReplySupersedeableUserInputRequestId(entry.requestId))) {
+        return false;
+      }
+      const latestCreatedAt = open[open.length - 1]!.createdAt;
+      const replied = yield* store
+        .hasHumanReplyAfter({ threadId, since: latestCreatedAt })
+        .pipe(Effect.orElseSucceed(() => false));
+      if (!replied) return false;
+      const threadIdle = !vibeThreadHasActiveTurn(chat);
+      const createdAt = yield* nowIso;
+      for (const entry of open) {
+        const isDurable =
+          isResponseApprovalRequestId(entry.requestId) ||
+          isUserQuestionRequestId(entry.requestId) ||
+          isAsyncQuestionRequestId(entry.requestId);
+        if (!threadIdle && !isDurable) continue;
+        yield* engine
+          .dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make(`vibe-chat-reply-resolved:${entry.requestId}`),
+            threadId,
+            activity: {
+              id: EventId.make(`vibe-chat-reply-resolved:${entry.requestId}`),
+              tone: "info",
+              kind: "user-input.resolved",
+              summary: "Answered in chat",
+              payload: {
+                requestId: entry.requestId,
+                answers: {},
+              },
+              turnId: null,
+              createdAt,
+            },
+            createdAt,
+          })
+          .pipe(Effect.ignoreCause({ log: false }));
+      }
+      return true;
+    });
+
   /** When the projection lost the card's row, its age counts from first sight. */
   const ownerQuestionFirstSeen = new Map<string, number>();
   /**
    * The oldest question card open in a Vibe chat, once it has waited past
-   * {@link VIBE_OWNER_QUESTION_BOUND_MS}; null while it is younger.
+   * {@link VIBE_OWNER_QUESTION_BOUND_MS}; null while it is younger; or
+   * `"answered"` when a direct human chat reply / steer already superseded it.
    */
-  const openOwnerQuestion = (threadId: ThreadId, now: number) =>
-    Effect.gen(function* (): Effect.fn.Return<OwnerQuestion | null> {
-      const open = yield* loadOpenUserInputRequestsForThread(threadId).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-        Effect.orElseSucceed(() => []),
-      );
+  const openOwnerQuestion = (threadId: ThreadId, now: number, chat: OrchestrationThreadShell) =>
+    Effect.gen(function* (): Effect.fn.Return<OwnerQuestion | "answered" | null> {
+      const open = yield* store
+        .listOpenUserInputRequests(threadId)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OpenUserInputRequest>));
+      if (open.length > 0 && (yield* resolveAnsweredOwnerQuestions(threadId, open, chat))) {
+        ownerQuestionFirstSeen.delete(threadId);
+        return "answered" as const;
+      }
       const oldest = open[0];
       let since = oldest ? Date.parse(oldest.createdAt) : Number.NaN;
       if (Number.isFinite(since)) {
@@ -1658,10 +1727,15 @@ export const make = Effect.gen(function* () {
       const chat = shell.success.value;
       // A card waiting on the owner holds the chat whatever its prompt is doing:
       // the prompt may be the turn that asked, or queued behind it unstarted.
+      let ownerQuestionAnsweredInChat = false;
       if (chat.hasPendingUserInput && isVibeOwnerQuestionThread(input.threadId)) {
-        settleSeen.delete(input.threadId);
-        const question = yield* openOwnerQuestion(input.threadId, now);
-        return question === null ? { kind: "busy" } : { kind: "busy", ownerQuestion: question };
+        const question = yield* openOwnerQuestion(input.threadId, now, chat);
+        if (question === "answered") {
+          ownerQuestionAnsweredInChat = true;
+        } else {
+          settleSeen.delete(input.threadId);
+          return question === null ? { kind: "busy" } : { kind: "busy", ownerQuestion: question };
+        }
       }
       ownerQuestionFirstSeen.delete(input.threadId);
       const receipt = yield* store
@@ -1718,7 +1792,7 @@ export const make = Effect.gen(function* () {
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
         shellHasLiveBackgroundTasks(chat, now) ||
-        chat.hasPendingUserInput ||
+        (chat.hasPendingUserInput && !ownerQuestionAnsweredInChat) ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId));
       if (waiting) {
@@ -1734,11 +1808,13 @@ export const make = Effect.gen(function* () {
         turn.turnId !== null &&
         turn.turnId !== latest.turnId
       ) {
+        const rawItemId = itemIdOfVibeThread(input.threadId);
         const continuation = yield* store
           .getBuilderContinuation({
             threadId: input.threadId,
             turnId: turn.turnId,
             since: turn.requestedAt,
+            ...(rawItemId ? { itemId: VibeItemId.make(rawItemId) } : {}),
           })
           .pipe(Effect.result);
         if (continuation._tag === "Failure") return { kind: "busy" };
@@ -4205,7 +4281,7 @@ export const make = Effect.gen(function* () {
             ? alreadyApproved || item.mergePriority
               ? `Passed re-review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Resuming release into ${effectiveTargetBranch ?? "base branch"}.`
               : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
-            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Done on its worktree — ready for Release.`,
+            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Staged on its worktree — ready for Release.`,
         );
         if (saved.status === "ready-to-release") {
           yield* settleDoneItemThreads(saved);
@@ -5324,7 +5400,7 @@ export const make = Effect.gen(function* () {
           yield* note(
             item,
             noChanges
-              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked Done and skipped deployment.`
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked complete and skipped deployment.`
               : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (saved !== null) {
@@ -6705,7 +6781,7 @@ export const make = Effect.gen(function* () {
       const waiting = items.filter(
         (item) =>
           canReconcileNeedsYou(item) &&
-          !item.deployRecovery?.manual &&
+          (!item.deployRecovery?.manual || item.attention?.kind === "owner-question") &&
           // Answered owner questions already have a live Builder session running, and
           // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
@@ -6807,15 +6883,32 @@ export const make = Effect.gen(function* () {
         if (item.workerThreadId === null) continue;
         const builderDispatch = item.attention?.kind === "dispatch-failed";
         const ownerQuestion = item.attention?.kind === "owner-question";
+        const ownerQuestionIsClosed = (
+          askingThreadId: ThreadId,
+          askingShell: Option.Option<OrchestrationThreadShell>,
+        ) =>
+          Effect.gen(function* () {
+            if (Option.isNone(askingShell) || !askingShell.value.hasPendingUserInput) {
+              return true;
+            }
+            const open = yield* store
+              .listOpenUserInputRequests(askingThreadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (open === null) return false;
+            if (open.length === 0) return true;
+            return yield* resolveAnsweredOwnerQuestions(askingThreadId, open, askingShell.value);
+          });
+
         if (ownerQuestion && item.activeReviewId !== null) {
           const reviewId = VibeReviewId.make(item.activeReviewId);
           const parked = yield* store.getReview(reviewId).pipe(Effect.result);
           if (parked._tag === "Failure" || Option.isNone(parked.success)) continue;
+          const reviewerThreadId = parked.success.value.reviewerThreadId;
           const asking = yield* projections
-            .getThreadShellById(parked.success.value.reviewerThreadId)
+            .getThreadShellById(reviewerThreadId)
             .pipe(Effect.result);
           if (asking._tag === "Failure") continue;
-          if (Option.isSome(asking.success) && asking.success.value.hasPendingUserInput) continue;
+          if (!(yield* ownerQuestionIsClosed(reviewerThreadId, asking.success))) continue;
           const reopened = yield* boards
             .withLock(
               store.withTransaction(
@@ -6830,7 +6923,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.mapError(storeFailure("reopening the review")));
           if (reopened !== null) {
-            settleSeen.delete(parked.success.value.reviewerThreadId);
+            settleSeen.delete(reviewerThreadId);
             yield* boards.changed(item.projectId);
             yield* note(reopened.item, "The question is closed. The review continues.");
           }
@@ -6838,14 +6931,14 @@ export const make = Effect.gen(function* () {
         }
         if (ownerQuestion) {
           // The chat that asked: the Advisor while it consults, else the Builder.
-          const asking = yield* projections
-            .getThreadShellById(item.advisorThreadId ?? item.workerThreadId)
-            .pipe(Effect.result);
+          const askingThreadId = item.advisorThreadId ?? item.workerThreadId;
+          const asking = yield* projections.getThreadShellById(askingThreadId).pipe(Effect.result);
           // A failed read proves nothing; wait for the next poll.
           if (asking._tag === "Failure") continue;
-          // Answered, settled without an answer (stale after a restart), or the
-          // chat is gone: back to work either way, where the normal checks take over.
-          if (Option.isNone(asking.success) || !asking.success.value.hasPendingUserInput) {
+          // Answered (via card, direct chat reply, or Steer), settled without
+          // an answer (stale after a restart), or the chat is gone: back to
+          // work either way, where the normal checks take over.
+          if (yield* ownerQuestionIsClosed(askingThreadId, asking.success)) {
             const saved = yield* patchItem(item, (latest, now) =>
               canReconcileNeedsYou(latest) &&
               latest.attention?.kind === "owner-question" &&
@@ -6860,6 +6953,7 @@ export const make = Effect.gen(function* () {
             );
             if (saved !== null) {
               settleSeen.delete(item.workerThreadId);
+              settleSeen.delete(askingThreadId);
               yield* note(saved, "The question is closed. Back to work.");
             }
           }

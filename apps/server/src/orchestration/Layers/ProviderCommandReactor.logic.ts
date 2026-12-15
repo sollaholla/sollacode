@@ -8,6 +8,7 @@ import {
   ASK_FEWER_QUESTIONS_NOTE,
   VIBE_WORKTREE_QUESTION_NOTE,
   formatUserInputResponseQuestion,
+  USER_INPUT_RESPONSE_ID_PREFIX,
   USER_INPUT_RESPONSE_PREFIX,
 } from "@t3tools/shared/userMessagePresentation";
 import { getProviderOrchestrationCapabilities } from "../../provider/providerCapabilities.ts";
@@ -26,7 +27,10 @@ import {
   type ProviderInteractionMode,
   UserInputQuestion,
 } from "@t3tools/contracts";
-import { actionApprovalAnswerFromUnknown } from "@t3tools/shared/actionApproval";
+import {
+  ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
+  actionApprovalAnswerFromUnknown,
+} from "@t3tools/shared/actionApproval";
 import {
   contactChangeAnswerFromUnknown,
   parseContactChangeRequest,
@@ -37,20 +41,30 @@ import {
   parseCredentialRequest,
 } from "@t3tools/shared/credentialRequest";
 import {
+  isStaleUserInputFailureDetail,
   isUnknownPendingApprovalDetail,
   isUnknownPendingUserInputDetail,
 } from "@t3tools/shared/pendingRequests";
 import {
   isResponseApprovalRequestId,
+  isResponseApprovalResponseMessageId,
   parseResponseApprovalPrompt,
+  RESPONSE_APPROVAL_QUESTION_ID,
   responseApprovalAnswerFromUnknown,
   type ResponseApprovalAnswer,
   type ResponseApprovalPrompt,
 } from "@t3tools/shared/responseApprovalPrompt";
+import {
+  isUserQuestionRequestId,
+  USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX,
+} from "@t3tools/shared/userQuestionPrompt";
 import { WORKTREE_BRANCH_PREFIX } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
+
+import { isChatReplySupersedeableUserInputRequestId } from "../../agentMode/openUserInputRequests.ts";
+import { isAsyncQuestionRequestId } from "../../provider/asyncQuestions.ts";
 
 import {
   ProviderAdapterRequestError,
@@ -720,6 +734,76 @@ export function findOpenResponseApprovalRequestIds(
     }
   }
   return [...open];
+}
+
+export interface OpenChatReplyUserInputRequest {
+  readonly requestId: string;
+  readonly kind: "response-approval" | "durable-question" | "provider-question";
+  readonly questionIds: ReadonlyArray<string>;
+}
+
+/**
+ * Whether `messageId` is a server-generated continuation message carrying an
+ * answer that was already submitted through a structured user-input card.
+ */
+export function isUserInputContinuationMessageId(messageId: string): boolean {
+  return (
+    isResponseApprovalResponseMessageId(messageId) ||
+    messageId.startsWith(USER_QUESTION_RESPONSE_MESSAGE_ID_PREFIX) ||
+    messageId.startsWith(ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX) ||
+    messageId.startsWith(USER_INPUT_RESPONSE_ID_PREFIX)
+  );
+}
+
+/**
+ * Unresolved question cards on a thread that a direct human chat reply (or
+ * inline Vibe steer) supersedes. Excludes sensitive non-question cards such as
+ * external action approvals, credential prompts, and contact changes.
+ */
+export function findOpenChatReplyUserInputRequests(
+  activities: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>,
+): ReadonlyArray<OpenChatReplyUserInputRequest> {
+  const open = new Map<string, OpenChatReplyUserInputRequest>();
+  for (const activity of activities) {
+    if (typeof activity.payload !== "object" || activity.payload === null) continue;
+    const payload = activity.payload as Record<string, unknown>;
+    const requestId = payload.requestId;
+    if (typeof requestId !== "string" || !isChatReplySupersedeableUserInputRequestId(requestId)) {
+      continue;
+    }
+    if (activity.kind === "user-input.requested") {
+      const decoded = decodeDurableUserInputQuestions(payload.questions);
+      const questionIds = decoded._tag === "Some" ? decoded.value.map((q) => q.id) : [];
+      const kind: OpenChatReplyUserInputRequest["kind"] = isResponseApprovalRequestId(requestId)
+        ? "response-approval"
+        : isUserQuestionRequestId(requestId) || isAsyncQuestionRequestId(requestId)
+          ? "durable-question"
+          : "provider-question";
+      open.set(requestId, { requestId, kind, questionIds });
+    } else if (activity.kind === "user-input.resolved") {
+      open.delete(requestId);
+    } else if (
+      activity.kind === "provider.user-input.respond.failed" &&
+      isStaleUserInputFailureDetail(typeof payload.detail === "string" ? payload.detail : undefined)
+    ) {
+      open.delete(requestId);
+    }
+  }
+  return [...open.values()];
+}
+
+/** Shapes a free-form chat reply into the answer map expected by question cards and adapters. */
+export function buildChatReplyUserInputAnswers(
+  request: OpenChatReplyUserInputRequest,
+  text: string,
+): Record<string, string> {
+  if (request.kind === "response-approval") {
+    return { [RESPONSE_APPROVAL_QUESTION_ID]: text };
+  }
+  if (request.questionIds.length > 0) {
+    return Object.fromEntries(request.questionIds.map((id) => [id, text]));
+  }
+  return { answer: text };
 }
 
 export function responseApprovalContinuationMessage(input: {

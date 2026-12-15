@@ -1,4 +1,4 @@
-import { WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
+import { IMAGE_CONVERT_ROUTE_PATH, WEB_PAGE_LIFECYCLE_PATH } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -237,6 +237,7 @@ const CROSS_ORIGIN_REMOTE_API_EXACT_PATHS = new Set<string>([
   "/api/auth/clients",
   "/api/auth/clients/revoke",
   "/api/auth/clients/revoke-others",
+  IMAGE_CONVERT_ROUTE_PATH,
   WEB_PAGE_LIFECYCLE_PATH,
 ]);
 

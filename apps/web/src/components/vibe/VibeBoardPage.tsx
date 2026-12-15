@@ -638,7 +638,7 @@ function TicketChatModeSetting({
                 className="max-w-72 leading-snug"
               >
                 Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
-                prompt cache stays warm, settling once when Done.
+                prompt cache stays warm, settling once when Staged.
               </TooltipPopup>
             </Tooltip>
             <Tooltip disabled={showInlineHelp}>
@@ -1862,9 +1862,9 @@ function DraggableActiveCard({
   });
   const dragHandleLabel = isActiveStatus
     ? canAcceptToDone
-      ? `Drag ${item.title} to Queue or Done`
+      ? `Drag ${item.title} to Queue or Staged`
       : `Drag ${item.title} to Queue`
-    : `Drag ${item.title} to Done`;
+    : `Drag ${item.title} to Staged`;
   return (
     <div
       ref={setNodeRef}
@@ -1976,7 +1976,7 @@ function DoneDropColumn({
       <div className={COLUMN_BODY_CLASS}>
         {draggingAcceptableItem ? (
           <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-            Drop here to accept as Done
+            Drop here to accept as Staged
           </div>
         ) : null}
         {children}
@@ -3678,7 +3678,7 @@ export function VibeBoardPage({
     let uploads: ReadonlyArray<UploadChatImageAttachment>;
     let rejectedReason: string | null;
     try {
-      const result = await readImageFilesToUploads(files, initialRemaining);
+      const result = await readImageFilesToUploads(files, initialRemaining, { environmentId });
       uploads = result.uploads;
       rejectedReason = result.rejectedReason;
     } catch (error) {
@@ -4607,7 +4607,7 @@ export function VibeBoardPage({
       : []),
     { key: "in-progress", label: "In progress", count: columns.inProgress.length },
     { key: "in-review", label: "In review", count: columns.inReview.length },
-    { key: "done", label: "Done", count: columns.done.length },
+    { key: "done", label: "Staged", count: columns.done.length },
   ];
 
   const columnPanelProps = (key: MobileColumnKey) =>
@@ -6889,7 +6889,7 @@ export function VibeBoardPage({
                                   ? [
                                       {
                                         id: "accept-done",
-                                        label: "Accept as Done…",
+                                        label: "Accept as Staged…",
                                         icon: <CheckCircle2Icon className="size-4" />,
                                         onSelect: () => setPendingDoneDropItem(item),
                                       },
@@ -7015,7 +7015,7 @@ export function VibeBoardPage({
                               ? [
                                   {
                                     id: "accept-done",
-                                    label: "Accept as Done…",
+                                    label: "Accept as Staged…",
                                     icon: <CheckCircle2Icon className="size-4" />,
                                     separatorBefore: true,
                                     onSelect: () => setPendingDoneDropItem(item),
@@ -7102,7 +7102,7 @@ export function VibeBoardPage({
                                 ? [
                                     {
                                       id: "accept-done",
-                                      label: "Accept as Done…",
+                                      label: "Accept as Staged…",
                                       icon: <CheckCircle2Icon className="size-4" />,
                                       separatorBefore: true,
                                       onSelect: () => setPendingDoneDropItem(item),
@@ -7139,7 +7139,7 @@ export function VibeBoardPage({
                         <div className="hidden min-w-0 items-center gap-2 md:flex">
                           <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
-                            Done
+                            Staged
                           </span>
                           <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
                             {columns.done.length}
@@ -7183,8 +7183,8 @@ export function VibeBoardPage({
                               </TooltipTrigger>
                               <TooltipPopup>
                                 {releaseApproval === "auto"
-                                  ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
-                                  : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                  ? "Auto-merge (default): Staged items enter the Release workflow automatically. Click to hold Staged items on their worktrees until you release."
+                                  : "Manual release: Staged items stay on their worktrees until you ship a Release. Click to auto-merge."}
                               </TooltipPopup>
                             </Tooltip>
                             <Tooltip>
@@ -7363,8 +7363,8 @@ export function VibeBoardPage({
                         icon={<LayersIcon className="size-4" />}
                         title={
                           columns.shippedArchive.length > 0
-                            ? "All Done items shipped"
-                            : "Nothing done yet"
+                            ? "All staged items shipped"
+                            : "Nothing staged yet"
                         }
                         description={
                           snapshot?.usesWorktrees
@@ -7408,9 +7408,9 @@ export function VibeBoardPage({
                                     onClick={() => setCleanupDialogOpen(true)}
                                     aria-label={
                                       keptWorktreeCount > 0
-                                        ? `Clean up Done archive and ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
+                                        ? `Clean up Staged archive and ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"}`
                                         : clearableDoneCount
-                                          ? "Clean up Done archive"
+                                          ? "Clean up Staged archive"
                                           : "Worktree storage"
                                     }
                                     className={cn(
@@ -7436,8 +7436,8 @@ export function VibeBoardPage({
                               </TooltipTrigger>
                               <TooltipPopup>
                                 {keptWorktreeCount > 0
-                                  ? `Inspect ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} or clear finished Done items safely.`
-                                  : "Inspect worktree sizes and manage finished Done items."}
+                                  ? `Inspect ${keptWorktreeCount} kept ${keptWorktreeCount === 1 ? "worktree" : "worktrees"} or clear finished items safely.`
+                                  : "Inspect worktree sizes and manage finished items."}
                               </TooltipPopup>
                             </Tooltip>
                           ) : null}
@@ -8064,7 +8064,7 @@ export function VibeBoardPage({
 
                   {clearableDoneCount > 0 || heldDoneCount > 0 ? (
                     <section
-                      aria-label="Finished Done archive"
+                      aria-label="Finished Staged archive"
                       className="rounded-xl bg-muted/30 p-3 ring-1 ring-inset ring-foreground/10"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -8079,8 +8079,8 @@ export function VibeBoardPage({
                           </p>
                           {heldDoneCount > 0 ? (
                             <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                              {heldDoneCount} done {heldDoneCount === 1 ? "item" : "items"} linked
-                              to an active deploy hold will be kept.
+                              {heldDoneCount} finished {heldDoneCount === 1 ? "item" : "items"}{" "}
+                              linked to an active deploy hold will be kept.
                             </p>
                           ) : null}
                           {dirtyKeptDetails.length > 0 ? (
@@ -8097,7 +8097,7 @@ export function VibeBoardPage({
                             disabled={busy}
                             onClick={() => void handleClearDone()}
                           >
-                            {clearingDone ? "Clearing…" : `Clear ${clearableDoneCount} done`}
+                            {clearingDone ? "Clearing…" : `Clear ${clearableDoneCount} finished`}
                           </Button>
                         ) : null}
                       </div>
@@ -8222,7 +8222,7 @@ export function VibeBoardPage({
                     <span className="min-w-0 wrap-anywhere">
                       {graded
                         ? `Accept Round ${graded.round}${lowest ? ` (min ${lowest})` : ""} for “${targetItem.title}”?`
-                        : `Accept “${targetItem.title}” as Done?`}
+                        : `Accept “${targetItem.title}” as Staged?`}
                     </span>
                   </DialogTitle>
                   <DialogDescription className="text-xs leading-relaxed">
@@ -8298,13 +8298,13 @@ export function VibeBoardPage({
                           setPendingDoneDropItem(null);
                           toastManager.add({
                             type: "success",
-                            title: graded ? `Accepted Round ${graded.round}` : "Accepted as Done",
+                            title: graded ? `Accepted Round ${graded.round}` : "Accepted as Staged",
                             description:
                               result.value.status === "merging"
                                 ? "Queued for Auto-merge into the target branch."
                                 : result.value.status === "ready-to-release"
                                   ? "Staged in Release for final shipping."
-                                  : "Moved to Done.",
+                                  : "Moved to Staged.",
                           });
                         }
                       } finally {
@@ -8563,7 +8563,7 @@ export function VibeBoardPage({
             <input
               ref={createAttachmentInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               multiple
               className="hidden"
               disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
