@@ -2309,7 +2309,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("opens the safe-area-aware New Vibe dialog without focusing text inputs and sizes textareas for multi-line placeholders", async () => {
+  it("focuses primary inputs on desktop while avoiding auto-focus on coarse pointers, and sizes textareas with keyboard-open bounds", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
 
     const container = document.createElement("div");
@@ -2331,15 +2331,18 @@ describe("VibeBoardPage", () => {
       expect(dialogPopup?.classList.contains("max-sm:pb-(--dialog-bottom-safe-area)")).toBe(true);
       expect(autoTextarea).not.toBeNull();
 
-      // Wait for Base UI's rAF-scheduled initialFocus and assert focus lands directly on dialogPopup.
+      // Desktop/fine-pointer opens focus the primary text input comfortably.
       await vi.waitFor(() => {
-        expect(document.activeElement).toBe(dialogPopup);
+        expect(document.activeElement).toBe(autoTextarea);
       });
-      expect(document.activeElement).not.toBe(autoTextarea);
 
-      // Immediate Escape from popup focus dismisses the dialog cleanly.
+      // Description and label avoid desktop-only ⌘V copy.
+      const description = document.querySelector<HTMLElement>('[data-slot="dialog-description"]');
+      expect(description?.textContent).not.toContain("⌘V");
+
+      // Immediate Escape from the textarea dismisses the dialog cleanly.
       await act(async () => {
-        dialogPopup?.dispatchEvent(
+        autoTextarea?.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
         );
       });
@@ -2347,7 +2350,42 @@ describe("VibeBoardPage", () => {
         expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
       });
 
-      // Reopening the dialog again focuses the popup container, never a text input.
+      // On coarse-pointer/touch devices, opening the dialog focuses the popup container so the soft keyboard does not jump open.
+      const originalMatchMedia = window.matchMedia.bind(window);
+      const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? {
+              ...originalMatchMedia(query),
+              matches: true,
+              media: query,
+            }
+          : originalMatchMedia(query),
+      );
+      try {
+        await act(async () => {
+          addButton?.click();
+        });
+        const coarsePopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+        const coarseAutoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+        expect(coarsePopup).not.toBeNull();
+        expect(coarseAutoTextarea).not.toBeNull();
+        await vi.waitFor(() => {
+          expect(document.activeElement).toBe(coarsePopup);
+        });
+        expect(document.activeElement).not.toBe(coarseAutoTextarea);
+        await act(async () => {
+          coarsePopup?.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+          );
+        });
+        await vi.waitFor(() => {
+          expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+        });
+      } finally {
+        matchMediaSpy.mockRestore();
+      }
+
+      // Reopening on desktop focuses the Auto textarea again.
       await act(async () => {
         addButton?.click();
       });
@@ -2356,16 +2394,24 @@ describe("VibeBoardPage", () => {
       expect(reopenedPopup).not.toBeNull();
       expect(reopenedAutoTextarea).not.toBeNull();
       await vi.waitFor(() => {
-        expect(document.activeElement).toBe(reopenedPopup);
+        expect(document.activeElement).toBe(reopenedAutoTextarea);
       });
 
-      // Request textarea has responsive min-height, scrollable max-height, fine-pointer resize, and no inline minHeight.
+      // Request textarea has responsive min-height, keyboard-open height caps, overscroll-contain, fine-pointer resize, and no inline minHeight.
       expect(reopenedAutoTextarea?.hasAttribute("autofocus")).toBe(false);
+      expect(reopenedAutoTextarea?.getAttribute("enterkeyhint")).toBe("enter");
       expect(reopenedAutoTextarea?.className).toContain("min-w-0");
       expect(reopenedAutoTextarea?.className).toContain("min-h-28");
-      expect(reopenedAutoTextarea?.className).toContain("max-sm:min-h-28");
+      expect(reopenedAutoTextarea?.className).toContain("max-sm:min-h-24");
       expect(reopenedAutoTextarea?.className).toContain("max-h-72");
+      expect(reopenedAutoTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:min-h-20",
+      );
+      expect(reopenedAutoTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:max-h-36",
+      );
       expect(reopenedAutoTextarea?.className).toContain("overflow-y-auto");
+      expect(reopenedAutoTextarea?.className).toContain("overscroll-contain");
       expect(reopenedAutoTextarea?.className).toContain("resize-none");
       expect(reopenedAutoTextarea?.className).toContain("sm:pointer-fine:resize-y");
       expect(reopenedAutoTextarea?.style.minHeight).toBe("");
@@ -2455,12 +2501,20 @@ describe("VibeBoardPage", () => {
         manualTab?.focus();
       });
 
-      // Manual description textarea also preserves responsive min-height, fine-pointer resize, and scrollable expansion.
+      // Manual description textarea also preserves responsive min-height, keyboard-open bounds, fine-pointer resize, and scrollable expansion.
+      expect(descriptionTextarea?.getAttribute("enterkeyhint")).toBe("enter");
       expect(descriptionTextarea?.className).toContain("min-w-0");
       expect(descriptionTextarea?.className).toContain("min-h-26");
-      expect(descriptionTextarea?.className).toContain("max-sm:min-h-24");
+      expect(descriptionTextarea?.className).toContain("max-sm:min-h-22");
       expect(descriptionTextarea?.className).toContain("max-h-72");
+      expect(descriptionTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:min-h-18",
+      );
+      expect(descriptionTextarea?.className).toContain(
+        "max-md:[[data-keyboard-open=true]_&]:max-h-32",
+      );
       expect(descriptionTextarea?.className).toContain("overflow-y-auto");
+      expect(descriptionTextarea?.className).toContain("overscroll-contain");
       expect(descriptionTextarea?.className).toContain("resize-none");
       expect(descriptionTextarea?.className).toContain("sm:pointer-fine:resize-y");
       expect(descriptionTextarea?.style.minHeight).toBe("");
@@ -2495,6 +2549,448 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("renders inline pasted-attachment feedback inside the composer, supports removal, and handles keyboard ergonomics in both Auto and Manual modes", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const provider: ServerProvider = {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [astraModel],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      expect(addButton).toBeDefined();
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const autoComposer = document.querySelector<HTMLElement>(
+        '[data-slot="vibe-request-composer"]',
+      );
+      const autoTextarea = autoComposer?.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoComposer).not.toBeNull();
+      expect(autoTextarea).not.toBeNull();
+
+      // Desktop-only paste hint is gated behind fine-pointer media query.
+      const desktopHint = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-desktop-hint"]',
+      );
+      expect(desktopHint?.className).toContain("hidden");
+      expect(desktopHint?.className).toContain("sm:pointer-fine:inline");
+
+      // Mobile keyboard-open compact toggle for Auto-route model & account exists and toggles expansion cleanly.
+      const modelToggle = document.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-auto-model-compact-toggle"]',
+      );
+      const modelControls = document.querySelector<HTMLElement>("#vibe-auto-model-controls");
+      expect(modelToggle).not.toBeNull();
+      expect(modelToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(modelToggle?.getAttribute("aria-controls")).toBe("vibe-auto-model-controls");
+      expect(modelToggle?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(modelControls?.className).toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+      await act(async () => {
+        modelToggle?.click();
+      });
+      expect(modelToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(modelControls?.className).not.toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+
+      // Paste an image directly while typing in Auto mode -> renders inside the composer with live count, visual pill, and role="status".
+      const autoImage = new File([new Uint8Array([1, 2, 3, 4])], "bridge-glitch.png", {
+        type: "image/png",
+      });
+      const autoPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(autoPaste, "clipboardData", {
+        value: { files: [autoImage], items: [] },
+      });
+      await act(async () => {
+        autoTextarea?.dispatchEvent(autoPaste);
+      });
+
+      await vi.waitFor(() => {
+        const strip = autoComposer?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachments"]',
+        );
+        expect(strip).not.toBeNull();
+        const chip = strip?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        expect(chip).not.toBeNull();
+        expect(chip?.dataset.recent).toBe("true");
+        const previewImg = chip?.querySelector<HTMLImageElement>("img");
+        expect(previewImg?.alt).toBe("bridge-glitch.png");
+        expect(previewImg?.src).toContain("data:image/png");
+        expect(chip?.textContent).toContain("bridge-glitch.png");
+        const removeBtn = chip?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove bridge-glitch.png"]',
+        );
+        expect(removeBtn).not.toBeNull();
+        expect(removeBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      });
+
+      const countPill = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-attachment-count"]',
+      );
+      expect(countPill?.textContent).toBe(`1/${VIBE_MAX_ITEM_ATTACHMENTS}`);
+      const feedbackPill = autoComposer?.querySelector<HTMLElement>(
+        '[data-slot="vibe-composer-attachment-feedback"]',
+      );
+      expect(feedbackPill?.textContent).toContain("Pasted bridge-glitch.png");
+      const statusRegion = autoComposer?.querySelector<HTMLElement>('[role="status"]');
+      expect(statusRegion?.textContent).toContain(
+        `Pasted bridge-glitch.png (1 of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+      );
+
+      // Removing the pasted attachment clears the chip, clears stale feedback pill, and announces removal.
+      const removeAutoBtn = autoComposer?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove bridge-glitch.png"]',
+      );
+      await act(async () => {
+        removeAutoBtn?.click();
+      });
+      expect(autoComposer?.querySelector('[data-slot="vibe-composer-attachments"]')).toBeNull();
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]'),
+      ).toBeNull();
+      expect(statusRegion?.textContent).toContain("Removed bridge-glitch.png");
+
+      // Switch to Manual tab and verify Enter navigation, inline attachment paste/removal, and compact Type/Priority toggle.
+      const manualTab = document.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
+      await act(async () => {
+        manualTab?.click();
+      });
+
+      const manualTitleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      const manualComposer = document.querySelector<HTMLElement>(
+        '[data-slot="vibe-request-composer"]',
+      );
+      const manualDescription =
+        manualComposer?.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+      expect(manualTitleInput).not.toBeNull();
+      expect(manualDescription).not.toBeNull();
+
+      // Plain Enter in Title moves focus cleanly to the Brief textarea without submitting.
+      await act(async () => {
+        manualTitleInput?.focus();
+        manualTitleInput?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.activeElement).toBe(manualDescription);
+      expect(fixture.createItem).not.toHaveBeenCalled();
+
+      // Mobile keyboard-open toggle for Type & Priority works and stays compact.
+      const metaToggle = document.querySelector<HTMLButtonElement>(
+        '[data-slot="vibe-manual-meta-compact-toggle"]',
+      );
+      const metaControls = document.querySelector<HTMLElement>("#vibe-manual-meta-controls");
+      expect(metaToggle).not.toBeNull();
+      expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(metaToggle?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(metaControls?.className).toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+      await act(async () => {
+        metaToggle?.click();
+      });
+      expect(metaToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(metaControls?.className).not.toContain("max-md:[[data-keyboard-open=true]_&]:hidden");
+
+      // Paste an image into Manual Brief textarea -> inline strip & status feedback render inside the Manual composer.
+      const manualImage = new File([new Uint8Array([9, 8, 7, 6])], "manual-spec.png", {
+        type: "image/png",
+      });
+      const manualPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(manualPaste, "clipboardData", {
+        value: { files: [manualImage], items: [] },
+      });
+      await act(async () => {
+        manualDescription?.dispatchEvent(manualPaste);
+      });
+
+      await vi.waitFor(() => {
+        const chip = manualComposer?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        expect(chip?.textContent).toContain("manual-spec.png");
+      });
+      expect(
+        manualComposer?.querySelector('[data-slot="vibe-composer-attachment-count"]')?.textContent,
+      ).toBe(`1/${VIBE_MAX_ITEM_ATTACHMENTS}`);
+      expect(
+        manualComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')
+          ?.textContent,
+      ).toContain("Pasted manual-spec.png");
+      expect(manualComposer?.querySelector('[role="status"]')?.textContent).toContain(
+        "Pasted manual-spec.png",
+      );
+
+      // Ctrl+Enter submits Manual item with the attached image (and skips during IME composition).
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(manualTitleInput, "Fix composer scroll");
+        manualTitleInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        manualDescription?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ctrlKey: true,
+            isComposing: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(fixture.createItem).not.toHaveBeenCalled();
+
+      await act(async () => {
+        manualDescription?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(fixture.createItem).toHaveBeenCalledTimes(1);
+      });
+      const createdPayload = fixture.createItem.mock.calls[0]?.[0] as {
+        readonly input?: {
+          readonly title?: string;
+          readonly attachments?: ReadonlyArray<{ name: string }>;
+        };
+      };
+      expect(createdPayload?.input?.title).toBe("Fix composer scroll");
+      expect(createdPayload?.input?.attachments?.map((a) => a.name)).toEqual(["manual-spec.png"]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the New Vibe composer, pasted attachment strip, and submit action visible above the mobile keyboard in Auto and Manual modes across light and dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      const visualViewport = window.visualViewport;
+      if (!visualViewport) throw new Error("VisualViewport is required for this browser test");
+      const vvHeight = vi.spyOn(visualViewport, "height", "get");
+      const vvOffsetTop = vi.spyOn(visualViewport, "offsetTop", "get");
+      const wasDark = document.documentElement.classList.contains("dark");
+
+      const instanceId = ProviderInstanceId.make("codex");
+      const provider: ServerProvider = {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-10T12:00:00.000Z",
+        models: [astraModel],
+        slashCommands: [],
+        skills: [],
+      };
+      fixture.configs.set(ENV_ID, { providers: [provider], environment: { label: "Studio Mac" } });
+      const baseSnapshot = makeSnapshot({ items: [], usesWorktrees: true });
+      fixture.boardResult = AsyncResult.success({
+        ...baseSnapshot,
+        board: { ...baseSnapshot.board, keepWorktreeDefault: false },
+      });
+
+      const container = document.createElement("div");
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const setVisualViewport = async (top: number, heightPx: number) => {
+        vvHeight.mockReturnValue(heightPx);
+        vvOffsetTop.mockReturnValue(top);
+        await act(async () => {
+          visualViewport.dispatchEvent(new Event("resize"));
+          await new Promise(requestAnimationFrame);
+        });
+      };
+
+      try {
+        await import("../../index.css");
+        await page.viewport(375, 812);
+        document.documentElement.classList.toggle("dark", false);
+        await render();
+
+        const openBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("New"),
+        );
+        expect(openBtn).toBeDefined();
+        await act(async () => {
+          openBtn?.click();
+        });
+
+        const dialogViewport = document.querySelector<HTMLElement>('[data-slot="dialog-viewport"]');
+        const popup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+        expect(dialogViewport).not.toBeNull();
+        expect(popup).not.toBeNull();
+
+        // Simulate mobile soft keyboard reducing visualViewport height to 380px.
+        const keyboardViewportHeight = 380;
+        await setVisualViewport(0, keyboardViewportHeight);
+        await vi.waitFor(() => {
+          expect(dialogViewport?.getAttribute("data-keyboard-open")).toBe("true");
+        });
+
+        // Auto mode: secondary chrome collapses behind compact model toggle; pasting an image keeps chip, textarea, and submit button visible above keyboard.
+        const modelToggle = popup?.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-auto-model-compact-toggle"]',
+        );
+        const modelControls = popup?.querySelector<HTMLElement>("#vibe-auto-model-controls");
+        expect(modelToggle).not.toBeNull();
+        expect(modelToggle!.getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(modelToggle!.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(modelControls!.getBoundingClientRect().height).toBe(0);
+
+        const autoTextarea = popup?.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+        expect(autoTextarea).not.toBeNull();
+
+        const tinyValidPng = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR4nGNgGAWjAAEAAQQAAR4bV2UAAAAASUVORK5CYII=",
+          ),
+          (char) => char.charCodeAt(0),
+        );
+        const shot = new File([tinyValidPng], "mobile-shot.png", {
+          type: "image/png",
+        });
+        const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          value: { files: [shot], items: [] },
+        });
+        await act(async () => {
+          autoTextarea?.dispatchEvent(pasteEvent);
+        });
+
+        const autoChip = await vi.waitFor(() => {
+          const el = popup?.querySelector<HTMLElement>(
+            '[data-slot="vibe-composer-attachment-chip"]',
+          );
+          expect(el).not.toBeNull();
+          return el!;
+        });
+        const autoChipRect = autoChip.getBoundingClientRect();
+        const autoTextareaRect = autoTextarea!.getBoundingClientRect();
+        const autoSubmitBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("Auto-route"),
+        )!;
+        const autoSubmitRect = autoSubmitBtn.getBoundingClientRect();
+        const addImagesBtn = Array.from(popup!.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("Add images"),
+        )!;
+        const removeBtn = autoChip.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove mobile-shot.png"]',
+        )!;
+        const desktopHint = popup!.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-desktop-hint"]',
+        )!;
+
+        // Visible inside the above-keyboard viewport without clipping or horizontal overflow.
+        expect(autoChipRect.top).toBeGreaterThanOrEqual(0);
+        expect(autoChipRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(autoTextareaRect.height).toBeGreaterThanOrEqual(72);
+        expect(autoTextareaRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(autoSubmitRect.top).toBeGreaterThanOrEqual(0);
+        expect(autoSubmitRect.bottom).toBeLessThanOrEqual(keyboardViewportHeight);
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Compact controls stay proportional (no 44px bloat) and desktop-only hint stays hidden on mobile.
+        expect(autoChipRect.height).toBeLessThanOrEqual(40);
+        expect(addImagesBtn.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(removeBtn.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+        expect(desktopHint.getBoundingClientRect().width).toBe(0);
+
+        // Model controls remain reachable by tapping the compact toggle.
+        await act(async () => {
+          modelToggle!.click();
+        });
+        expect(modelControls!.getBoundingClientRect().height).toBeGreaterThan(24);
+        await act(async () => {
+          modelToggle!.click();
+        });
+
+        // Switch to Manual mode in dark theme with keyboard still open.
+        document.documentElement.classList.toggle("dark", true);
+        const manualTab = popup?.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
+        await act(async () => {
+          manualTab?.click();
+        });
+
+        const metaToggle = popup?.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-manual-meta-compact-toggle"]',
+        );
+        const metaControls = popup?.querySelector<HTMLElement>("#vibe-manual-meta-controls");
+        const manualDescription =
+          popup?.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+        const manualChip = popup?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachment-chip"]',
+        );
+        const manualSubmitBtn = Array.from(
+          popup!.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Add to queue"))!;
+
+        expect(metaToggle!.getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(metaToggle!.getBoundingClientRect().height).toBeLessThanOrEqual(36);
+        expect(metaControls!.getBoundingClientRect().height).toBe(0);
+        expect(manualChip).not.toBeNull();
+        expect(manualChip!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          keyboardViewportHeight,
+        );
+        expect(manualDescription!.getBoundingClientRect().height).toBeGreaterThanOrEqual(64);
+        expect(manualSubmitBtn.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          keyboardViewportHeight,
+        );
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Desktop viewport (1280x800): keyboard clears, full controls render directly without compact toggles, and desktop hint is visible.
+        await page.viewport(1280, 800);
+        await setVisualViewport(0, 800);
+        await vi.waitFor(() => {
+          expect(dialogViewport?.getAttribute("data-keyboard-open")).toBeNull();
+        });
+        expect(metaToggle!.getBoundingClientRect().height).toBe(0);
+        expect(metaControls!.getBoundingClientRect().height).toBeGreaterThan(24);
+        expect(
+          popup!
+            .querySelector<HTMLElement>('[data-slot="vibe-composer-desktop-hint"]')!
+            .getBoundingClientRect().width,
+        ).toBeGreaterThan(0);
+        expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+      } finally {
+        vvHeight.mockRestore();
+        vvOffsetTop.mockRestore();
+        document.documentElement.classList.toggle("dark", wasDark);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 
   it("shows Deploying status badge during active deploys and excludes shipped worktree items from Done count", async () => {
     const items = [
