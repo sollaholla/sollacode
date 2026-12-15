@@ -29,9 +29,11 @@ import {
 } from "./receipts.ts";
 import {
   type RunLayout,
+  createRunTempDirectory,
   expandArgv,
   hostVerificationEnv,
   prepareRunDirectories,
+  runDirectoryCandidates,
   runLayout,
   sandboxArgs,
   sandboxEnv,
@@ -92,10 +94,45 @@ export async function collectResults(
   return { files, missing };
 }
 
+/**
+ * Runs the pinned Codex with only `--version`, from a private directory and
+ * with a system-only PATH. Callers check its hash first. Undefined when it
+ * fails or prints anything but a known version line.
+ */
+export async function readCodexVersion(
+  codexPath: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const version = await runProcess({
+    program: codexPath,
+    args: ["--version"],
+    cwd,
+    env: isWindows
+      ? {
+          PATH: "C:\\Windows\\System32;C:\\Windows",
+          SystemRoot: systemRoot(),
+          SystemDrive: systemRoot().slice(0, 2),
+        }
+      : { PATH: "/usr/bin:/bin" },
+    timeoutMs: 15_000,
+    maxOutputBytes: 4096,
+    ...(signal ? { signal } : {}),
+  });
+  // The exact sandbox version goes on the receipt; an unknown one is refused.
+  const codexVersion = /^codex-cli \d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.exec(
+    version.stdout.toString("utf8").trim(),
+  )?.[0];
+  return version.exitCode === 0 ? codexVersion : undefined;
+}
+
 export interface RunRequest {
   readonly store: ReceiptStore;
   /** Where run directories are created; private to this user. */
   readonly runsDirectory: string;
+  /** Optional Solla stateDir/baseDir to keep per-run temp folders strictly outside them. */
+  readonly stateDir?: string;
+  readonly baseDir?: string;
   readonly project: VerificationProject;
   readonly command: VerificationCommand;
   readonly commit: string;
@@ -261,7 +298,9 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
       ? ("windows-mxc" as const)
       : platform === "macos"
         ? ("macos-seatbelt" as const)
-        : undefined;
+        : platform === "linux"
+          ? ("linux-codex" as const)
+          : undefined;
   return {
     version: 1,
     receiptId: request.receiptId ?? newReceiptId(),
@@ -280,6 +319,9 @@ export function startingReceipt(request: RunRequest): VerificationReceipt {
       ...(containment ? { containment } : {}),
     },
     ...(request.adHoc ? { adHoc: true } : {}),
+    ...(request.adHoc && request.command.criteria
+      ? { criteria: [...request.command.criteria] }
+      : {}),
     artifacts: [],
     startedAt: request.now(),
   };
@@ -334,6 +376,28 @@ async function inspectWorktreeState(
   };
 }
 
+function createRunRootDirectory(
+  runsRoot: string,
+  receiptId: string,
+  windows: boolean = isWindows,
+): string {
+  const candidates = runDirectoryCandidates(receiptId, windows);
+  let lastError: unknown;
+  for (const name of candidates) {
+    const candidate = NodePath.join(runsRoot, name);
+    try {
+      NodeFS.mkdirSync(candidate, { mode: 0o700 });
+      return candidate;
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
+}
+
 /**
  * Runs one owner-approved command against one commit and returns its final
  * receipt. Every refusal is explicit: `unsupported` when this host cannot run
@@ -379,12 +443,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
     const runsRoot = ensurePrivateDirectory(request.runsDirectory);
     if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
 
-    const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
     // Place TMPDIR under the host OS temp directory rather than inside Solla's
-    // stateDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
+    // stateDir/baseDir (`runsRoot`), so tests that create fixture repos in `os.tmpdir()`
     // are not rejected by `isForbiddenWorkspaceRootPath`.
     let hostTmp: string | null = null;
-    const emptyHooks = NodePath.join(layout.root, "empty-hooks");
+    let layoutBase: RunLayout | null = null;
     let worktreeCreated = false;
     try {
       const identity = await resolveCommit(project, request.commit, signal);
@@ -393,15 +456,21 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
         return finish("unsupported", "free disk space is below the reserve");
       }
-      NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-      hostTmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-vibe-verify-tmp-"));
-      if (!isWindows) {
-        try {
-          NodeFS.chmodSync(hostTmp, 0o700);
-        } catch {
-          // Best-effort tightening; mkdtemp already creates 0o700 on POSIX.
-        }
+      const runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
+      layoutBase = runLayout(runRoot);
+      const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
+      hostTmp =
+        createRunTempDirectory(runsRoot, {
+          stateDir: request.stateDir,
+          baseDir: request.baseDir,
+        }) ?? null;
+      if (!hostTmp) {
+        return finish(
+          "unsupported",
+          "a private run temp directory outside stateDir could not be created",
+        );
       }
+      const layout = runLayout(runRoot, hostTmp);
       NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
       receipt = { ...receipt, tree: identity.tree };
       saveReceipt(request.store, receipt);
@@ -610,10 +679,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
-      if (hostTmp) {
-        await removeRunFolder(hostTmp);
-      }
-      if (worktreeCreated) {
+      if (worktreeCreated && layoutBase) {
         await runProcess({
           program: project.git.path,
           args: [
@@ -624,27 +690,34 @@ export async function runVerification(request: RunRequest): Promise<Verification
             "--force",
             "--force",
             "--",
-            layout.work,
+            layoutBase.work,
           ],
           cwd: runsRoot,
-          env: hostVerificationEnv({ tmpDir: NodeOS.tmpdir(), windows: isWindows }),
+          env: hostVerificationEnv({ tmpDir: hostTmp ?? NodeOS.tmpdir(), windows: isWindows }),
           timeoutMs: 30_000,
           maxOutputBytes: 64 * 1024,
         }).catch(() => undefined);
       }
-      await removeRunFolder(layout.root);
+      if (hostTmp) {
+        await removeRunFolder(hostTmp);
+      }
+      if (layoutBase) {
+        await removeRunFolder(layoutBase.root);
+      }
     }
   }
 
   // Windows uses the unelevated MXC sandbox; macOS uses Codex's Seatbelt
-  // profile plus process-group cleanup and survivor detection. Both require
+  // profile; Linux uses Codex's Landlock/bwrap sandbox. All require
   // runSelfTest to prove filesystem and network isolation before every run.
   const isMacOs = NodeOS.type() === "Darwin";
-  const contained = isWindows || (isMacOs && request.allowUncontainedHostForTests !== false);
+  const isLinux = NodeOS.type() === "Linux";
+  const supportedHost = isWindows || isMacOs || isLinux;
+  const contained = supportedHost && request.allowUncontainedHostForTests !== false;
   if (!contained)
     return finish(
       "unsupported",
-      "this host does not support sandboxed verification runs (requires Windows or macOS)",
+      "this host does not support sandboxed verification runs (requires Windows, macOS, or Linux)",
     );
   const limits = limitsFor(project);
 
@@ -654,31 +727,14 @@ export async function runVerification(request: RunRequest): Promise<Verification
     return finish("unsupported", "the sandbox executable does not match the owner's pinned hash");
   const runsRoot = ensurePrivateDirectory(request.runsDirectory);
   if (!runsRoot) return finish("unsupported", "the run directory cannot be proven private");
-  const version = await runProcess({
-    program: project.codex.path,
-    args: ["--version"],
-    cwd: runsRoot,
-    env: isWindows
-      ? {
-          PATH: "C:\\Windows\\System32;C:\\Windows",
-          SystemRoot: systemRoot(),
-          SystemDrive: systemRoot().slice(0, 2),
-        }
-      : { PATH: "/usr/bin:/bin" },
-    timeoutMs: 15_000,
-    maxOutputBytes: 4096,
-    ...(signal ? { signal } : {}),
-  });
+  const codexVersion = await readCodexVersion(project.codex.path, runsRoot, signal);
   if (stopped()) return interrupted();
-  // The exact sandbox version goes on the receipt; an unknown one is refused.
-  const codexVersion = /^codex-cli \d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.exec(
-    version.stdout.toString("utf8").trim(),
-  )?.[0];
-  if (version.exitCode !== 0 || !codexVersion)
+  if (!codexVersion)
     return finish("unsupported", "the sandbox executable did not report its version");
   receipt = { ...receipt, adapter: { ...receipt.adapter, codexVersion } };
 
-  const layout = runLayout(NodePath.join(runsRoot, receipt.receiptId));
+  let runRoot: string | null = null;
+  let runTmp: string | null = null;
   try {
     const identity = await resolveCommit(project, request.commit, signal);
     const plan = await planSnapshot(
@@ -689,8 +745,20 @@ export async function runVerification(request: RunRequest): Promise<Verification
       signal,
       request.adHoc ? { skipSubmodules: true } : undefined,
     );
-    NodeFS.mkdirSync(layout.root, { mode: 0o700 });
-    checkDiskBudget(layout.root, plan, limits.diskReserveBytes);
+    runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
+    checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
+    runTmp =
+      createRunTempDirectory(runsRoot, {
+        stateDir: request.stateDir,
+        baseDir: request.baseDir,
+      }) ?? null;
+    if (!runTmp) {
+      return finish(
+        "unsupported",
+        "a private run temp directory outside stateDir could not be created",
+      );
+    }
+    const layout = runLayout(runRoot, runTmp);
     NodeFS.mkdirSync(layout.work, { mode: 0o700 });
     receipt = {
       ...receipt,
@@ -716,8 +784,16 @@ export async function runVerification(request: RunRequest): Promise<Verification
     const selfTest = await runSelfTest(spec, signal);
     if (stopped()) return interrupted();
     receipt = { ...receipt, selfTest: { passed: selfTest.passed, checks: [...selfTest.checks] } };
-    if (!selfTest.passed)
-      return finish("unsupported", "the sandbox self-test did not prove isolation on this host");
+    if (!selfTest.passed) {
+      const failedChecks = selfTest.checks
+        .filter((entry) => !entry.passed)
+        .map((entry) => entry.name);
+      const detail = failedChecks.length > 0 ? `: ${failedChecks.join(", ")}` : "";
+      return finish(
+        "unsupported",
+        `the sandbox self-test did not prove isolation on this host${detail}`,
+      );
+    }
 
     const program = command.argv[0]!;
     const toolSha = await hashFile(program, MAX_HASHED_TOOL_BYTES, signal);
@@ -817,6 +893,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
     );
   } finally {
     // Off the event loop: the command decides how much there is to delete.
-    await removeRunFolder(layout.root);
+    if (runTmp) {
+      await removeRunFolder(runTmp);
+    }
+    if (runRoot) {
+      await removeRunFolder(runRoot);
+    }
   }
 }

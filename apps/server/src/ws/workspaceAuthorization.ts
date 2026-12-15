@@ -1,9 +1,11 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import { hasGitMetadataSegment, isUncPath } from "@t3tools/shared/fileView";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as ServerConfig from "../config.ts";
 import {
   isForbiddenWorkspaceRootPath,
@@ -12,6 +14,8 @@ import {
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { canonicalizePathBestEffort, canonicalizePathStrict } from "../pathSecurity.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { resolveBackupWorktreesDir } from "../vibe/vibeStorage.ts";
 
 export { canonicalizePathBestEffort, canonicalizePathStrict };
 
@@ -110,6 +114,8 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
+  const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
 
   const canonicalizeBestEffort = (target: string) =>
     canonicalizePathBestEffort(fileSystem, path, target);
@@ -147,9 +153,35 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
     sensitiveHostOptions,
   });
 
+  const loadConfiguredBackupWorktreesRoot = () =>
+    Option.isSome(serverSettingsOption)
+      ? serverSettingsOption.value.getSettings.pipe(
+          Effect.flatMap((settings) => {
+            const resolved = resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+              homeDir: canonicalHomeDir,
+              primaryWorktreesDir: serverConfig.worktreesDir,
+              stateDir: canonicalStateDir,
+              baseDir: canonicalBaseDir,
+              ...(Option.isSome(hostPlatformOption) ? { platform: hostPlatformOption.value } : {}),
+            });
+            if (!resolved) return Effect.succeed<string | null>(null);
+            return canonicalizeBestEffort(resolved).pipe(
+              Effect.map((canonical) =>
+                isForbiddenWorkspaceRootPath(canonical, sensitiveHostOptions) ? null : canonical,
+              ),
+            );
+          }),
+          Effect.orElseSucceed(() => null),
+        )
+      : Effect.succeed<string | null>(null);
+
   const loadAuthorizedWorkspaceRoots = () =>
-    loadDynamicWorkspaceRoots().pipe(
-      Effect.map((dynamicRoots) => [...dynamicRoots, ...canonicalReservedRoots]),
+    Effect.all([loadDynamicWorkspaceRoots(), loadConfiguredBackupWorktreesRoot()]).pipe(
+      Effect.map(([dynamicRoots, backupRoot]) =>
+        backupRoot
+          ? [...dynamicRoots, ...canonicalReservedRoots, backupRoot]
+          : [...dynamicRoots, ...canonicalReservedRoots],
+      ),
     );
 
   const verifyAuthorizedWorkspaceCwd = (cwd: string) =>

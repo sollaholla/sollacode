@@ -29,7 +29,7 @@ export const VIBE_DEFAULT_TARGET_GRADE: VibeGrade = "A";
 export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 32;
 /** Agents every board on one server may run at once, leaving the person's own chats room. */
 export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 64;
-export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 6;
+export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 10;
 export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
 export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
 export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;
@@ -252,6 +252,8 @@ export const VibeAttentionKind = Schema.Literals([
   "release-commit-blocked",
   /** Every allowed review round failed, or review stalled on unattestable/unchanged verification criteria. */
   "review-cap",
+  /** The review passed and only `[owner]` acceptance criteria wait for the owner's attestation. */
+  "owner-attestation",
   /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
   "owner-question",
   /** A Vibe scheduler step exceeded its execution timeout. */
@@ -536,12 +538,40 @@ export const VibeReviewSubmission = Schema.Struct({
     }),
   ),
 });
+/** An acceptance criterion's review ID, such as `C3`. */
+export const VibeCriterionId = Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u));
 const CiReceipt = Schema.Struct({
-  criterion: Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)),
+  criterion: VibeCriterionId,
   keySha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
 });
+export const VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH = 1200;
+export const VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH = 2000;
+
+/**
+ * The owner's word that they verified an `[owner]` acceptance criterion
+ * themselves. It is bound to the reviewed commit and the criterion's wording:
+ * a new Builder commit or a reworded criterion needs a fresh attestation.
+ * Only the owner's own client records one. Reviewer, runner and CI evidence
+ * can never stand in for it.
+ */
+export const VibeOwnerAttestation = Schema.Struct({
+  criterion: VibeCriterionId,
+  /** SHA-256 of the criterion text that was attested. */
+  textSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  /** The reviewed commit, or the checkout fingerprint for a folder item. */
+  commit: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  attestedBy: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  attestedAt: IsoDateTime,
+  /** What the owner ran and what they saw. */
+  note: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+});
+export type VibeOwnerAttestation = typeof VibeOwnerAttestation.Type;
+
 export const VibeReviewEvidence = Schema.Struct({
   ...VibeReviewSubmission.fields,
+  ownerAttestations: Schema.optionalKey(
+    Schema.Array(VibeOwnerAttestation).check(Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS)),
+  ),
   attestations: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -577,7 +607,12 @@ export const VibeReview = Schema.Struct({
 });
 export type VibeReview = typeof VibeReview.Type;
 
-export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped", "cancelled"]);
+export const VibeReleaseStatus = Schema.Literals([
+  "shipping",
+  "changes-requested",
+  "shipped",
+  "cancelled",
+]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
 
 export const VibeReleaseMemberOutcome = Schema.Union([
@@ -592,6 +627,13 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   /** Pre-install drain of the current or last deploy attempt. */
   deployDrain: Schema.optionalKey(Schema.NullOr(VibeDeployDrain)),
   carriedBy: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(160)))),
+  /**
+   * Label of the newer release whose started or successful deploy already contains this
+   * release's commits. Set when a queued deploy was retired as superseded and never ran.
+   */
+  deploySupersededBy: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(160))),
+  ),
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
   deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
   deployConfigured: Schema.optionalKey(Schema.Boolean),
@@ -1119,12 +1161,40 @@ export const VibeItemImagesResult = Schema.Struct({
 });
 export type VibeItemImagesResult = typeof VibeItemImagesResult.Type;
 
+/** An `[owner]` acceptance criterion and, once given, its attestation for the reviewed commit. */
+export const VibeOwnerCriterion = Schema.Struct({
+  criterion: VibeCriterionId,
+  text: Schema.String.check(Schema.isMaxLength(VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH)),
+  attestation: Schema.NullOr(VibeOwnerAttestation),
+});
+export type VibeOwnerCriterion = typeof VibeOwnerCriterion.Type;
+
+const VibeOwnerCriteria = Schema.Array(VibeOwnerCriterion).check(
+  Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS),
+);
+
 export const VibeItemDetailResult = Schema.Struct({
   item: VibeItem,
   notes: Schema.Array(VibeNote),
   reviews: Schema.Array(VibeReview),
+  /** The brief's `[owner]` criteria, with attestations that hold for the latest valid review. */
+  ownerCriteria: Schema.optionalKey(VibeOwnerCriteria),
 });
 export type VibeItemDetailResult = typeof VibeItemDetailResult.Type;
+
+/** The owner attests one `[owner]` criterion of an item waiting on owner attestation. */
+export const VibeItemAttestInput = Schema.Struct({
+  itemId: VibeItemId,
+  criterion: VibeCriterionId,
+  note: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+});
+export type VibeItemAttestInput = typeof VibeItemAttestInput.Type;
+
+export const VibeItemAttestResult = Schema.Struct({
+  item: VibeItem,
+  ownerCriteria: VibeOwnerCriteria,
+});
+export type VibeItemAttestResult = typeof VibeItemAttestResult.Type;
 
 export const VibeClearDoneInput = Schema.Struct({
   projectId: ProjectId,

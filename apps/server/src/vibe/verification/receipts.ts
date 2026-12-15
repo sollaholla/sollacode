@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
+import { CommandCriteria } from "./config.ts";
 import {
   ensurePrivateDirectory,
   readBoundedFileAsync,
@@ -69,10 +70,15 @@ export const VerificationReceipt = Schema.Struct({
     platform: Text(32),
     windowsMxc: Schema.Boolean,
     containment: Schema.optionalKey(
-      Schema.Literals(["windows-mxc", "macos-seatbelt", "host-worktree"]),
+      Schema.Literals(["windows-mxc", "macos-seatbelt", "linux-codex", "host-worktree"]),
     ),
   }),
   adHoc: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Ad-hoc runs only: the criteria the run was requested for, fixed when it
+   * starts. Owner commands take their binding from the current owner file.
+   */
+  criteria: Schema.optionalKey(CommandCriteria),
   tool: Schema.optionalKey(Schema.Struct({ path: Text(1024), sha256: Text(64) })),
   selfTest: Schema.optionalKey(
     Schema.Struct({

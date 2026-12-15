@@ -4,13 +4,20 @@ import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as NodeCrypto from "node:crypto";
 import {
   VIBE_MAX_REVIEW_CHECKS,
+  VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH,
   type VibeItem,
+  type VibeOwnerAttestation,
+  type VibeOwnerCriterion,
   type VibeReview,
   type VibeReviewEvidence,
 } from "@t3tools/contracts";
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
-import { noRunnerGate, type RunnerGate } from "./verification/VibeVerification.ts";
+import {
+  noRunnerGate,
+  type ProvenReceipt,
+  type RunnerGate,
+} from "./verification/VibeVerification.ts";
 
 export const evidenceBytes = (evidence: VibeReviewEvidence) =>
   Buffer.byteLength(JSON.stringify(evidence));
@@ -60,7 +67,20 @@ function explainsTerms(task: string) {
   );
 }
 
-function requiredKind(text: string, title: string, leaf: string) {
+/**
+ * Leading `[owner]` or `[owner-attested]` marker on the criterion line itself
+ * (optionally combined with leading `[execution]`/`[runtime]`/`[inspection]`
+ * tags in either order). Anchored to the start of `leaf` so quoting `` `[owner]` ``
+ * in prose never classifies a criterion as `owner`.
+ */
+const ownerMarker =
+  /^(?:\[(?:execution|runtime|inspection)\]\s*)*\[owner(?:-attested)?\](?=$|\s|[:-])/iu;
+
+export type VibeCriterionKind = "execution" | "inspection" | "owner";
+
+function requiredKind(text: string, title: string, leaf: string): VibeCriterionKind {
+  // The owner marker wins over [execution]: no runner or CI receipt can satisfy it.
+  if (ownerMarker.test(leaf)) return "owner";
   if (/\[(?:execution|runtime)\]/iu.test(text) || /^\[(?:execution|runtime)\]/iu.test(title))
     return "execution";
   const task = leaf.replace(inspectionScope, "").trim();
@@ -180,6 +200,118 @@ export function reviewRevision(item: Brief, review: Round) {
     .slice(0, 24);
 }
 
+/** Hash of a criterion's wording, so a reworded criterion needs attesting again. */
+export const ownerCriterionDigest = (text: string) =>
+  NodeCrypto.createHash("sha256").update(text).digest("hex");
+
+/**
+ * What an owner attestation is bound to: the reviewed commit, or the checkout
+ * fingerprint for a folder item without Git. Null when neither is known.
+ */
+export const ownerAttestationCommit = (
+  review: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+) => review.reviewedCommit ?? review.workspaceFingerprint ?? null;
+
+/** Whether an attestation still holds for this criterion on this reviewed revision. */
+const attests = (
+  attestation: VibeOwnerAttestation,
+  criterion: { readonly id: string; readonly text: string },
+  commit: string | null,
+) =>
+  commit !== null &&
+  attestation.criterion === criterion.id &&
+  attestation.commit === commit &&
+  attestation.textSha256 === ownerCriterionDigest(criterion.text);
+
+/**
+ * The brief's `[owner]` criteria, each with the attestation that holds for the
+ * review's commit, or null. A review on a new commit starts with none.
+ */
+export function ownerCriteriaStatus(
+  item: Brief,
+  review:
+    | (Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint"> & {
+        readonly evidence?: VibeReviewEvidence | null;
+      })
+    | null,
+): VibeOwnerCriterion[] {
+  const commit = review ? ownerAttestationCommit(review) : null;
+  const attestations = review?.evidence?.ownerAttestations ?? [];
+  return reviewCriteria(item)
+    .filter((criterion) => criterion.required === "owner")
+    .map((criterion) => ({
+      criterion: criterion.id,
+      text: criterion.text.slice(0, VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH),
+      attestation: attestations.find((entry) => attests(entry, criterion, commit)) ?? null,
+    }));
+}
+
+/** IDs of `[owner]` criteria still waiting for the owner on this review's commit. */
+export const outstandingOwnerCriteria = (
+  item: Brief,
+  review: Parameters<typeof ownerCriteriaStatus>[1],
+) =>
+  ownerCriteriaStatus(item, review)
+    .filter((entry) => entry.attestation === null)
+    .map((entry) => entry.criterion);
+
+/**
+ * Attestations from earlier reviews that still hold for this review: same
+ * commit and same criterion wording. Retrying review on an unchanged commit
+ * keeps the owner's word. A new commit drops it.
+ */
+export function carriedOwnerAttestations(
+  item: Brief,
+  review: Pick<VibeReviewRecord, "reviewedCommit" | "workspaceFingerprint">,
+  earlier: ReadonlyArray<{ readonly evidence?: VibeReviewEvidence | null }>,
+): VibeOwnerAttestation[] {
+  const commit = ownerAttestationCommit(review);
+  const carried: VibeOwnerAttestation[] = [];
+  for (const criterion of reviewCriteria(item)) {
+    if (criterion.required !== "owner") continue;
+    const match = earlier
+      .flatMap((entry) => entry.evidence?.ownerAttestations ?? [])
+      .findLast((entry) => attests(entry, criterion, commit));
+    if (match) carried.push(match);
+  }
+  return carried;
+}
+
+/** The Needs-you message for a passed review waiting on owner attestation. */
+export function ownerAttestationMessage(outstanding: ReadonlyArray<VibeOwnerCriterion>) {
+  const named = outstanding
+    .map(({ criterion, text }) => {
+      const leaf = text.split(" / ").at(-1) ?? text;
+      return `${criterion} (${leaf.length > 120 ? `${leaf.slice(0, 119)}…` : leaf})`;
+    })
+    .join("; ");
+  const tail =
+    ". Attest each one from this item with what you ran and the result, or choose Send back to Builder or Accept as-is.";
+  const room = 1500 - tail.length - 60;
+  return `Review passed. Only owner-attested criteria remain: ${named.length > room ? `${named.slice(0, room - 1)}…` : named}${tail}`;
+}
+
+/**
+ * A reviewer, runner or CI check cited against an `[owner]` criterion. Such a
+ * check is refused whatever its status or grade: only the owner can attest.
+ */
+export function ownerCriterionCitations(
+  item: Brief,
+  evidence: Pick<VibeReviewEvidence, "checks"> | null | undefined,
+): string[] {
+  const owner = new Set(
+    reviewCriteria(item)
+      .filter((criterion) => criterion.required === "owner")
+      .map((criterion) => criterion.id),
+  );
+  return (evidence?.checks ?? [])
+    .filter((check) => owner.has(check.criterion))
+    .map(
+      (check) =>
+        `${check.criterion} is an [owner] criterion. Only the owner can attest it, so a ${check.source} check cannot satisfy it. Leave it out of evidence.checks and the grades`,
+    );
+}
+
 export function inspectCi(item: Brief, review: Round) {
   return readCi({
     project: item.projectId ?? "",
@@ -193,7 +325,9 @@ export function attachCi(
   review: Round,
   evidence: VibeReviewEvidence,
 ): VibeReviewEvidence {
-  const { attestations: _discarded, ...submission } = evidence;
+  // Only Solla attaches CI provenance and only the owner's client records an
+  // owner attestation, so a submission can never carry either.
+  const { attestations: _discarded, ownerAttestations: _owner, ...submission } = evidence;
   const claims = submission.checks.filter((c) => c.source === "attested-ci");
   if (!claims.length) return submission;
   const report = inspectCi(item, review);
@@ -204,6 +338,11 @@ export function attachCi(
   return { ...submission, attestations };
 }
 
+/**
+ * Why a reviewed item cannot be released. Outstanding `[owner]` criteria are
+ * not listed here: a passed review only reaches Release after the scheduler
+ * finds them attested, and Accept as-is is the owner's own override.
+ */
 export function releaseBlockers(
   item: Brief,
   review: (Submission & Pick<VibeReviewRecord, "status">) | null,
@@ -243,22 +382,52 @@ export function evidencePrompt(item: Brief, review: Round) {
     "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
     "Reading files, diffs, logs or captures is inspection. A reviewer report cannot prove execution. A criterion marked [requires execution] passes only with a runner receipt or an attested-ci receipt, both with kind execution. Without one mark it unavailable and grade below target.",
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
-    ...reviewCriteria(item).map(({ id, text, required }) => `${id} [requires ${required}] ${text}`),
+    ...ownerPromptLines(item),
+    ...reviewCriteria(item).map(({ id, text, required }) =>
+      required === "owner"
+        ? `${id} [awaiting owner attestation] ${text}`
+        : `${id} [requires ${required}] ${text}`,
+    ),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
   ].join("\n");
+}
+
+function ownerPromptLines(item: Brief) {
+  const ids = reviewCriteria(item)
+    .filter((criterion) => criterion.required === "owner")
+    .map((criterion) => criterion.id);
+  if (!ids.length) return [];
+  return [
+    `${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} marked [awaiting owner attestation]. The owner verifies these personally and attests them from the item. Do not submit an evidence.checks entry for them: a reviewer, runner or attested-ci check cited against one is rejected. Leave them out of every grade, Testing included, and list them in your summary as awaiting owner attestation. Still review the code that implements them; defects in that code are ordinary findings.`,
+  ];
 }
 
 /** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
 const receiptIdOf = (artifact: string) =>
   /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
 
+/** Why a proven receipt cannot stand for a criterion its command is not bound to. */
+const runnerBindingMismatch = (criterion: string, receiptId: string, proven: ProvenReceipt) => {
+  const source = proven.adHoc
+    ? `ad-hoc runner check ${proven.commandId}`
+    : `runner command ${proven.commandId}`;
+  const scope = proven.criteria.length
+    ? `which is bound to ${proven.criteria.join(", ")}, not ${criterion}`
+    : proven.adHoc
+      ? `which was run without criteria; rerun it with criteria including ${criterion}`
+      : "which proves no criterion until the owner binds it in vibe-verification.json";
+  return `${criterion} cites receipt ${receiptId} from ${source}, ${scope}`;
+};
+
 /**
  * Why a review cannot approve its item yet. `runner` holds the receipts Solla
  * verified for the reviewed commit; a reviewer's text can never stand in for
- * one, and required runner checks block until they pass.
+ * one, and required runner checks block until they pass. `[owner]` criteria
+ * need no check and refuse any check cited against them; whether the owner
+ * attested them is `outstandingOwnerCriteria`'s concern.
  */
 export function reviewBlockers(
   item: Brief,
@@ -276,14 +445,18 @@ export function reviewBlockers(
       `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
     ];
   }
-  const issues: string[] = [...runner.blockers];
+  const issues: string[] = [...runner.blockers, ...ownerCriterionCitations(item, evidence)];
   if (!vibeReviewPasses(review.grades, review.targetGrade))
     issues.push("Discipline grades are missing or below target");
-  const pending = new Map(criteria.map((c) => [c.id, c]));
+  // The owner attests [owner] criteria from the item. They take no check here;
+  // outstandingOwnerCriteria tracks them separately.
+  const ownerIds = new Set(criteria.filter((c) => c.required === "owner").map((c) => c.id));
+  const pending = new Map(criteria.filter((c) => !ownerIds.has(c.id)).map((c) => [c.id, c]));
   const ci = evidence.checks.some((c) => c.source === "attested-ci")
     ? inspectCi(item, review)
     : null;
   for (const check of evidence.checks) {
+    if (ownerIds.has(check.criterion)) continue;
     const criterion = pending.get(check.criterion);
     if (!criterion) {
       issues.push("Unknown or duplicate criterion");
@@ -293,12 +466,15 @@ export function reviewBlockers(
     // A receipt Solla proved for this commit is the other attested form of execution.
     if (check.source === "runner") {
       const receiptId = receiptIdOf(check.artifact);
-      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
+      const proven = receiptId ? runner.provenReceipts.get(receiptId) : undefined;
+      if (check.status !== "passed" || !receiptId || !proven)
         issues.push(
           `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
         );
       else if (check.kind !== "execution")
         issues.push(`${check.criterion} requires kind execution for a runner receipt`);
+      else if (!proven.criteria.includes(check.criterion))
+        issues.push(runnerBindingMismatch(check.criterion, receiptId, proven));
       continue;
     }
     if (check.source === "attested-ci" && ci) {

@@ -264,3 +264,115 @@ try {
 } finally {
   Remove-Item -LiteralPath $impactDir -Recurse -Force
 }
+
+# --- The installed payload must be this build's, not just this version's ---
+$payloadDir = Join-Path ([IO.Path]::GetTempPath()) ("solla-payload-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $payloadDir | Out-Null
+try {
+  $appDir = Join-Path $payloadDir 'app'
+  function Set-PayloadFile([string]$Relative, [string]$Content) {
+    $target = Join-Path $appDir $Relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    [IO.File]::WriteAllText($target, $Content)
+  }
+  function Get-TextSha256([string]$Content) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Content)) | ForEach-Object { $_.ToString('x2') })
+    } finally {
+      $sha.Dispose()
+    }
+  }
+  $manifestFile = Join-Path $payloadDir 'windows-payload.json'
+  function Read-TestManifest([string]$Json) {
+    [IO.File]::WriteAllText($manifestFile, $Json)
+    @(Read-PayloadManifest $manifestFile)
+  }
+
+  $payloadPaths = @(
+    'resources/app.asar',
+    'resources/app.asar.unpacked/apps/server/dist/bin.mjs',
+    'resources/app.asar.unpacked/apps/server/dist/client/index.html'
+  )
+  function New-BuildManifest([string]$Build) {
+    $entries = @($payloadPaths | ForEach-Object { '{"path":"' + $_ + '","sha256":"' + (Get-TextSha256 "$Build $_") + '"}' })
+    '{"schemaVersion":1,"files":[' + ($entries -join ',') + ']}'
+  }
+  function Install-TestBuild([string]$Build) {
+    foreach ($relative in $payloadPaths) { Set-PayloadFile $relative "$Build $relative" }
+  }
+
+  # A real install replaces every payload file and passes.
+  Install-TestBuild 'old'
+  $expected = Read-TestManifest (New-BuildManifest 'new')
+  if ($expected.Count -ne 3 -or $expected[0].Path -ne 'resources/app.asar') { throw "Manifest read as [$($expected | Out-String)]" }
+  $before = Get-InstalledPayloadHashes -AppDirectory $appDir -Files $expected
+  Install-TestBuild 'new'
+  $verified = @(Assert-InstalledPayload -AppDirectory $appDir -Files $expected -PreviousHashes $before)
+  if ($verified.Count -ne 3 -or $verified[0] -ne "resources/app.asar=$(Get-TextSha256 'new resources/app.asar')") {
+    throw "Expected the verified payload list, got [$($verified -join '; ')]"
+  }
+
+  # An installer that exits 0 but leaves the previous build fails, and says so.
+  Install-TestBuild 'old'
+  $before = Get-InstalledPayloadHashes -AppDirectory $appDir -Files $expected
+  Assert-Throws { Assert-InstalledPayload -AppDirectory $appDir -Files $expected -PreviousHashes $before } `
+    'does not match this build: resources/app\.asar is [0-9a-f]{64}, expected [0-9a-f]{64}\. It is unchanged since before the install'
+
+  # A fresh app.asar over a stale unpacked server still fails.
+  Set-PayloadFile 'resources/app.asar' 'new resources/app.asar'
+  Assert-Throws { Assert-InstalledPayload -AppDirectory $appDir -Files $expected -PreviousHashes $before } `
+    'resources/app\.asar\.unpacked/apps/server/dist/bin\.mjs is .*unchanged since before the install'
+
+  # Some third build, or no record of the previous one, gets the neutral cause.
+  Install-TestBuild 'other'
+  Assert-Throws { Assert-InstalledPayload -AppDirectory $appDir -Files $expected -PreviousHashes $before } `
+    'does not match this build: resources/app\.asar .*another build is installed'
+  Assert-Throws { Assert-InstalledPayload -AppDirectory $appDir -Files $expected } 'another build is installed'
+
+  # A missing file fails by name and has no previous hash.
+  Install-TestBuild 'new'
+  Remove-Item -LiteralPath (Join-Path $appDir 'resources/app.asar.unpacked/apps/server/dist/client/index.html')
+  Assert-Throws { Assert-InstalledPayload -AppDirectory $appDir -Files $expected } 'payload is missing resources/app\.asar\.unpacked/apps/server/dist/client/index\.html'
+  $missingBefore = Get-InstalledPayloadHashes -AppDirectory $appDir -Files $expected
+  if ($null -ne $missingBefore['resources/app.asar.unpacked/apps/server/dist/client/index.html'] -or
+      $missingBefore['resources/app.asar'] -ne (Get-TextSha256 'new resources/app.asar')) {
+    throw "Unexpected pre-install hashes [$($missingBefore | Out-String)]"
+  }
+
+  # One entry survives Windows PowerShell's single-element unwrapping.
+  $single = Read-TestManifest ('{"schemaVersion":1,"files":[{"path":"resources/app.asar","sha256":"' + ('a' * 64) + '"}]}')
+  if ($single.Count -ne 1 -or $single[0].Sha256 -ne ('a' * 64)) { throw 'Expected one manifest entry' }
+
+  # The manifest is untrusted input: the same rules as the TypeScript parser.
+  $hash = 'a' * 64
+  $rejected = @(
+    @('{', 'not valid JSON'),
+    @('"x"', 'not an object'),
+    @('[]', 'not an object'),
+    @('{"schemaVersion":2,"files":[{"path":"a","sha256":"' + $hash + '"}]}', 'schemaVersion 2'),
+    @('{"schemaVersion":"1","files":[{"path":"a","sha256":"' + $hash + '"}]}', 'schemaVersion 1; expected'),
+    @('{"schemaVersion":1,"files":[]}', '1 to 16 files'),
+    @('{"schemaVersion":1,"files":{"path":"a","sha256":"' + $hash + '"}}', '1 to 16 files'),
+    @('{"schemaVersion":1,"files":[' + ((1..17 | ForEach-Object { '{"path":"f' + $_ + '","sha256":"' + $hash + '"}' }) -join ',') + ']}', '1 to 16 files'),
+    @('{"schemaVersion":1,"files":["resources/app.asar"]}', 'entry 0 is not an object'),
+    @('{"schemaVersion":1,"files":[{"path":"resources/../x","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"./resources","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"/resources/app.asar","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"C:/app.asar","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"resources\\app.asar","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash.ToUpperInvariant() + '"}]}', 'invalid sha256'),
+    @('{"schemaVersion":1,"files":[{"path":"a","sha256":"ab"}]}', 'invalid sha256'),
+    @('{"schemaVersion":1,"files":[{"path":"a\n","sha256":"' + $hash + '"}]}', 'invalid path'),
+    @('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash + '\n"}]}', 'invalid sha256'),
+    @('{"schemaVersion":1,"files":[{"path":"a/b","sha256":"' + $hash + '"},{"path":"A/B","sha256":"' + $hash + '"}]}', 'lists A/B twice'),
+    @(('{"schemaVersion":1,"files":[{"path":"a","sha256":"' + $hash + '"}]}' + (' ' * 16384)), 'too large')
+  )
+  foreach ($case in $rejected) {
+    $json = $case[0]
+    Assert-Throws { Read-TestManifest $json } $case[1]
+  }
+  Assert-Throws { Read-PayloadManifest (Join-Path $payloadDir 'absent.json') } 'absent\.json'
+} finally {
+  Remove-Item -LiteralPath $payloadDir -Recurse -Force
+}

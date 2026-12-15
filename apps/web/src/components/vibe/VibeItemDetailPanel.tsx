@@ -49,6 +49,7 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CompassIcon,
   ExternalLinkIcon,
   GitBranchIcon,
@@ -114,8 +115,10 @@ import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -123,6 +126,11 @@ import {
   resolvePriorityPresentation,
   vibeCustomTagClassName,
 } from "./vibeTags";
+
+const ownerAttestedAtFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
 
 export const vibeItemCardFocusId = (itemId: VibeItem["itemId"]) => `vibe-item-card-${itemId}`;
 
@@ -158,7 +166,10 @@ function VibeDoneItemDetailHydrator({
   return null;
 }
 
-function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
+function statusMeta(
+  item: VibeItem,
+  mergeHeld = false,
+): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
     return {
       label: "Consulting advisor",
@@ -184,10 +195,15 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "merging":
-      return {
-        label: "Shipping",
-        className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-      };
+      return mergeHeld
+        ? {
+            label: "Waiting to merge",
+            className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          }
+        : {
+            label: "Shipping",
+            className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+          };
     case "done":
       return {
         label: "Done",
@@ -196,6 +212,12 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
     case "needs-you":
       if (item.attention?.kind === "reviewer-edit-cancelled") {
         return { label: "Cancelled", className: "bg-muted text-muted-foreground" };
+      }
+      if (item.attention?.kind === "owner-attestation") {
+        return {
+          label: "Awaiting attestation",
+          className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+        };
       }
       if (item.attention?.kind === "low-disk") {
         return {
@@ -445,8 +467,11 @@ function VibeReviewCard({
   const hasSummary = (review.summary?.trim().length ?? 0) > 0;
   const hasGrades = review.grades.length > 0;
   const checks = review.evidence?.checks ?? review.reportedChecks;
+  const ownerAttestations = review.evidence?.ownerAttestations;
   const hasBodyContent =
-    hasSummary || hasGrades || Boolean(checks?.length || review.ciReceipts?.length);
+    hasSummary ||
+    hasGrades ||
+    Boolean(checks?.length || review.ciReceipts?.length || ownerAttestations?.length);
   const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
@@ -461,20 +486,29 @@ function VibeReviewCard({
     review.status !== "invalid" &&
     review.status !== "paused";
 
+  const statusLabel = review.status === "invalid" ? "interrupted" : review.status;
   const statusIcon =
     review.status === "passed" ? (
       <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
     ) : review.status === "paused" ? (
       <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-    ) : review.status === "failed" || review.status === "invalid" ? (
+    ) : review.status === "invalid" ? (
+      <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+    ) : review.status === "failed" ? (
       <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
     ) : null;
 
   const headerContent = (
     <>
       {statusIcon}
-      <span className="min-w-0 wrap-anywhere">
-        Round {review.round} · {review.status}
+      <span
+        className={cn(
+          "min-w-0 wrap-anywhere",
+          review.status === "invalid" && "text-muted-foreground",
+        )}
+      >
+        Round {review.round} · {statusLabel}
+        {review.status === "invalid" && !hasGrades ? " (not counted)" : ""}
         {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
       </span>
     </>
@@ -579,6 +613,32 @@ function VibeReviewCard({
                   <span className="text-muted-foreground">
                     Ed25519 key <code>{keySha256.slice(0, 12)}</code>
                   </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {ownerAttestations?.length ? (
+            <ul aria-label="Owner attestations" className="min-w-0 space-y-1 text-xs">
+              {ownerAttestations.map((entry) => (
+                <li
+                  key={`${entry.criterion}:${entry.commit}`}
+                  className="space-y-0.5 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 wrap-anywhere"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <strong className="font-medium text-foreground">
+                      Owner attested · {entry.criterion}
+                    </strong>
+                    <span className="text-muted-foreground">
+                      <RedactedInlineText text={entry.attestedBy} /> ·{" "}
+                      <time dateTime={entry.attestedAt}>
+                        {ownerAttestedAtFormat.format(new Date(entry.attestedAt))}
+                      </time>{" "}
+                      · <code>{entry.commit.slice(0, 12)}</code>
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground">
+                    <RedactedInlineText text={entry.note} />
+                  </p>
                 </li>
               ))}
             </ul>
@@ -902,16 +962,19 @@ export function VibeItemDetailPanel({
   const [hydratedDetailState, setHydratedDetailState] = useState<HydratedVibeItemDetail | null>(
     null,
   );
+  const shouldHydrateDetail = item.status === "done" || item.status === "ready-to-release";
   const hydratedDetail =
-    item.status === "done" && hydratedDetailState?.itemId === item.itemId
-      ? hydratedDetailState
-      : null;
+    shouldHydrateDetail && hydratedDetailState?.itemId === item.itemId ? hydratedDetailState : null;
   const notes =
     hydratedDetail && hydratedDetail.notes.length >= snapshotNotes.length
       ? hydratedDetail.notes
       : snapshotNotes;
   const reviews =
-    hydratedDetail && hydratedDetail.reviews.length > 0 ? hydratedDetail.reviews : snapshotReviews;
+    hydratedDetail &&
+    hydratedDetail.reviews.length >= snapshotReviews.length &&
+    hydratedDetail.reviews.length > 0
+      ? hydratedDetail.reviews
+      : snapshotReviews;
   const images = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
     return raw.toSorted((left, right) => {
@@ -1187,7 +1250,7 @@ export function VibeItemDetailPanel({
     }
   }
   const isDirty = title.trim() !== item.title || description !== item.description;
-  const badge = statusMeta(item);
+  const badge = statusMeta(item, Boolean(activationHold));
   const itemAttachments = item.attachments ?? [];
   const itemTags = item.tags ?? [];
   const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
@@ -1792,12 +1855,21 @@ export function VibeItemDetailPanel({
                     expandLabel={
                       item.attention.kind === "owner-question"
                         ? "Show full question"
-                        : "Show full error"
+                        : item.attention.kind === "owner-attestation"
+                          ? "Show full message"
+                          : "Show full error"
                     }
                     className="min-w-0 flex-1"
                   />
                 </div>
               )}
+              {item.attention.kind === "owner-attestation" ? (
+                <VibeOwnerAttestation
+                  key={JSON.stringify([environmentId, item.itemId])}
+                  environmentId={environmentId}
+                  itemId={item.itemId}
+                />
+              ) : null}
               {editPause ? (
                 <>
                   <div className="flex flex-wrap gap-2">
@@ -1969,7 +2041,9 @@ export function VibeItemDetailPanel({
                       ? "Retry merge"
                       : item.deployRecovery?.manual
                         ? "Retry recovery"
-                        : "Retry now"}
+                        : item.attention.kind === "owner-attestation"
+                          ? "Send back to Builder"
+                          : "Retry now"}
                   </Button>
                   {item.attention.kind === "merge-blocked" &&
                   isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
@@ -2000,7 +2074,10 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {activationHold &&
-          (canStartNow || canAcceptAsIs || item.attention?.kind === "merge-blocked") ? (
+          (canStartNow ||
+            canAcceptAsIs ||
+            item.status === "merging" ||
+            item.attention?.kind === "merge-blocked") ? (
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
@@ -2290,13 +2367,13 @@ export function VibeItemDetailPanel({
                     render={
                       <Button
                         type="button"
-                        size="icon-xs"
+                        size="xs"
                         variant="ghost"
                         disabled={autoTagging || Boolean(autoTagRunning)}
                         aria-label={
-                          autoTagRunning ? "Auto-apply is already running" : "Auto-apply tags"
+                          autoTagRunning ? "Auto-tag is already running" : "Auto-tag item"
                         }
-                        className="size-6 text-primary hover:bg-primary/10 hover:text-primary"
+                        className="h-6 gap-1 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary sm:h-6 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100"
                         onClick={async () => {
                           if (autoTagRunning) return;
                           setAutoTagging(true);
@@ -2323,14 +2400,15 @@ export function VibeItemDetailPanel({
                       />
                     }
                   >
-                    <SparklesIcon className="size-3.5" />
+                    <SparklesIcon className="size-3" aria-hidden="true" />
+                    Auto-tag
                   </TooltipTrigger>
                   <TooltipPopup>
                     {autoTagRunning
-                      ? "Auto-apply is already running…"
+                      ? "Auto-tag is already running…"
                       : hasLegacyTags && item.itemType && item.priority
                         ? "Normalize legacy tags with AI"
-                        : "Auto-apply"}
+                        : "Auto-tag type, priority, and tags with AI"}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -3039,7 +3117,7 @@ export function VibeItemDetailPanel({
       </Dialog>
 
       <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
-      {item.status === "done" && typeof vibeEnvironment.itemDetail === "function" ? (
+      {shouldHydrateDetail && typeof vibeEnvironment.itemDetail === "function" ? (
         <VibeDoneItemDetailHydrator
           environmentId={environmentId}
           itemId={item.itemId}

@@ -15,6 +15,7 @@ import {
   type ReviewDiffPreviewResult,
 } from "@t3tools/contracts";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as ServerConfig from "../config.ts";
 import {
   hasGitMetadataSegment,
@@ -24,8 +25,10 @@ import {
   isUncPath,
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { resolveBackupWorktreesDir } from "../vibe/vibeStorage.ts";
 import {
   canonicalizePathBestEffort,
   canonicalizePathStrict,
@@ -50,6 +53,8 @@ export const make = Effect.gen(function* () {
   const projectionSnapshotQueryOption = yield* Effect.serviceOption(
     ProjectionSnapshotQuery.ProjectionSnapshotQuery,
   );
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettingsService);
+  const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
 
   const canonicalizePath = (value: string) =>
     canonicalizePathStrict(
@@ -117,6 +122,30 @@ export const make = Effect.gen(function* () {
 
     if (isPathWithinCanonicalRoot(candidate, worktreesRoot)) {
       return;
+    }
+
+    if (Option.isSome(serverSettingsOption)) {
+      const backupRoot = yield* serverSettingsOption.value.getSettings.pipe(
+        Effect.flatMap((settings) => {
+          const resolved = resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+            homeDir: canonicalHomeDir,
+            primaryWorktreesDir: config.worktreesDir,
+            stateDir: canonicalStateDir,
+            baseDir: canonicalBaseDir,
+            ...(Option.isSome(hostPlatformOption) ? { platform: hostPlatformOption.value } : {}),
+          });
+          if (!resolved) return Effect.succeed<string | null>(null);
+          return canonicalizeBestEffort(resolved).pipe(
+            Effect.map((canonical) =>
+              isForbiddenWorkspaceRootPath(canonical, sensitiveOptions) ? null : canonical,
+            ),
+          );
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+      if (backupRoot && isPathWithinCanonicalRoot(candidate, backupRoot)) {
+        return;
+      }
     }
 
     if (
