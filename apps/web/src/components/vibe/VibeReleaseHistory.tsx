@@ -29,6 +29,7 @@ import {
   GitBranchIcon,
   HistoryIcon,
   RocketIcon,
+  SkipForwardIcon,
   TagIcon,
 } from "lucide-react";
 import {
@@ -67,7 +68,7 @@ function deployStatusBadge(
 ): {
   readonly label: string;
   readonly className: string;
-  readonly icon: "clock" | "upload" | "check" | "alert";
+  readonly icon: "clock" | "upload" | "check" | "alert" | "skip";
 } | null {
   if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
     return {
@@ -117,6 +118,13 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
+      if (entry.deploySupersededBy) {
+        return {
+          label: `Superseded by ${redactSensitiveTextInline(entry.deploySupersededBy)}`,
+          className: "bg-muted text-muted-foreground",
+          icon: "skip",
+        };
+      }
       if (entry.pendingAutoDeploy) {
         return {
           label: "Auto-deploy pending",
@@ -258,7 +266,9 @@ export function ReleaseHistoryRow({
                 "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
                 entry.status === "cancelled"
                   ? "border-border bg-muted text-muted-foreground"
-                  : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+                  : entry.status === "changes-requested"
+                    ? "border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                    : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
               )}
             >
               <TagIcon className="size-2.5" aria-hidden="true" />
@@ -272,19 +282,25 @@ export function ReleaseHistoryRow({
                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                 : entry.status === "cancelled"
                   ? "bg-muted text-muted-foreground"
-                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+                  : entry.status === "changes-requested"
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
             )}
           >
             {entry.status === "shipped" ? (
               <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-            ) : entry.status === "cancelled" ? null : (
+            ) : entry.status === "cancelled" ? null : entry.status === "changes-requested" ? (
+              <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+            ) : (
               <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
             {entry.status === "shipped"
               ? "Shipped"
               : entry.status === "cancelled"
                 ? "Cancelled"
-                : "Shipping…"}
+                : entry.status === "changes-requested"
+                  ? "Changes requested"
+                  : "Shipping…"}
           </span>
           {deployBadge ||
           (blockedByNewerDeploy &&
@@ -312,6 +328,8 @@ export function ReleaseHistoryRow({
                     <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
                   ) : deployBadge.icon === "alert" ? (
                     <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "skip" ? (
+                    <SkipForwardIcon className="size-2.5" aria-hidden="true" />
                   ) : (
                     <CloudUploadIcon className="size-2.5" aria-hidden="true" />
                   )}
@@ -417,7 +435,7 @@ export function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      {entry.carriedBy && supersededByDeploy ? (
+      {entry.carriedBy && supersededByDeploy && entry.carriedBy !== entry.deploySupersededBy ? (
         <div className="text-[11px] text-muted-foreground wrap-anywhere">
           Carried by <RedactedInlineText text={entry.carriedBy} />
         </div>

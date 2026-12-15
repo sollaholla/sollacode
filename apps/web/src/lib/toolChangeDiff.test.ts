@@ -431,6 +431,37 @@ describe("extractToolChangeDiff", () => {
     expect(rehydrated).toEqual(projected);
   });
 
+  it("uses patience anchoring for separated multi-hunk full-file edits so unchanged spans are not miscounted as +11k -11k", () => {
+    const oldLines = Array.from({ length: 12_000 }, (_, i) => `export const line_${i + 1} = ${i};`);
+    const newLines = [...oldLines];
+    newLines[199] = "export const line_200 = 2000;";
+    newLines.splice(11_499, 1, "export const line_11500 = 115000;", "export const added = true;");
+
+    const summary = extractToolChangeDiff(
+      {
+        itemType: "file_change",
+        payloadData: {
+          content: [
+            {
+              type: "diff",
+              path: "/Users/me/repo/src/largeFile.ts",
+              oldText: `${oldLines.join("\n")}\n`,
+              newText: `${newLines.join("\n")}\n`,
+            },
+          ],
+        },
+      },
+      PROJECTED_TOOL_CHANGE_DIFF_OPTIONS,
+    );
+
+    expect(summary).not.toBeNull();
+    expect(summary?.additions).toBe(3);
+    expect(summary?.deletions).toBe(2);
+    expect(summary?.files[0]?.truncated).toBeUndefined();
+    expect(summary?.files[0]?.patch).toContain("@@ -197,7 +197,7 @@");
+    expect(summary?.files[0]?.patch).toContain("@@ -11497,7 +11497,8 @@");
+  });
+
   it("splits display paths filename-first and parses unified diff lines accurately", () => {
     expect(splitDisplayFilePath("Repo/crates/core/tests/all/actions.rs")).toEqual({
       fileName: "actions.rs",

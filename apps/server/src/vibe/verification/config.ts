@@ -1,9 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - The owner file is read with descriptor checks.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as SchemaIssue from "effect/SchemaIssue";
+import * as SchemaAST from "effect/SchemaAST";
+import type * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+
+import { VIBE_MAX_REVIEW_CHECKS } from "@t3tools/contracts";
 
 import { isWindows, readBoundedFile, sha256Hex } from "./files.ts";
 import { repoPathProblem } from "./repoPaths.ts";
@@ -71,17 +77,20 @@ const Argument = Schema.String.check(
     expected: "an argument without NUL or line breaks",
   }),
 );
+/**
+ * A sha256 pin in either case, stored lowercase: PowerShell's `Get-FileHash`
+ * prints uppercase, `sha256sum` lowercase, and both name the same file.
+ */
 const Sha256 = Schema.String.check(
-  Schema.isPattern(/^[0-9a-fA-F]{64}$/u, {
-    expected: "a 64-character hex sha256 digest",
-  }),
+  Schema.isPattern(/^[0-9a-fA-F]{64}$/u, { expected: "a sha256 of 64 hex digits" }),
 ).pipe(
   Schema.decodeTo(
-    Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
-    SchemaTransformation.transform({
-      decode: (value) => value.toLowerCase(),
-      encode: (value) => value,
-    }),
+    Schema.String.check(
+      Schema.makeFilter((value) => /^[0-9a-f]{64}$/u.test(value), {
+        expected: "64 hex digits",
+      }),
+    ),
+    SchemaTransformation.toLowerCase(),
   ),
 );
 const unique = <T>(values: ReadonlyArray<T>) => new Set(values).size === values.length;
@@ -140,6 +149,17 @@ export const RUNNER_ENV = new Set([
   "LOCALAPPDATA",
 ]);
 
+/** A review criterion ID as the item brief numbers it (C1, C2, …), as attested CI uses. */
+export const CriterionId = Schema.String.check(
+  Schema.isPattern(/^C[1-9][0-9]{0,2}$/u, { expected: "a criterion ID such as C1" }),
+);
+/** The criteria a command's passed receipt may be cited for. */
+export const CommandCriteria = Schema.Array(CriterionId).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS),
+  Schema.makeFilter(unique, { expected: "unique criterion IDs" }),
+);
+
 /** Artifact names captured output takes. */
 const RESERVED_RESULTS = new Set(["stdout.txt", "stderr.txt"]);
 
@@ -161,28 +181,37 @@ export const VerificationCommand = Schema.Struct({
     ),
   ),
   timeoutSeconds: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 4 * 3600 })),
-  resultFiles: Schema.optionalKey(
-    Schema.Array(
-      Schema.String.check(
-        Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
-        Schema.makeFilter((name) => repoPathProblem(name) === undefined, {
-          expected: "a file name that is safe on every host",
-        }),
-        Schema.makeFilter((name) => !RESERVED_RESULTS.has(name.toLowerCase()), {
-          expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
-        }),
-      ),
-    ).check(
+  /**
+   * Files the command writes to `{output}` that become artifacts. Absent
+   * decodes as `[]`, so both spellings hash alike and old receipts still count.
+   */
+  resultFiles: Schema.Array(
+    Schema.String.check(
+      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
+      Schema.makeFilter((name) => repoPathProblem(name) === undefined, {
+        expected: "a file name that is safe on every host",
+      }),
+      Schema.makeFilter((name) => !RESERVED_RESULTS.has(name.toLowerCase()), {
+        expected: "a name other than stdout.txt or stderr.txt, which captured output uses",
+      }),
+    ),
+  )
+    .check(
       Schema.isMaxLength(16),
       Schema.makeFilter((names) => unique(names.map((name) => name.toLowerCase())), {
         expected: "result file names that differ by more than letter case",
       }),
-    ),
-  ),
+    )
+    .pipe(Schema.withDecodingDefaultTypeKey(Effect.succeed([]))),
   /** Keep standard output as an artifact; a bounded tail is always kept. */
   captureStdout: Schema.optionalKey(Schema.Boolean),
   /** Parse the final Python unittest line into run, failure, error and skip counts. */
   summary: Schema.optionalKey(Schema.Literal("python-unittest")),
+  /**
+   * The acceptance criteria (by ID, such as C1) a passed receipt of this command
+   * proves. A receipt counts only for these; absent means it proves none.
+   */
+  criteria: Schema.optionalKey(CommandCriteria),
   /** Approval needs a passed receipt of this command for the reviewed commit. */
   required: Schema.optionalKey(Schema.Boolean),
   /** Owner-declared reason this command cannot run here, such as a licensed GPU. */
@@ -213,15 +242,17 @@ const Limits = Schema.Struct({
   ),
 });
 
+const PinnedTool = Schema.Struct({ path: AbsolutePath, sha256: Sha256 });
+
 export const VerificationProject = Schema.Struct({
   repositoryRoot: AbsolutePath,
   /** The Codex executable that provides the sandbox, pinned by hash. */
-  codex: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  codex: PinnedTool,
   /**
    * The native git executable that reads the repository's objects, pinned by
    * hash. On Windows use Git's `mingw64/bin/git.exe`, not the `cmd` launcher.
    */
-  git: Schema.Struct({ path: AbsolutePath, sha256: Sha256 }),
+  git: PinnedTool,
   /** Owner directories commands may read, such as an interpreter or toolchain. */
   readRoots: Schema.optionalKey(
     Schema.Array(AbsolutePath).check(Schema.isMaxLength(16), Schema.makeFilter(unique)),
@@ -261,64 +292,112 @@ export type VerificationConfig = typeof VerificationConfig.Type;
 
 const decodeConfig = Schema.decodeUnknownExit(Schema.fromJsonString(VerificationConfig));
 
+const MAX_REASON_LENGTH = 300;
+/**
+ * Key names a reason may echo: only the schema's own field names. Any other
+ * key, such as an unknown setting or an `env` variable name, is file content
+ * and shows as `[…]`.
+ */
+const FIELD_NAMES: ReadonlySet<string> = new Set(
+  [VerificationConfig, VerificationProject, VerificationCommand, Limits, PinnedTool].flatMap(
+    (schema) => Object.keys(schema.fields),
+  ),
+);
+
+const describeKey = (key: PropertyKey) =>
+  typeof key === "number"
+    ? `[${key}]`
+    : typeof key === "string" && FIELD_NAMES.has(key)
+      ? `.${key}`
+      : "[…]";
+
+const describePath = (path: ReadonlyArray<PropertyKey>) =>
+  path.map(describeKey).join("").replace(/^\./u, "");
+
+/** What a schema node accepts, from the schema alone. */
+function expectedOf(ast: SchemaAST.AST): string {
+  switch (ast._tag) {
+    case "String":
+      return "a string";
+    case "Number":
+      return "a number";
+    case "Boolean":
+      return "true or false";
+    case "Arrays":
+      return "a list";
+    case "Objects":
+      return "an object";
+    case "Literal":
+      return JSON.stringify(ast.literal);
+    default: {
+      const expected = ast.annotations?.expected;
+      return typeof expected === "string" ? expected : "a different value";
+    }
+  }
+}
+
+/**
+ * Flattens a decode issue into `path: expectation` lines. Only the schema and
+ * the failing location are described; the file's values never are, so a
+ * reason can be shown to a reviewer without leaking an env value or a path.
+ */
+function locatedIssues(
+  issue: SchemaIssue.Issue,
+  path: ReadonlyArray<PropertyKey>,
+  out: string[],
+): void {
+  const at = (message: string) => {
+    const where = describePath(path);
+    out.push(where ? `${where}: ${message}` : message);
+  };
+  switch (issue._tag) {
+    case "Pointer":
+      return locatedIssues(issue.issue, [...path, ...issue.path], out);
+    case "Composite":
+    case "AnyOf":
+      if (issue.issues.length === 0) return at(`expected ${expectedOf(issue.ast)}`);
+      for (const inner of issue.issues) locatedIssues(inner, path, out);
+      return;
+    case "Encoding":
+      return locatedIssues(issue.issue, path, out);
+    case "Filter": {
+      const expected = issue.filter.annotations?.expected;
+      if (issue.issue._tag !== "InvalidValue") return locatedIssues(issue.issue, path, out);
+      return at(typeof expected === "string" ? `expected ${expected}` : "not allowed");
+    }
+    case "MissingKey":
+      return at("missing");
+    case "UnexpectedKey":
+      return at("unknown setting");
+    case "InvalidType":
+      return at(`expected ${expectedOf(issue.ast)}`);
+    case "InvalidValue":
+      // At the root this is the JSON parser, whose message quotes the file.
+      return at(path.length === 0 ? "not valid JSON" : "invalid value");
+    case "Forbidden":
+    case "OneOf":
+      return at("invalid value");
+  }
+}
+
+/** A located, bounded reason for a schema failure, e.g. `projects[0].commands[0].resultFiles: missing`. */
+export function describeConfigIssue(issue: SchemaIssue.Issue): string {
+  const lines: string[] = [];
+  locatedIssues(issue, [], lines);
+  const unique = [...new Set(lines)];
+  const text = unique.length ? unique.join("; ") : "does not match the verification schema";
+  const chars = Array.from(text);
+  return chars.length <= MAX_REASON_LENGTH
+    ? text
+    : chars.slice(0, MAX_REASON_LENGTH - 1).join("") + "…";
+}
+
 export type LoadedVerificationConfig =
   | { readonly status: "absent" }
   | { readonly status: "invalid"; readonly reason: string }
   | { readonly status: "ok"; readonly config: VerificationConfig };
 
-const MAX_SCHEMA_ERROR_CHARS = 300;
-
-/** Formats the first failing field path and expectation without leaking file contents or env values. */
-export function formatVerificationSchemaError(issue: SchemaIssue.Issue): string {
-  const path: PropertyKey[] = [];
-  let current: SchemaIssue.Issue = issue;
-  while (
-    current._tag === "Composite" ||
-    current._tag === "Pointer" ||
-    current._tag === "Encoding"
-  ) {
-    if (current._tag === "Pointer") path.push(...current.path);
-    current = current._tag === "Composite" ? current.issues[0] : current.issue;
-  }
-  const location = path
-    .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
-    .join("")
-    .replace(/^\./u, "");
-  let detail: string | undefined;
-  switch (current._tag) {
-    case "MissingKey":
-      detail = "missing required field";
-      break;
-    case "UnexpectedKey":
-      detail = "unexpected property";
-      break;
-    case "Filter":
-      detail = current.filter.annotations?.expected
-        ? `expected ${current.filter.annotations.expected}`
-        : "invalid value";
-      break;
-    case "InvalidType": {
-      const tag = current.ast._tag;
-      detail =
-        tag === "Objects"
-          ? "expected object"
-          : tag === "Arrays"
-            ? "expected array"
-            : tag === "Literal"
-              ? `expected ${JSON.stringify(current.ast.literal)}`
-              : `expected ${tag.toLowerCase()}`;
-      break;
-    }
-    case "InvalidValue":
-      detail = current.annotations?.message ?? "invalid value";
-      break;
-    default:
-      detail = "does not match the verification schema";
-      break;
-  }
-  const message = location ? `${location}: ${detail}` : detail;
-  return message.slice(0, MAX_SCHEMA_ERROR_CHARS);
-}
+export const formatVerificationSchemaError = describeConfigIssue;
 
 /** Reads the owner file. Unknown keys, oversized files and links are refused. */
 export function loadVerificationConfig(stateDir: string): LoadedVerificationConfig {
@@ -326,19 +405,18 @@ export function loadVerificationConfig(stateDir: string): LoadedVerificationConf
   if (!NodeFS.existsSync(path)) return { status: "absent" };
   const data = readBoundedFile(path, MAX_CONFIG_BYTES);
   if (!data) return { status: "invalid", reason: "unreadable or larger than 256 KiB" };
-  const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error" });
-  if (decoded._tag === "Success") {
-    return { status: "ok", config: decoded.value };
-  }
-  const err = decoded.cause.reasons.find((r) => r._tag === "Fail");
-  const issue =
-    err && err._tag === "Fail" && err.error && typeof err.error === "object" && "issue" in err.error
-      ? (err.error as { readonly issue: SchemaIssue.Issue }).issue
-      : undefined;
-  return {
-    status: "invalid",
-    reason: issue ? formatVerificationSchemaError(issue) : "does not match the verification schema",
-  };
+  const decoded = decodeConfig(data.toString("utf8"), { onExcessProperty: "error", errors: "all" });
+  return decoded._tag === "Success"
+    ? { status: "ok", config: decoded.value }
+    : {
+        status: "invalid",
+        reason: Cause.findErrorOption(decoded.cause).pipe(
+          Option.match({
+            onNone: () => "does not match the verification schema",
+            onSome: (error) => describeConfigIssue(error.issue),
+          }),
+        ),
+      };
 }
 
 const comparePath = (path: string) => (isWindows ? path.toLowerCase() : path);
@@ -418,11 +496,14 @@ function canonical(value: unknown): unknown {
 /**
  * Identifies everything about a command that can change its result: the
  * command itself, its environment, readable roots, limits and the pinned
- * sandbox. A receipt only counts for the hash it was produced under.
+ * sandbox. A receipt only counts for the hash it was produced under. The
+ * criteria a command is bound to do not change its result, so rebinding
+ * keeps its receipts; the gate reads the current binding instead.
  */
 export function commandHash(project: VerificationProject, command: VerificationCommand): string {
+  const { criteria: _binding, ...result } = command;
   const normalizedCommand = {
-    ...command,
+    ...result,
     resultFiles: command.resultFiles ?? [],
   };
   return sha256Hex(

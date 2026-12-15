@@ -731,6 +731,61 @@ export function vibeCanActivate(
   return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
 }
 
+export interface VibeActivationBlockerInfo {
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly isDeployRecovery?: boolean | undefined;
+  readonly isCapacityHold?: boolean | undefined;
+}
+
+/**
+ * Formats the refusal message when a board's activation gate is held by a
+ * priority merge or deploy-recovery blocker, naming the holding item and how
+ * to release the hold.
+ */
+export function formatVibePriorityBlockerRefusal(
+  blocker: VibeActivationBlockerInfo | null | undefined,
+): string {
+  if (!blocker) {
+    return "Resolve the priority blocker before starting other work on this board.";
+  }
+  const label = `${blocker.title} (${blocker.itemId})`;
+  if (blocker.isCapacityHold) {
+    return `${label} is a deploy recovery capacity hold; investigate the failures in Release History and delete it to release the hold.`;
+  }
+  if (blocker.isDeployRecovery) {
+    return `${label} is a priority deploy recovery item and must be resolved first; resolve it or acknowledge the failed deploy in Release History to release the hold.`;
+  }
+  return `${label} is a priority merge and must land first; move it to the queue to release the hold.`;
+}
+
+/**
+ * Formats the note/detail explaining why an accepted item's merge is queued
+ * behind an active priority blocker, naming the holding item and how to
+ * release the hold.
+ */
+export function formatVibeQueuedBehindBlocker(
+  blocker: VibeActivationBlockerInfo | null | undefined,
+  targetBranch: string,
+): string {
+  if (!blocker) {
+    return `Queued to merge into ${targetBranch} automatically once the priority blocker finishes.`;
+  }
+  const label = `${blocker.title} (${blocker.itemId})`;
+  if (blocker.isCapacityHold) {
+    return `Queued to merge into ${targetBranch} automatically once deploy recovery capacity hold ${label} is cleared; investigate the failures in Release History and delete it to release the hold.`;
+  }
+  if (blocker.isDeployRecovery) {
+    return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes; resolve it or acknowledge the failed deploy in Release History to release the hold.`;
+  }
+  return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands; move it to the queue to release the hold.`;
+}
+
+/** True when a release has not yet reached a terminal state (`shipped` or `cancelled`). */
+export function isVibeReleaseOpen(status: VibeReleaseHistoryEntry["status"]): boolean {
+  return status === "shipping" || status === "changes-requested";
+}
+
 /** Whether an item is active in the scheduler and board counts. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";

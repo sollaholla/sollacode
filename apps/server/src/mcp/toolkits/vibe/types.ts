@@ -15,6 +15,7 @@ import {
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_REVIEW_CHECKS,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
@@ -48,6 +49,8 @@ import {
   VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
+  VibeCriterionId,
+  VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -124,7 +127,7 @@ function reviewFormatError(issue: SchemaIssue.Issue) {
 export const VibeSubmitReviewInput = Schema.Struct({
   evidence: Schema.optionalKey(VibeReviewSubmission).annotate({
     description:
-      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires kind execution with a Solla-proven receipt: source runner citing receipt:<id> from vibe_verification, or source attested-ci with the digest from vibe_ci_receipts. Graphics require reviewer captures.",
+      "Required to pass. Use the current revision token and one independent check per criterion. Use kind inspection for reading files or artifacts. Execution requires kind execution with a Solla-proven receipt: source runner citing receipt:<id> from vibe_verification for a criterion its command is bound to, or source attested-ci with the digest from vibe_ci_receipts. Graphics require reviewer captures.",
   }),
   grades: Schema.Array(VibeDisciplineGrade)
     .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_DISCIPLINES))
@@ -204,7 +207,15 @@ export const VibeVerificationInput = Schema.Struct({
       .check(Schema.isMinLength(1), Schema.isMaxLength(64))
       .annotate({
         description:
-          "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']). Shells like sh/bash/cmd are refused.",
+          "For run (when adHocSupported is true): command and arguments to run in Solla's isolated sandbox on this exact commit (e.g. ['pnpm','exec','vp','test','run','path/to/test.ts'] or ['node','--test','path/to/test.ts']), with criteria naming the criteria it proves. Shells like sh/bash/cmd are refused.",
+      }),
+  ),
+  criteria: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^C[1-9][0-9]{0,2}$/u)))
+      .check(Schema.isMinLength(1), Schema.isMaxLength(VIBE_MAX_REVIEW_CHECKS))
+      .annotate({
+        description:
+          "Required for an argv run: the criterion IDs (e.g. ['C1']) this command proves. Its receipt can be cited only for these, and a run for other criteria is a separate run. Listed commands carry the owner's binding in list.",
       }),
   ),
   includeRoots: Schema.optionalKey(
@@ -289,6 +300,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "requeue_item",
   "start_item",
   "accept_item",
+  "attest_criterion",
   "update_board",
   "preview_release",
   "ship_release",
@@ -298,6 +310,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "release_history",
   "auto_tag",
   "rename_tag",
+  "check_verification_config",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 
@@ -305,7 +318,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may only call list_boards, get_board, get_item_detail, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -354,6 +367,16 @@ export const VibeBoardToolInput = Schema.Struct({
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
       "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict or deployment error cannot be accepted). Omit to accept the latest eligible graded review or current work.",
+  }),
+  attestCriterion: Schema.optional(Schema.NullOr(VibeCriterionId)).annotate({
+    description:
+      "For attest_criterion: the [owner] criterion id (for example C3) of an item waiting on owner attestation.",
+  }),
+  attestNote: Schema.optional(
+    Schema.NullOr(NonBlank(VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH)),
+  ).annotate({
+    description:
+      "For attest_criterion: the owner's own account of what they ran and the result. Never invent it.",
   }),
   shipImmediately: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
@@ -551,6 +574,25 @@ export const VibeBoardToolInput = Schema.Struct({
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
 
+const VerificationConfigCheck = Schema.Struct({
+  name: Schema.String,
+  status: Schema.Literals(["ok", "problem", "skipped"]),
+  detail: Schema.String,
+});
+
+export const VibeVerificationConfigReport = Schema.Struct({
+  file: Schema.Literals(["absent", "invalid", "ok", "error"]),
+  reason: Schema.optionalKey(Schema.String),
+  host: VerificationConfigCheck,
+  projects: Schema.Array(
+    Schema.Struct({
+      repositoryRoot: Schema.String,
+      checks: Schema.Array(VerificationConfigCheck),
+    }),
+  ),
+  problems: NonNegativeInt,
+});
+
 export const VibeBoardToolResult = Schema.Struct({
   action: VibeBoardToolAction,
   durableJobs: Schema.optionalKey(DurableJobSnapshot),
@@ -565,6 +607,7 @@ export const VibeBoardToolResult = Schema.Struct({
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),
   releaseHistory: Schema.optionalKey(VibeReleaseHistoryPage),
+  verificationConfig: Schema.optionalKey(VibeVerificationConfigReport),
   release: Schema.optional(VibeReleaseHistoryEntry),
   autoTag: Schema.optional(
     Schema.Struct({

@@ -1,0 +1,153 @@
+name: Vibe verification sandbox
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      # Release can verify an exact candidate before merging or installing it.
+      - "verify/vibe-verification-sandbox/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned official openai/codex release tag. Update together with the per-host
+  # SHA-256 digests from codex-package_SHA256SUMS in the release assets.
+  CODEX_RELEASE_TAG: rust-v0.177.4
+
+jobs:
+  vibe-verification-sandbox:
+    name: Vibe verification sandbox (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS (Seatbelt)
+            # Match ci.yml: arm64 macOS runners are frequently unavailable/queued,
+            # while macos-26-intel runs the same Seatbelt sandbox promptly.
+            os: macos-26-intel
+            codex_asset: codex-package-x86_64-apple-darwin.tar.gz
+            codex_sha256: 2e2ab7331ff23b58c2cb3a16d9e8b63ffdafe67f206b81b8f82702b06551f18b
+            codex_binary: bin/codex
+          - label: Linux (Landlock)
+            os: ubuntu-24.04
+            codex_asset: codex-package-x86_64-unknown-linux-musl.tar.gz
+            codex_sha256: 5723c51c71532ed4b14f842a1378b1662ec893164613f639aa61a6bdb13248e9
+            codex_binary: bin/codex
+          - label: Windows (MXC)
+            os: windows-2025
+            codex_asset: codex-package-x86_64-pc-windows-msvc.tar.gz
+            codex_sha256: 16e5d6075f1df947e1df994eef322f18b5fadba095ea61ad60b70d4553c8526a
+            codex_binary: bin/codex.exe
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: true
+
+      - name: Install pinned Codex release and verify SHA-256
+        shell: bash
+        run: |
+          node scripts/install-pinned-codex.ts \
+            --tag "${CODEX_RELEASE_TAG}" \
+            --asset "${{ matrix.codex_asset }}" \
+            --sha256 "${{ matrix.codex_sha256 }}" \
+            --binary-relpath "${{ matrix.codex_binary }}" \
+            --dest "${RUNNER_TEMP}/codex-pinned" \
+            --github-env "${GITHUB_ENV}"
+
+      - name: Record Linux sandbox kernel capabilities
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          {
+            echo "=== Linux sandbox host diagnostics ==="
+            uname -a
+            printf 'lsm=%s\n' "$(cat /sys/kernel/security/lsm 2>/dev/null || echo unavailable)"
+            printf 'unprivileged_userns_clone=%s\n' "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo unavailable)"
+            printf 'apparmor_restrict_unprivileged_userns=%s\n' "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
+            BWRAP_BIN="$(dirname "${T3_TEST_CODEX_BINARY}")/../codex-resources/bwrap"
+            if [ -x "${BWRAP_BIN}" ]; then
+              printf 'bundled_bwrap=%s\n' "$("${BWRAP_BIN}" --version 2>&1 || true)"
+            fi
+          } | tee sandbox-host.log
+
+      - name: Run real-sandbox verification integration tests
+        id: sandbox_tests
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            echo "=== Candidate & pinned Codex ==="
+            echo "commit=$(git rev-parse HEAD)"
+            echo "host=${{ matrix.label }} (${{ matrix.os }})"
+            echo "codex_tag=${CODEX_RELEASE_TAG}"
+            echo "codex_asset=${{ matrix.codex_asset }}"
+            echo "codex_sha256=${{ matrix.codex_sha256 }}"
+            echo "codex_binary=${T3_TEST_CODEX_BINARY}"
+            "${T3_TEST_CODEX_BINARY}" --version
+          } | tee sandbox.log
+          # Pipe through tee so Vite+ receives a blocking stdout and all output is captured.
+          vp test run \
+            apps/server/src/vibe/verification/runner.integration.test.ts \
+            apps/server/src/vibe/verification/VibeVerification.integration.test.ts \
+            2>&1 | tee -a sandbox.log
+
+      - name: Write job summary and record any sandbox self-test failure reason
+        if: always()
+        shell: bash
+        run: |
+          REASON_LINES=""
+          if [ -f sandbox.log ]; then
+            REASON_LINES="$(grep -E '(LINUX|HOST)_SANDBOX_SELF_TEST_REASON:' sandbox.log || true)"
+          fi
+          {
+            echo "### Vibe verification sandbox — ${{ matrix.label }}"
+            echo ""
+            echo "- **Runner:** \`${{ matrix.os }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+            echo "- **Pinned Codex:** \`${CODEX_RELEASE_TAG}\` / \`${{ matrix.codex_asset }}\`"
+            echo "- **Verified SHA-256:** \`${{ matrix.codex_sha256 }}\`"
+            echo "- **Outcome:** \`${{ steps.sandbox_tests.outcome }}\`"
+            if [ -f sandbox-host.log ]; then
+              echo ""
+              echo "#### Linux host diagnostics"
+              echo '```'
+              cat sandbox-host.log
+              echo '```'
+            fi
+            if [ -n "${REASON_LINES}" ]; then
+              echo ""
+              echo "#### Recorded sandbox self-test failure reason"
+              echo '```'
+              printf '%s\n' "${REASON_LINES}"
+              echo '```'
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ -n "${REASON_LINES}" ]; then
+            while IFS= read -r line; do
+              echo "::error title=Sandbox self-test failed on hosted runner::${line}"
+            done <<< "${REASON_LINES}"
+          fi
+
+      - name: Upload sandbox verification log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibe-verification-sandbox-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            sandbox.log
+            sandbox-host.log
+          if-no-files-found: ignore
+          retention-days: 14

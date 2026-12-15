@@ -1,4 +1,4 @@
-import { WS_METHODS, AuthTerminalOperateScope } from "@t3tools/contracts";
+import { WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -12,6 +12,21 @@ import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
  */
 const latestOnly = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
   stream.pipe(Stream.buffer({ capacity: 1, strategy: "sliding" }));
+
+/**
+ * Names who attested from the person's own client: the device label (or kind
+ * and OS) and a short session reference. Never an address.
+ */
+export const ownerSessionLabel = (session: WsRpcSessionContext["currentSession"]) => {
+  const client = session.client;
+  const device =
+    client?.label ??
+    ([client?.deviceType === "unknown" ? undefined : client?.deviceType, client?.os]
+      .filter(Boolean)
+      .join(" on ") ||
+      "client");
+  return `Owner (${device}, session ${String(session.sessionId).slice(0, 8)})`;
+};
 
 export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
   Effect.gen(function* () {
@@ -83,6 +98,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemAccept, thenWake(boards.acceptItem(input)), {
           "rpc.aggregate": "vibe-item",
         }),
+      [WS_METHODS.vibeItemAttest]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemAttest,
+          thenWake(boards.attestCriterion(input, ownerSessionLabel(ctx.currentSession))),
+          { "rpc.aggregate": "vibe-item" },
+        ),
       [WS_METHODS.vibeItemStart]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemStart,
@@ -100,17 +121,12 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
-      // Two gates on purpose: the RPC scope (RpcAuthorization) admits only
-      // administrative sessions, and since a job runs a host command, the
-      // session must also hold terminal rights.
+      // Gated by `terminal:operate` in RpcAuthorization because durable jobs
+      // inspect and run host commands in the item's checkout.
       [WS_METHODS.vibeDurableJobs]: (input) =>
-        observeRpcEffect(
-          WS_METHODS.vibeDurableJobs,
-          ctx.authorizeEffect(AuthTerminalOperateScope, boards.durableJobs(input)),
-          {
-            "rpc.aggregate": "vibe-item",
-          },
-        ),
+        observeRpcEffect(WS_METHODS.vibeDurableJobs, boards.durableJobs(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeItemDetail]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemDetail, boards.itemDetail(input.itemId), {
           "rpc.aggregate": "vibe-item",

@@ -17,6 +17,10 @@ import * as Schema from "effect/Schema";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
+import {
+  type AdHocRunInput,
+  VibeVerification,
+} from "../../../vibe/verification/VibeVerification.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
   handleVibeBoard,
@@ -24,6 +28,7 @@ import {
   handleVibeSubmitReleaseDecision,
   handleVibeSubmitReview,
   handleVibeSubmitWork,
+  handleVibeVerification,
 } from "./handlers.ts";
 import { VibeSubmitReleaseDecisionInput } from "./types.ts";
 
@@ -212,7 +217,11 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
       ThreadId.make("vibe-review:item-1:1"),
       ThreadId.make("vibe-advisor:item-1:start"),
     ]) {
-      for (const action of ["list_boards", "release_history"] as const) {
+      for (const action of [
+        "list_boards",
+        "release_history",
+        "check_verification_config",
+      ] as const) {
         const error = yield* handleVibeBoard({ action }).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -336,9 +345,16 @@ it.effect(
       // Self-approving, shipping releases, or changing board settings is blocked.
       for (const blockedAction of [
         { action: "accept_item" as const, itemId: VibeItemId.make("item-1") },
+        {
+          action: "attest_criterion" as const,
+          itemId: VibeItemId.make("item-1"),
+          attestCriterion: "C2",
+          attestNote: "Ran it on my machine; it works.",
+        },
         { action: "ship_release" as const },
         { action: "update_board" as const, releaseApproval: "auto" as const },
         { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
+        { action: "check_verification_config" as const },
       ]) {
         const error = yield* handleVibeBoard(blockedAction).pipe(
           Effect.provide(baseLayer),
@@ -348,6 +364,42 @@ it.effect(
         assert.include(error.message, "Vibe worker chats cannot manage");
       }
     }),
+);
+
+it.effect("vibe_board check_verification_config returns the owner's settings report", () =>
+  Effect.gen(function* () {
+    const report = {
+      file: "invalid" as const,
+      reason: "projects[0].commands[0].timeoutSeconds: expected a number",
+      host: { name: "host", status: "problem" as const, detail: "not Windows" },
+      projects: [],
+      problems: 1,
+    };
+    const result = yield* handleVibeBoard({ action: "check_verification_config" }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId: ThreadId.make("regular-chat-1"),
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({}),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+          }),
+          Layer.mock(VibeVerification)({ check: Effect.succeed(report) }),
+        ),
+      ),
+    );
+    assert.strictEqual(result.action, "check_verification_config");
+    assert.include(result.detail, "projects[0].commands[0].timeoutSeconds");
+    assert.deepStrictEqual(result.verificationConfig, report);
+  }),
 );
 
 it.effect(
@@ -1125,6 +1177,148 @@ it.effect(
     }),
 );
 
+it.effect(
+  "vibe_board attest_criterion relays the owner's note from a non-Vibe chat and refuses Vibe role chats",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-owner-1");
+      const calls: Array<unknown> = [];
+      const layerFor = (threadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            attestCriterion: (input, attestedBy, relayThreadId) => {
+              calls.push({ input, attestedBy, relayThreadId });
+              return Effect.succeed({
+                item: { title: "Fix level streaming" } as never,
+                ownerCriteria: [],
+              });
+            },
+          }),
+        );
+      const request = {
+        action: "attest_criterion" as const,
+        itemId,
+        attestCriterion: "C2",
+        attestNote: "Ran the level on my GPU box; no holes.",
+      };
+
+      const relayed = yield* handleVibeBoard(request).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+      );
+      assert.include(relayed.detail, "Every owner criterion");
+      assert.deepStrictEqual(calls, [
+        {
+          input: { itemId, criterion: "C2", note: "Ran the level on my GPU box; no holes." },
+          attestedBy: "Owner via chat user-thread-owner",
+          relayThreadId: "user-thread-owner",
+        },
+      ]);
+
+      for (const threadId of ["vibe-item:item-owner-1", "vibe-review:item-owner-1:r1"]) {
+        const refused = yield* handleVibeBoard(request).pipe(
+          Effect.provide(layerFor(ThreadId.make(threadId))),
+          Effect.flip,
+        );
+        assert.strictEqual(refused._tag, "VibeToolError");
+      }
+      const missingNote = yield* handleVibeBoard({ ...request, attestNote: null }).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+        Effect.flip,
+      );
+      assert.include(missingNote.message, "attestNote");
+      assert.strictEqual(calls.length, 1, "refused chats never reach the board");
+    }),
+);
+
+it.effect(
+  "vibe_board surfaces the named priority blocker in accept_item detail and start_item errors",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const blockerId = VibeItemId.make("item-holder-1");
+      const otherId = VibeItemId.make("item-other-2");
+      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and must land first; move it to the queue to release the hold.`;
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("user-thread-blocker"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {
+            getItem: () =>
+              Effect.succeed(
+                Option.some({
+                  itemId: otherId,
+                  releaseTargetBranch: "release/stable",
+                } as never),
+              ),
+          } as unknown as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          activationGate: () =>
+            Effect.succeed({
+              blockerId,
+              blockerTitle: "Fix auth race",
+              blockerQueued: false,
+              blockerIsDeployRecovery: false,
+              blockerIsCapacityHold: false,
+              pendingInterrupts: false,
+            }),
+          startItem: () => Effect.fail(new VibeInvalidRequestError({ detail: blockerMessage })),
+          acceptItem: () =>
+            Effect.succeed({
+              itemId: otherId,
+              projectId,
+              title: "Other item",
+              status: "merging",
+              baseBranch: "main",
+            } as unknown as VibeItem),
+        }),
+      );
+
+      const startErr = yield* handleVibeBoard({
+        action: "start_item",
+        itemId: otherId,
+      }).pipe(Effect.provide(layer), Effect.flip);
+      assert.strictEqual(startErr._tag, "VibeToolError");
+      assert.strictEqual(startErr.message, blockerMessage);
+
+      const accepted = yield* handleVibeBoard({
+        action: "accept_item",
+        itemId: otherId,
+        shipImmediately: true,
+      }).pipe(Effect.provide(layer));
+      assert.include(accepted.detail, "release/stable");
+      assert.include(accepted.detail, `Fix auth race (${blockerId})`);
+      assert.include(accepted.detail, "move it to the queue to release the hold");
+    }),
+);
+
 const decodeReleaseDecisionInput = Schema.decodeUnknownEffect(VibeSubmitReleaseDecisionInput);
 
 it.effect(
@@ -1203,5 +1397,66 @@ it.effect(
           releaseVersion: undefined,
         },
       ]);
+    }),
+);
+
+it.effect(
+  "vibe_verification passes an argv run's criteria through and refuses a run without them",
+  () =>
+    Effect.gen(function* () {
+      const started: Array<AdHocRunInput> = [];
+      const verification = Layer.mock(VibeVerification)({
+        runAdHoc: (_threadId, input) =>
+          Effect.sync(() => {
+            started.push(input);
+            return {
+              receipt: {
+                receiptId: "0".repeat(32),
+                status: "running" as const,
+                criteria: input.criteria,
+                provesCommit: false,
+                startedAt: "2026-12-14T00:00:00.000Z",
+              },
+              reused: false,
+            };
+          }),
+      });
+      const asReviewer = <A, E>(
+        effect: Effect.Effect<A, E, McpInvocationContext.McpInvocationContext | VibeVerification>,
+      ) =>
+        effect.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env-test"),
+                threadId: ThreadId.make("vibe-review:item-1"),
+                providerSessionId: "session-test",
+                providerInstanceId: ProviderInstanceId.make("mock-provider"),
+                capabilities: new Set<McpInvocationContext.McpCapability>(),
+                issuedAt: 1_700_000_000_000,
+              }),
+              verification,
+            ),
+          ),
+        );
+      const argv = ["/usr/bin/node", "--test", "draft.test.js"];
+      const refused = yield* Effect.flip(
+        asReviewer(handleVibeVerification({ action: "run", argv })),
+      );
+      assert.match(refused.detail, /criteria is required for an argv run/u);
+      assert.lengthOf(started, 0);
+
+      const result = yield* asReviewer(
+        handleVibeVerification({ action: "run", argv, criteria: ["C2"] }),
+      );
+      assert.deepStrictEqual(
+        started.map((input) => input.criteria),
+        [["C2"]],
+      );
+      assert.deepStrictEqual(
+        (result.result as { readonly receipt: { readonly criteria: ReadonlyArray<string> } })
+          .receipt.criteria,
+        ["C2"],
+      );
     }),
 );

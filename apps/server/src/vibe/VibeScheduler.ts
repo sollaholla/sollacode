@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import {
@@ -39,12 +41,16 @@ import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImp
 import { reviewRuntimeMode } from "./reviewerPolicy.ts";
 import {
   attestedCiAvailableFor,
+  carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
   evidencePrompt,
+  ownerAttestationMessage,
+  ownerCriteriaStatus,
   releaseBlockers,
   reviewBlockers,
+  reviewRevision,
 } from "./reviewEvidence.ts";
-import { runnerGateFor } from "./verification/VibeVerification.ts";
+import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
@@ -108,12 +114,17 @@ import {
 } from "./vibeStoragePolicy.ts";
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   builderDiskPause,
   destinationFreeBytes,
+  listExistingManagedWorktreesDirs,
   makeWorktreeBudget,
+  matchingWorktreesDir,
+  resolveBackupWorktreesDir,
+  selectWorktreeDestination,
   withWorktreeDisk,
-  worktreeDiskDirectory,
 } from "./vibeStorage.ts";
 import type {
   VibeItemRecord,
@@ -125,6 +136,7 @@ import type {
 } from "../persistence/Services/VibeStore.ts";
 import {
   clearCancelledVibeDeploy,
+  releaseLabel,
   hasBuilderDelivery,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
@@ -150,10 +162,13 @@ import {
   ensureVibeScratchExcluded,
   expectedVibeWorktreePath,
   fastForwardTargetToWorktree,
+  findUntrackedVibeArchives,
+  formatUntrackedVibeArchiveDetail,
   resolveVibeDeployCommit,
   headCommit,
   localBranchHead,
   isCleanZeroDriftReviewedWorktree,
+  isManagedVibeWorktreePath,
   isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
@@ -500,7 +515,7 @@ export const make = Effect.gen(function* () {
         duration: Duration.millis(VIBE_RUNNER_GATE_TIMEOUT_MS),
         orElse: () =>
           Effect.succeed({
-            provenReceipts: new Set<string>(),
+            provenReceipts: new Map<string, ProvenReceipt>(),
             blockers: ["Verification runner check timed out; approvals wait until it responds"],
             available: false,
           }),
@@ -509,6 +524,9 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
   const sql = yield* SqlClient.SqlClient;
   const serverConfig = yield* Effect.serviceOption(ServerConfig);
+  const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+  const hostPlatformOption = yield* Effect.serviceOption(HostProcessPlatform);
+  const hostPlatform = Option.getOrUndefined(hostPlatformOption);
   const providers = yield* Effect.serviceOption(ProviderService);
   const store = boards.store;
   const started = yield* Ref.make(false);
@@ -557,6 +575,30 @@ export const make = Effect.gen(function* () {
           : Effect.void,
     );
 
+  const configuredBackupWorktreesDir =
+    Option.isSome(serverConfig) && Option.isSome(serverSettings)
+      ? serverSettings.value.getSettings.pipe(
+          Effect.map((settings) =>
+            resolveBackupWorktreesDir(settings.backupWorktreesDir, {
+              primaryWorktreesDir: serverConfig.value.worktreesDir,
+              stateDir: serverConfig.value.stateDir,
+              baseDir: serverConfig.value.baseDir,
+              ...(hostPlatform ? { platform: hostPlatform } : {}),
+            }),
+          ),
+          Effect.orElseSucceed(() => null),
+        )
+      : Effect.succeed<string | null>(null);
+  const loadManagedWorktreesDirs = Option.isSome(serverConfig)
+    ? configuredBackupWorktreesDir.pipe(
+        Effect.map((backup) =>
+          backup
+            ? ([serverConfig.value.worktreesDir, backup] as const)
+            : ([serverConfig.value.worktreesDir] as const),
+        ),
+      )
+    : Effect.succeed<ReadonlyArray<string>>([]);
+
   let nextPressureCleanup = 0;
   const reclaimStorageUnderPressure = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -571,21 +613,56 @@ export const make = Effect.gen(function* () {
     return true;
   });
   const budget = makeWorktreeBudget(boards.git);
-  const checkSpace = (root: string, branch: string, project: string, polling = false) => {
-    const policy = storagePolicy(project);
-    if (policy === "invalid")
-      return Effect.succeed("Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.");
-    return budget({
-      root,
-      branch,
-      strict: !!policy,
-      polling,
-      reserve: Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0),
-      directory: Option.isSome(serverConfig)
-        ? worktreeDiskDirectory(serverConfig.value.worktreesDir, root)
-        : root,
+  const chooseWorktreeDestination = (
+    root: string,
+    branch: string,
+    project: string,
+    polling = false,
+  ) =>
+    Effect.gen(function* () {
+      const policy = storagePolicy(project);
+      if (policy === "invalid") {
+        return {
+          ok: false as const,
+          pause: "Invalid owner storage policy. Check T3CODE_VIBE_STORAGE and Retry.",
+        };
+      }
+      const reserve = Math.max(minWorktreeFreeDiskBytes(), policy?.reserveBytes ?? 0);
+      if (Option.isNone(serverConfig)) {
+        const pause = yield* budget({
+          root,
+          branch,
+          strict: !!policy,
+          polling,
+          reserve,
+          directory: root,
+        });
+        if (pause !== null) return { ok: false as const, pause };
+        const freeBytes = yield* destinationFreeBytes(root);
+        return {
+          ok: true as const,
+          worktreesDir: root,
+          overflowed: false,
+          freeBytes,
+          backupReason: null,
+        };
+      }
+      const backupWorktreesDir = yield* configuredBackupWorktreesDir;
+      return yield* selectWorktreeDestination({
+        root,
+        branch,
+        primaryWorktreesDir: serverConfig.value.worktreesDir,
+        backupWorktreesDir,
+        reserve,
+        strict: !!policy,
+        polling,
+        budget,
+      });
     });
-  };
+  const checkSpace = (root: string, branch: string, project: string, polling = false) =>
+    chooseWorktreeDestination(root, branch, project, polling).pipe(
+      Effect.map((destination) => (destination.ok ? null : destination.pause)),
+    );
   const restoreSparse = Effect.fn("Vibe.restoreSparse")(function* (
     item: VibeItemRecord,
     action: "probe" | "restore",
@@ -600,7 +677,12 @@ export const make = Effect.gen(function* () {
       !serverConfig.value.stateDir
     )
       return null;
-    const { stateDir, worktreesDir } = serverConfig.value;
+    const { stateDir } = serverConfig.value;
+    const worktreesDir = matchingWorktreesDir(
+      path,
+      yield* loadManagedWorktreesDirs,
+      hostPlatform === "win32",
+    );
     if (!(yield* pathExistsOnDisk(journalPath(stateDir, item.itemId, path)))) return null;
     const policy = storagePolicy(item.projectId);
     if (policy === "invalid") return { kind: "blocked", message: "Invalid owner storage policy." };
@@ -800,20 +882,55 @@ export const make = Effect.gen(function* () {
       addBounded(summarizedSettledThreads, input.threadId);
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  const dismissPendingUserInputsOnSettledThread = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const openRequests = yield* loadOpenUserInputRequestsForThread(threadId).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.orElseSucceed(() => []),
+      );
+      if (openRequests.length === 0) return;
+      const createdAt = yield* nowIso;
+      for (const open of openRequests) {
+        yield* engine
+          .dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make(`vibe-done-dismiss-user-input:${open.requestId}`),
+            threadId,
+            activity: {
+              id: EventId.make(`vibe-done-dismiss-user-input:${open.requestId}`),
+              tone: "info",
+              kind: "user-input.resolved",
+              summary: "Dismissed (Vibe item completed)",
+              payload: {
+                requestId: open.requestId,
+                answers: {},
+              },
+              turnId: null,
+              createdAt,
+            },
+            createdAt,
+          })
+          .pipe(Effect.ignoreCause({ log: false }));
+      }
+    }).pipe(Effect.ignoreCause({ log: false }));
+
   const settleSingleThreadIfReady = (threadId: ThreadId, prefix: string) =>
     Effect.gen(function* () {
       const shell = yield* getShell(threadId);
       if (Option.isNone(shell)) return true;
       if (shell.value.isSideChat === true) return true;
       if (shell.value.archivedAt !== null) return true;
-      if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
-      if (
+      const isBusy =
         shell.value.session?.status === "starting" ||
         shell.value.session?.status === "running" ||
-        shell.value.hasPendingApprovals
-      ) {
+        shell.value.hasPendingApprovals;
+      if (isBusy) {
         return false;
       }
+      if (shell.value.hasPendingUserInput) {
+        yield* dismissPendingUserInputsOnSettledThread(threadId);
+      }
+      if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
       const attempts = settleThreadAttempts.get(threadId) ?? 0;
       if (attempts >= MAX_DONE_SETTLE_ATTEMPTS) return true;
       setBounded(settleThreadAttempts, threadId, attempts + 1);
@@ -1981,32 +2098,30 @@ export const make = Effect.gen(function* () {
                 .digest("hex")
             : current.itemId;
           const branch = vibeBranchName(current.title, workspaceKey);
-          const expectedWorktreePath = Option.isSome(serverConfig)
-            ? expectedVibeWorktreePath({
-                root: context.workspaceRoot,
-                worktreesDir: serverConfig.value.worktreesDir,
-                branch,
-              })
-            : null;
-          const attemptWorktreeSetup = boards
-            .withInFlightWorktree(
+          const attemptWorktreeSetup = Effect.gen(function* () {
+            const startCommit = storagePolicy(item.projectId)
+              ? yield* localBranchHead(boards.git, context.workspaceRoot, effectiveBaseBranch).pipe(
+                  Effect.orElseSucceed(() => null),
+                )
+              : undefined;
+            if (startCommit === null)
+              return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
+            const destination = yield* chooseWorktreeDestination(
+              context.workspaceRoot,
+              startCommit ?? effectiveBaseBranch,
+              item.projectId,
+            );
+            if (!destination.ok) return { kind: "paused" as const, detail: destination.pause };
+            const expectedWorktreePath = Option.isSome(serverConfig)
+              ? expectedVibeWorktreePath({
+                  root: context.workspaceRoot,
+                  worktreesDir: destination.worktreesDir,
+                  branch,
+                })
+              : null;
+            return yield* boards.withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
-                const startCommit = storagePolicy(item.projectId)
-                  ? yield* localBranchHead(
-                      boards.git,
-                      context.workspaceRoot,
-                      effectiveBaseBranch,
-                    ).pipe(Effect.orElseSucceed(() => null))
-                  : undefined;
-                if (startCommit === null)
-                  return { kind: "failed" as const, detail: "Cannot resolve checkout commit." };
-                const pause = yield* checkSpace(
-                  context.workspaceRoot,
-                  startCommit ?? effectiveBaseBranch,
-                  item.projectId,
-                );
-                if (pause !== null) return { kind: "paused" as const, detail: pause };
                 const latestItem = yield* store
                   .getItem(item.itemId)
                   .pipe(Effect.mapError(storeFailure("checking the worktree claim")));
@@ -2017,12 +2132,25 @@ export const make = Effect.gen(function* () {
                   latestItem.value.updatedAt !== item.updatedAt
                 )
                   return { kind: "deleted" as const };
+                if (destination.overflowed && expectedWorktreePath) {
+                  yield* Effect.tryPromise(() =>
+                    NodeFSP.mkdir(NodePath.dirname(expectedWorktreePath), { recursive: true }),
+                  ).pipe(Effect.timeout(Duration.seconds(15)), Effect.ignoreCause({ log: false }));
+                  yield* Effect.logInfo("vibe.worktree.overflow_selected", {
+                    itemId: item.itemId,
+                    worktreesDir: destination.worktreesDir,
+                    freeBytes: destination.freeBytes,
+                  });
+                }
                 const created = yield* boards.git
                   .createWorktree({
                     cwd: context.workspaceRoot,
                     baseBranch: effectiveBaseBranch,
                     ...(startCommit ? { startCommit } : {}),
                     branch,
+                    ...(destination.overflowed && expectedWorktreePath
+                      ? { path: expectedWorktreePath }
+                      : {}),
                   })
                   .pipe(Effect.result);
                 if (created._tag === "Failure") {
@@ -2030,6 +2158,9 @@ export const make = Effect.gen(function* () {
                     root: context.workspaceRoot,
                     branch,
                     baseBranch: effectiveBaseBranch,
+                    ...(destination.overflowed && expectedWorktreePath
+                      ? { worktreePath: expectedWorktreePath }
+                      : {}),
                   });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
@@ -2056,8 +2187,8 @@ export const make = Effect.gen(function* () {
                 }
                 return { kind: "saved" as const, item: saved };
               }),
-            )
-            .pipe(withWorktreeDisk);
+            );
+          }).pipe(withWorktreeDisk);
           let setupResult = yield* attemptWorktreeSetup;
           if (setupResult.kind === "paused") {
             const reclaimed = yield* reclaimStorageUnderPressure;
@@ -2249,10 +2380,24 @@ export const make = Effect.gen(function* () {
           : context.projectRoot;
       let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
       if (item.workspaceKind === "worktree" && item.worktreePath) {
-        yield* commitVibeWorktreeLeftovers(boards.git, {
+        const leftovers = yield* commitVibeWorktreeLeftovers(boards.git, {
           worktree: item.worktreePath,
           title: `${item.title} (review round ${round})`,
-        }).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(Effect.result);
+        if (
+          leftovers._tag === "Success" &&
+          !leftovers.success.ok &&
+          leftovers.success.reason === "untracked-archive"
+        ) {
+          yield* needsYou(item, "review-not-submitted", leftovers.success.detail);
+          return;
+        }
+        if (leftovers._tag === "Failure") {
+          yield* Effect.logWarning("vibe.review.leftover-commit-failed", {
+            itemId: item.itemId,
+            detail: leftovers.failure.detail,
+          });
+        }
         const head = yield* headCommit(boards.git, item.worktreePath).pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -2958,8 +3103,12 @@ export const make = Effect.gen(function* () {
     }
     const managed =
       Option.isSome(serverConfig) &&
-      expectedVibeWorktreePath({ root, branch, worktreesDir: serverConfig.value.worktreesDir }) ===
-        path;
+      isManagedVibeWorktreePath({
+        root,
+        branch,
+        worktreePath: path,
+        worktreesDirs: yield* loadManagedWorktreesDirs,
+      });
     const warning =
       "The missing worktree had to be recreated. Uncommitted work may have been lost. Inspect the surviving files and commits, then use this thread history (query thread_history_query if needed), earlier tool results and review notes to reconstruct any lost changes. Preserve existing work, rerun verification and report any gaps before submitting.";
     // Persist the warning before Git changes the disk, including across a host restart.
@@ -3480,6 +3629,29 @@ export const make = Effect.gen(function* () {
       yield* applyVerdict(item, closed, board, context);
     });
 
+  /**
+   * The review's evidence with every owner attestation that still holds for
+   * its commit, including ones given in earlier rounds. Null when the brief
+   * has no `[owner]` criteria.
+   */
+  const ownerAttestedEvidence = (item: VibeItemRecord, review: VibeReviewRecord) =>
+    Effect.gen(function* () {
+      if (ownerCriteriaStatus(item, null).length === 0) return null;
+      const earlier = yield* store.listItemReviews(item.itemId).pipe(
+        Effect.map((reviews) => reviews.filter((entry) => entry.reviewId !== review.reviewId)),
+        Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+      );
+      const evidence = review.evidence ?? {
+        revision: reviewRevision(item, review),
+        checks: [],
+      };
+      const own = carriedOwnerAttestations(item, review, [review]);
+      const carried = carriedOwnerAttestations(item, review, earlier).filter(
+        (entry) => !own.some((mine) => mine.criterion === entry.criterion),
+      );
+      return { ...evidence, ownerAttestations: [...own, ...carried] };
+    });
+
   /** Moves the item on from a passed or failed review. */
   const applyVerdict = (
     item: VibeItemRecord,
@@ -3609,6 +3781,15 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
+        // [owner] criteria: keep the owner's attestations from earlier rounds on
+        // this same commit, then wait for the owner on any that remain.
+        const ownerEvidence = yield* ownerAttestedEvidence(item, review);
+        const outstandingOwner =
+          ownerEvidence === null
+            ? []
+            : ownerCriteriaStatus(item, { ...review, evidence: ownerEvidence }).filter(
+                (entry) => entry.attestation === null,
+              );
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
           release?: VibeReleaseRecord,
@@ -3637,10 +3818,14 @@ export const make = Effect.gen(function* () {
                       status: "passed",
                       completedAt: latestReview.value.completedAt ?? now,
                       reviewedCommit: nextCommit,
+                      ...(ownerEvidence === null ? {} : { evidence: ownerEvidence }),
                     });
                   }
                   const nextItem = buildNextItem(currentOpt.value, now);
                   if (release) yield* boards.recordRelease({ ...release, createdAt: now });
+                  else if (nextItem.status === "merging") {
+                    yield* boards.resumeItemReleases(item.projectId, nextItem.itemId);
+                  }
                   yield* store.saveItem(nextItem);
                   if (nextItem.status === "done") {
                     yield* store.deleteDeployHoldsForItem(nextItem.itemId);
@@ -3650,6 +3835,28 @@ export const make = Effect.gen(function* () {
               ),
             )
             .pipe(Effect.orElseSucceed(() => null));
+        if (outstandingOwner.length > 0) {
+          // Needs you once: no Builder or Review round can satisfy these.
+          const message = ownerAttestationMessage(outstandingOwner);
+          const saved = yield* finalizePassedReview((latest, now) => ({
+            ...latest,
+            status: "needs-you",
+            activeReviewId: null,
+            reviewAcknowledgment: null,
+            promptText: null,
+            promptMessageId: null,
+            attention: { kind: "owner-attestation", message, at: now },
+            updatedAt: now,
+          }));
+          if (saved !== null) {
+            yield* boards.changed(item.projectId);
+            yield* note(
+              saved,
+              `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Needs you: ${message}`,
+            );
+          }
+          return;
+        }
         if (!isWorktree) {
           const saved = yield* finalizePassedReview((latest, now) => ({
             ...latest,
@@ -4668,6 +4875,18 @@ export const make = Effect.gen(function* () {
             }),
           );
           if (atAdmission && !blockers.length) {
+            const untrackedArchives = yield* findUntrackedVibeArchives(
+              boards.git,
+              worktreePath,
+            ).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            if (untrackedArchives.length > 0) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                formatUntrackedVibeArchiveDetail(untrackedArchives),
+              );
+              return;
+            }
             const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
               Effect.orElseSucceed(() => null),
             );
@@ -4860,6 +5079,17 @@ export const make = Effect.gen(function* () {
           }
           expectedItemCommit = committed.success.commit;
         } else {
+          const untrackedArchives = yield* findUntrackedVibeArchives(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
+          if (untrackedArchives.length > 0) {
+            yield* needsYou(
+              activeItem,
+              "release-commit-blocked",
+              formatUntrackedVibeArchiveDetail(untrackedArchives),
+            );
+            return;
+          }
           const prior = checkoutFromFingerprint(activeItem.releaseWorkspaceFingerprint);
           const current = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
             Effect.orElseSucceed(() => null),
@@ -5849,25 +6079,26 @@ export const make = Effect.gen(function* () {
             policy && policy !== "invalid" ? (policy.reserveBytes ?? 0) : 0,
           );
           if (effectiveReserve <= 0) continue;
-          const directory = Option.isSome(serverConfig)
-            ? worktreeDiskDirectory(serverConfig.value.worktreesDir, context.workspaceRoot)
-            : context.workspaceRoot;
-          const free = yield* destinationFreeBytes(directory);
-          if (free !== null && free < effectiveReserve * 2.5) {
-            tightDiskBoards.add(board.projectId);
-          }
-          const pause = yield* withWorktreeDisk(
-            checkSpace(context.workspaceRoot, branch, board.projectId, true),
+          const destination = yield* withWorktreeDisk(
+            chooseWorktreeDestination(context.workspaceRoot, branch, board.projectId, true),
           ).pipe(
             Effect.timeoutOption(Duration.millis(VIBE_DISK_PROBE_TIMEOUT_MS)),
             Effect.map(
-              Option.getOrElse(() => "Worktree disk probe timed out; deferring new checkout."),
+              Option.getOrElse(() => ({
+                ok: false as const,
+                pause: "Worktree disk probe timed out; deferring new checkout.",
+              })),
             ),
           );
-          if (pause !== null) {
+          if (!destination.ok) {
             spaceBlockedBoards.add(board.projectId);
           } else {
             spaceBlockedBoards.delete(board.projectId);
+            if (destination.freeBytes !== null && destination.freeBytes < effectiveReserve * 2.5) {
+              tightDiskBoards.add(board.projectId);
+            } else {
+              tightDiskBoards.delete(board.projectId);
+            }
           }
         }
       });
@@ -5893,6 +6124,22 @@ export const make = Effect.gen(function* () {
             board.status === "running" &&
             board.autoDequeue !== false,
         );
+        // Stop draining queued items into doomed worktrees once a board's Builder or
+        // Advisor model is already paused on a provider usage limit; switching models
+        // or retrying the paused item clears this automatically.
+        const usageLimitedBoards = new Set<string>();
+        for (const board of candidates) {
+          const paused = yield* store.listProjectItemsByStatus(board.projectId, ["needs-you"]);
+          if (
+            paused.some(
+              (entry) =>
+                entry.attention?.kind === "usage-limit" &&
+                /^(?:Builder|Advisor) paused on a usage limit/u.test(entry.attention.message),
+            )
+          ) {
+            usageLimitedBoards.add(board.projectId);
+          }
+        }
         const started: Array<VibeItemRecord> = [];
         let claimedNewWorktrees = 0;
         let progressed = true;
@@ -5900,6 +6147,7 @@ export const make = Effect.gen(function* () {
           progressed = false;
           for (const board of candidates) {
             if (active.length + started.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+            if (usageLimitedBoards.has(board.projectId)) continue;
             const capacity = liveProjects.get(board.projectId)
               ? Math.max(1, board.maxConcurrentAgents)
               : 1;
@@ -5951,6 +6199,7 @@ export const make = Effect.gen(function* () {
     item.status === "needs-you" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "owner-attestation" &&
     !vibeItemHasBlockedCheckoutCommit(item);
 
   /**
@@ -6634,6 +6883,20 @@ export const make = Effect.gen(function* () {
     });
   };
 
+  /**
+   * Retires a superseded deploy. Call with the board lock held and a freshly read row. A
+   * labelled supersede is a terminal, persisted state; a still-running crash-recovered row or
+   * an unlabelled ("Every release") supersede keeps the previous clear-only behavior.
+   */
+  const retireSupersededDeploy = (latest: VibeReleaseRecord, by: string | null) =>
+    (by === null ? Effect.succeed(false) : store.supersedeQueuedDeploy(latest.releaseId, by)).pipe(
+      Effect.flatMap((retired) =>
+        retired ? Effect.void : store.saveRelease(clearCancelledVibeDeploy(latest)),
+      ),
+      Effect.mapError(storeFailure("saving the release")),
+      Effect.andThen(boards.changed(latest.projectId)),
+    );
+
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {
       if (release.deployStatus !== "queued" && release.deployStatus !== "running") return;
@@ -6679,11 +6942,8 @@ export const make = Effect.gen(function* () {
             });
             if (Option.isSome(contextOpt)) {
               const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
-              if (order === "superseded") {
-                yield* store
-                  .saveRelease(clearCancelledVibeDeploy(latest))
-                  .pipe(Effect.mapError(storeFailure("saving the release")));
-                yield* boards.changed(release.projectId);
+              if (order.kind === "superseded") {
+                yield* retireSupersededDeploy(latest, order.by);
                 return;
               }
             }
@@ -6735,16 +6995,24 @@ export const make = Effect.gen(function* () {
       // Start a fresh agent only after rechecking superseding, queue order, and approved paths.
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
         const order = yield* boards.queuedDeployOrder(release, board, context);
-        if (order === "superseded") {
-          yield* patchRelease(release, (latest) =>
-            latest.deployStatus === release.deployStatus &&
-            latest.deployThreadId === release.deployThreadId
-              ? clearCancelledVibeDeploy(latest)
-              : null,
+        if (order.kind === "superseded") {
+          yield* boards.withLock(
+            Effect.gen(function* () {
+              const current = yield* store
+                .getRelease(release.releaseId)
+                .pipe(Effect.mapError(storeFailure("loading the release")));
+              if (
+                Option.isNone(current) ||
+                current.value.deployStatus !== release.deployStatus ||
+                current.value.deployThreadId !== release.deployThreadId
+              )
+                return;
+              yield* retireSupersededDeploy(current.value, order.by);
+            }),
           );
           return;
         }
-        if (order === "deferred") return;
+        if (order.kind === "deferred") return;
         if (
           release.deployNotBefore &&
           (yield* Clock.currentTimeMillis) < Date.parse(release.deployNotBefore)
@@ -6821,14 +7089,11 @@ export const make = Effect.gen(function* () {
               latestBoard,
               latestContextOpt.value,
             );
-            if (recheckedOrder === "superseded") {
-              yield* store
-                .saveRelease(clearCancelledVibeDeploy(latest))
-                .pipe(Effect.mapError(storeFailure("saving the release")));
-              yield* boards.changed(release.projectId);
+            if (recheckedOrder.kind === "superseded") {
+              yield* retireSupersededDeploy(latest, recheckedOrder.by);
               return null;
             }
-            if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            if (recheckedOrder.kind === "deferred" || latestBoard.status === "paused") return null;
             const activeProjectDeploys = yield* store
               .listActiveDeploys()
               .pipe(Effect.mapError(storeFailure("checking running deploys")));
@@ -6880,6 +7145,14 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveRelease(next)
               .pipe(Effect.mapError(storeFailure("saving the release")));
+            // The pin verified these older releases' commits by ancestry; their queued
+            // deploys can never add anything, so retire them as this deploy starts.
+            const carrierLabel = releaseLabel(next);
+            for (const carried of pin?.carriedReleases ?? []) {
+              yield* store
+                .supersedeQueuedDeploy(carried.releaseId, carrierLabel)
+                .pipe(Effect.mapError(storeFailure("retiring superseded deploys")));
+            }
             // The next deploy of this project opens its own drain. A failure
             // here must not stop this deploy; the pass's prune closes it later.
             yield* store
@@ -7464,14 +7737,34 @@ export const make = Effect.gen(function* () {
         );
       }
       if (Option.isSome(serverConfig) && Option.isSome(providers)) {
-        const worktreesDir = serverConfig.value.worktreesDir;
-        const monitor = makeWorktreePressureCheck(worktreesDir, providers.value, projections);
-        const monitorAndReclaim = Effect.gen(function* () {
-          const free = yield* destinationFreeBytes(worktreesDir);
-          if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
-            yield* reclaimStorageUnderPressure;
+        const primaryWorktreesDir = serverConfig.value.worktreesDir;
+        const monitors = new Map<string, ReturnType<typeof makeWorktreePressureCheck>>();
+        const monitorFor = (dir: string) => {
+          let monitor = monitors.get(dir);
+          if (!monitor) {
+            monitor = makeWorktreePressureCheck(dir, providers.value, projections);
+            monitors.set(dir, monitor);
           }
-          yield* monitor;
+          return monitor;
+        };
+        const monitorAndReclaim = Effect.gen(function* () {
+          const backupDir = yield* configuredBackupWorktreesDir;
+          const activeDirs = yield* listExistingManagedWorktreesDirs(
+            primaryWorktreesDir,
+            backupDir,
+            {
+              stateDir: serverConfig.value.stateDir,
+              baseDir: serverConfig.value.baseDir,
+              ...(hostPlatform ? { platform: hostPlatform } : {}),
+            },
+          );
+          for (const dir of activeDirs) {
+            const free = yield* destinationFreeBytes(dir);
+            if (free !== null && free < VIBE_PROACTIVE_STORAGE_RECLAIM_BYTES) {
+              yield* reclaimStorageUnderPressure;
+            }
+            yield* monitorFor(dir);
+          }
         });
         yield* Effect.forkScoped(
           monitorAndReclaim.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(45)))),
