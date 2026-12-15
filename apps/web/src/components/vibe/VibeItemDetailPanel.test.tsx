@@ -2435,7 +2435,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
     try {
       const acceptButton = Array.from(
         heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.includes("Accept as Done"));
+      ).find((button) => button.textContent?.includes("Accept as Staged"));
       expect(acceptButton).toBeDefined();
       expect(acceptButton!.disabled).toBe(true);
       expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
@@ -2617,6 +2617,8 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       reviews: [compactedReview],
     });
     try {
+      expect(second.container.textContent).toContain("Staged");
+      expect(second.container.textContent).not.toContain("Done");
       expect(second.container.textContent).toContain("Hydrated full finding text.");
       expect(second.container.textContent).toContain("Earlier hydrated note");
     } finally {
@@ -3152,7 +3154,7 @@ describe("VibeItemDetailPanel review cards", () => {
 
       const topAccept = Array.from(
         conflictPanel.container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((btn) => btn.textContent?.includes("Accept as Done"));
+      ).find((btn) => btn.textContent?.includes("Accept as Staged"));
       expect(topAccept).toBeDefined();
       expect(conflictPanel.container.textContent).not.toContain("Accept Round 3");
 
@@ -3258,7 +3260,7 @@ describe("VibeItemDetailPanel review cards", () => {
           allButtons.some(
             (btn) =>
               btn.textContent?.includes("Accept Round") ||
-              btn.textContent?.includes("Accept as Done") ||
+              btn.textContent?.includes("Accept as Staged") ||
               btn.textContent?.trim() === "Accept",
           ),
         ).toBe(false);
@@ -3728,20 +3730,20 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     try {
       const topAccept = Array.from(
         manualPanel.container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((btn) => btn.textContent?.includes("Accept as Done"));
+      ).find((btn) => btn.textContent?.includes("Accept as Staged"));
       expect(topAccept).toBeDefined();
       await act(async () => {
         topAccept!.click();
       });
       const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Accept current work as Done?"),
+        el.textContent?.includes("Accept current work as Staged?"),
       );
       expect(dialog).toBeDefined();
       const manualAcceptPanel = dialog!.querySelector<HTMLElement>('[data-slot="dialog-panel"]');
       expect(manualAcceptPanel).not.toBeNull();
       expect(dialog!.textContent).toContain("Stops this item's active Builder turn");
       expect(manualAcceptPanel!.textContent).toContain(
-        "Stages on vibe/demo-feature in Done (Ready to release) until you ship into release/v2 from Release.",
+        "Stages on vibe/demo-feature in the Staged lane (Ready to release) until you ship into release/v2 from Release.",
       );
       expect(manualAcceptPanel!.textContent).toContain(
         "Safe for the board: 2 active deployments and other queued items will not be interrupted.",
@@ -4013,7 +4015,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(buttons).not.toContain("Return to queue");
       expect(buttons).not.toContain("Delete");
       expect(buttons).not.toContain("Steer");
-      expect(buttons.some((label) => label.includes("Accept as Done"))).toBe(false);
+      expect(buttons.some((label) => label.includes("Accept as Staged"))).toBe(false);
     } finally {
       await panel.unmount();
     }

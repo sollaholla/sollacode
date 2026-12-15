@@ -4205,7 +4205,7 @@ export const make = Effect.gen(function* () {
             ? alreadyApproved || item.mergePriority
               ? `Passed re-review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Resuming release into ${effectiveTargetBranch ?? "base branch"}.`
               : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
-            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Done on its worktree — ready for Release.`,
+            : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Staged on its worktree — ready for Release.`,
         );
         if (saved.status === "ready-to-release") {
           yield* settleDoneItemThreads(saved);
@@ -5324,7 +5324,7 @@ export const make = Effect.gen(function* () {
           yield* note(
             item,
             noChanges
-              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked Done and skipped deployment.`
+              ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked complete and skipped deployment.`
               : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (saved !== null) {

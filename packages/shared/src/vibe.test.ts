@@ -1354,11 +1354,51 @@ describe("unknown future VibeItemStatus fallbacks", () => {
   });
 
   it("formats readable fallback labels for known and unknown statuses", () => {
+    expect(formatVibeItemStatusLabel("done")).toBe("Staged");
     expect(formatVibeItemStatusLabel("waiting-merge")).toBe("Waiting on merge");
     expect(formatVibeItemStatusLabel("waiting-deploy")).toBe("Waiting deploy");
     expect(formatVibeItemStatusLabel("staging_approval")).toBe("Staging approval");
     expect(formatVibeItemStatusLabel("v2:canary-check")).toBe("V2 canary check");
     expect(formatVibeItemStatusLabel("---")).toBe("Unknown status");
+  });
+
+  it("uses Staged terminology for done-status accept reasons and accept outcome copy", () => {
+    expect(
+      getVibeItemAcceptIneligibilityReason({
+        status: "done",
+        attention: null,
+        reviewRound: 1,
+        submittedSummary: null,
+        worktreePath: null,
+        mergePriority: false,
+      }),
+    ).toBe("This item is already staged.");
+
+    const folderOutcome = describeVibeAcceptOutcome({
+      item: {
+        status: "working",
+        workspaceKind: "folder",
+        branch: null,
+        baseBranch: null,
+      },
+    });
+    expect(folderOutcome.snapshotSummary).toContain("marks the current workspace state Staged.");
+    expect(folderOutcome.destinationSummary).toBe("Moves this item straight to Staged.");
+    expect(folderOutcome.buttonTooltip).toContain("move to Staged");
+
+    const manualWorktreeOutcome = describeVibeAcceptOutcome({
+      item: {
+        status: "working",
+        workspaceKind: "worktree",
+        branch: "vibe/demo-feature",
+        baseBranch: "main",
+      },
+      releaseApproval: "manual",
+      targetBranch: "main",
+    });
+    expect(manualWorktreeOutcome.destinationSummary).toBe(
+      "Stages on vibe/demo-feature in the Staged lane (Ready to release) until you ship into main from Release.",
+    );
   });
 
   it("blocks direct Accept and review-round acceptance for unrecognized future statuses", () => {

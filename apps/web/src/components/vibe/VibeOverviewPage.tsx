@@ -382,7 +382,7 @@ function VibeProjectCard({
           >
             {board?.counts.done ?? 0}
           </div>
-          <div className="text-[10px] text-muted-foreground">Done</div>
+          <div className="text-[10px] text-muted-foreground">Staged</div>
         </div>
       </div>
 
