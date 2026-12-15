@@ -22,6 +22,7 @@ import {
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
+  formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
   formatVibeReleaseDeployLabel,
@@ -56,6 +57,7 @@ import {
   vibeGradeMeetsTarget,
   vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
+  vibeItemReservesAgentCapacity,
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
 } from "./vibe.ts";
@@ -1019,6 +1021,7 @@ describe("Vibe item accept gating and outcome descriptions", () => {
       { ...baseItem, status: "working" as const, mergePriority: true },
       { ...baseItem, status: "reviewing" as const, mergePriority: true },
       { ...baseItem, status: "waiting-resource" as const, mergePriority: true },
+      { ...baseItem, status: "waiting-merge" as const, mergePriority: true },
       {
         ...baseItem,
         status: "needs-you" as const,
@@ -1042,6 +1045,7 @@ describe("Vibe item accept gating and outcome descriptions", () => {
       "working",
       "reviewing",
       "waiting-resource",
+      "waiting-merge",
       "needs-you",
       "queued",
     ] as const) {
@@ -1281,5 +1285,52 @@ describe("resolveVibeItemWorkflowChats", () => {
     expect(resolveVibeReleaseItemChats({ itemIds: [itemId, item2], itemsById })).toEqual([
       { itemId, itemTitle: "Fix header", releaseThreadId: "vibe-release:1" },
     ]);
+  });
+});
+
+describe("waiting-merge status and labels", () => {
+  it("places waiting-merge items in In progress without holding an agent slot", () => {
+    expect(vibeColumnForStatus("waiting-merge")).toBe("in-progress");
+    expect(vibeItemHoldsAgentSlot("waiting-merge")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-merge", attention: null })).toBe(false);
+  });
+
+  it("formats merge wait badge labels for waiting and ready resolutions", () => {
+    expect(formatVibeMergeWaitLabel(null)).toBe("Waiting on merge");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "waiting",
+        resolution: null,
+      }),
+    ).toBe("Waiting on Shared API schema to merge");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "merged",
+      }),
+    ).toBe("Shared API schema merged · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "deleted",
+      }),
+    ).toBe("Shared API schema deleted · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "cancelled",
+      }),
+    ).toBe("Shared API schema cancelled · next slot");
+    expect(
+      formatVibeMergeWaitLabel({
+        targetItemTitle: "Shared API schema",
+        state: "ready",
+        resolution: "cleared",
+      }),
+    ).toBe("Merge wait cleared · next slot");
   });
 });

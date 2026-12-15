@@ -21,6 +21,7 @@ import {
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_MERGE_WAIT_REASON_MAX_LENGTH,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
@@ -39,6 +40,7 @@ import {
   VibeItemDetailResult,
   VibeItemId,
   VibeItemPriority,
+  VibeItemStatus,
   VibeItemType,
   VibeOverview,
   VibeReleaseApprovalMode,
@@ -296,6 +298,37 @@ export const VibeResourceLeaseResult = Schema.Struct({
 });
 export type VibeResourceLeaseResult = typeof VibeResourceLeaseResult.Type;
 
+export const VibeMergeWaitInput = Schema.Struct({
+  action: Schema.Literals(["wait", "clear", "status"]).annotate({
+    description:
+      "wait: declare that this item is waiting on another item on the same board to merge before continuing (frees your board concurrency slot; end your turn with AGENT_STOP if status='waiting'). clear: clear your active merge wait. status: inspect your current merge wait and the target item's status.",
+  }),
+  itemId: Schema.optionalKey(VibeItemId).annotate({
+    description:
+      "Required for action='wait': the Vibe item ID on this same board whose merge you are waiting on (inspect sibling items with vibe_board action='get_board').",
+  }),
+  reason: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH)).annotate({
+      description:
+        "Optional short reason explaining why this item needs the target item to merge first.",
+    }),
+  ),
+});
+export type VibeMergeWaitInput = typeof VibeMergeWaitInput.Type;
+
+export const VibeMergeWaitResult = Schema.Struct({
+  action: Schema.Literals(["wait", "clear", "status"]),
+  status: Schema.Literals(["waiting", "already_merged", "ready", "cleared", "idle"]),
+  targetItemId: Schema.optionalKey(VibeItemId),
+  targetItemTitle: Schema.optionalKey(Schema.String),
+  targetItemStatus: Schema.optionalKey(Schema.NullOr(VibeItemStatus)),
+  reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  mergedCommit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  mergedBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  detail: Schema.String,
+});
+export type VibeMergeWaitResult = typeof VibeMergeWaitResult.Type;
+
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
   detail: Schema.String,
@@ -353,6 +386,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "auto_tag",
   "rename_tag",
   "revoke_resource_lease",
+  "clear_merge_wait",
   "check_verification_config",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
@@ -372,7 +406,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   itemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "Target item id for update_item, move_item, delete_item, retry_item, requeue_item, accept_item, reject_release, or single-item auto_tag.",
+      "Target item id for update_item, move_item, delete_item, retry_item, requeue_item, accept_item, reject_release, clear_merge_wait, or single-item auto_tag.",
   }),
   itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
     description:

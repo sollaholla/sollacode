@@ -1506,12 +1506,22 @@ export function VibeReleaseDialog({
               ? change.preInstallDrainMinutes > 0
                 ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
                 : "Deploys install without waiting"
-              : "Deploy queue saved"
+              : "autoDeploySettleMinutes" in change
+                ? change.autoDeploySettleMinutes > 0
+                  ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
+                  : "Auto-deploy delay removed"
+                : "Deploy queue saved"
             : mode === "auto"
               ? "Auto-deploy enabled"
               : "Manual deploy enabled",
           description: !mode
-            ? "Applies to future approvals in this directory."
+            ? "autoDeploySettleMinutes" in change
+              ? change.autoDeploySettleMinutes > 0
+                ? "Updated waiting deploys and future auto-deploys in this directory."
+                : "Waiting deploys in this directory can start immediately."
+              : "deployQueuePolicy" in change && change.deployQueuePolicy === "every"
+                ? "Waiting deploys in this directory can start immediately."
+                : "Applies to future approvals in this directory."
             : mode === "auto"
               ? "Shipped releases will automatically launch the Deploy Agent when deploy instructions are configured."
               : "Pending auto-deploys for this directory are disarmed while their releases are still shipping.",
@@ -2411,8 +2421,8 @@ export function VibeReleaseDialog({
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
-                            Wait 0–240 minutes after shipping for newer releases. Manual deploys
-                            start without this delay.
+                            Wait 0–240 minutes after shipping for newer releases. Set to 0 or use
+                            Deploy now to start a waiting deploy immediately.
                           </p>
                         </form>
                       ) : null}

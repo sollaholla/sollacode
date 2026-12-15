@@ -1176,6 +1176,50 @@ describe("workspaceFingerprint", () => {
       expect(git(repo, "show", "HEAD:untracked.txt")).toBe("created during review");
     }),
   );
+
+  it.effect(
+    "returns committed: false instead of failing when git add normalizes a line-ending-only diff to a clean tree",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        git(repo, "config", "core.autocrlf", "true");
+        write(repo, "app.txt", "line one\r\nline two\r\n");
+        expect(git(repo, "status", "--porcelain=v1").trim()).not.toBe("");
+        const headBefore = git(repo, "rev-parse", "HEAD");
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree: repo,
+          title: "CRLF normalization test",
+        });
+        expect(result).toEqual({ ok: true, committed: false });
+        expect(git(repo, "rev-parse", "HEAD")).toBe(headBefore);
+        expect(git(repo, "status", "--porcelain=v1").trim()).toBe("");
+      }),
+  );
+
+  it.effect(
+    "returns committed: false instead of failing when a transient untracked file disappears before git add",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        write(repo, "transient.tmp", "ephemeral\n");
+        const headBefore = git(repo, "rev-parse", "HEAD");
+        const racyRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "add") {
+              NodeFS.rmSync(NodePath.join(repo, "transient.tmp"), { force: true });
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+        const result = yield* commitVibeWorktreeLeftovers(racyRunner, {
+          worktree: repo,
+          title: "Transient file race test",
+        });
+        expect(result).toEqual({ ok: true, committed: false });
+        expect(git(repo, "rev-parse", "HEAD")).toBe(headBefore);
+      }),
+  );
 });
 
 describe("fastForwardTargetToWorktree", () => {

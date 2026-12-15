@@ -118,6 +118,7 @@ import {
 import { manageSparse, journalPath, pathKey } from "./vibeSparse.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { buildMergeWaitResumeNote, buildMergeWaitResumeSystemNote } from "./mergeWaits.ts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   builderDiskPause,
@@ -4061,6 +4062,7 @@ export const make = Effect.gen(function* () {
             updatedAt: now,
           }));
           if (saved !== null) {
+            yield* boards.reconcileMergeWaits(item.projectId);
             yield* boards.changed(item.projectId);
             yield* note(
               item,
@@ -5116,6 +5118,7 @@ export const make = Effect.gen(function* () {
             : null,
         );
         if (saved !== null) {
+          yield* boards.reconcileMergeWaits(item.projectId);
           yield* settleDoneItemThreads(saved);
         }
         return;
@@ -5243,6 +5246,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.mapError(storeFailure("recording the landed release")));
           if (saved !== null) {
+            yield* boards.reconcileMergeWaits(item.projectId);
             yield* boards.changed(item.projectId);
             if (saved.autoDeployQueued || item.mergePriority) yield* boards.wake;
           }
@@ -6506,9 +6510,54 @@ export const make = Effect.gen(function* () {
               break;
             }
             if (claimedGrantedWaiter) continue;
-            // Reserve free slots for granted waiters still finishing turn 1 so regular queued
-            // items cannot steal their priority slot.
-            if (occupied + windingDownGrantedWaiters >= capacity) continue;
+            // Items whose merge dependency landed (or was cleared/removed) take the next free slot ahead of queued items.
+            const readyMergeWaiters =
+              gate.blockerId === null ? yield* store.listReadyMergeWaiters(board.projectId) : [];
+            let claimedMergeWaiter = false;
+            let windingDownMergeWaiters = 0;
+            for (const readyWaiter of readyMergeWaiters) {
+              const waiting = Option.getOrNull(yield* store.getItem(readyWaiter.itemId));
+              if (waiting === null || waiting.status !== "waiting-merge") continue;
+              const shell =
+                waiting.workerThreadId !== null
+                  ? Option.getOrNull(yield* getShell(waiting.workerThreadId))
+                  : null;
+              if (shell !== null && vibeThreadHasActiveTurn(shell)) {
+                windingDownMergeWaiters += 1;
+                continue;
+              }
+              const now = yield* nowIso;
+              const resumed: VibeItemRecord = {
+                ...waiting,
+                status: "working",
+                attention: null,
+                promptMessageId: null,
+                promptText: null,
+                promptDispatchedAt: null,
+                promptAttempts: 0,
+                resumeNote: buildMergeWaitResumeNote(readyWaiter, waiting),
+                updatedAt: now,
+              };
+              yield* store.withTransaction(
+                Effect.gen(function* () {
+                  yield* store.deleteMergeWait(waiting.itemId);
+                  yield* store.saveItem(resumed);
+                }),
+              );
+              started.push({
+                item: resumed,
+                noteText: buildMergeWaitResumeSystemNote(readyWaiter),
+              });
+              reservedByProject.set(board.projectId, occupied + 1);
+              progressed = true;
+              claimedMergeWaiter = true;
+              break;
+            }
+            if (claimedMergeWaiter) continue;
+            // Reserve free slots for granted resource waiters and ready merge waiters still finishing
+            // turn 1 so regular queued items cannot steal their priority slot.
+            if (occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity)
+              continue;
             if (board.autoDequeue === false) continue;
             const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
             if (nextId === null) continue;
@@ -7975,9 +8024,11 @@ export const make = Effect.gen(function* () {
     yield* refreshRestartImpactFile;
     yield* stepPhaseNow("needs-you", reconcileNeedsYou);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
+    yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
+    yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
     yield* stepPhaseNow("claim", claim.pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());

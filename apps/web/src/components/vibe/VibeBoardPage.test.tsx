@@ -123,6 +123,7 @@ const fixture = vi.hoisted(() => ({
   setWorktreeRetention: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   steerItem: vi.fn(
     async (
       _args?: unknown,
@@ -457,6 +458,7 @@ vi.mock("../../state/vibe", () => ({
     deployRelease: { _tag: "deployRelease" },
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
+    clearMergeWait: { _tag: "clearMergeWait" },
     steerItem: { _tag: "steerItem" },
     moveItem: { _tag: "moveItem" },
     clearInterruptHold: { _tag: "clearInterruptHold" },
@@ -477,6 +479,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
+    if (cmd?._tag === "clearMergeWait") return fixture.clearMergeWait;
     if (cmd?._tag === "steerItem") return fixture.steerItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
@@ -9542,4 +9545,52 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("shows waiting-merge badge referencing the target item and lets the owner clear/resume the wait from the card", async () => {
+    fixture.clearMergeWait.mockClear();
+    const waitingItem: VibeItem = {
+      ...makeItem("item-wait-1", "waiting-merge"),
+      title: "Build dashboard card",
+      mergeWait: {
+        targetItemId: "item-dep-2" as VibeItemId,
+        targetItemTitle: "Add shared API schema",
+        reason: "Needs API schema merged first",
+        state: "waiting",
+        resolution: null,
+        requestedAt: "2026-12-10T10:00:00.000Z",
+        readyAt: null,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [waitingItem],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const badge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-item-merge-wait-item-wait-1"]',
+      );
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toContain("Waiting on Add shared API schema to merge");
+
+      const resumeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-item-clear-merge-wait-item-wait-1"]',
+      );
+      expect(resumeBtn).not.toBeNull();
+      await act(async () => resumeBtn!.click());
+
+      expect(fixture.clearMergeWait).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: "item-wait-1" },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

@@ -234,7 +234,7 @@ In **Release → Deploy**, choose a queue for the deployment directory. **Every 
 
 Newest only applies if the deployment directory uses it now or the deploy was approved under it, so switching to it also retires deploys approved earlier. A newer deployment contains a release's commits when each one is an ancestor of its pinned commit, or, for a deploy approved under Every release, of that release's own landed commits.
 
-For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
+For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Lowering or clearing **Auto-deploy delay** (or switching to **Every release**) immediately recalculates or clears the wait on already-queued releases in that directory, and selecting **Deploy now** on the newest waiting release starts it immediately. Manual deploys have no delay.
 
 At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
 
@@ -360,3 +360,21 @@ Host resources are **opt-in per project**. Boards that do not configure any host
 - the owner revokes it.
 
 Leases survive Solla restarts through the process registry (`vibe_process_sessions`). After a restart, Solla inspects each held lease's tracked process session: a live holder keeps its lease until its job exits or it releases the lease, while a dead or orphaned holder's lease is released immediately and granted to the next FIFO waiter.
+
+## Waiting on another item to merge
+
+When an active Builder discovers that its work depends on another in-flight or queued item on the **same board** landing first—for example prerequisite refactors, shared schema/API changes, or overlapping edits—it can declare a merge-wait dependency instead of asking you to coordinate or holding a concurrency slot idle.
+
+**Worker MCP tool (`vibe_merge_wait`).** Builders have a narrow `vibe_merge_wait` MCP tool with three actions (`wait`, `status`, and `clear`):
+
+- **Declare a wait (`action: "wait"`)**: Pass the sibling item's `itemId` (from `vibe_board` `action: "get_board"`) and an optional short `reason`. Solla validates that the target exists on the same board, is not the caller itself, is not already cancelled, and does not create a direct or transitive dependency cycle (`A -> B -> ... -> A`).
+  - If the target item has **already merged** (is already Done), Solla does not park the caller; it returns `status: "already_merged"` with the merged commit and branch so the Builder can merge the target branch into its worktree and continue immediately.
+  - Otherwise, the waiting item transitions to `waiting-merge`, **releases its board concurrency slot** (and any held host resource leases) so other items—including the dependency itself—can start and merge, and the Builder ends its turn cleanly with `AGENT_STOP`.
+- **Inspect or clear (`action: "status"` / `action: "clear"`)**: A Builder can check its current wait status or clear its own wait if it no longer needs to wait.
+
+**Automatic resume & restart survival.** Merge-wait relationships are persisted in SQLite (`vibe_merge_waits`) and survive Solla restarts.
+
+- **On dependency merge**: As soon as the waited-on item lands on the target branch, Solla marks the waiting item ready to resume and schedules it **ahead of normal queued items** on the next free concurrency slot. The Builder automatically receives a resume prompt with the merged item's title, target branch, and commit SHA so it can merge the target branch into its worktree and continue.
+- **On deletion or cancellation**: If the waited-on item is deleted or cancelled without merging, Solla does not leave the waiting item stranded silently—it clears the wait, records a note on the card, and wakes the waiting item on the next free slot with context explaining that the dependency was deleted or cancelled so work can recover.
+
+**Board visibility & owner override.** Waiting cards stay visible in **In progress** with a **Waiting on `<target item>` to merge** badge, and the item detail panel displays the dependency and reason. Select **Resume** on the card, **Clear wait & resume** in item details, or call `vibe_board` (`action: "clear_merge_wait"`) to manually override the wait and resume the item ahead of queued work without waiting for the dependency to merge. You can also drag a waiting card back to **Queue** to park it there instead.

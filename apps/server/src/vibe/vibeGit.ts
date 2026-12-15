@@ -1301,6 +1301,21 @@ export const commitVibeWorktreeLeftovers = (
     }
     const add = yield* git.run(input.worktree, ["add", "--all"]);
     if (add.exitCode !== 0) return { ok: false as const, detail: brief(add) };
+    // Line-ending normalization (e.g. core.autocrlf on Windows) or a transient file
+    // disappearing between `status` and `add` can leave nothing staged against HEAD.
+    const stagedDiff = yield* git.run(input.worktree, ["diff", "--cached", "--quiet"]);
+    if (stagedDiff.exitCode === 0) {
+      const rechecked = yield* git.run(input.worktree, [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+      ]);
+      if (rechecked.exitCode !== 0) return { ok: false as const, detail: brief(rechecked) };
+      if (rechecked.stdout.trim().length === 0) {
+        return { ok: true as const, committed: false };
+      }
+    }
     const commit = yield* git.run(input.worktree, [
       "commit",
       "--message",

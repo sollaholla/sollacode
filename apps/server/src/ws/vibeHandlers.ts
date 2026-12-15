@@ -219,6 +219,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
             "rpc.aggregate": "vibe-board",
           },
         ),
+      [WS_METHODS.vibeItemClearMergeWait]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemClearMergeWait,
+          thenWake(boards.clearMergeWait(input.itemId)),
+          {
+            "rpc.aggregate": "vibe-item",
+          },
+        ),
     };
     return handlers;
   });
