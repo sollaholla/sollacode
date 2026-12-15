@@ -1,4 +1,6 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { bytesToBase64 } from "@t3tools/shared/base64";
+import { convertHeicImageFile, isHeicImageFile, type HeicConversionResult } from "./heicImage";
 
 /**
  * Final image preparation for user-sent chat attachments.
@@ -50,6 +52,11 @@ export interface PreparedSendImage {
 export type PrepareSendImageResult =
   | { readonly ok: true; readonly image: PreparedSendImage }
   | { readonly ok: false; readonly reason: "too-large" | "unreadable" };
+
+export interface PrepareImageForSendOptions {
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly convertHeic?: ((file: File) => Promise<HeicConversionResult>) | undefined;
+}
 
 export class SendImagePreparationError extends Error {
   override readonly name = "SendImagePreparationError";
@@ -146,8 +153,10 @@ function nextDimension(current: number): number {
 export async function prepareImageForSend(
   file: File,
   maxBytes: number = SEND_IMAGE_MAX_BYTES,
+  options?: PrepareImageForSendOptions,
 ): Promise<PrepareSendImageResult> {
   if (file.size <= 0) return { ok: false, reason: "unreadable" };
+  const isHeic = isHeicImageFile(file);
   const withinByteBudget = file.size <= maxBytes;
   const passThrough = PASS_THROUGH_TYPES.has(file.type.toLowerCase());
   const withinTarget = file.size <= Math.min(maxBytes, SEND_IMAGE_TARGET_BYTES) || passThrough;
@@ -169,9 +178,38 @@ export async function prepareImageForSend(
     }
   };
 
-  // Without a canvas nothing can be measured or resized, so the byte budget is
-  // the only check available.
+  const convertHeicAndPrepare = async (): Promise<PrepareSendImageResult> => {
+    const convert =
+      options?.convertHeic ??
+      ((source: File) =>
+        convertHeicImageFile(source, {
+          environmentId: options?.environmentId,
+          maxDimension: MODEL_MAX_IMAGE_EDGE,
+        }));
+    const converted = await convert(file);
+    if (!converted.ok) {
+      return {
+        ok: false,
+        reason: converted.reason === "too-large" ? "too-large" : "unreadable",
+      };
+    }
+    const next = await prepareImageForSend(converted.file, maxBytes, options);
+    if (!next.ok) return next;
+    return {
+      ok: true,
+      image: {
+        ...next.image,
+        recompressed: true,
+      },
+    };
+  };
+
+  // Without a canvas nothing can be measured or resized, so HEIC converts via
+  // the server fallback and other formats rely on the byte budget alone.
   if (!canRecompress()) {
+    if (isHeic) {
+      return await convertHeicAndPrepare();
+    }
     return withinByteBudget ? await sendOriginal() : { ok: false, reason: "too-large" };
   }
 
@@ -179,6 +217,9 @@ export async function prepareImageForSend(
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
+    if (isHeic) {
+      return await convertHeicAndPrepare();
+    }
     // Undecodable but small enough to send: forward it rather than refusing
     // over a measurement we could not take.
     return withinByteBudget ? await sendOriginal() : { ok: false, reason: "unreadable" };
@@ -187,7 +228,9 @@ export async function prepareImageForSend(
   // Byte size alone used to decide this, so a screenshot with an enormous
   // pixel count that happened to compress under the ceiling was forwarded at
   // full resolution and refused downstream. Both limits have to hold.
+  // HEIC/HEIF always re-encodes to JPEG so models never receive raw HEIC.
   if (
+    !isHeic &&
     withinByteBudget &&
     withinTarget &&
     Math.max(bitmap.width, bitmap.height) <= MODEL_MAX_IMAGE_EDGE
@@ -305,10 +348,11 @@ export async function prepareImageForSend(
 
 export async function prepareImageAttachmentsForSend(
   images: ReadonlyArray<{ readonly name: string; readonly file: File }>,
+  options?: PrepareImageForSendOptions,
 ): Promise<PreparedSendImage[]> {
   const prepared: PreparedSendImage[] = [];
   for (const image of images) {
-    const result = await prepareImageForSend(image.file);
+    const result = await prepareImageForSend(image.file, SEND_IMAGE_MAX_BYTES, options);
     if (!result.ok) {
       const detail =
         result.reason === "too-large"

@@ -317,3 +317,146 @@ describe("model pixel spec", () => {
     expect(result.image.recompressed).toBe(false);
   });
 });
+
+describe("HEIC/HEIF attachments", () => {
+  it("converts an oversized HEIC attachment via fallback when Chromium cannot decode it", async () => {
+    const close = vi.fn();
+    const convertHeic = vi.fn(async (source: File) => ({
+      ok: true as const,
+      file: makeFile(380_000, "image/jpeg", source.name.replace(/\.heic$/i, ".jpg")),
+    }));
+
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async (blob: Blob) => {
+        if (blob instanceof File && blob.type === "image/heic") {
+          throw new DOMException("The source image could not be decoded.", "EncodingError");
+        }
+        return { width: 1200, height: 900, close };
+      }),
+    );
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        constructor(
+          public width: number,
+          public height: number,
+        ) {}
+        getContext() {
+          return { fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() };
+        }
+        async convertToBlob({ type }: { type: string }) {
+          return new Blob([new Uint8Array(300_000)], { type });
+        }
+      },
+    );
+
+    const images = await prepareImageAttachmentsForSend(
+      [
+        {
+          name: "01E73460-0C18-456D-8497-F3B99B3EDB5E.heic",
+          file: makeFile(4_200_000, "image/heic", "01E73460-0C18-456D-8497-F3B99B3EDB5E.heic"),
+        },
+      ],
+      { convertHeic },
+    );
+
+    expect(convertHeic).toHaveBeenCalledTimes(1);
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({
+      name: "01E73460-0C18-456D-8497-F3B99B3EDB5E.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 380_000,
+      recompressed: true,
+    });
+    expect(images[0]?.dataUrl.startsWith("data:image/jpeg;base64,")).toBe(true);
+  });
+
+  it("converts a small untyped .heif file to JPEG instead of forwarding raw HEIF", async () => {
+    const convertHeic = vi.fn(async () => ({
+      ok: true as const,
+      file: makeFile(120_000, "image/jpeg", "apple-photo.jpg"),
+    }));
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async (blob: Blob) => {
+        if (blob instanceof File && blob.name.endsWith(".heif")) {
+          throw new Error("unsupported format");
+        }
+        return { width: 800, height: 600, close: vi.fn() };
+      }),
+    );
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        constructor(
+          public width: number,
+          public height: number,
+        ) {}
+        getContext() {
+          return { fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() };
+        }
+        async convertToBlob({ type }: { type: string }) {
+          return new Blob([new Uint8Array(120_000)], { type });
+        }
+      },
+    );
+
+    const result = await prepareImageForSend(
+      makeFile(180_000, "", "apple-photo.heif"),
+      SEND_IMAGE_MAX_BYTES,
+      { convertHeic },
+    );
+
+    expect(convertHeic).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.image.mimeType).toBe("image/jpeg");
+    expect(result.image.name).toBe("apple-photo.jpg");
+    expect(result.image.recompressed).toBe(true);
+  });
+
+  it("re-encodes natively decoded HEIC (Safari) to JPEG rather than sending raw HEIC", async () => {
+    stubCanvasPipeline(() => 250_000, { bitmap: { width: 1000, height: 750 } });
+
+    const result = await prepareImageForSend(makeFile(200_000, "image/heic", "safari.heic"));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.image.mimeType).toBe("image/jpeg");
+    expect(result.image.name).toBe("safari.jpg");
+    expect(result.image.recompressed).toBe(true);
+  });
+
+  it("rejects genuinely corrupt HEIC files with a clear unreadable error even when small", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => {
+        throw new Error("decode failed");
+      }),
+    );
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        constructor(
+          public width: number,
+          public height: number,
+        ) {}
+        getContext() {
+          return null;
+        }
+      },
+    );
+
+    await expect(
+      prepareImageAttachmentsForSend(
+        [{ name: "corrupt.heic", file: makeFile(4_096, "image/heic", "corrupt.heic") }],
+        { convertHeic: async () => ({ ok: false, reason: "unreadable" }) },
+      ),
+    ).rejects.toEqual(
+      new SendImagePreparationError(
+        "Image 'corrupt.heic' could not be read or decoded. It was not sent.",
+      ),
+    );
+  });
+});

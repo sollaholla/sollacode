@@ -116,6 +116,22 @@ describe("extractClipboardImages", () => {
     expect(result).toEqual([uppercasePng]);
   });
 
+  it("includes untyped .heic and .heif files in extracted transfer images", () => {
+    const heic = new File([new Uint8Array([1, 2, 3])], "photo.heic", { type: "" });
+    const heif = new File([new Uint8Array([4, 5, 6])], "photo.HEIF", {
+      type: "application/octet-stream",
+    });
+    const text = new File(["hello"], "notes.txt", { type: "text/plain" });
+
+    expect(
+      extractClipboardImages(
+        makeClipboardData({
+          files: [heic, heif, text],
+        }),
+      ),
+    ).toEqual([heic, heif]);
+  });
+
   it("falls back to items when enumerating clipboardData.files throws", () => {
     const screenshot = new File([new Uint8Array([1, 2, 3])], "clip.png", {
       type: "image/png",
@@ -144,6 +160,33 @@ describe("readImageFilesToUploads", () => {
     expect(uploads[0]?.mimeType).toBe("image/png");
     expect(uploads[0]?.name).toBe("capture.png");
     expect(uploads[0]?.sizeBytes).toBe(4);
+  });
+
+  it("converts valid HEIC/HEIF files to JPEG uploads and rejects corrupt HEIC files cleanly", async () => {
+    const heic = new File([new Uint8Array(3_000_000).fill(5)], "export.heic", {
+      type: "image/heic",
+    });
+    const corrupt = new File([new Uint8Array([1, 2, 3])], "corrupt.heif", {
+      type: "",
+    });
+
+    const { uploads, rejectedReason } = await readImageFilesToUploads([heic, corrupt], 4, {
+      convertHeic: async (file) =>
+        file.name === "export.heic"
+          ? {
+              ok: true,
+              file: new File([Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])], "export.jpg", {
+                type: "image/jpeg",
+              }),
+            }
+          : { ok: false, reason: "unreadable" },
+    });
+
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.name).toBe("export.jpg");
+    expect(uploads[0]?.mimeType).toBe("image/jpeg");
+    expect(uploads[0]?.dataUrl.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(rejectedReason).toContain("corrupt.heif");
   });
 });
 

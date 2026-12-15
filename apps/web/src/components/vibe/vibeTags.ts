@@ -2,6 +2,7 @@ import {
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  type EnvironmentId,
   type UploadChatImageAttachment,
   type VibeDefaultTag,
   type VibeItem,
@@ -14,6 +15,12 @@ import {
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
 import { extractTransferImages } from "../../lib/clipboardFiles";
+import {
+  convertHeicImageFile,
+  isHeicImageFile,
+  isSupportedImageFile,
+  type HeicConversionResult,
+} from "../../lib/heicImage";
 
 export const VIBE_TAG_COLOR_PALETTE: Record<
   VibeTagColor,
@@ -301,20 +308,39 @@ export const extractClipboardImages = extractTransferImages;
 export async function readImageFilesToUploads(
   files: ReadonlyArray<File>,
   remainingSlots = VIBE_MAX_ITEM_ATTACHMENTS,
+  options?: {
+    readonly environmentId?: EnvironmentId | null | undefined;
+    readonly convertHeic?: ((file: File) => Promise<HeicConversionResult>) | undefined;
+  },
 ): Promise<{
   readonly uploads: ReadonlyArray<UploadChatImageAttachment>;
   readonly rejectedReason: string | null;
 }> {
   const uploads: Array<UploadChatImageAttachment> = [];
   let rejectedReason: string | null = null;
-  for (const file of files) {
+  for (const rawFile of files) {
     if (uploads.length >= remainingSlots) {
       rejectedReason = `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`;
       break;
     }
-    if (!file.type.toLowerCase().startsWith("image/")) {
+    if (!isSupportedImageFile(rawFile)) {
       rejectedReason = "Only image attachments are supported right now.";
       continue;
+    }
+    let file = rawFile;
+    if (isHeicImageFile(rawFile)) {
+      const convert =
+        options?.convertHeic ??
+        ((source: File) => convertHeicImageFile(source, { environmentId: options?.environmentId }));
+      const converted = await convert(rawFile);
+      if (!converted.ok) {
+        rejectedReason =
+          converted.reason === "too-large"
+            ? "Each image must be smaller than 2 MB."
+            : `Image '${rawFile.name.trim() || "image"}' could not be read or decoded.`;
+        continue;
+      }
+      file = converted.file;
     }
     if (file.size === 0 || file.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
       rejectedReason = "Each image must be smaller than 2 MB.";
@@ -325,7 +351,7 @@ export async function readImageFilesToUploads(
     uploads.push({
       type: "image",
       name: name as UploadChatImageAttachment["name"],
-      mimeType: file.type.toLowerCase() as UploadChatImageAttachment["mimeType"],
+      mimeType: (file.type.toLowerCase() || "image/jpeg") as UploadChatImageAttachment["mimeType"],
       sizeBytes: NonNegativeInt.make(file.size),
       dataUrl: dataUrl as UploadChatImageAttachment["dataUrl"],
     });

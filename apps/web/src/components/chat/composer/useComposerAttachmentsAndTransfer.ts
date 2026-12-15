@@ -1,4 +1,4 @@
-import type { ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -7,6 +7,7 @@ import {
   fileFromComposerImageDrop,
   readComposerImageDrop,
 } from "~/lib/composerImageDrop";
+import { convertHeicImageFile, isHeicImageFile, isSupportedImageFile } from "~/lib/heicImage";
 import { randomUUID } from "~/lib/utils";
 import {
   type ComposerTrigger,
@@ -50,6 +51,7 @@ import { type PendingImageDrop, TEXT_ONLY_REQUEST_NOTICE } from "./composerTypes
 
 export interface UseComposerAttachmentsAndTransferParams {
   composerDraftTarget: ScopedThreadRef | DraftId;
+  environmentId: EnvironmentId;
   draftKey: string;
   activeThreadId: ThreadId | null;
   composerImages: ComposerImageAttachment[];
@@ -123,6 +125,7 @@ export function useComposerAttachmentsAndTransfer(
 ): UseComposerAttachmentsAndTransferResult {
   const {
     composerDraftTarget,
+    environmentId,
     draftKey,
     activeThreadId,
     composerImages,
@@ -452,7 +455,17 @@ export function useComposerAttachmentsAndTransfer(
       maxImages: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
     });
     let error = intake.error;
-    const nextImages: ComposerImageAttachment[] = intake.imageFiles.map((file, index) => ({
+    const directFiles: Array<{ readonly file: File; readonly index: number }> = [];
+    const heicFiles: Array<{ readonly file: File; readonly index: number }> = [];
+    intake.imageFiles.forEach((file, index) => {
+      if (isHeicImageFile(file)) {
+        heicFiles.push({ file, index });
+      } else {
+        directFiles.push({ file, index });
+      }
+    });
+
+    const nextImages: ComposerImageAttachment[] = directFiles.map(({ file, index }) => ({
       type: "image",
       id: index === 0 && droppedImageId ? droppedImageId : randomUUID(),
       name: file.name || "image",
@@ -465,6 +478,73 @@ export function useComposerAttachmentsAndTransfer(
       addComposerImage(nextImages[0]);
     } else if (nextImages.length > 1) {
       addComposerImagesToDraft(nextImages);
+    }
+
+    if (heicFiles.length > 0) {
+      const dropDraftKey = draftKey;
+      const dropTarget = composerDraftTarget;
+      const dropThreadId = activeThreadId;
+      const dropEnvironmentId = environmentId;
+      const persistIfSwitchedAway = () => {
+        if (currentDraftKeyRef.current !== dropDraftKey) {
+          const updatedImages = getComposerDraft(dropTarget)?.images ?? [];
+          void persistDraftImagesForTarget(dropTarget, updatedImages);
+        }
+      };
+
+      const stagedHeic = heicFiles.map(({ file, index }) => {
+        const id = index === 0 && droppedImageId ? droppedImageId : randomUUID();
+        const controller = new AbortController();
+        pendingImageDropsRef.current.set(id, {
+          draftKey: dropDraftKey,
+          name: file.name || "image.heic",
+          previewUrl: undefined,
+          controller,
+        });
+        return { id, file, controller };
+      });
+      setPendingImageDrops(new Map(pendingImageDropsRef.current));
+
+      for (const { id, file, controller } of stagedHeic) {
+        void convertHeicImageFile(file, {
+          environmentId: dropEnvironmentId,
+          signal: controller.signal,
+        }).then((result) => {
+          if (controller.signal.aborted) return;
+          removePendingImageDrop(id);
+          if (result.ok) {
+            const convertedFile = result.file;
+            const attachment: ComposerImageAttachment = {
+              type: "image",
+              id,
+              name: convertedFile.name || "image.jpg",
+              mimeType: convertedFile.type || "image/jpeg",
+              sizeBytes: convertedFile.size,
+              previewUrl: URL.createObjectURL(convertedFile),
+              file: convertedFile,
+            };
+            addComposerDraftImage(dropTarget, attachment);
+            persistIfSwitchedAway();
+            return;
+          }
+          if (result.reason === "aborted") return;
+          const displayName = file.name || "image";
+          const detail =
+            result.reason === "too-large"
+              ? "could not be compressed below 2 MiB"
+              : "could not be read or decoded";
+          const failureMessage = `Image '${displayName}' ${detail}.`;
+          toastManager.add({
+            type: "error",
+            title: "Could not attach image",
+            description: failureMessage,
+            data: { hideCopyButton: true },
+          });
+          if (currentDraftKeyRef.current === dropDraftKey) {
+            setThreadError(dropThreadId, failureMessage);
+          }
+        });
+      }
     }
     if (intake.referencedPaths.length > 0) {
       // Trailing space matters: a file link is chipped once a boundary closes
@@ -747,10 +827,7 @@ export function useComposerAttachmentsAndTransfer(
     setIsDragOverComposer(false);
     const files = Array.from(event.dataTransfer.files);
     const imageDrop = readComposerImageDrop(event.dataTransfer);
-    if (
-      imageDrop &&
-      (imageDrop.internal || !files.some((file) => file.type.startsWith("image/")))
-    ) {
+    if (imageDrop && (imageDrop.internal || !files.some((file) => isSupportedImageFile(file)))) {
       event.preventDefault();
       event.stopPropagation();
       if (hasPendingComposerCard) {
@@ -788,7 +865,7 @@ export function useComposerAttachmentsAndTransfer(
         () => {
           if (controller.signal.aborted) return;
           removePendingImageDrop(id);
-          const imageFiles = files.filter((file) => file.type.startsWith("image/"));
+          const imageFiles = files.filter((file) => isSupportedImageFile(file));
           if (imageFiles.length > 0) {
             addComposerFiles(imageFiles, id);
             persistIfSwitchedAway();

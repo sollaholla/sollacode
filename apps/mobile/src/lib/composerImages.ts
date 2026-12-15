@@ -92,7 +92,10 @@ export async function pickComposerImages(input: { readonly existingCount: number
   let error: string | null = null;
 
   for (const asset of result.assets) {
-    const mimeType = asset.mimeType?.toLowerCase();
+    const rawMimeType = asset.mimeType?.trim().toLowerCase();
+    const mimeType = rawMimeType?.startsWith("image/")
+      ? rawMimeType
+      : inferredImageMimeTypeFromName(asset.fileName ?? asset.uri);
     if (!mimeType?.startsWith("image/")) {
       error = `Unsupported file type for '${asset.fileName ?? "image"}'.`;
       continue;
@@ -210,8 +213,12 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
   };
 }
 
-function mimeTypeFromUri(uri: string): string {
-  const ext = uri.split(".").pop()?.toLowerCase();
+function inferredImageMimeTypeFromName(uriOrName: string | null | undefined): string | null {
+  if (!uriOrName) return null;
+  const clean = uriOrName.split(/[?#]/, 1)[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot < 0) return null;
+  const ext = clean.slice(dot + 1).toLowerCase();
   switch (ext) {
     case "png":
       return "image/png";
@@ -224,9 +231,15 @@ function mimeTypeFromUri(uri: string): string {
       return "image/webp";
     case "heic":
       return "image/heic";
+    case "heif":
+      return "image/heif";
     default:
-      return "image/png";
+      return null;
   }
+}
+
+function mimeTypeFromUri(uri: string): string {
+  return inferredImageMimeTypeFromName(uri) ?? "image/png";
 }
 
 export function isOwnedPastedImageUri(uri: string): boolean {

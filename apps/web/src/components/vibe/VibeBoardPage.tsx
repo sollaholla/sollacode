@@ -3678,7 +3678,7 @@ export function VibeBoardPage({
     let uploads: ReadonlyArray<UploadChatImageAttachment>;
     let rejectedReason: string | null;
     try {
-      const result = await readImageFilesToUploads(files, initialRemaining);
+      const result = await readImageFilesToUploads(files, initialRemaining, { environmentId });
       uploads = result.uploads;
       rejectedReason = result.rejectedReason;
     } catch (error) {
@@ -8560,7 +8560,7 @@ export function VibeBoardPage({
             <input
               ref={createAttachmentInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,.heic,.heif"
               multiple
               className="hidden"
               disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
