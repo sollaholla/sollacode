@@ -16005,7 +16005,8 @@ describe("VibeScheduler pre-install drain", () => {
   const notices = (world: World, threadId: ThreadId) =>
     turnStarts(world).filter(
       (command) =>
-        command.threadId === threadId && command.message.text.includes("Solla will restart"),
+        command.threadId === threadId &&
+        command.message.text.includes("Vibe is holding that deploy"),
     );
 
   it.effect("off by default: installs in the same pass and names the running task", () =>
@@ -16028,6 +16029,7 @@ describe("VibeScheduler pre-install drain", () => {
         );
         assert.include(lastTurnStart(world).message.text, "Unity release build");
         assert.include(lastTurnStart(world).message.text, "Pre-install drain: off");
+        assert.notInclude(lastTurnStart(world).message.text, "Solla restart");
         assert.lengthOf(notices(world, task.threadId), 0);
         const entry = (yield* boards.releaseHistory({ projectId })).releases.find(
           (candidate) => candidate.releaseId === releaseId,
@@ -16053,6 +16055,7 @@ describe("VibeScheduler pre-install drain", () => {
         assert.lengthOf(deployThreads(world), 0);
         assert.lengthOf(notices(world, task.threadId), 1);
         assert.include(notices(world, task.threadId)[0]!.message.text, "Unity release build");
+        assert.notInclude(notices(world, task.threadId)[0]!.message.text, "Solla will restart");
         const waiting = (yield* boards.releaseHistory({ projectId })).releases.find(
           (entry) => entry.releaseId === releaseId,
         );
@@ -16108,14 +16111,16 @@ describe("VibeScheduler pre-install drain", () => {
           notes.some(
             (entry) =>
               entry.text.includes("20-minute pre-install drain ran out") &&
-              entry.text.includes("Unity release build"),
+              entry.text.includes("Unity release build") &&
+              !entry.text.includes("restarts Solla"),
           ),
         );
         assert.isTrue(
           turnStarts(world).some(
             (command) =>
               command.threadId === task.threadId &&
-              command.message.text.includes("Solla is restarting now"),
+              command.message.text.includes("is starting now because the pre-install wait") &&
+              !command.message.text.includes("Solla is restarting"),
           ),
         );
       }),
@@ -16333,11 +16338,12 @@ describe("VibeScheduler pre-install drain", () => {
         const after = yield* getItem(item.itemId);
         assert.strictEqual(after.status, "working");
         assert.isNull(after.attention ?? null);
-        // The chat is told the restart ends the task and to rerun it afterwards.
+        // The chat is told the deploy is starting and to rerun missing work if interrupted.
         assert.include(
           lastTurnStartTo(world, workerThreadId).message.text,
           "rerun what is missing",
         );
+        assert.notInclude(lastTurnStartTo(world, workerThreadId).message.text, "Solla restarts");
         world.liveBackgroundTaskThread = undefined;
       }),
     ),
