@@ -221,32 +221,100 @@ describe("resolveVibeBoardSteeringState", () => {
       { state: null, threadDeleted: true },
     );
 
-    // Terminal error immediately clears even within grace window
+    // Terminal error immediately clears even within grace window (including unsettled turn / stale activeTurnId)
     const errored = resolveVibeBoardSteeringState({
       board: baseBoard,
       shell: {
         archivedAt: null,
-        session: { status: "error", activeTurnId: null } as never,
-        latestTurn: null,
+        session: { status: "error", activeTurnId: TurnId.make("stale-turn") } as never,
+        latestTurn: {
+          state: "running",
+          startedAt,
+          completedAt: null,
+        } as never,
         pendingWork: null,
+        backgroundTasks: null,
       },
       nowMs: startedAtMs + 500,
     });
     assert.isFalse(errored.state?.active);
     assert.strictEqual(errored.state?.threadId, threadId);
 
-    // Stopped immediately clears
+    // Stopped immediately clears even with unsettled turn / stale activeTurnId
     const stopped = resolveVibeBoardSteeringState({
       board: baseBoard,
       shell: {
         archivedAt: null,
-        session: { status: "stopped", activeTurnId: null } as never,
-        latestTurn: { state: "interrupted" } as never,
+        session: { status: "stopped", activeTurnId: TurnId.make("stale-turn") } as never,
+        latestTurn: {
+          state: "running",
+          startedAt,
+          completedAt: null,
+        } as never,
         pendingWork: null,
+        backgroundTasks: {
+          count: 1,
+          startedAt,
+          lastActivityAt: startedAt,
+        },
       },
       nowMs: startedAtMs + 500,
     });
     assert.isFalse(stopped.state?.active);
+
+    // Interrupted immediately clears even before turn materialization within the grace window
+    const interruptedEarly = resolveVibeBoardSteeringState({
+      board: baseBoard,
+      shell: {
+        archivedAt: null,
+        session: { status: "interrupted", activeTurnId: null } as never,
+        latestTurn: null,
+        pendingWork: null,
+        backgroundTasks: null,
+      },
+      nowMs: startedAtMs + 500,
+    });
+    assert.isFalse(interruptedEarly.state?.active);
+
+    // Interrupted with unsettled turn also clears cleanly
+    const interruptedUnsettled = resolveVibeBoardSteeringState({
+      board: baseBoard,
+      shell: {
+        archivedAt: null,
+        session: { status: "interrupted", activeTurnId: TurnId.make("stale-turn") } as never,
+        latestTurn: {
+          state: "running",
+          startedAt,
+          completedAt: null,
+        } as never,
+        pendingWork: null,
+        backgroundTasks: null,
+      },
+      nowMs: startedAtMs + 500,
+    });
+    assert.isFalse(interruptedUnsettled.state?.active);
+
+    // Live background tasks keep Steering active consistently with canonical isThreadWorking
+    const withLiveBackgroundTasks = resolveVibeBoardSteeringState({
+      board: { ...baseBoard, steeringActive: false },
+      shell: {
+        archivedAt: null,
+        session: { status: "ready", activeTurnId: null } as never,
+        latestTurn: {
+          state: "completed",
+          startedAt,
+          completedAt: "2026-12-15T10:00:30.000Z",
+        } as never,
+        pendingWork: null,
+        backgroundTasks: {
+          count: 2,
+          startedAt: "2026-12-15T10:00:25.000Z",
+          lastActivityAt: "2026-12-15T10:00:40.000Z",
+        },
+      },
+      nowMs: Date.parse("2026-12-15T10:01:00.000Z"),
+    });
+    assert.isTrue(withLiveBackgroundTasks.state?.active);
 
     // Archived immediately clears
     const archived = resolveVibeBoardSteeringState({
@@ -256,6 +324,7 @@ describe("resolveVibeBoardSteeringState", () => {
         session: { status: "running", activeTurnId: TurnId.make("t1") } as never,
         latestTurn: null,
         pendingWork: null,
+        backgroundTasks: null,
       },
       nowMs: startedAtMs + 500,
     });
@@ -269,6 +338,7 @@ describe("resolveVibeBoardSteeringState", () => {
         session: { status: "running", activeTurnId: TurnId.make("t2") } as never,
         latestTurn: { state: "running" } as never,
         pendingWork: null,
+        backgroundTasks: null,
       },
       nowMs: startedAtMs + 60_000,
     });

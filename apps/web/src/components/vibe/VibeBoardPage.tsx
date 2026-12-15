@@ -4832,29 +4832,6 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="sm"
-                    variant={boardSteeringActive ? "secondary" : "outline"}
-                    data-testid="vibe-board-steer-button"
-                    aria-label={
-                      boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                    }
-                    className={cn(
-                      "max-md:hidden gap-1.5",
-                      boardSteeringActive
-                        ? cn(
-                            VIBE_TOPBAR_ACTION_BASE_CLASS,
-                            "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
-                          )
-                        : VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
-                    )}
-                    onClick={() => setBoardSteerOpen(true)}
-                  >
-                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>Steer</span>
-                  </Button>
-
-                  <Button
-                    type="button"
-                    size="sm"
                     variant={
                       readyToReleaseItems.length > 0 ||
                       failedDeployCount > 0 ||
@@ -5099,47 +5076,57 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {hasAnyBoardTags ||
-              activeTagFilterCount > 0 ||
-              (boardSteering && !boardSteering.active) ? (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <VibeBoardSteeringChatLink
-                    environmentId={environmentId}
-                    steering={boardSteering}
-                  />
-                  {hasAnyBoardTags || activeTagFilterCount > 0 ? (
-                    <button
-                      ref={desktopFilterToggleRef}
-                      type="button"
-                      data-testid="vibe-board-filter-toggle"
-                      aria-expanded={desktopFilterOpen}
-                      aria-controls="vibe-board-tag-filters"
-                      onClick={() => setDesktopFilterOpen((prev) => !prev)}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="vibe-board-steer-button"
+                  aria-label={
+                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                  }
+                  onClick={() => setBoardSteerOpen(true)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    boardSteeringActive
+                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
+                      : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Steer</span>
+                </button>
+                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
+                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                  <button
+                    ref={desktopFilterToggleRef}
+                    type="button"
+                    data-testid="vibe-board-filter-toggle"
+                    aria-expanded={desktopFilterOpen}
+                    aria-controls="vibe-board-tag-filters"
+                    onClick={() => setDesktopFilterOpen((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      desktopFilterOpen || activeTagFilterCount > 0
+                        ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                        : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                    )}
+                  >
+                    <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Filter</span>
+                    {activeTagFilterCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {activeTagFilterCount}
+                      </span>
+                    ) : null}
+                    <ChevronDownIcon
                       className={cn(
-                        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                        desktopFilterOpen || activeTagFilterCount > 0
-                          ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                          : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        desktopFilterOpen && "rotate-180",
                       )}
-                    >
-                      <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span>Filter</span>
-                      {activeTagFilterCount > 0 ? (
-                        <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                          {activeTagFilterCount}
-                        </span>
-                      ) : null}
-                      <ChevronDownIcon
-                        className={cn(
-                          "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                          desktopFilterOpen && "rotate-180",
-                        )}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
+                      aria-hidden="true"
+                    />
+                  </button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 

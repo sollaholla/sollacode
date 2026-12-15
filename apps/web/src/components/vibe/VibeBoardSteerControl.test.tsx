@@ -132,13 +132,48 @@ describe("resolveEffectiveBoardSteering", () => {
         snapshotSteering: active,
         threadShell: {
           archivedAt: null,
-          session: { status: "stopped", activeTurnId: null },
-          latestTurn: { state: "interrupted" },
+          session: { status: "stopped", activeTurnId: "stale-turn" },
+          latestTurn: {
+            state: "running",
+            startedAt: "2026-12-15T10:00:00.000Z",
+            completedAt: null,
+          },
           pendingWork: null,
         },
         nowMs: NOW_MS,
       })?.active,
     ).toBe(false);
+
+    expect(
+      resolveEffectiveBoardSteering({
+        snapshotSteering: active,
+        threadShell: {
+          archivedAt: null,
+          session: { status: "interrupted", activeTurnId: null },
+          latestTurn: null,
+          pendingWork: null,
+        },
+        nowMs: NOW_MS,
+      })?.active,
+    ).toBe(false);
+
+    expect(
+      resolveEffectiveBoardSteering({
+        snapshotSteering: makeSteering({ active: false }),
+        threadShell: {
+          archivedAt: null,
+          session: { status: "ready", activeTurnId: null },
+          latestTurn: { state: "completed", completedAt: "2026-12-15T10:01:00.000Z" },
+          pendingWork: null,
+          backgroundTasks: {
+            count: 1,
+            startedAt: "2026-12-15T10:04:00.000Z",
+            lastActivityAt: "2026-12-15T10:04:50.000Z",
+          },
+        },
+        nowMs: NOW_MS,
+      })?.active,
+    ).toBe(true);
 
     expect(
       resolveEffectiveBoardSteering({

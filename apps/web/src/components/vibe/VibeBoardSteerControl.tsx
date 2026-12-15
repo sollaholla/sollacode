@@ -105,6 +105,7 @@ export function resolveEffectiveBoardSteering(input: {
   const hasTerminalShellState =
     sessionStatus === "error" ||
     sessionStatus === "stopped" ||
+    sessionStatus === "interrupted" ||
     (sessionStatus === "ready" &&
       (shell.latestTurn == null ||
         (latestTurnState !== null && latestTurnState !== "running") ||

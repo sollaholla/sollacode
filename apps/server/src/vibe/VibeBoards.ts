@@ -277,6 +277,7 @@ import {
   resolveVibeDirectory,
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
+import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
@@ -326,16 +327,18 @@ export const VIBE_BOARD_STEER_DISPATCH_GRACE_MS = 15_000;
 
 type BoardSteeringShell = Pick<
   OrchestrationThreadShell,
-  "archivedAt" | "session" | "latestTurn" | "pendingWork"
+  "archivedAt" | "session" | "latestTurn" | "pendingWork" | "backgroundTasks"
 >;
 
 /**
  * Pure projection of a board's live steering state from persisted `vibe_boards`
  * columns and the steering chat's current thread shell.
  *
- * Guarantees the `"Steering"` status clears cleanly on completion, error, stop,
- * archive, deletion, or stale unstarted dispatch — and reactivates automatically
- * when the user sends a follow-up turn in the steering chat.
+ * Delegates working detection to canonical `isThreadWorking` so server and
+ * client agree on background tasks, pending work, and terminal session states
+ * (`error`, `stopped`, `interrupted`), ensuring `"Steering"` clears cleanly on
+ * completion, error, stop, archive, deletion, or stale unstarted dispatch — and
+ * reactivates automatically when the user sends a follow-up turn.
  */
 export function resolveVibeBoardSteeringState(input: {
   readonly board: Pick<
@@ -384,14 +387,7 @@ export function resolveVibeBoardSteeringState(input: {
     };
   }
 
-  const shellWorking =
-    shell.session?.status === "starting" ||
-    shell.session?.status === "running" ||
-    shell.session?.activeTurnId != null ||
-    shell.latestTurn?.state === "running" ||
-    shell.pendingWork != null;
-
-  if (shellWorking) {
+  if (isThreadWorking(shell, input.nowMs)) {
     return {
       state: {
         active: true,
@@ -403,11 +399,13 @@ export function resolveVibeBoardSteeringState(input: {
     };
   }
 
+  const sessionStatus = shell.session?.status;
   const hasTerminalStatus =
-    shell.session?.status === "error" ||
-    shell.session?.status === "stopped" ||
-    shell.session?.status === "ready" ||
-    shell.latestTurn !== null;
+    sessionStatus === "error" ||
+    sessionStatus === "stopped" ||
+    sessionStatus === "interrupted" ||
+    sessionStatus === "ready" ||
+    (shell.latestTurn !== null && shell.latestTurn.state !== "running");
 
   const active = !hasTerminalStatus && withinGrace;
   return {
