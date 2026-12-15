@@ -22,6 +22,7 @@ import {
   type VibeItem,
   type VibeItemId,
   type VibeReleaseHistoryEntry,
+  type VibeReleaseId,
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
@@ -174,6 +175,13 @@ const fixture = vi.hoisted(() => ({
   ),
   getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  deployRelease: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause?: unknown }> => ({
+      _tag: "Success" as const,
+    }),
+  ),
   clearDone: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { deletedCount: 2 },
@@ -446,6 +454,7 @@ vi.mock("../../state/vibe", () => ({
     renameTag: { _tag: "renameTag" },
     autoTag: { _tag: "autoTag" },
     shipRelease: { _tag: "shipRelease" },
+    deployRelease: { _tag: "deployRelease" },
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
     steerItem: { _tag: "steerItem" },
@@ -473,6 +482,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
     if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
+    if (cmd?._tag === "deployRelease") return fixture.deployRelease;
     if (cmd?._tag === "clearDone") return fixture.clearDone;
     if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
@@ -585,11 +595,16 @@ function makeSnapshot(overrides: {
   readonly builder?: ModelSelection;
   readonly reviewer?: ModelSelection;
   readonly releaseApproval?: "auto" | "manual";
+  readonly deployMode?: "manual" | "auto";
+  readonly deployWorkflowFiles?: ReadonlyArray<string>;
+  readonly deployPrompt?: string | null;
   readonly usesWorktrees?: boolean;
   readonly reuseChats?: boolean;
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
   readonly reviews?: ReadonlyArray<VibeReview>;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly activeDeployCount?: number;
 }): VibeBoardSnapshot {
   return {
     board: {
@@ -608,9 +623,9 @@ function makeSnapshot(overrides: {
       deployQueuePolicy: "every" as const,
       autoDeploySettleMinutes: 0,
       preInstallDrainMinutes: 0,
-      deployMode: "manual",
-      deployWorkflowFiles: [],
-      deployPrompt: null,
+      deployMode: overrides.deployMode ?? "manual",
+      deployWorkflowFiles: [...(overrides.deployWorkflowFiles ?? [])],
+      deployPrompt: overrides.deployPrompt ?? null,
       deployModelSelection: null,
       autoDequeue: overrides.autoDequeue ?? true,
       keepWorktreeDefault: null,
@@ -622,7 +637,10 @@ function makeSnapshot(overrides: {
     items: [...(overrides.items ?? [])],
     reviews: [...(overrides.reviews ?? [])],
     notes: [],
-    recentReleases: [],
+    recentReleases: [...(overrides.recentReleases ?? [])],
+    ...(overrides.activeDeployCount !== undefined
+      ? { activeDeployCount: overrides.activeDeployCount }
+      : {}),
     usesWorktrees: overrides.usesWorktrees ?? false,
     baseBranch: "main",
     availableBranches: ["main"],
@@ -707,6 +725,8 @@ describe("VibeBoardPage", () => {
     }));
     fixture.interruptTurn.mockReset();
     fixture.interruptTurn.mockResolvedValue({ _tag: "Success" as const });
+    fixture.deployRelease.mockReset();
+    fixture.deployRelease.mockResolvedValue({ _tag: "Success" as const });
     fixture.createItem.mockReset();
     fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
     fixture.startProviderAccountSwitch.mockClear();
@@ -8741,4 +8761,470 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("shows a compact Deploy button under the Done lane in manual deploy mode and deploys the newest release", async () => {
+    const makeRelease = (
+      overrides: Omit<Partial<VibeReleaseHistoryEntry>, "releaseId"> & {
+        readonly releaseId: string;
+      },
+    ): VibeReleaseHistoryEntry => {
+      const { releaseId, ...rest } = overrides;
+      return {
+        releaseId: releaseId as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1200",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped work"],
+        landedCommits: ["abc1234567890"],
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+        ...rest,
+      };
+    };
+
+    const olderPending = makeRelease({
+      releaseId: "rel-older",
+      releaseVersion: "v0.1.1199",
+      createdAt: "2026-12-14T09:00:00.000Z",
+      shippedAt: "2026-12-14T09:05:00.000Z",
+    });
+    const newestPending = makeRelease({
+      releaseId: "rel-newest",
+      releaseVersion: "v0.1.1200",
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+    });
+    const deployedEarlier = makeRelease({
+      releaseId: "rel-deployed",
+      releaseVersion: "v0.1.1198",
+      createdAt: "2026-12-14T08:00:00.000Z",
+      shippedAt: "2026-12-14T08:05:00.000Z",
+      deployStatus: "succeeded",
+    });
+
+    let resolveDeploy!: (value: { _tag: "Success" }) => void;
+    fixture.deployRelease.mockImplementationOnce(
+      () =>
+        new Promise<{ _tag: "Success" }>((resolve) => {
+          resolveDeploy = resolve;
+        }),
+    );
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployWorkflowFiles: ["scripts/deploy.sh"],
+        recentReleases: [newestPending, olderPending, deployedEarlier],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("Ready to deploy");
+      expect(banner?.textContent).toContain("v0.1.1200");
+      expect(banner?.textContent).toContain("(+1 earlier)");
+
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn).not.toBeNull();
+      expect(deployBtn?.textContent).toContain("Deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Deploy v0.1.1200");
+      // Compact control rule: never inflate visible button surfaces to 44px.
+      expect(deployBtn?.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+
+      // Clicking triggers deployRelease for the newest deployable release and shows in-flight state.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-newest" },
+      });
+      expect(deployBtn?.disabled).toBe(true);
+      expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(deployBtn?.textContent).toContain("Deploying…");
+
+      // Second click while in flight is ignored.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+
+      // Resolve deploy and simulate live snapshot transition to active deployment.
+      await act(async () => {
+        resolveDeploy({ _tag: "Success" });
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            { ...newestPending, deployStatus: "queued" },
+            { ...olderPending, blockedByNewerDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+
+      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
+      expect(container.textContent).toContain("1 active deployment");
+      expect(container.textContent).toContain("Open deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows approval copy when deployApprovalRequired is set and handles deploy errors gracefully", async () => {
+    const heldRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-approval" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1201",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Held release"],
+      landedCommits: ["def9876543210"],
+      createdAt: "2026-12-14T11:00:00.000Z",
+      shippedAt: "2026-12-14T11:05:00.000Z",
+      deployStatus: null,
+      deployApprovalRequired: true,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+    };
+
+    fixture.deployRelease.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Deploy runner offline")),
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployPrompt: "Deploy to production",
+        recentReleases: [heldRelease],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner?.textContent).toContain("Deploy approval");
+      expect(banner?.textContent).toContain("v0.1.1201");
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn?.textContent).toContain("Approve deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Approve deploy v0.1.1201");
+
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-approval" },
+      });
+      // Re-enabled after failure so the user can retry.
+      expect(deployBtn?.disabled).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("hides the Done lane manual Deploy button in auto mode, when unconfigured, when already deployed, or when no newer undeployed release exists", async () => {
+    const baseRelease = (
+      overrides: Partial<VibeReleaseHistoryEntry> = {},
+    ): VibeReleaseHistoryEntry => ({
+      releaseId: "rel-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1202",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Feature"],
+      landedCommits: ["1122334455667"],
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+      ...overrides,
+    });
+
+    const hiddenCases: ReadonlyArray<{
+      readonly label: string;
+      readonly snapshot: VibeBoardSnapshot;
+    }> = [
+      {
+        label: "auto deploy mode",
+        snapshot: makeSnapshot({
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease()],
+        }),
+      },
+      {
+        label: "deploy unconfigured",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: [],
+          deployPrompt: null,
+          recentReleases: [baseRelease({ deployConfigured: false })],
+        }),
+      },
+      {
+        label: "latest release already succeeded",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [
+            baseRelease({ releaseId: "rel-2" as VibeReleaseId, deployStatus: "succeeded" }),
+            baseRelease({
+              releaseId: "rel-1" as VibeReleaseId,
+              createdAt: "2026-12-14T09:00:00.000Z",
+              shippedAt: "2026-12-14T09:05:00.000Z",
+              deployStatus: null,
+            }),
+          ],
+        }),
+      },
+      {
+        label: "latest release superseded by deploy",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ supersededByDeploy: true })],
+        }),
+      },
+      {
+        label: "latest release already actively deploying",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [baseRelease({ deployStatus: "running" })],
+        }),
+      },
+      {
+        label: "no releases yet",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [],
+        }),
+      },
+      {
+        label: "only shipping release (not yet shipped)",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ status: "shipping", shippedAt: null })],
+        }),
+      },
+      {
+        label: "shipped release without commits or version",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ releaseVersion: null, landedCommits: [] })],
+        }),
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      for (const testCase of hiddenCases) {
+        fixture.boardResult = AsyncResult.success(testCase.snapshot);
+        await render();
+        expect(
+          container.querySelector('[data-slot="vibe-manual-deploy-banner"]'),
+          `expected banner to be hidden for: ${testCase.label}`,
+        ).toBeNull();
+      }
+
+      // When an older release is active AND a strictly newer undeployed release lands, show both banners.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            baseRelease({
+              releaseId: "rel-newer" as VibeReleaseId,
+              releaseVersion: "v0.1.1203",
+              createdAt: "2026-12-14T11:00:00.000Z",
+              shippedAt: "2026-12-14T11:05:00.000Z",
+              deployStatus: null,
+            }),
+            baseRelease({
+              releaseId: "rel-active" as VibeReleaseId,
+              releaseVersion: "v0.1.1202",
+              createdAt: "2026-12-14T10:00:00.000Z",
+              shippedAt: "2026-12-14T10:05:00.000Z",
+              deployStatus: "running",
+            }),
+          ],
+        }),
+      );
+      await render();
+      expect(container.textContent).toContain("1 active deployment");
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("v0.1.1203");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry renders the Done lane manual Deploy banner compactly without overflow across desktop/mobile and light/dark themes",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const pendingRelease: VibeReleaseHistoryEntry = {
+        releaseId: "rel-browser-1" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1250",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["abcdef1234567"],
+        createdAt: "2026-12-14T11:00:00.000Z",
+        shippedAt: "2026-12-14T11:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+      };
+      const olderPending: VibeReleaseHistoryEntry = {
+        ...pendingRelease,
+        releaseId: "rel-browser-0" as VibeReleaseId,
+        releaseVersion: "v0.1.1249",
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [pendingRelease, olderPending],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop width
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(desktopBanner).not.toBeNull();
+          const desktopBannerRect = desktopBanner.getBoundingClientRect();
+          const desktopParentRect = desktopBanner.parentElement!.getBoundingClientRect();
+          expect(desktopBannerRect.width).toBeGreaterThan(100);
+          expect(desktopBannerRect.height).toBeGreaterThan(24);
+          expect(desktopBannerRect.right).toBeLessThanOrEqual(desktopParentRect.right + 1);
+          expect(desktopBanner.scrollWidth).toBeLessThanOrEqual(desktopBanner.clientWidth + 1);
+
+          const desktopBtn = desktopBanner.querySelector<HTMLButtonElement>("button")!;
+          const desktopBtnRect = desktopBtn.getBoundingClientRect();
+          expect(desktopBtnRect.height).toBeGreaterThanOrEqual(22);
+          expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+          expect(desktopBtnRect.right).toBeLessThanOrEqual(desktopBannerRect.right + 1);
+
+          // Narrow mobile width
+          await act(async () => page.viewport(375, 760));
+          await render();
+          await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+          const mobileBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(mobileBanner).not.toBeNull();
+          const mobileBannerRect = mobileBanner.getBoundingClientRect();
+          const mobileParentRect = mobileBanner.parentElement!.getBoundingClientRect();
+          expect(mobileBannerRect.width).toBeGreaterThan(200);
+          expect(mobileBannerRect.right).toBeLessThanOrEqual(mobileParentRect.right + 1);
+          expect(mobileBanner.scrollWidth).toBeLessThanOrEqual(mobileBanner.clientWidth + 1);
+
+          const mobileBtn = mobileBanner.querySelector<HTMLButtonElement>("button")!;
+          const mobileBtnRect = mobileBtn.getBoundingClientRect();
+          expect(mobileBtnRect.height).toBeGreaterThanOrEqual(24);
+          expect(mobileBtnRect.height).toBeLessThanOrEqual(32);
+          expect(mobileBtnRect.right).toBeLessThanOrEqual(mobileBannerRect.right + 1);
+        }
+
+        // Keyboard activation on the Deploy button invokes deployRelease.
+        const deployBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-manual-deploy-banner"] button',
+        )!;
+        deployBtn.focus();
+        await act(async () => userEvent.keyboard("{Enter}"));
+        expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+        expect(fixture.deployRelease).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { releaseId: "rel-browser-1" },
+        });
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

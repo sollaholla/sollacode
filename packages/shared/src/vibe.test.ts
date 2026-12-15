@@ -6,6 +6,8 @@ import {
   VIBE_MAX_ALLOWED_TAGS,
   VibeItemId,
   VibeReleaseId,
+  type ProjectId,
+  type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -22,6 +24,7 @@ import {
   findSupersedingDeployedReleaseFromMap,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
+  formatVibeReleaseDeployLabel,
   getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
@@ -42,6 +45,7 @@ import {
   normalizeVibeReleaseBranch,
   resolveVibeAllowedTags,
   resolveVibeItemWorkflowChats,
+  resolveVibePendingManualDeploy,
   resolveVibeReleaseItemChats,
   resolveVibeReleaseLegacyFallbackScope,
   resolveVibeThreadRole,
@@ -516,6 +520,238 @@ describe("vibe deploy helpers", () => {
       isVibeMergeBlockedByLocalChanges("The Release Agent chat was archived repeatedly."),
     ).toBe(false);
     expect(isVibeMergeBlockedByLocalChanges(null)).toBe(false);
+  });
+
+  it("formats short release deploy labels from version, commit SHA, or release id", () => {
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: "v0.1.42",
+        landedCommits: ["abcdef1234567890"],
+      }),
+    ).toBe("v0.1.42");
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: null,
+        landedCommits: ["abcdef1234567890"],
+      }),
+    ).toBe("abcdef1");
+    expect(
+      formatVibeReleaseDeployLabel({
+        releaseId: VibeReleaseId.make("release-123456789"),
+        releaseVersion: "   ",
+        landedCommits: [],
+      }),
+    ).toBe("release-");
+  });
+
+  it("resolves pending manual deploys and hides them when auto, unconfigured, deployed, active, or empty", () => {
+    const manualBoard = {
+      deployMode: "manual" as const,
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      deployPrompt: null,
+      targetBranch: "main",
+    };
+    const makeRelease = (
+      overrides: Omit<Partial<VibeReleaseHistoryEntry>, "releaseId"> & {
+        readonly releaseId: string;
+      },
+    ): VibeReleaseHistoryEntry => {
+      const { releaseId, ...rest } = overrides;
+      return {
+        releaseId: VibeReleaseId.make(releaseId),
+        projectId: "proj-1" as ProjectId,
+        baseBranch: "main",
+        releaseVersion: "v0.1.10",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: [VibeItemId.make("item-1")],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["1111111111111111"],
+        createdAt: "2026-12-10T10:00:00.000Z",
+        shippedAt: "2026-12-10T10:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+        ...rest,
+      };
+    };
+
+    const r1Deployed = makeRelease({
+      releaseId: "rel-1",
+      releaseVersion: "v0.1.1",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: "succeeded",
+    });
+    const r2Pending = makeRelease({
+      releaseId: "rel-2",
+      releaseVersion: "v0.1.2",
+      createdAt: "2026-12-10T11:00:00.000Z",
+      shippedAt: "2026-12-10T11:05:00.000Z",
+      deployStatus: null,
+    });
+    const r3Pending = makeRelease({
+      releaseId: "rel-3",
+      releaseVersion: "v0.1.3",
+      createdAt: "2026-12-10T12:00:00.000Z",
+      shippedAt: "2026-12-10T12:05:00.000Z",
+      deployStatus: null,
+    });
+
+    // Multiple undeployed releases land after a deployed one: picks newest + reports count (even unsorted).
+    const multi = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [r2Pending, r1Deployed, r3Pending],
+    });
+    expect(multi?.latestRelease.releaseId).toBe("rel-3");
+    expect(multi?.pendingCount).toBe(2);
+
+    // Hidden in auto deploy mode.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployMode: "auto" },
+        recentReleases: [r3Pending],
+      }),
+    ).toBeNull();
+
+    // Hidden when deploy is not configured on board or release.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployWorkflowFiles: [], deployPrompt: "   " },
+        recentReleases: [r3Pending],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [makeRelease({ releaseId: "rel-unconf", deployConfigured: false })],
+      }),
+    ).toBeNull();
+
+    // Works when configured via deployPrompt alone.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: { ...manualBoard, deployWorkflowFiles: [], deployPrompt: "Deploy to prod" },
+        recentReleases: [r3Pending],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
+
+    // Hidden when latest shipped release is already succeeded, running, queued, or failed.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [r1Deployed],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-running",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            deployStatus: "running",
+          }),
+          r3Pending,
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-failed",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            deployStatus: "failed",
+          }),
+          r3Pending,
+        ],
+      }),
+    ).toBeNull();
+
+    // Shown when a strictly newer undeployed release lands while an older release is still running.
+    const newerWhileOlderRunning = resolveVibePendingManualDeploy({
+      board: manualBoard,
+      recentReleases: [
+        r3Pending,
+        makeRelease({
+          releaseId: "rel-2-running",
+          releaseVersion: "v0.1.2",
+          createdAt: "2026-12-10T11:00:00.000Z",
+          shippedAt: "2026-12-10T11:05:00.000Z",
+          deployStatus: "running",
+        }),
+      ],
+    });
+    expect(newerWhileOlderRunning?.latestRelease.releaseId).toBe("rel-3");
+    expect(newerWhileOlderRunning?.pendingCount).toBe(1);
+
+    // Skips empty shipped releases with neither commits nor version, and skips shipping/cancelled releases.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-empty",
+            releaseVersion: null,
+            landedCommits: [],
+          }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-shipping",
+            releaseVersion: "v0.1.4",
+            status: "shipping",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: null,
+          }),
+          r3Pending,
+        ],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
+
+    // Skips superseded/blocked releases, including a newer duplicate marked supersededByDeploy.
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-superseded",
+            supersededByDeploy: true,
+          }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      resolveVibePendingManualDeploy({
+        board: manualBoard,
+        recentReleases: [
+          makeRelease({
+            releaseId: "rel-dup",
+            releaseVersion: "v0.1.4",
+            createdAt: "2026-12-10T13:00:00.000Z",
+            shippedAt: "2026-12-10T13:05:00.000Z",
+            supersededByDeploy: true,
+          }),
+          r3Pending,
+        ],
+      })?.latestRelease.releaseId,
+    ).toBe("rel-3");
   });
 });
 
