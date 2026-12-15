@@ -1,4 +1,10 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  draftToVibeSchedule,
+  getVibeItemSchedulePresentation,
+  vibeScheduleToDraft,
+  type VibeScheduleDraft,
+} from "@t3tools/client-runtime/state/vibe-schedule";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -62,8 +68,10 @@ import {
   GitMergeIcon,
   ImageIcon,
   PaperclipIcon,
+  PauseIcon,
   PlayIcon,
   PlusIcon,
+  RepeatIcon,
   RocketIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
@@ -125,6 +133,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import {
   useVibeItemSteer,
   VibeItemSteerPanel,
@@ -132,6 +141,7 @@ import {
   type VibeItemSteerOutcome,
 } from "./VibeItemSteerControl";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
+import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -774,6 +784,7 @@ export function VibeItemDetailPanel({
   tagStyles,
   allowedTags,
   autoTagRunning,
+  roleModelConfig,
   mobileLayoutOverride,
   onOpenRelease,
   onOpenDeployHistory,
@@ -805,6 +816,7 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
   readonly onOpenDeployHistory?:
@@ -818,6 +830,11 @@ export function VibeItemDetailPanel({
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description);
   const [editingBrief, setEditingBrief] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState<VibeScheduleDraft>(() =>
+    vibeScheduleToDraft(item.schedule, Date.now()),
+  );
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const [showCuratedTags, setShowCuratedTags] = useState(false);
   const [saving, setSaving] = useState(false);
   type PauseDecisionTracker = {
@@ -966,6 +983,8 @@ export function VibeItemDetailPanel({
     setTitle(item.title);
     setDescription(item.description);
     setEditingBrief(false);
+    setEditingSchedule(false);
+    setScheduleDraft(vibeScheduleToDraft(item.schedule, Date.now()));
     setConfirmDelete(false);
     setError(null);
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
@@ -1351,6 +1370,82 @@ export function VibeItemDetailPanel({
       return;
     }
     setEditingBrief(false);
+  }
+
+  async function handleSaveSchedule() {
+    if (savingSchedule) return;
+    const nowIso = new Date().toISOString();
+    const converted = draftToVibeSchedule(scheduleDraft, nowIso);
+    if (!converted.ok) {
+      setError(converted.error);
+      return;
+    }
+    setSavingSchedule(true);
+    setError(null);
+    const result = await updateItem({
+      environmentId,
+      input: { itemId: item.itemId, schedule: converted.schedule },
+    });
+    setSavingSchedule(false);
+    if (result._tag === "Failure") {
+      setError("Could not update schedule.");
+      return;
+    }
+    setEditingSchedule(false);
+    toastManager.add({
+      type: "success",
+      title: converted.schedule ? "Schedule saved" : "Schedule cleared",
+      description: converted.schedule
+        ? "This ticket will trigger automatically on its schedule without duplicating in the queue."
+        : "This ticket is no longer scheduled.",
+    });
+  }
+
+  async function handleToggleScheduleEnabled() {
+    if (!item.schedule || savingSchedule) return;
+    const nextEnabled = item.schedule.enabled === false;
+    const nextSchedule = nextEnabled
+      ? { ...item.schedule, enabled: true }
+      : { ...item.schedule, enabled: false };
+    setSavingSchedule(true);
+    setError(null);
+    const result = await updateItem({
+      environmentId,
+      input: { itemId: item.itemId, schedule: nextSchedule },
+    });
+    setSavingSchedule(false);
+    if (result._tag === "Failure") {
+      setError(nextEnabled ? "Could not resume schedule." : "Could not pause schedule.");
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: nextEnabled ? "Schedule resumed" : "Schedule paused",
+      description: nextEnabled
+        ? "Upcoming scheduled runs are enabled."
+        : "Automatic scheduled runs are paused until you resume or start manually.",
+    });
+  }
+
+  async function handleClearSchedule() {
+    if (savingSchedule) return;
+    setSavingSchedule(true);
+    setError(null);
+    const result = await updateItem({
+      environmentId,
+      input: { itemId: item.itemId, schedule: null },
+    });
+    setSavingSchedule(false);
+    if (result._tag === "Failure") {
+      setError("Could not clear schedule.");
+      return;
+    }
+    setEditingSchedule(false);
+    toastManager.add({
+      type: "success",
+      title: "Schedule cleared",
+      description: "Removed schedule from this ticket.",
+    });
   }
 
   async function handleUpdateMetadata(patch: {
@@ -2219,11 +2314,11 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
-          {hasItemActions || hasChatLinks || hasGitMetadata ? (
+          {hasItemActions || hasChatLinks || hasGitMetadata || roleModelConfig ? (
             <div className="flex min-w-0 flex-col gap-2.5">
-              {hasItemActions || hasChatLinks ? (
+              {hasItemActions || hasChatLinks || roleModelConfig ? (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  {hasItemActions ? (
+                  {hasItemActions || roleModelConfig ? (
                     <div
                       role="group"
                       aria-label="Item actions"
@@ -2349,6 +2444,14 @@ export function VibeItemDetailPanel({
                         variant="detail"
                         disabled={saving}
                       />
+                      {roleModelConfig ? (
+                        <VibeItemRoleModelChip
+                          item={item}
+                          config={roleModelConfig}
+                          variant="detail"
+                          disabled={saving}
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                   {hasChatLinks ? (
@@ -2708,6 +2811,190 @@ export function VibeItemDetailPanel({
               </div>
             ) : null}
           </section>
+
+          {/* Schedule & Recurrence */}
+          {(() => {
+            const scheduleInfo = getVibeItemSchedulePresentation(item, Date.now());
+            const scheduleDraftValidation = editingSchedule
+              ? draftToVibeSchedule(scheduleDraft, new Date().toISOString())
+              : null;
+            return (
+              <section data-slot="vibe-item-schedule-section" className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {scheduleInfo.isRecurring ? (
+                      <RepeatIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                    ) : (
+                      <ClockIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                    )}
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Schedule
+                    </h3>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {scheduleInfo.hasSchedule && !editingSchedule ? (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={savingSchedule}
+                          aria-label={scheduleInfo.isPaused ? "Resume schedule" : "Pause schedule"}
+                          className="h-6 gap-1 px-1.5 text-[11px]"
+                          onClick={() => void handleToggleScheduleEnabled()}
+                        >
+                          {scheduleInfo.isPaused ? (
+                            <>
+                              <PlayIcon className="size-2.5" aria-hidden="true" />
+                              Resume
+                            </>
+                          ) : (
+                            <>
+                              <PauseIcon className="size-2.5" aria-hidden="true" />
+                              Pause
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={savingSchedule}
+                          className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+                          onClick={() => void handleClearSchedule()}
+                        >
+                          Clear
+                        </Button>
+                      </>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={savingSchedule}
+                      className="h-6 px-1.5 text-[11px]"
+                      onClick={() => {
+                        if (!editingSchedule) {
+                          const draft = vibeScheduleToDraft(item.schedule, Date.now());
+                          setScheduleDraft(
+                            draft.mode === "none" ? { ...draft, mode: "once" } : draft,
+                          );
+                        }
+                        setEditingSchedule((prev) => !prev);
+                      }}
+                    >
+                      {editingSchedule
+                        ? "Close"
+                        : scheduleInfo.hasSchedule
+                          ? "Edit"
+                          : "Set schedule"}
+                    </Button>
+                  </div>
+                </div>
+
+                {editingSchedule ? (
+                  <div className="flex flex-col gap-2">
+                    <VibeScheduleEditor
+                      draft={scheduleDraft}
+                      onChange={setScheduleDraft}
+                      disabled={savingSchedule}
+                      compact
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={savingSchedule}
+                        onClick={() => setEditingSchedule(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={
+                          savingSchedule ||
+                          (scheduleDraftValidation !== null && !scheduleDraftValidation.ok)
+                        }
+                        onClick={() => void handleSaveSchedule()}
+                      >
+                        {savingSchedule ? "Saving…" : "Save schedule"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : scheduleInfo.hasSchedule ? (
+                  <div
+                    data-slot="vibe-item-schedule-summary"
+                    className={cn(
+                      "flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-xs",
+                      scheduleInfo.isPaused
+                        ? "border-border/75 bg-muted/35 text-muted-foreground"
+                        : "border-indigo-500/25 bg-indigo-500/[0.05] text-foreground",
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                          scheduleInfo.isPaused
+                            ? "border-border bg-muted text-muted-foreground"
+                            : "border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300",
+                        )}
+                      >
+                        {scheduleInfo.isPaused ? (
+                          <PauseIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        ) : scheduleInfo.isRecurring ? (
+                          <RepeatIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{scheduleInfo.cadenceLabel ?? "Scheduled"}</span>
+                      </span>
+                      {scheduleInfo.timezone ? (
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {scheduleInfo.timezone}
+                        </span>
+                      ) : null}
+                      {scheduleInfo.runCount > 0 ? (
+                        <span className="rounded-md bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                          {scheduleInfo.runCount} {scheduleInfo.runCount === 1 ? "run" : "runs"}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                      {scheduleInfo.isPaused ? (
+                        <span>Automatic triggers paused. Use Start now to run manually.</span>
+                      ) : scheduleInfo.nextRunExactLabel ? (
+                        <span>
+                          {scheduleInfo.isDueNow ? "Due now" : "Next run"}:{" "}
+                          <strong className="font-medium text-foreground">
+                            {scheduleInfo.nextRunExactLabel}
+                          </strong>
+                          {scheduleInfo.nextRunLabel && !scheduleInfo.isDueNow ? (
+                            <span className="ml-1">({scheduleInfo.nextRunLabel})</span>
+                          ) : null}
+                        </span>
+                      ) : (
+                        <span>
+                          {item.status === "done"
+                            ? "One-time schedule completed."
+                            : "One-time schedule triggered (in progress)."}
+                        </span>
+                      )}
+                      {scheduleInfo.lastTriggeredLabel ? (
+                        <span>Last triggered: {scheduleInfo.lastTriggeredLabel}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Not scheduled — runs normally in queue order.
+                  </p>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Brief (Markdown rendered) */}
           <section className="flex flex-col gap-2">

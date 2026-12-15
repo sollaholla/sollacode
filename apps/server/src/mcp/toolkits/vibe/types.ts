@@ -40,6 +40,7 @@ import {
   VibeItemDetailResult,
   VibeItemId,
   VibeItemPriority,
+  VibeItemSchedule,
   VibeItemStatus,
   VibeItemType,
   VibeOverview,
@@ -515,6 +516,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "Optional persisted image attachment IDs (for example from a Vibe Auto intake prompt) to attach on create_item or add on update_item.",
   }),
+  schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)).annotate({
+    description:
+      "Optional one-time or recurring schedule for create_item or update_item (pass null on update_item to clear/unschedule). Supports { kind: 'once', runAt, timezone?, enabled? }, { kind: 'interval', everyMinutes, startAt?, timezone?, enabled? }, { kind: 'daily', hour, minute, timezone, enabled? }, { kind: 'weekly', weekdays: [0..6], hour, minute, timezone, enabled? }, or { kind: 'cron', expression: '<min> <hour> <dom> <mon> <dow>', timezone, enabled? }. Scheduled items run in place and never duplicate in the queue.",
+  }),
   fromTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
     description: "For rename_tag: existing custom tag name to rename.",
   }),
@@ -604,15 +609,15 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   builderModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Builder model ({ instanceId, model, effort? }), or pass null to reset to the project default. Check action=provider_usage first to pick an account with headroom.",
+      "For update_board, create_item, or update_item: set Builder model ({ instanceId, model, effort? }), or pass null to reset (board: project default; item: inherit board default). Check action=provider_usage first to pick an account with headroom.",
   }),
   advisorModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Advisor model ({ instanceId, model, effort? }), or pass null to turn the Advisor off.",
+      "For update_board, create_item, or update_item: set Advisor model ({ instanceId, model, effort? }), or pass null to reset (board: turn Advisor off; item: inherit board default).",
   }),
   reviewerModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Reviewer model ({ instanceId, model, effort? }), or pass null to match the Builder model.",
+      "For update_board, create_item, or update_item: set Reviewer model ({ instanceId, model, effort? }), or pass null to reset (board: match Builder model; item: inherit board default).",
   }),
   releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:

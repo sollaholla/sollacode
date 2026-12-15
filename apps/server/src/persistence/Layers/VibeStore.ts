@@ -36,6 +36,7 @@ import {
   type VibeItemMergeWaitResolution,
   type VibeItemMergeWaitState,
   VibeItemPriority,
+  VibeItemSchedule,
   VibeItemStatus,
   VibeItemType,
   VibeNote,
@@ -144,6 +145,10 @@ const BoardDbRow = Schema.Struct({
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
   hostResources: Schema.fromJsonString(Schema.Array(VibeHostResourceConfig)),
+  steeringThreadId: Schema.NullOr(ThreadId),
+  steeringStartedAt: Schema.NullOr(IsoDateTime),
+  steeringPromptSummary: NullableString,
+  steeringActive: Schema.Number,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -160,6 +165,10 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   autoDequeue: row.autoDequeue !== 0,
   reuseChats: row.reuseChats !== 0,
   keepWorktreeDefault: row.keepWorktreeDefault == null ? null : row.keepWorktreeDefault !== 0,
+  steeringThreadId: row.steeringThreadId,
+  steeringStartedAt: row.steeringStartedAt,
+  steeringPromptSummary: nonEmptyOrNull(row.steeringPromptSummary),
+  steeringActive: row.steeringActive !== 0,
 });
 
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
@@ -313,6 +322,14 @@ const ItemDbRow = Schema.Struct({
   priority: Schema.NullOr(VibeItemPriority),
   tags: TagsJson,
   attachments: AttachmentsJson,
+  builderModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  schedule: Schema.NullOr(Schema.fromJsonString(VibeItemSchedule)),
+  schedulePaused: Schema.Number,
+  nextRunAt: Schema.NullOr(IsoDateTime),
+  lastTriggeredAt: Schema.NullOr(IsoDateTime),
+  scheduleRunCount: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -396,6 +413,13 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     priority: row.priority,
     tags: row.tags,
     attachments: row.attachments,
+    builderModelSelection: row.builderModelSelection,
+    advisorModelSelection: row.advisorModelSelection,
+    reviewerModelSelection: row.reviewerModelSelection,
+    schedule: row.schedule,
+    nextRunAt: row.nextRunAt,
+    lastTriggeredAt: row.lastTriggeredAt,
+    scheduleRunCount: row.scheduleRunCount,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     startedAt: row.startedAt,
@@ -490,6 +514,14 @@ const ITEM_COLUMNS = `
   priority,
   tags_json AS "tags",
   attachments_json AS "attachments",
+  builder_model_selection_json AS "builderModelSelection",
+  advisor_model_selection_json AS "advisorModelSelection",
+  reviewer_model_selection_json AS "reviewerModelSelection",
+  schedule_json AS "schedule",
+  schedule_paused AS "schedulePaused",
+  next_run_at AS "nextRunAt",
+  last_triggered_at AS "lastTriggeredAt",
+  schedule_run_count AS "scheduleRunCount",
   created_at AS "createdAt",
   updated_at AS "updatedAt",
   started_at AS "startedAt",
@@ -543,6 +575,10 @@ const BOARD_COLUMNS = `
   tag_styles_json AS "tagStyles",
   allowed_tags_json AS "allowedTags",
   host_resources_json AS "hostResources",
+  steering_thread_id AS "steeringThreadId",
+  steering_started_at AS "steeringStartedAt",
+  steering_prompt_summary AS "steeringPromptSummary",
+  steering_active AS "steeringActive",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -752,6 +788,17 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));
 
+    const updateBoardSteering: VibeStoreShape["updateBoardSteering"] = (input) =>
+      sql`
+      UPDATE vibe_boards SET
+        steering_thread_id = ${input.steeringThreadId},
+        steering_started_at = ${input.steeringStartedAt},
+        steering_prompt_summary = ${input.steeringPromptSummary},
+        steering_active = ${input.steeringActive ? 1 : 0},
+        updated_at = ${input.updatedAt}
+      WHERE project_id = ${input.projectId}
+    `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateBoardSteering")));
+
     const saveWorkspaceSettings: VibeStoreShape["saveWorkspaceSettings"] = (
       projectId,
       root,
@@ -831,13 +878,32 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     });
 
     const nextQueuedItemRow = SqlSchema.findOneOption({
-      Request: ProjectId,
+      Request: Schema.Struct({ projectId: ProjectId, nowIso: Schema.String }),
       Result: ItemDbRow,
-      execute: (projectId) => sql`
+      execute: ({ projectId, nowIso }) => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
-      WHERE project_id = ${projectId} AND status = 'queued'
+      WHERE project_id = ${projectId}
+        AND status = 'queued'
+        AND (
+          started_at IS NOT NULL
+          OR worker_thread_id IS NOT NULL
+          OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
+        )
       ORDER BY merge_priority DESC, position ASC, created_at ASC, item_id ASC
       LIMIT 1
+    `,
+    });
+
+    const listDueScheduledItemRows = SqlSchema.findAll({
+      Request: Schema.String,
+      Result: ItemDbRow,
+      execute: (nowIso) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE schedule_json IS NOT NULL
+        AND schedule_paused = 0
+        AND next_run_at IS NOT NULL
+        AND next_run_at <= ${nowIso}
+      ORDER BY next_run_at ASC, position ASC, item_id ASC
     `,
     });
 
@@ -944,6 +1010,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       WHERE project_id = ${projectId}
         AND status = 'done'
         AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
+        AND NOT (schedule_json IS NOT NULL AND schedule_paused = 0 AND next_run_at IS NOT NULL)
       ORDER BY completed_at ASC, updated_at ASC
     `,
     });
@@ -957,6 +1024,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         AND status = 'done'
         AND COALESCE(completed_at, updated_at) < ${completedBeforeIso}
         AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
+        AND NOT (schedule_json IS NOT NULL AND schedule_paused = 0 AND next_run_at IS NOT NULL)
       ORDER BY completed_at ASC, updated_at ASC
     `,
     });
@@ -1289,6 +1357,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         priority: item.priority ?? null,
         tagsJson: JSON.stringify(item.tags ?? []),
         attachmentsJson: JSON.stringify(item.attachments ?? []),
+        builderModelSelectionJson: encodeModel(item.builderModelSelection ?? null),
+        advisorModelSelectionJson: encodeModel(item.advisorModelSelection ?? null),
+        reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
+        scheduleJson: item.schedule ? JSON.stringify(item.schedule) : null,
+        schedulePaused: item.schedule != null && item.schedule.enabled === false ? 1 : 0,
+        nextRunAt: item.nextRunAt ?? null,
+        lastTriggeredAt: item.lastTriggeredAt ?? null,
+        scheduleRunCount: item.scheduleRunCount ?? 0,
         updatedAt: item.updatedAt,
         startedAt: item.startedAt,
         completedAt: item.completedAt,
@@ -1308,6 +1384,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
+            builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
+            schedule_json, schedule_paused, next_run_at, last_triggered_at, schedule_run_count,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.keepWorktree ? 1 : 0},             ${item.repositoryRoot ?? null}, ${item.releaseTargetBranch ?? null},
@@ -1329,6 +1407,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releaseWorkspaceFingerprint}, ${values.releaseNudgedAt},
             ${values.releaseConflictFilesJson},
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
+            ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
+            ${values.scheduleJson}, ${values.schedulePaused}, ${values.nextRunAt}, ${values.lastTriggeredAt}, ${values.scheduleRunCount},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
         `
@@ -1387,6 +1467,14 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             priority = ${values.priority},
             tags_json = ${values.tagsJson},
             attachments_json = ${values.attachmentsJson},
+            builder_model_selection_json = ${values.builderModelSelectionJson},
+            advisor_model_selection_json = ${values.advisorModelSelectionJson},
+            reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
+            schedule_json = ${values.scheduleJson},
+            schedule_paused = ${values.schedulePaused},
+            next_run_at = ${values.nextRunAt},
+            last_triggered_at = ${values.lastTriggeredAt},
+            schedule_run_count = ${values.scheduleRunCount},
             updated_at = ${values.updatedAt},
             started_at = ${values.startedAt},
             completed_at = ${values.completedAt}
@@ -2013,6 +2101,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       insertBoardIfMissing,
       saveBoard,
+      updateBoardSteering,
       getWorkspaceSettings: (projectId, root) =>
         getWorkspaceSettingsRow({ projectId, root }).pipe(
           Effect.map(Option.map((row) => row.settings)),
@@ -2087,8 +2176,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map(toReleaseRecord)),
           Effect.mapError(mapStoreError("VibeStore.listShippingReleases")),
         ),
-      nextQueuedItem: (projectId) =>
-        nextQueuedItemRow(projectId).pipe(
+      nextQueuedItem: (projectId, nowIso) =>
+        nextQueuedItemRow({ projectId, nowIso }).pipe(
           Effect.map(Option.map(toItemRecord)),
           Effect.mapError(mapStoreError("VibeStore.nextQueuedItem")),
         ),
@@ -2183,19 +2272,32 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => rows.map(toItemRecord)),
           Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
         ),
-      nextQueuedItemId: (projectId) =>
+      nextQueuedItemId: (projectId, nowIso) =>
         sql<{ itemId: VibeItemId }>`
         SELECT item_id AS "itemId"
         FROM (
           SELECT item_id, 0 AS rank FROM (
             SELECT item_id FROM vibe_items
-            WHERE project_id = ${projectId} AND status = 'queued' AND merge_priority = 1
+            WHERE project_id = ${projectId}
+              AND status = 'queued'
+              AND merge_priority = 1
+              AND (
+                started_at IS NOT NULL
+                OR worker_thread_id IS NOT NULL
+                OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
+              )
             ORDER BY position, created_at, item_id LIMIT 1
           )
           UNION ALL
           SELECT item_id, 1 AS rank FROM (
             SELECT item_id FROM vibe_items
-            WHERE project_id = ${projectId} AND status = 'queued'
+            WHERE project_id = ${projectId}
+              AND status = 'queued'
+              AND (
+                started_at IS NOT NULL
+                OR worker_thread_id IS NOT NULL
+                OR (schedule_paused = 0 AND (next_run_at IS NULL OR next_run_at <= ${nowIso}))
+              )
             ORDER BY position, created_at, item_id LIMIT 1
           )
         )
@@ -2203,6 +2305,29 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => rows[0]?.itemId ?? null),
           Effect.mapError(mapStoreError("VibeStore.nextQueuedItemId")),
+        ),
+      listDueScheduledItems: (nowIso) =>
+        listDueScheduledItemRows(nowIso).pipe(
+          Effect.map((rows) => rows.map(toItemRecord)),
+          Effect.mapError(mapStoreError("VibeStore.listDueScheduledItems")),
+        ),
+      scheduledCounts: (nowIso) =>
+        sql<{ projectId: ProjectId; count: number }>`
+        SELECT project_id AS "projectId", COUNT(*) AS count
+        FROM vibe_items
+        WHERE status = 'queued'
+          AND started_at IS NULL
+          AND worker_thread_id IS NULL
+          AND (
+            schedule_paused = 1
+            OR (next_run_at IS NOT NULL AND next_run_at > ${nowIso})
+          )
+        GROUP BY project_id
+      `.pipe(
+          Effect.map((rows) =>
+            rows.map((row) => ({ projectId: row.projectId, count: Number(row.count) })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.scheduledCounts")),
         ),
       hasPendingInterrupts: (projectId) =>
         sql`SELECT 1 FROM vibe_pending_interrupts WHERE project_id = ${projectId} LIMIT 1`.pipe(

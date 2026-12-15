@@ -256,6 +256,7 @@ import {
 import {
   WsVibeAutoIntakeRpc,
   WsVibeAutoTagRpc,
+  WsVibeBoardSteerRpc,
   WsVibeBoardSubscribeRpc,
   WsVibeBoardUpdateRpc,
   WsVibeCleanupStorageRpc,
@@ -546,6 +547,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeOverviewSubscribeRpc,
   WsVibeBoardSubscribeRpc,
   WsVibeBoardUpdateRpc,
+  WsVibeBoardSteerRpc,
   WsVibeItemAcceptRpc,
   WsVibeItemAttestRpc,
   WsVibeItemStartRpc,

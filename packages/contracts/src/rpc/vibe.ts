@@ -9,6 +9,8 @@ import {
   VibeAutoTagResult,
   VibeBoardRef,
   VibeBoardSnapshot,
+  VibeBoardSteerInput,
+  VibeBoardSteerResult,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
   VibeCleanupStorageInput,
@@ -76,6 +78,13 @@ export const WsVibeBoardSubscribeRpc = Rpc.make(WS_METHODS.vibeBoardSubscribe, {
 export const WsVibeBoardUpdateRpc = Rpc.make(WS_METHODS.vibeBoardUpdate, {
   payload: VibeBoardUpdateInput,
   success: VibeBoardSnapshot,
+  error: VibeRpcError,
+});
+
+/** Launches a project-scoped board-level steering chat with `vibe_board` management capability. */
+export const WsVibeBoardSteerRpc = Rpc.make(WS_METHODS.vibeBoardSteer, {
+  payload: VibeBoardSteerInput,
+  success: VibeBoardSteerResult,
   error: VibeRpcError,
 });
 

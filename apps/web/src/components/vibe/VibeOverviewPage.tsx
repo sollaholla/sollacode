@@ -278,7 +278,18 @@ function VibeProjectCard({
             )}
           </div>
         </div>
-        <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+          {board?.steering?.active ? (
+            <span
+              data-testid="vibe-overview-steering-badge"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+            >
+              <span className="size-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
+              <span>Steering</span>
+            </span>
+          ) : null}
+          <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
@@ -302,11 +313,22 @@ function VibeProjectCard({
       )}
 
       <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
-        <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
+        <div
+          className="rounded-lg bg-muted/45 px-1.5 py-1.5"
+          title={
+            (board?.counts.scheduled ?? 0) > 0
+              ? `${board?.counts.scheduled} scheduled for later`
+              : undefined
+          }
+        >
           <div className="tabular-nums font-semibold text-foreground">
             {board?.counts.queued ?? 0}
           </div>
-          <div className="text-[10px] text-muted-foreground">Queue</div>
+          <div className="text-[10px] text-muted-foreground">
+            {(board?.counts.scheduled ?? 0) > 0
+              ? `Queue (${board?.counts.scheduled} sched.)`
+              : "Queue"}
+          </div>
         </div>
         <div
           className={cn(

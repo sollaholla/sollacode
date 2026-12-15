@@ -13,6 +13,8 @@ describe("resolveVibeWorkflowBadge", () => {
     expect(resolveVibeWorkflowBadge("vibe-review:123")?.shortLabel).toBe("Review");
     expect(resolveVibeWorkflowBadge("vibe-release:123")?.shortLabel).toBe("Release");
     expect(resolveVibeWorkflowBadge("vibe-deploy:123")?.shortLabel).toBe("Deploy");
+    expect(resolveVibeWorkflowBadge("vibe-steer:proj-1:abc")?.shortLabel).toBe("Steer");
+    expect(resolveVibeWorkflowBadge("vibe-steer:proj-1:abc")?.label).toBe("Steering chat");
     expect(resolveVibeWorkflowBadge("thread-regular-1")).toBeNull();
     expect(resolveVibeWorkflowBadge(undefined)).toBeNull();
   });

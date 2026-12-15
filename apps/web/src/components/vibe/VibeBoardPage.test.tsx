@@ -5,10 +5,12 @@ import {
   ProviderInstanceId,
   VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_STEER_THREAD_ID_PREFIX,
   VIBE_TAG_THREAD_ID_PREFIX,
   VibeBoardStreamItem,
   type EnvironmentId,
   type HostVitals,
+  type IsoDateTime,
   type ModelSelection,
   type ProviderAccountSwitchState,
   type ProviderApiKeyAccounts,
@@ -20,6 +22,7 @@ import {
   type ThreadId,
   type VcsStatusResult,
   type VibeBoardSnapshot,
+  type VibeBoardSteeringState,
   type VibeItem,
   type VibeItemId,
   type VibeReleaseHistoryEntry,
@@ -144,6 +147,34 @@ const fixture = vi.hoisted(() => ({
       _tag: "Success" as const,
       value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
     }),
+  ),
+  steerBoard: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<
+      | {
+          _tag: "Success";
+          value: {
+            readonly threadId: ThreadId;
+            readonly steering: VibeBoardSteeringState;
+          };
+        }
+      | { _tag: "Failure"; cause?: unknown }
+    > => {
+      const threadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
+      return {
+        _tag: "Success" as const,
+        value: {
+          threadId,
+          steering: {
+            active: true,
+            threadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up outdated tickets",
+          },
+        },
+      };
+    },
   ),
   moveItem: vi.fn(
     async (
@@ -453,6 +484,7 @@ vi.mock("../../state/vibe", () => ({
     board: () => fixture.boardAtom,
     releasePreview: () => fixture.boardAtom,
     updateBoard: { _tag: "updateBoard" },
+    steerBoard: { _tag: "steerBoard" },
     setWorktreeRetention: { _tag: "setWorktreeRetention" },
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
@@ -476,6 +508,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "updateSettings") return fixture.updateProviderSettings;
     if (cmd?._tag === "createClaudeAccount") return fixture.createClaudeAccount;
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
+    if (cmd?._tag === "steerBoard") return fixture.steerBoard;
     if (cmd?._tag === "renameTag") return fixture.renameTag;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
@@ -612,6 +645,7 @@ function makeSnapshot(overrides: {
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly activeDeployCount?: number;
+  readonly steering?: VibeBoardSteeringState | null;
 }): VibeBoardSnapshot {
   return {
     board: {
@@ -648,6 +682,7 @@ function makeSnapshot(overrides: {
     ...(overrides.activeDeployCount !== undefined
       ? { activeDeployCount: overrides.activeDeployCount }
       : {}),
+    ...(overrides.steering !== undefined ? { steering: overrides.steering } : {}),
     usesWorktrees: overrides.usesWorktrees ?? false,
     baseBranch: "main",
     availableBranches: ["main"],
@@ -711,6 +746,25 @@ describe("VibeBoardPage", () => {
     fixture.steerItem.mockResolvedValue({
       _tag: "Success" as const,
       value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
+    });
+    fixture.steerBoard.mockReset();
+    fixture.steerBoard.mockImplementation(async (args?: unknown) => {
+      const prompt =
+        (args as { readonly input?: { readonly prompt?: string } } | undefined)?.input?.prompt ??
+        "Clean up outdated tickets";
+      const threadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:run-1` as ThreadId;
+      return {
+        _tag: "Success" as const,
+        value: {
+          threadId,
+          steering: {
+            active: true,
+            threadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: prompt,
+          },
+        },
+      };
     });
     fixture.moveItem.mockReset();
     fixture.moveItem.mockImplementation(async (args?: unknown) => {
@@ -10327,6 +10381,196 @@ describe("VibeBoardPage", () => {
         }
       } finally {
         document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("supports board-level Steer action, active Steering status, clickable steering chat link, Stop, and clean reset across desktop and mobile", async () => {
+    const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-42` as ThreadId;
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      // Desktop: click Steer button, submit prompt
+      const steerBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-steer-button"]',
+      );
+      expect(steerBtn).not.toBeNull();
+      expect(steerBtn!.textContent).toContain("Steer");
+      await act(async () => steerBtn!.click());
+
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        '[data-slot="dialog-popup"] textarea',
+      )!;
+      expect(textarea).not.toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          textarea,
+          "Clean up unneeded / outdated tickets",
+        );
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submitBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[data-slot="dialog-popup"] button'),
+      ).find((btn) => btn.type === "submit")!;
+      await act(async () => submitBtn.click());
+
+      expect(fixture.steerBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          prompt: "Clean up unneeded / outdated tickets",
+        },
+      });
+
+      // Server snapshot pushes active Steering state -> Steering status & clickable chat link appear
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+
+      const statusBadge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-steering-status"]',
+      );
+      expect(statusBadge?.textContent).toBe("Steering");
+      expect(statusBadge?.getAttribute("role")).toBe("status");
+      const activeChatLink = container.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steering-chat-link"]',
+      );
+      expect(activeChatLink).not.toBeNull();
+      expect(activeChatLink!.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(activeChatLink!.getAttribute("data-params")!)).toMatchObject({
+        environmentId: ENV_ID,
+        threadId: steerThreadId,
+      });
+
+      // Clicking Stop interrupts the steering thread
+      const stopBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop board steering"]',
+      )!;
+      await act(async () => stopBtn.click());
+      expect(fixture.interruptTurn).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { threadId: steerThreadId },
+      });
+
+      // Once steering finishes/stops, Steering status clears cleanly while Steering chat link remains reachable for follow-ups
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: false,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      await render();
+
+      expect(container.querySelector('[data-testid="vibe-board-steering-status"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-board-steering-strip"]')).toBeNull();
+      const followUpLink = container.querySelector<HTMLAnchorElement>(
+        '[data-testid="vibe-board-steering-chat-link"]',
+      );
+      expect(followUpLink).not.toBeNull();
+      expect(followUpLink!.getAttribute("data-to")).toBe("/$environmentId/$threadId");
+      expect(JSON.parse(followUpLink!.getAttribute("data-params")!)).toMatchObject({
+        environmentId: ENV_ID,
+        threadId: steerThreadId,
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "renders board-level Steer controls and active Steering strip cleanly across desktop and narrow 375px mobile in light and dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      const steerThreadId = `${VIBE_STEER_THREAD_ID_PREFIX}${PROJECT_ID}:steer-geo` as ThreadId;
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [],
+          steering: {
+            active: true,
+            threadId: steerThreadId,
+            startedAt: "2026-12-15T10:00:00.000Z" as IsoDateTime,
+            promptSummary: "Clean up unneeded / outdated tickets",
+          },
+        }),
+      );
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop (1280px)
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopSteerBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-steer-button"]',
+          )!;
+          const desktopStrip = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-strip"]',
+          )!;
+          const desktopLink = container.querySelector<HTMLAnchorElement>(
+            '[data-testid="vibe-board-steering-chat-link"]',
+          )!;
+          expect(desktopSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          expect(desktopLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(desktopStrip.scrollWidth).toBeLessThanOrEqual(desktopStrip.clientWidth + 1);
+
+          // Narrow mobile (375px)
+          await act(async () => page.viewport(375, 812));
+          await render();
+          const mobileStrip = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-strip"]',
+          )!;
+          const mobileStatus = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-steering-status"]',
+          )!;
+          const mobileLink = container.querySelector<HTMLAnchorElement>(
+            '[data-testid="vibe-board-steering-chat-link"]',
+          )!;
+          expect(mobileStatus.textContent).toBe("Steering");
+          expect(mobileStatus.getBoundingClientRect().height).toBeLessThanOrEqual(26);
+          expect(mobileLink.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+          expect(mobileStrip.scrollWidth).toBeLessThanOrEqual(mobileStrip.clientWidth + 1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+
+          // Open More tools drawer on mobile -> Steer button stays compact (<= 30px tall)
+          const moreBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-tools-toggle"]',
+          )!;
+          if (moreBtn.getAttribute("aria-expanded") !== "true") {
+            await act(async () => moreBtn.click());
+          }
+          const mobileSteerBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-steer-button"]',
+          )!;
+          expect(mobileSteerBtn).not.toBeNull();
+          expect(mobileSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
+        }
+      } finally {
         document.documentElement.classList.toggle("dark", hadDarkClass);
         await unmount();
         container.remove();

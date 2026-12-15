@@ -1384,3 +1384,13 @@ describe("unknown future VibeItemStatus fallbacks", () => {
     ).toBe(false);
   });
 });
+
+describe("resolveVibeThreadRole board steering support", () => {
+  it("resolves vibe-steer thread IDs as Steering chat", () => {
+    expect(resolveVibeThreadRole("vibe-steer:proj-acme:abc123")).toEqual({
+      role: "steer",
+      label: "Steering chat",
+      shortLabel: "Steer",
+    });
+  });
+});

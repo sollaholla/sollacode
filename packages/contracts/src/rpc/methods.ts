@@ -263,6 +263,7 @@ export const WS_METHODS = {
   vibeOverviewSubscribe: "vibe.overview.subscribe",
   vibeBoardSubscribe: "vibe.board.subscribe",
   vibeBoardUpdate: "vibe.board.update",
+  vibeBoardSteer: "vibe.board.steer",
   vibeItemCreate: "vibe.item.create",
   vibeItemUpdate: "vibe.item.update",
   vibeItemMove: "vibe.item.move",

@@ -11,6 +11,7 @@ import {
   vibeAdvisorStartPrompt,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
+  vibeBoardSteerPrompt,
   vibeDeployAgentPrompt,
   vibeReleaseAgentPrompt,
   vibeReviewerFollowUpPrompt,
@@ -393,6 +394,35 @@ describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
     expect(prompt).toContain("[worker: vibe-item:item-1:abc]");
     expect(prompt).toContain("and 3 more open items");
     expect(prompt).toContain("route directly without calling `vibe_board` `get_board`");
+  });
+
+  it("constructs a board-level steering prompt with directive, preloaded items, allowed tags, and AGENT_STOP", () => {
+    const prompt = vibeBoardSteerPrompt({
+      projectTitle: "Acme",
+      prompt: "Clean up unneeded / outdated tickets and prioritize mobile fixes",
+      boardStatus: "running",
+      allowedTags: ["ui", "mobile", "backend"],
+      openItems: [
+        {
+          itemId: "item-1",
+          status: "queued",
+          title: "Fix old login banner",
+          itemType: "bug",
+          priority: "low",
+          tags: ["ui"],
+          workerThreadId: null,
+        },
+      ],
+      openItemsTruncatedCount: 2,
+    });
+    expect(prompt).toContain('board-level Vibe steering request for project "Acme"');
+    expect(prompt).toContain("Clean up unneeded / outdated tickets and prioritize mobile fixes");
+    expect(prompt).toContain("board status: running");
+    expect(prompt).toContain("(queued, low, bug) `item-1`: Fix old login banner [tags: ui]");
+    expect(prompt).toContain("and 2 more open items");
+    expect(prompt).toContain("`ui`, `mobile`, `backend`");
+    expect(prompt).toContain("vibe_board");
+    expect(prompt).toContain("AGENT_STOP");
   });
 });
 
