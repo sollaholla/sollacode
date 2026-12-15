@@ -1505,7 +1505,7 @@ export function VibeReleaseDialog({
             ? "preInstallDrainMinutes" in change
               ? change.preInstallDrainMinutes > 0
                 ? `Deploys wait up to ${change.preInstallDrainMinutes} min for running Vibe work`
-                : "Deploys install without waiting"
+                : "Deploys start without waiting"
               : "autoDeploySettleMinutes" in change
                 ? change.autoDeploySettleMinutes > 0
                   ? `Auto-deploy delay set to ${change.autoDeploySettleMinutes} min`
@@ -2475,8 +2475,8 @@ export function VibeReleaseDialog({
                           className="text-[11px] leading-relaxed text-muted-foreground"
                         >
                           {drainMinutes > 0
-                            ? `Before a deploy restarts Solla, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 installs at once.`
-                            : `Off: deploys install at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
+                            ? `Before a deploy starts, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 starts deploys at once.`
+                            : `Off: deploys start at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
                         </p>
                       </form>
                     </div>

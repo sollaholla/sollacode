@@ -36,6 +36,10 @@ describe("Solla feature mentions", () => {
       "@action",
     ]);
     expect(getSollaFeatureMention("@SIDECHAT")?.title).toBe("Side chat");
+    expect(getSollaFeatureMention("@vibe")?.guidance).toContain(
+      "preInstallDrainMinutes (0-120, wait for running Vibe work before starting a deploy)",
+    );
+    expect(getSollaFeatureMention("@vibe")?.guidance).not.toMatch(/restarts?\s+Solla/i);
     expect(getSollaFeatureMention("@action.")).toBeUndefined();
   });
 
