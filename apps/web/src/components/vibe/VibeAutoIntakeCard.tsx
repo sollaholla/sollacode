@@ -4,8 +4,13 @@ import { isVibeIntakeThreadId, type EnvironmentId, type ThreadId } from "@t3tool
 import { Link } from "@tanstack/react-router";
 import { ExternalLinkIcon, SparklesIcon, XIcon } from "lucide-react";
 
+import { cn } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_CARD_STATUS_BADGE_CLASS,
+} from "./vibeCardControls";
 
 export interface VibeAutoIntakeThread {
   readonly id: ThreadId;
@@ -120,13 +125,18 @@ export function VibeAutoIntakeCard({
     >
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 border border-sky-500/30 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+            )}
+          >
             <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
             <span>Auto-route</span>
           </span>
           <span
             role="status"
-            className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-sky-700/90 dark:text-sky-300/90"
+            className="inline-flex h-5 shrink-0 items-center gap-1 text-[10px] leading-none font-medium text-sky-700/90 dark:text-sky-300/90"
           >
             <span className="size-1.5 rounded-full bg-sky-500" aria-hidden="true" />
             <span>{statusLabel}</span>
@@ -148,7 +158,10 @@ export function VibeAutoIntakeCard({
           to="/$environmentId/$threadId"
           params={buildThreadRouteParams(scopeThreadRef(environmentId, thread.id))}
           aria-label={`Open Auto-route chat: ${displayTitle}`}
-          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 text-[11px] font-medium text-sky-700 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-sky-300 after:absolute after:inset-0 after:rounded-xl after:content-['']"
+          className={cn(
+            VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+            "inline-flex shrink-0 items-center border border-sky-500/35 bg-sky-500/10 text-sky-700 transition-colors hover:bg-sky-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-sky-300 after:absolute after:inset-0 after:rounded-xl after:content-['']",
+          )}
         >
           <ExternalLinkIcon className="size-2.5 shrink-0" aria-hidden="true" />
           <span>Open chat</span>
@@ -160,7 +173,10 @@ export function VibeAutoIntakeCard({
             variant="outline"
             aria-label={`Cancel Auto-route: ${displayTitle}`}
             disabled={cancelling}
-            className="h-6 shrink-0 gap-1 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300"
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+            )}
             onClick={(event) => {
               event.stopPropagation();
               onCancel();

@@ -20,6 +20,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { VIBE_CARD_LINK_CONTROL_CLASS, VIBE_DETAIL_ACTION_CONTROL_CLASS } from "./vibeCardControls";
 
 export function VibeWorkflowRoleIcon({
   role,
@@ -67,8 +68,7 @@ export function VibeWorkflowRoleIcon({
   }
 }
 
-const COMPACT_CHAT_LINK_CLASS =
-  "relative inline-flex h-6 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
+const COMPACT_CHAT_LINK_CLASS = VIBE_CARD_LINK_CONTROL_CLASS;
 
 function primaryChatToneClass(chat: VibeWorkflowChatEntry): string {
   if (!chat.active) {
@@ -180,8 +180,10 @@ export function VibeCardWorkflowChatActions({
   );
 }
 
-const DETAIL_CHAT_BUTTON_CLASS =
-  "h-7 gap-1.5 rounded-md border px-2.5 text-xs font-medium shadow-none transition-colors border-border/80 bg-secondary text-secondary-foreground hover:border-foreground/20 hover:bg-secondary/85";
+const DETAIL_CHAT_BUTTON_CLASS = cn(
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
+  "border shadow-none transition-colors border-border/80 bg-secondary text-secondary-foreground hover:border-foreground/20 hover:bg-secondary/85",
+);
 
 /**
  * Plainly labeled workflow chat links used in Vibe item detail panels and Release

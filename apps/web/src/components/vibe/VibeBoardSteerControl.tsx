@@ -36,6 +36,10 @@ import {
   DialogPanel,
   DialogTitle,
 } from "../ui/dialog";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_CARD_LINK_CONTROL_CLASS,
+} from "./vibeCardControls";
 
 export type VibeBoardSteerOutcome =
   | { readonly ok: true; readonly steering: VibeBoardSteeringState }
@@ -118,8 +122,10 @@ export function resolveEffectiveBoardSteering(input: {
   return base;
 }
 
-const COMPACT_STEERING_CHAT_LINK_CLASS =
-  "relative inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-sky-500/35 bg-sky-500/10 px-2 text-[11px] font-medium text-sky-800 transition-colors hover:bg-sky-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-200 dark:hover:bg-sky-400/20 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
+const COMPACT_STEERING_CHAT_LINK_CLASS = cn(
+  VIBE_CARD_LINK_CONTROL_CLASS,
+  "border-sky-500/35 bg-sky-500/10 text-sky-800 hover:bg-sky-500/18 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-200 dark:hover:bg-sky-400/20",
+);
 
 /**
  * Slim status strip rendered below the Vibe board header while a board-level
@@ -195,7 +201,10 @@ export function VibeBoardSteeringStrip({
             variant="outline"
             disabled={stopping}
             aria-label="Stop board steering"
-            className="h-6 shrink-0 gap-1 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300"
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300",
+            )}
             onClick={onStop}
           >
             <SquareIcon className="size-2.5 shrink-0" aria-hidden="true" />

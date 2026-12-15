@@ -58,6 +58,7 @@ import {
   type ThreadId,
   type UploadChatImageAttachment,
   type VibeBoard,
+  type VibeDeployMode,
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
@@ -88,6 +89,7 @@ import {
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
+  hasVibeDeployConfig,
   isActiveDeploy,
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
@@ -312,6 +314,13 @@ import { buildVibeRolePresets } from "./vibePresets";
 import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
 import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_CARD_META_PILL_CLASS,
+  VIBE_CARD_MONO_META_PILL_CLASS,
+  VIBE_CARD_STATUS_BADGE_CLASS,
+  VIBE_CARD_TAG_PILL_CLASS,
+} from "./vibeCardControls";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
@@ -331,17 +340,23 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
 const VIBE_LANE_MODE_PILL_BASE_CLASS =
-  "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors";
+  "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
 const VIBE_LANE_MODE_PILL_AUTO_CLASS =
   "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
+  "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
 const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
   VIBE_LANE_MODE_PILL_BASE_CLASS,
-  "focus-visible:outline-2 focus-visible:outline-ring",
+  "relative focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
 );
 const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
   VIBE_LANE_MODE_PILL_AUTO_CLASS,
   "hover:bg-emerald-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS,
+  "hover:bg-amber-500/20",
 );
 const VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS = cn(
   VIBE_LANE_MODE_PILL_MANUAL_CLASS,
@@ -933,7 +948,10 @@ function RoleModelCard({
                   size="xs"
                   variant="ghost"
                   disabled={applying}
-                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "px-1.5 text-muted-foreground hover:text-foreground",
+                  )}
                   onClick={onRevert}
                 >
                   <Undo2Icon className="size-3" />
@@ -943,7 +961,7 @@ function RoleModelCard({
                   type="button"
                   size="xs"
                   disabled={applying}
-                  className="h-6 px-2 text-[11px]"
+                  className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
                   onClick={onApply}
                 >
                   <CheckIcon className="size-3" />
@@ -1183,13 +1201,18 @@ function VibeItemCard({
           {item.title}
         </span>
         {cancelled ? (
-          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+          <span
+            className={cn(VIBE_CARD_STATUS_BADGE_CLASS, "shrink-0 bg-muted text-muted-foreground")}
+          >
             Cancelled
           </span>
         ) : item.status === "waiting-resource" ? (
           <span
             data-testid={`vibe-item-resource-wait-${item.itemId}`}
-            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
           >
             <span className="truncate">{formatVibeResourceWaitLabel(item.resourceWait)}</span>
           </span>
@@ -1201,7 +1224,10 @@ function VibeItemCard({
                 ? `${formatVibeMergeWaitLabel(item.mergeWait)} — ${item.mergeWait.reason}`
                 : formatVibeMergeWaitLabel(item.mergeWait)
             }
-            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-amber-500/35 bg-amber-500/12 font-semibold text-amber-800 dark:text-amber-200",
+            )}
           >
             <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{formatVibeMergeWaitLabel(item.mergeWait)}</span>
@@ -1211,47 +1237,83 @@ function VibeItemCard({
             data-testid={`vibe-item-unknown-status-${item.itemId}`}
             data-vibe-status={item.status}
             title={`Status "${item.status}" is not recognized by this version of Solla Code — update Solla Code for full support`}
-            className="inline-flex min-w-0 max-w-full items-center rounded-full border border-border/80 bg-muted/80 px-2 py-0.5 text-[10px] leading-normal font-medium text-foreground/80"
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border border-border/80 bg-muted/80 text-foreground/80",
+            )}
           >
             <span className="truncate">{formatVibeItemStatusLabel(item.status)}</span>
           </span>
         ) : item.mergePriority && item.status !== "done" ? (
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-            <AlertTriangleIcon className="size-2.5" />
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full bg-rose-500/15 font-semibold text-rose-700 dark:text-rose-300",
+            )}
+          >
+            <AlertTriangleIcon className="size-2.5 shrink-0" />
             Merge priority
           </span>
         ) : isConsultingAdvisor ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-            <CompassIcon className="size-2.5" />
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-violet-500/15 text-violet-700 dark:text-violet-300",
+            )}
+          >
+            <CompassIcon className="size-2.5 shrink-0" />
             Advisor
           </span>
         ) : item.status === "ready-to-release" ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-            <RocketIcon className="size-2.5" />
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-emerald-500/15 font-semibold text-emerald-700 dark:text-emerald-300",
+            )}
+          >
+            <RocketIcon className="size-2.5 shrink-0" />
             Ready to release
           </span>
         ) : item.status === "merging" ? (
           mergeHoldTooltip ? (
             <span
               title={mergeHoldTooltip}
-              className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+              className={cn(
+                VIBE_CARD_STATUS_BADGE_CLASS,
+                "shrink-0 bg-amber-500/15 text-amber-800 dark:text-amber-300",
+              )}
             >
               Waiting to merge
             </span>
           ) : (
-            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+            <span
+              className={cn(
+                VIBE_CARD_STATUS_BADGE_CLASS,
+                "shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+              )}
+            >
               {item.releaseThreadId ? "Release audit…" : "Merging…"}
             </span>
           )
         ) : (item.status === "working" || item.status === "reviewing") &&
           item.releaseApprovedAt != null ? (
-          <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+          <span
+            className={cn(
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "shrink-0 bg-sky-500/15 text-sky-700 dark:text-sky-300",
+            )}
+          >
             Resolving merge…
           </span>
         ) : item.status === "done" ? (
           <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-center gap-1">
             {item.releaseVersion ? (
-              <span className="inline-flex min-w-0 items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <span
+                className={cn(
+                  VIBE_CARD_STATUS_BADGE_CLASS,
+                  "min-w-0 gap-0.5 border border-emerald-500/35 bg-emerald-500/12 font-mono font-semibold text-emerald-700 dark:text-emerald-300",
+                )}
+              >
                 <TagIcon className="size-2.5 shrink-0" />
                 <span className="min-w-0 truncate" title={item.releaseVersion}>
                   {item.releaseVersion}
@@ -1259,8 +1321,13 @@ function VibeItemCard({
               </span>
             ) : null}
             {lowest ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                <CheckCircle2Icon className="size-2.5" />
+              <span
+                className={cn(
+                  VIBE_CARD_STATUS_BADGE_CLASS,
+                  "shrink-0 bg-emerald-500/15 font-mono font-semibold text-emerald-700 dark:text-emerald-300",
+                )}
+              >
+                <CheckCircle2Icon className="size-2.5 shrink-0" />
                 {lowest}
               </span>
             ) : null}
@@ -1275,7 +1342,8 @@ function VibeItemCard({
             data-schedule-held={scheduleInfo.isFutureHeld ? "true" : undefined}
             title={scheduleInfo.fullTooltip ?? undefined}
             className={cn(
-              "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none",
+              VIBE_CARD_STATUS_BADGE_CLASS,
+              "min-w-0 max-w-full border",
               scheduleInfo.isPaused
                 ? "border-border bg-muted/70 text-muted-foreground"
                 : scheduleInfo.isDueNow
@@ -1300,39 +1368,47 @@ function VibeItemCard({
           {item.priority ? (
             <span
               className={cn(
-                "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                VIBE_CARD_TAG_PILL_CLASS,
+                "font-semibold",
                 resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
               )}
             >
-              {resolvePriorityPresentation(item.priority, tagStyles).label}
+              <span className="min-w-0 truncate">
+                {resolvePriorityPresentation(item.priority, tagStyles).label}
+              </span>
             </span>
           ) : null}
           {item.itemType ? (
             <span
               className={cn(
-                "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                VIBE_CARD_TAG_PILL_CLASS,
+                "font-semibold",
                 resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
               )}
             >
-              {resolveItemTypePresentation(item.itemType, tagStyles).label}
+              <span className="min-w-0 truncate">
+                {resolveItemTypePresentation(item.itemType, tagStyles).label}
+              </span>
             </span>
           ) : null}
           {tags.slice(0, 3).map((tag, index) => (
             <span
               key={tag}
               className={cn(
-                "block max-w-full truncate md:max-w-[min(100%,7.5rem)] rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                index >= 2 && "hidden md:block",
+                VIBE_CARD_TAG_PILL_CLASS,
+                "md:max-w-[min(100%,7.5rem)] font-medium",
+                index >= 2 && "hidden md:inline-flex",
                 vibeCustomTagClassName(tag, tagStyles),
               )}
             >
-              {tag}
+              <span className="min-w-0 truncate">{tag}</span>
             </span>
           ))}
           {tags.length > 2 ? (
             <span
               className={cn(
-                "rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground",
+                VIBE_CARD_TAG_PILL_CLASS,
+                "border-transparent bg-muted font-medium text-muted-foreground",
                 tags.length === 3 && "md:hidden",
               )}
             >
@@ -1372,18 +1448,16 @@ function VibeItemCard({
       {hasMetadataRow && !hasFooterRow ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           {item.reviewRound > 0 ? (
-            <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-              Round {item.reviewRound}
-            </span>
+            <span className={VIBE_CARD_META_PILL_CLASS}>Round {item.reviewRound}</span>
           ) : null}
           {lowest && item.status !== "done" ? (
-            <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+            <span className={cn(VIBE_CARD_MONO_META_PILL_CLASS, "shrink-0 bg-muted/65")}>
               Last {lowest}
             </span>
           ) : null}
           {attachmentsCount > 0 ? (
-            <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-              <PaperclipIcon className="size-2.5" />
+            <span className={cn(VIBE_CARD_META_PILL_CLASS, "gap-0.5")}>
+              <PaperclipIcon className="size-2.5 shrink-0" />
               {attachmentsCount}
             </span>
           ) : null}
@@ -1391,7 +1465,10 @@ function VibeItemCard({
             <span
               data-slot="vibe-card-branch"
               title={item.branch}
-              className="hidden min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+              className={cn(
+                VIBE_CARD_MONO_META_PILL_CLASS,
+                "hidden min-w-0 max-w-[min(100%,11rem)] md:inline-flex",
+              )}
             >
               <GitBranchIcon className="size-2.5 shrink-0" />
               <span className="min-w-0 truncate">{item.branch}</span>
@@ -1492,17 +1569,15 @@ function VibeItemCard({
             <VibeItemRoleModelChip item={item} config={roleModelConfig} variant="card" />
           ) : null}
           {item.reviewRound > 0 ? (
-            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-              Round {item.reviewRound}
-            </span>
+            <span className={VIBE_CARD_META_PILL_CLASS}>Round {item.reviewRound}</span>
           ) : null}
           {lowest && item.status !== "done" ? (
-            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+            <span className={cn(VIBE_CARD_MONO_META_PILL_CLASS, "shrink-0 bg-muted/65")}>
               Last {lowest}
             </span>
           ) : null}
           {attachmentsCount > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+            <span className={cn(VIBE_CARD_META_PILL_CLASS, "gap-0.5")}>
               <PaperclipIcon className="size-2.5 shrink-0" />
               {attachmentsCount}
             </span>
@@ -1511,7 +1586,10 @@ function VibeItemCard({
             <span
               data-slot="vibe-card-branch"
               title={item.branch}
-              className="hidden min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+              className={cn(
+                VIBE_CARD_MONO_META_PILL_CLASS,
+                "hidden min-w-0 max-w-[min(100%,10rem)] md:inline-flex",
+              )}
             >
               <GitBranchIcon className="size-2.5 shrink-0" />
               <span className="min-w-0 truncate">{item.branch}</span>
@@ -1532,7 +1610,10 @@ function VibeItemCard({
                   aria-label={`Clear merge wait and resume ${item.title}`}
                   disabled={clearMergeWaitDisabled}
                   title="Clear merge wait and resume on the next free slot"
-                  className="h-6 shrink-0 border-amber-500/45 bg-amber-500/10 px-2 text-[11px] text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-amber-500/45 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 dark:text-amber-200",
+                  )}
                   onClick={(event) => {
                     event.stopPropagation();
                     onClearMergeWait();
@@ -1553,7 +1634,10 @@ function VibeItemCard({
                         aria-label={`Start ${item.title}`}
                         disabled={startDisabled}
                         title={startTooltip}
-                        className="h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "shrink-0 border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+                        )}
                         onClick={(event) => event.stopPropagation()}
                       />
                     }
@@ -1592,7 +1676,10 @@ function VibeItemCard({
                   aria-label={`Start ${item.title}`}
                   disabled={startDisabled}
                   title={startTooltip}
-                  className="h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300",
+                  )}
                   onClick={(event) => {
                     event.stopPropagation();
                     onStart();
@@ -1609,13 +1696,16 @@ function VibeItemCard({
                   aria-label={`Stop ${item.title}`}
                   disabled={stopDisabled}
                   title={stopTooltip}
-                  className="h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
+                  className={cn(
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                    "shrink-0 border-border/80 bg-background/80 text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300",
+                  )}
                   onClick={(event) => {
                     event.stopPropagation();
                     onStop();
                   }}
                 >
-                  <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
+                  <SquareIcon className="size-2 fill-current" aria-hidden="true" />
                   Stop
                 </Button>
               ) : null}
@@ -2034,6 +2124,7 @@ export function VibeBoardPage({
   const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
   const [clearingDone, setClearingDone] = useState(false);
   const [cleaningStorage, setCleaningStorage] = useState(false);
+  const [updatingDeployMode, setUpdatingDeployMode] = useState(false);
   const [inspectingStorage, setInspectingStorage] = useState(false);
   const [storageInspection, setStorageInspection] = useState<
     | (StorageUsage & {
@@ -3866,6 +3957,30 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
+  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
+  const deployConfigured = hasVibeDeployConfig({
+    deployWorkflowFiles: board?.deployWorkflowFiles,
+    deployPrompt: board?.deployPrompt,
+  });
+  const deployWorkspaceMismatch = Boolean(
+    deployModelRoot &&
+    snapshot?.repositoryRoot &&
+    !sameVibeWorkspacePath(deployModelRoot, snapshot.repositoryRoot),
+  );
+  const canAutoDeploy = snapshot?.usesWorktrees === true && !deployWorkspaceMismatch;
+  const autoDeployInactive = deployMode === "auto" && !canAutoDeploy;
+  const deployToggleDisabled = updatingDeployMode || (deployMode === "manual" && !canAutoDeploy);
+  const deployModeTooltip = autoDeployInactive
+    ? "Auto-deploy is inactive because the deployment directory differs from the Release repository. Click to switch to Manual deploy."
+    : !canAutoDeploy
+      ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
+      : deployMode === "auto"
+        ? deployConfigured
+          ? "Auto-deploy is on: shipped releases automatically launch the Deploy Agent. Click for manual deploy."
+          : "Auto-deploy is on: shipped releases automatically launch the Deploy Agent once deploy instructions are configured in Release → Deploy. Click for manual deploy."
+        : deployConfigured
+          ? "Manual deploy: shipped releases wait until you click Deploy. Click to enable auto-deploy."
+          : "Manual deploy: shipped releases wait until you deploy them on demand. Configure deploy instructions in Release → Deploy or click to enable auto-deploy.";
   const isPriorityMergeBlocker =
     blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
@@ -3915,6 +4030,43 @@ export function VibeBoardPage({
       input: { projectId, autoDequeue: true },
     });
   }, [environmentId, projectId, updateBoard]);
+
+  const handleToggleDeployMode = useCallback(async () => {
+    if (updatingDeployMode) return;
+    const nextMode: VibeDeployMode = deployMode === "auto" ? "manual" : "auto";
+    if (nextMode === "auto" && !canAutoDeploy) return;
+    setUpdatingDeployMode(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: {
+          projectId,
+          deployMode: nextMode,
+          ...(deployModelRoot ? { expectedWorkspaceRoot: deployModelRoot } : {}),
+        },
+      });
+      if (result?._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update deploy mode",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      }
+    } finally {
+      setUpdatingDeployMode(false);
+    }
+  }, [
+    canAutoDeploy,
+    deployMode,
+    deployModelRoot,
+    environmentId,
+    projectId,
+    updateBoard,
+    updatingDeployMode,
+  ]);
 
   async function handleReorderQueuedItem(activeId: VibeItemId, beforeItemId: VibeItemId | null) {
     const currentDisplayedIds = columns.queued.map((item) => item.itemId);
@@ -5170,7 +5322,7 @@ export function VibeBoardPage({
                           }
                           className="flex h-7 w-full items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <span className="font-medium text-foreground">Auto-dequeue</span>
+                          <span className="font-medium text-foreground">Queue dequeue</span>
                           <span
                             className={cn(
                               VIBE_LANE_MODE_PILL_BASE_CLASS,
@@ -5184,7 +5336,7 @@ export function VibeBoardPage({
                             ) : (
                               <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
                             )}
-                            {autoDequeue ? "Auto" : "Manual"}
+                            {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
                           </span>
                         </button>
                         <button
@@ -5510,7 +5662,7 @@ export function VibeBoardPage({
                       size="xs"
                       variant="ghost"
                       disabled={applyingModels}
-                      className="h-6 px-2 text-[11px]"
+                      className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
                       onClick={revertAllModelDrafts}
                     >
                       <Undo2Icon className="size-3" aria-hidden="true" />
@@ -5520,7 +5672,7 @@ export function VibeBoardPage({
                       type="button"
                       size="xs"
                       disabled={applyingModels}
-                      className="h-6 px-2 text-[11px]"
+                      className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
                       onClick={applyAllModelDrafts}
                     >
                       <CheckIcon className="size-3" aria-hidden="true" />
@@ -5693,7 +5845,7 @@ export function VibeBoardPage({
                         size="xs"
                         variant="ghost"
                         disabled={applyingModels}
-                        className="h-6 px-2 text-[11px]"
+                        className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
                         onClick={revertAllModelDrafts}
                       >
                         <Undo2Icon className="size-3" />
@@ -5703,7 +5855,7 @@ export function VibeBoardPage({
                         type="button"
                         size="xs"
                         disabled={applyingModels}
-                        className="h-6 px-2.5 text-[11px]"
+                        className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "px-2.5")}
                         onClick={applyAllModelDrafts}
                       >
                         <CheckIcon className="size-3" />
@@ -5716,7 +5868,10 @@ export function VibeBoardPage({
                     size="xs"
                     variant="ghost"
                     aria-label="Collapse models and board settings"
-                    className="inline-flex h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                    className={cn(
+                      VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                      "inline-flex px-1.5 text-muted-foreground hover:text-foreground",
+                    )}
                     onClick={() => {
                       setModelsSettingsOpen(false);
                       queueMicrotask(() => {
@@ -6387,9 +6542,12 @@ export function VibeBoardPage({
                         : "Drop here to move back to Queue"
                     }
                     header={
-                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                        <div className="flex items-center gap-2">
-                          <span className="size-2 rounded-full bg-muted-foreground/60" />
+                      <div
+                        data-slot="vibe-queue-column-header"
+                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
+                          <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Queue
                           </span>
@@ -6407,7 +6565,7 @@ export function VibeBoardPage({
                             </span>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <Tooltip>
                             <TooltipTrigger
                               render={
@@ -6436,7 +6594,7 @@ export function VibeBoardPage({
                               ) : (
                                 <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
                               )}
-                              {autoDequeue ? "Auto" : "Manual"}
+                              {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
                             </TooltipTrigger>
                             <TooltipPopup>
                               {autoDequeue
@@ -6452,7 +6610,7 @@ export function VibeBoardPage({
                                   size="icon-xs"
                                   variant="ghost"
                                   aria-label="Add item to queue"
-                                  className="text-muted-foreground hover:text-foreground"
+                                  className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
                                   onClick={() => setCreateOpen(true)}
                                 />
                               }
@@ -6482,7 +6640,7 @@ export function VibeBoardPage({
                           }
                           className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
                         >
-                          Auto
+                          Auto-dequeue
                         </button>
                       </div>
                     ) : null}
@@ -6968,8 +7126,14 @@ export function VibeBoardPage({
                     panelProps={columnPanelProps("done")}
                     draggingAcceptableItem={draggingAcceptableItem}
                     header={
-                      <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
-                        <div className="flex min-w-0 items-center gap-2">
+                      <div
+                        data-slot="vibe-done-column-header"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
+                          !(snapshot?.usesWorktrees && board) && "hidden md:flex",
+                        )}
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
                           <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Done
@@ -6979,7 +7143,7 @@ export function VibeBoardPage({
                           </span>
                         </div>
                         {snapshot?.usesWorktrees && board ? (
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                             <Tooltip>
                               <TooltipTrigger
                                 render={
@@ -7020,11 +7184,42 @@ export function VibeBoardPage({
                                   : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
                               </TooltipPopup>
                             </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={deployMode === "auto"}
+                                    aria-label="Toggle automatic deploy"
+                                    disabled={deployToggleDisabled}
+                                    title={deployToggleDisabled ? deployModeTooltip : undefined}
+                                    onClick={() => void handleToggleDeployMode()}
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      autoDeployInactive
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
+                                        : deployMode === "auto"
+                                          ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                          : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {deployMode === "auto" ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
+                              </TooltipTrigger>
+                              <TooltipPopup>{deployModeTooltip}</TooltipPopup>
+                            </Tooltip>
                             <button
                               type="button"
                               onClick={() => openReleaseDialog("current")}
                               title="Configure target merge branch and ship Release"
-                              className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
                             >
                               <GitBranchIcon className="size-2.5 shrink-0" />
                               <span className="truncate">
@@ -7724,7 +7919,7 @@ export function VibeBoardPage({
                                               type="button"
                                               size="xs"
                                               variant="outline"
-                                              className="h-6 px-2 text-[11px]"
+                                              className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
                                               onClick={() => {
                                                 setCleanupDialogOpen(false);
                                                 openItem(entryItemId);
@@ -7738,7 +7933,10 @@ export function VibeBoardPage({
                                               type="button"
                                               size="xs"
                                               variant="ghost"
-                                              className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                              className={cn(
+                                                VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                                "text-destructive hover:bg-destructive/10 hover:text-destructive",
+                                              )}
                                               disabled={busy}
                                               onClick={() =>
                                                 setConfirmDiscardWorktree(
@@ -7794,7 +7992,10 @@ export function VibeBoardPage({
                                   type="button"
                                   size="xs"
                                   variant="outline"
-                                  className="h-6 border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10"
+                                  className={cn(
+                                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                    "border-destructive/35 text-destructive hover:bg-destructive/10",
+                                  )}
                                   disabled={busy}
                                   onClick={() => setConfirmDiscardWorktree(shippedKey)}
                                 >
@@ -7841,7 +8042,10 @@ export function VibeBoardPage({
                                   type="button"
                                   size="xs"
                                   variant="outline"
-                                  className="h-6 border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10"
+                                  className={cn(
+                                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                                    "border-destructive/35 text-destructive hover:bg-destructive/10",
+                                  )}
                                   disabled={busy}
                                   onClick={() => setConfirmDiscardWorktree(orphanedKey)}
                                 >
