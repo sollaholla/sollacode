@@ -5217,7 +5217,9 @@ export const make = Effect.gen(function* () {
           current !== null &&
           (isWorktree
             ? current.head === review.reviewedCommit
-            : checkoutFingerprint(current) === review.workspaceFingerprint);
+            : review.workspaceFingerprint !== null) &&
+          (review.workspaceFingerprint === null ||
+            checkoutFingerprint(current) === review.workspaceFingerprint);
         if (!unchanged)
           return yield* refuse(
             `The checkout is no longer the reviewed revision ${commit.slice(0, 12)}. Retry the item so the new revision is reviewed, then attest it.`,

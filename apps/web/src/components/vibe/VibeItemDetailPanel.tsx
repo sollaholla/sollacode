@@ -126,6 +126,11 @@ import {
   vibeCustomTagClassName,
 } from "./vibeTags";
 
+const ownerAttestedAtFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 export const vibeItemCardFocusId = (itemId: VibeItem["itemId"]) => `vibe-item-card-${itemId}`;
 
 interface HydratedVibeItemDetail {
@@ -607,8 +612,10 @@ function VibeReviewCard({
                     </strong>
                     <span className="text-muted-foreground">
                       <RedactedInlineText text={entry.attestedBy} /> ·{" "}
-                      <time dateTime={entry.attestedAt}>{entry.attestedAt}</time> ·{" "}
-                      <code>{entry.commit.slice(0, 12)}</code>
+                      <time dateTime={entry.attestedAt}>
+                        {ownerAttestedAtFormat.format(new Date(entry.attestedAt))}
+                      </time>{" "}
+                      · <code>{entry.commit.slice(0, 12)}</code>
                     </span>
                   </div>
                   <p className="text-muted-foreground">
@@ -937,16 +944,19 @@ export function VibeItemDetailPanel({
   const [hydratedDetailState, setHydratedDetailState] = useState<HydratedVibeItemDetail | null>(
     null,
   );
+  const shouldHydrateDetail = item.status === "done" || item.status === "ready-to-release";
   const hydratedDetail =
-    item.status === "done" && hydratedDetailState?.itemId === item.itemId
-      ? hydratedDetailState
-      : null;
+    shouldHydrateDetail && hydratedDetailState?.itemId === item.itemId ? hydratedDetailState : null;
   const notes =
     hydratedDetail && hydratedDetail.notes.length >= snapshotNotes.length
       ? hydratedDetail.notes
       : snapshotNotes;
   const reviews =
-    hydratedDetail && hydratedDetail.reviews.length > 0 ? hydratedDetail.reviews : snapshotReviews;
+    hydratedDetail &&
+    hydratedDetail.reviews.length >= snapshotReviews.length &&
+    hydratedDetail.reviews.length > 0
+      ? hydratedDetail.reviews
+      : snapshotReviews;
   const images = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
     return raw.toSorted((left, right) => {
@@ -3085,7 +3095,7 @@ export function VibeItemDetailPanel({
       </Dialog>
 
       <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
-      {item.status === "done" && typeof vibeEnvironment.itemDetail === "function" ? (
+      {shouldHydrateDetail && typeof vibeEnvironment.itemDetail === "function" ? (
         <VibeDoneItemDetailHydrator
           environmentId={environmentId}
           itemId={item.itemId}

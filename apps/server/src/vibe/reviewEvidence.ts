@@ -64,10 +64,13 @@ function explainsTerms(task: string) {
 }
 
 /**
- * `[owner]` or `[owner-attested]` on the criterion line itself. Only this
- * explicit marker makes a criterion the owner's; wording never does.
+ * Leading `[owner]` or `[owner-attested]` marker on the criterion line itself
+ * (optionally combined with leading `[execution]`/`[runtime]`/`[inspection]`
+ * tags in either order). Anchored to the start of `leaf` so quoting `` `[owner]` ``
+ * in prose never classifies a criterion as `owner`.
  */
-const ownerMarker = /\[owner(?:-attested)?\]/iu;
+const ownerMarker =
+  /^(?:\[(?:execution|runtime|inspection)\]\s*)*\[owner(?:-attested)?\](?=$|\s|[:-])/iu;
 
 export type VibeCriterionKind = "execution" | "inspection" | "owner";
 
@@ -279,7 +282,7 @@ export function ownerAttestationMessage(outstanding: ReadonlyArray<VibeOwnerCrit
     })
     .join("; ");
   const tail =
-    ". Attest each one from this item with what you ran and the result, or choose Retry or Accept as-is.";
+    ". Attest each one from this item with what you ran and the result, or choose Send back to Builder or Accept as-is.";
   const room = 1500 - tail.length - 60;
   return `Review passed. Only owner-attested criteria remain: ${named.length > room ? `${named.slice(0, room - 1)}…` : named}${tail}`;
 }

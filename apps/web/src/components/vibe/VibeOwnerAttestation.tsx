@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
@@ -39,14 +39,17 @@ export function VibeOwnerAttestation({
     [environmentId, itemId],
   );
   const detail = useAtomValue(detailAtom);
+  const refreshDetail = useAtomRefresh(detailAtom);
   const loaded = Option.getOrNull(AsyncResult.value(detail))?.ownerCriteria ?? null;
   const scopeKey = `${environmentId}:${itemId}`;
-  // The attest reply carries the newest state until the detail query refreshes.
+  // The attest reply bridges the brief refresh gap; any newer detail load takes precedence.
   const [latest, setLatest] = useState<{
     readonly scopeKey: string;
+    readonly baseLoaded: ReadonlyArray<VibeOwnerCriterion> | null;
     readonly criteria: ReadonlyArray<VibeOwnerCriterion>;
   } | null>(null);
-  const criteria = latest?.scopeKey === scopeKey ? latest.criteria : loaded;
+  const criteria =
+    latest?.scopeKey === scopeKey && latest.baseLoaded === loaded ? latest.criteria : loaded;
 
   if (criteria === null) {
     return AsyncResult.isFailure(detail) ? (
@@ -71,7 +74,10 @@ export function VibeOwnerAttestation({
             environmentId={environmentId}
             itemId={itemId}
             criterion={criterion}
-            onAttested={(next) => setLatest({ scopeKey, criteria: next })}
+            onAttested={(next) => {
+              setLatest({ scopeKey, baseLoaded: loaded, criteria: next });
+              refreshDetail();
+            }}
           />
         ))}
       </ul>
@@ -161,6 +167,7 @@ function OwnerCriterionRow({
           <Textarea
             id={noteId}
             size="sm"
+            textareaClassName="sm:max-md:text-base pointer-coarse:text-base"
             value={note}
             maxLength={VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH}
             disabled={busy}

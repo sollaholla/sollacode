@@ -862,17 +862,35 @@ describe("owner-attested criteria", () => {
         "- [owner] The level renders in the engine",
         "- [Owner-Attested] Frame pacing feels right on hardware",
         "- [OWNER] [execution] Visual check of the boss fight",
+        "- [execution] [owner] Visual check with combined leading markers",
+        "- [inspection] [owner-attested] Visual check overrides leading inspection tag",
+        "- [owner]: Colon-delimited marker on the criterion line",
       ]),
-    ).toEqual(["owner", "owner", "owner"]);
-    // Wording alone never makes a criterion the owner's.
+    ).toEqual(["owner", "owner", "owner", "owner", "owner", "owner"]);
+    // Wording alone or quoting `[owner]` in prose never makes a criterion the owner's.
     expect(
       kinds([
         "- The owner verifies the level renders in the engine",
         "- Owner-attested: the level renders",
         "- owner attestation of the boss fight",
         "- [inspection] Read the owner guide",
+        "- [execution] `reviewCriteria` classifies `[owner]` and `[owner-attested]` lines as `owner`, and never infers `owner` from wording alone.",
+        "- [inspection] Inspect the `[owner]` section in the documentation",
+        "- [inspection] docs/user/vibe.md explains the `[owner]` marker and the attest flow.",
+        "- [execution] Rejects checks cited against [owner] criteria",
+        "- Verify `[owner]` handling in unit tests",
       ]),
-    ).toEqual(["execution", "execution", "execution", "inspection"]);
+    ).toEqual([
+      "execution",
+      "execution",
+      "execution",
+      "inspection",
+      "execution",
+      "inspection",
+      "execution",
+      "execution",
+      "execution",
+    ]);
     // The marker belongs on the criterion line; a heading does not pass it down.
     expect(kinds(["### [owner] Visual checks", "- Unit tests pass"])).toEqual(["execution"]);
   });
@@ -1012,6 +1030,6 @@ describe("owner-attested criteria", () => {
     }));
     const long = ownerAttestationMessage(many);
     expect(long.length).toBeLessThanOrEqual(1500);
-    expect(long).toContain("or choose Retry or Accept as-is.");
+    expect(long).toContain("or choose Send back to Builder or Accept as-is.");
   });
 });

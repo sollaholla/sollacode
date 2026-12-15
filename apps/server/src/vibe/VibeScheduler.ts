@@ -5847,6 +5847,7 @@ export const make = Effect.gen(function* () {
     item.status === "needs-you" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "owner-attestation" &&
     !vibeItemHasBlockedCheckoutCommit(item);
 
   /**

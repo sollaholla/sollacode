@@ -15239,4 +15239,75 @@ describe("owner-attested criteria", () => {
       }),
     ),
   );
+
+  it.effect(
+    "keeps owner-attestation parked when the Builder chat is active and refuses dirty worktree edits",
+    () =>
+      withOwnerRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+          const item = yield* startOwnerItem(world);
+          const commitX = commitWork(item.worktreePath, "streamed");
+          yield* passWithoutOwnerChecks(world, yield* handInAndOpenReview(world, item.itemId));
+          const parked = yield* getItem(item.itemId);
+          assert.strictEqual(parked.status, "needs-you");
+          assert.strictEqual(parked.attention?.kind, "owner-attestation");
+          assert.ok(parked.workerThreadId);
+          const starts = turnStarts(world).length;
+
+          // An active Builder turn (for example, the owner asking how to launch the manual check)
+          // must not clear owner-attestation or kick off another Builder/Review round.
+          resumeBuilderChat(world, parked.workerThreadId);
+          const scheduler = yield* VibeScheduler;
+          yield* scheduler.drain;
+          yield* drainSettled;
+          const stillParked = yield* getItem(item.itemId);
+          assert.strictEqual(stillParked.status, "needs-you");
+          assert.strictEqual(stillParked.attention?.kind, "owner-attestation");
+          assert.strictEqual(turnStarts(world).length, starts);
+          assert.deepStrictEqual(yield* reviewsOf(item.itemId), [[1, "passed"]]);
+
+          // Uncommitted tracked, staged, or untracked edits on the reviewed HEAD diverge from
+          // the reviewed snapshot and must be refused without saving an attestation.
+          const trackedPath = NodePath.join(item.worktreePath, "app.txt");
+          NodeFS.writeFileSync(trackedPath, "dirty tracked edit");
+          const dirtyTracked = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyTracked.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          assert.strictEqual(runGit(item.worktreePath, ["add", "app.txt"]).exitCode, 0);
+          const dirtyStaged = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyStaged.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          assert.strictEqual(runGit(item.worktreePath, ["reset", "--hard", "HEAD"]).exitCode, 0);
+          const untrackedPath = NodePath.join(item.worktreePath, "stray.tmp");
+          NodeFS.writeFileSync(untrackedPath, "untracked");
+          const dirtyUntracked = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyUntracked.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          // Restoring the clean reviewed snapshot allows attestation to proceed cleanly.
+          NodeFS.unlinkSync(untrackedPath);
+          const ok = yield* boards.attestCriterion(
+            { itemId: item.itemId, criterion: "C2", note: "Verified on clean checkout." },
+            "Owner",
+          );
+          assert.strictEqual(ok.ownerCriteria[0]?.attestation?.commit, commitX);
+        }),
+      ),
+  );
 });

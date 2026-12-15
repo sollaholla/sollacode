@@ -11,6 +11,7 @@ const fixture = vi.hoisted(() => ({
   detailAtom: { _tag: "vibe-item-detail" },
   ownerCriteria: null as null | ReadonlyArray<VibeOwnerCriterion>,
   attest: vi.fn(),
+  refreshDetail: vi.fn(),
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => {
@@ -23,6 +24,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
           ? AsyncResult.success({ ownerCriteria: fixture.ownerCriteria })
           : AsyncResult.initial()
         : actual.useAtomValue(atom as never),
+    useAtomRefresh: (atom: unknown) =>
+      atom === fixture.detailAtom ? fixture.refreshDetail : actual.useAtomRefresh(atom as never),
   };
 });
 
@@ -99,6 +102,7 @@ describe("VibeOwnerAttestation", () => {
       attested("C3", "[owner-attested] Frame pacing feels right"),
     ];
     fixture.attest.mockReset();
+    fixture.refreshDetail.mockReset();
   });
 
   afterEach(() => {
@@ -146,6 +150,41 @@ describe("VibeOwnerAttestation", () => {
       environmentId,
       input: { itemId, criterion: "C2", note: "Ran it on my GPU box." },
     });
+    expect(fixture.refreshDetail).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(container.textContent?.match(/Attested by/gu)).toHaveLength(2);
+    await unmount();
+  });
+
+  it("lets newer server updates replace optimistic state instead of shadowing them", async () => {
+    fixture.ownerCriteria = [
+      pending("C2", "[owner] The level renders in the engine"),
+      pending("C3", "[owner-attested] Frame pacing feels right"),
+    ];
+    fixture.attest.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        item: {},
+        ownerCriteria: [
+          attested("C2", "[owner] The level renders in the engine"),
+          pending("C3", "[owner-attested] Frame pacing feels right"),
+        ],
+      },
+    });
+    const { container, rerender, unmount } = await render(itemId);
+    await type(container.querySelector("textarea")!, "Verified C2.");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+    );
+    expect(fixture.refreshDetail).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("textarea")).toHaveLength(1);
+
+    // Server refresh brings back C3 attested (for example via another client or chat).
+    fixture.ownerCriteria = [
+      attested("C2", "[owner] The level renders in the engine"),
+      attested("C3", "[owner-attested] Frame pacing feels right"),
+    ];
+    await rerender(itemId);
     expect(container.querySelector("textarea")).toBeNull();
     expect(container.textContent?.match(/Attested by/gu)).toHaveLength(2);
     await unmount();
@@ -165,6 +204,7 @@ describe("VibeOwnerAttestation", () => {
     expect(textarea.value).toBe("Ran it.");
     expect(textarea.getAttribute("aria-invalid")).toBe("true");
     expect(textarea.getAttribute("aria-describedby")).toBe(alert?.id);
+    expect(fixture.refreshDetail).not.toHaveBeenCalled();
     await unmount();
   });
 
