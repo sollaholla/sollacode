@@ -245,20 +245,23 @@ export function ReleaseHistoryRow({
       if (document.activeElement === button) statusRef.current?.focus({ preventScroll: true });
     };
   }, []);
+  const isSettlingQueuedDeploy = entry.deployStatus === "queued" && Boolean(entry.deployNotBefore);
   const canTriggerDeploy =
     entry.status === "shipped" &&
     effectiveDeployConfigured &&
     !supersededByDeploy &&
     !blockedByNewerDeploy &&
-    !isActiveDeploy(entry) &&
+    (!isActiveDeploy(entry) || isSettlingQueuedDeploy) &&
     onDeployRelease !== undefined;
   const deployButtonLabel = entry.deployApprovalRequired
     ? "Approve deploy"
-    : entry.deployStatus === "failed"
-      ? "Retry Deploy"
-      : entry.deployStatus === "succeeded"
-        ? "Redeploy"
-        : "Deploy";
+    : isSettlingQueuedDeploy
+      ? "Deploy now"
+      : entry.deployStatus === "failed"
+        ? "Retry Deploy"
+        : entry.deployStatus === "succeeded"
+          ? "Redeploy"
+          : "Deploy";
 
   return (
     <div
@@ -458,10 +461,16 @@ export function ReleaseHistoryRow({
       ) : null}
       {entry.deployStatus === "queued" && entry.deployNotBefore ? (
         <div className="text-[11px] text-muted-foreground">
-          Eligible after{" "}
-          <time dateTime={entry.deployNotBefore}>
-            {formatShortTimestamp(entry.deployNotBefore)}
-          </time>
+          {blockedByNewerDeploy ? (
+            "Waiting on a newer queued release"
+          ) : (
+            <>
+              Eligible after{" "}
+              <time dateTime={entry.deployNotBefore}>
+                {formatShortTimestamp(entry.deployNotBefore)}
+              </time>
+            </>
+          )}
         </div>
       ) : null}
       <DeployDetails

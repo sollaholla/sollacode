@@ -8,6 +8,7 @@ import {
   visibleTextFromAccessibilityTree,
 } from "../previewSnapshotText.ts";
 import { nativeImage } from "electron";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -16,6 +17,7 @@ import * as Schedule from "effect/Schedule";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import { PreviewActivityConsumer } from "../ActivityLeases.ts";
+import { sessionHasGoogleAuthCookie } from "../browserAccounts.ts";
 
 import {
   PreviewTabNotFoundError,
@@ -90,6 +92,26 @@ export function makePreviewAutomationSnapshotOperations(
   } = ctx;
   const { startRemoteScreencast } = media;
 
+  const readGoogleSessionPresent = Effect.fn("PreviewManager.readGoogleSessionPresent")(function* (
+    wc: Electron.WebContents | null,
+  ) {
+    if (!wc || wc.isDestroyed()) return false;
+    const directory = (wc.session?.storagePath ?? "").split(/[\\/]/).pop() ?? "";
+    const trackedState =
+      directory.length > 0
+        ? (browserSession.accounts.googleSessionState?.(directory) ??
+          (browserSession.accounts.hasLiveAccount(directory, "google") ? "live" : "unknown"))
+        : "unknown";
+    if (trackedState === "live") return true;
+    if (trackedState === "signed-out") return false;
+    if (typeof wc.session?.cookies?.get !== "function") return false;
+    const nowMs = yield* Clock.currentTimeMillis;
+    return yield* Effect.tryPromise(() => sessionHasGoogleAuthCookie(wc.session, nowMs)).pipe(
+      Effect.timeout("500 millis"),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+
   const readAutomationStatus = Effect.fn("PreviewManager.automationStatus")(function* (
     tabId: string,
   ) {
@@ -143,6 +165,8 @@ export function makePreviewAutomationSnapshotOperations(
         )
       : null;
     const viewportStatus = viewport ? { viewport } : {};
+    const googleSessionPresent = yield* readGoogleSessionPresent(wc);
+    const googleSessionStatus = googleSessionPresent ? { googleSessionPresent: true as const } : {};
     if (!popupActive && tab.navStatus.kind === "LoadFailed") {
       return {
         available: Boolean(wc && !wc.isDestroyed() && foregroundReady),
@@ -156,6 +180,7 @@ export function makePreviewAutomationSnapshotOperations(
           description: tab.navStatus.description,
         },
         ...viewportStatus,
+        ...googleSessionStatus,
         ...(downloadApprovalRequired ? { downloadApprovalRequired: true } : {}),
       };
     }
@@ -172,6 +197,7 @@ export function makePreviewAutomationSnapshotOperations(
         title: tab.navStatus.title || null,
         loading: true,
         ...viewportStatus,
+        ...googleSessionStatus,
         ...(downloadApprovalRequired ? { downloadApprovalRequired: true } : {}),
       };
     }
@@ -193,6 +219,7 @@ export function makePreviewAutomationSnapshotOperations(
           title: wc.getTitle() || null,
           loading: wc.isLoading(),
           ...viewportStatus,
+          ...googleSessionStatus,
           ...(downloadApprovalRequired ? { downloadApprovalRequired: true } : {}),
         };
   });

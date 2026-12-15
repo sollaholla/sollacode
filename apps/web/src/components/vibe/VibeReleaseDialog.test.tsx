@@ -3544,4 +3544,118 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("shows Deploy now on the newest settling queued release and hides it on older deferred queued releases", async () => {
+    const olderSettling: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-settling-older" as VibeReleaseId,
+      releaseVersion: "v1.0.1",
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:00:00.000Z",
+      deployStatus: "queued",
+      deployNotBefore: "2026-12-10T10:20:00.000Z",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      blockedByNewerDeploy: true,
+    };
+    const newerSettling: VibeReleaseHistoryEntry = {
+      ...olderSettling,
+      releaseId: "rel-settling-newer" as VibeReleaseId,
+      releaseVersion: "v1.0.2",
+      createdAt: "2026-12-10T10:05:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployNotBefore: "2026-12-10T10:25:00.000Z",
+      blockedByNewerDeploy: false,
+    };
+    const immediateQueued: VibeReleaseHistoryEntry = {
+      ...newerSettling,
+      releaseId: "rel-immediate-queued" as VibeReleaseId,
+      releaseVersion: "v1.0.3",
+      workspaceRoot: "/Users/me/other",
+      deployNotBefore: null,
+      blockedByNewerDeploy: false,
+    };
+    fixture.releaseHistoryAtom.mockReturnValue(
+      Atom.make(
+        AsyncResult.success<VibeReleaseHistoryPage>({
+          releases: [newerSettling, olderSettling, immediateQueued],
+          next: null,
+        }),
+      ),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open={true}
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="auto"
+              deployMode="auto"
+              deployQueuePolicy="newest"
+              autoDeploySettleMinutes={20}
+              deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
+              deployPrompt="Install locally."
+              recentReleases={[newerSettling, olderSettling, immediateQueued]}
+              activeDeployTotal={3}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const rows = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[data-slot="release-history-row"]'),
+      );
+      const newerRow = rows.find((row) => row.textContent?.includes("v1.0.2"));
+      const olderRow = rows.find((row) => row.textContent?.includes("v1.0.1"));
+      const immediateRow = rows.find((row) => row.textContent?.includes("v1.0.3"));
+      expect(newerRow).toBeDefined();
+      expect(olderRow).toBeDefined();
+      expect(immediateRow).toBeDefined();
+
+      expect(newerRow!.textContent).toContain("Eligible after");
+      const deployNowButton = Array.from(newerRow!.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Deploy now",
+      );
+      expect(deployNowButton).toBeDefined();
+
+      expect(olderRow!.textContent).toContain("Waiting on a newer queued release");
+      expect(olderRow!.textContent).not.toContain("Eligible after");
+      expect(
+        Array.from(olderRow!.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Deploy now",
+        ),
+      ).toBeUndefined();
+
+      expect(
+        Array.from(immediateRow!.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Deploy now",
+        ),
+      ).toBeUndefined();
+
+      await act(async () => {
+        deployNowButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: newerSettling.releaseId },
+      });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

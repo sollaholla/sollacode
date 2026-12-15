@@ -95,25 +95,26 @@ export function useChatViewActions(
     openBranchRestoreConfirm,
   } = rightPanel;
 
-  const { composerBannerItems, handleSwitchCheckoutToThread } = useChatParkedAndBranchBanners({
-    environmentId,
-    activeThread,
-    serverThread,
-    activeThreadRef,
-    activeThreadKey,
-    activeProjectCwd,
-    isServerThread,
-    composerDraftTarget,
-    supportsSettlement: serverConfig?.environment.capabilities.threadSettlement === true,
-    supportsSnooze: serverConfig?.environment.capabilities.threadSnooze === true,
-    gitStatusData: gitStatusQuery.data,
-    refreshGitStatus: gitStatusQuery.refresh,
-    localCheckoutBranchMismatch,
-    systemComposerBannerItems,
-    openBranchRestoreConfirm,
-    scheduleComposerFocus,
-    updateThreadMetadata,
-  });
+  const { activeThreadSettled, composerBannerItems, handleSwitchCheckoutToThread } =
+    useChatParkedAndBranchBanners({
+      environmentId,
+      activeThread,
+      serverThread,
+      activeThreadRef,
+      activeThreadKey,
+      activeProjectCwd,
+      isServerThread,
+      composerDraftTarget,
+      supportsSettlement: serverConfig?.environment.capabilities.threadSettlement === true,
+      supportsSnooze: serverConfig?.environment.capabilities.threadSnooze === true,
+      gitStatusData: gitStatusQuery.data,
+      refreshGitStatus: gitStatusQuery.refresh,
+      localCheckoutBranchMismatch,
+      systemComposerBannerItems,
+      openBranchRestoreConfirm,
+      scheduleComposerFocus,
+      updateThreadMetadata,
+    });
 
   const { rightPanelTerminalOpen } = useChatViewShortcutsAndTerminalEffects(
     threadState,
@@ -243,6 +244,7 @@ export function useChatViewActions(
     providerStatuses,
     canResumeTogether,
     resumableSessionFailure,
+    activeThreadSettled,
     activeProviderAuthenticationPaused,
     dismissedServerError: dismissedServerErrorsByThreadKey[routeThreadKey] ?? null,
     unsentMessageId: unsentMessage?.messageId ?? null,

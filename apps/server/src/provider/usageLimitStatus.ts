@@ -192,7 +192,9 @@ export function detectThreadUsageLimit(
   thread: Pick<
     OrchestrationThreadShell,
     "modelSelection" | "session" | "pendingWork" | "latestTurn" | "isSideChat" | "backgroundTasks"
-  >,
+  > & {
+    readonly settledOverride?: OrchestrationThreadShell["settledOverride"];
+  },
   providers: ReadonlyArray<ServerProvider>,
   nowMs: number,
   options: { readonly checkProviderHeadroom?: boolean } = {},
@@ -202,6 +204,7 @@ export function detectThreadUsageLimit(
     thread.session.providerInstanceId !== thread.modelSelection.instanceId;
 
   if (
+    thread.settledOverride !== "settled" &&
     !switchedInstance &&
     isPausedFailedSession(thread) &&
     isUsageLockedError(thread.session?.lastError)

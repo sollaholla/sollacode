@@ -47,6 +47,14 @@ describe("T3 browser control policy", () => {
     expect(T3_BROWSER_CONTROL_POLICY).toContain(
       "Never ask the user to paste a password, PIN, or code into chat",
     );
+    // When a Google session is already signed in, agents try clicking through
+    // first instead of immediately interrupting the person.
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("preview_status.googleSessionPresent: true");
+    expect(T3_BROWSER_CONTROL_POLICY).toContain(
+      "try clicking through the Google sign-in, account chooser, and confirmation flow first",
+    );
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("try_existing_session");
+    expect(T3_BROWSER_CONTROL_POLICY).toContain("retryAfterFailure: true");
     // A PIN prompt gets the same saved-entry treatment as a sign-in.
     expect(T3_BROWSER_CONTROL_POLICY).toContain("for a PIN or code, call `preview_credentials`");
     // Unchanged operational guidance survives. Agents no longer own dedicated

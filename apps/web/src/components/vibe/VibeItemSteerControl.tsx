@@ -44,6 +44,8 @@ export function canSteerVibeItem(item: VibeItem): boolean {
 export function vibeItemSteerWillQueue(item: VibeItem): boolean {
   return (
     item.status === "queued" ||
+    item.status === "waiting-merge" ||
+    item.status === "waiting-resource" ||
     item.workerThreadId === null ||
     (item.status === "working" && item.advisorThreadId !== null && item.reviewRound === 0) ||
     item.attention?.kind === "chat-deleted"

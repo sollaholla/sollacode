@@ -12,10 +12,12 @@ import {
   COOKIE_SYNC_WINDOW_MS,
   OWN_WRITE_TTL_MS,
   cookieSetDetails,
+  hasGoogleSessionCookies,
   linkedProfilesFor,
   makeBrowserAccountTracker,
   providerForCookieDomain,
   rewriteStoredCookies,
+  sessionHasGoogleAuthCookie,
   type BrowserAccountTracker,
 } from "./browserAccounts.ts";
 import type { BrowserAccountLink } from "./browserProfiles.ts";
@@ -721,5 +723,88 @@ describe("rewriteStoredCookies", () => {
     });
     await expect(rewriteStoredCookies(fake.session)).resolves.toEqual({ rewritten: 1, failed: 1 });
     expect(fake.raw.cookies.flushStore).toHaveBeenCalled();
+  });
+});
+
+describe("Google session cookie presence detection", () => {
+  const nowMs = 1_700_000_000_000;
+
+  it("detects active Google auth cookies on .google.com and accounts.google.com", async () => {
+    expect(
+      hasGoogleSessionCookies(
+        [cookie({ name: "SID", domain: ".google.com", value: "secret-sid" })],
+        nowMs,
+      ),
+    ).toBe(true);
+    expect(
+      hasGoogleSessionCookies(
+        [cookie({ name: "__Secure-1PSID", domain: ".google.com", value: "secret-1psid" })],
+        nowMs,
+      ),
+    ).toBe(true);
+    expect(
+      hasGoogleSessionCookies(
+        [
+          cookie({
+            name: "__Host-1PLSID",
+            domain: "accounts.google.com",
+            hostOnly: true,
+            value: "secret-lsid",
+          }),
+        ],
+        nowMs,
+      ),
+    ).toBe(true);
+    const fake = fakeSession([
+      cookie({ name: "LSID", domain: "accounts.google.com", value: "secret-lsid" }),
+    ]);
+    await expect(sessionHasGoogleAuthCookie(fake.session, nowMs)).resolves.toBe(true);
+    expect(fake.raw.cookies.get).toHaveBeenCalledWith({ url: "https://accounts.google.com/" });
+  });
+
+  it("ignores non-auth, empty, expired, and spoofed-domain cookies", async () => {
+    expect(
+      hasGoogleSessionCookies(
+        [
+          cookie({ name: "NID", domain: ".google.com", value: "anon" }),
+          cookie({ name: "ACCOUNT_CHOOSER", domain: "accounts.google.com", value: "remembered" }),
+          cookie({ name: "CONSENT", domain: ".google.com", value: "YES+" }),
+          cookie({ name: "SID", domain: ".google.com", value: "   " }),
+          cookie({
+            name: "SID",
+            domain: ".google.com",
+            value: "expired-token",
+            expirationDate: Math.floor((nowMs - 1_000) / 1_000),
+          }),
+          cookie({ name: "SID", domain: ".evil-google.com", value: "spoof" }),
+          cookie({ name: "LSID", domain: "accounts.google.com.example.com", value: "spoof" }),
+        ],
+        nowMs,
+      ),
+    ).toBe(false);
+    await expect(sessionHasGoogleAuthCookie(null, nowMs)).resolves.toBe(false);
+  });
+
+  it("reports live, signed-out, and unknown tracker states for Google profiles", async () => {
+    const live = fakeSession([SID], googleList(googleRow("ada@example.com", 1, null)));
+    const signedOut = fakeSession([SID], googleList(googleRow("ada@example.com", 0, 1)));
+    const tracker = makeTracker();
+    tracker.attach("profile-live", live.session);
+    tracker.attach("profile-out", signedOut.session);
+
+    expect(tracker.googleSessionState?.("profile-live")).toBe("unknown");
+    await tracker.refresh("profile-live");
+    await tracker.refresh("profile-out");
+
+    expect(tracker.googleSessionState?.("profile-live")).toBe("live");
+    expect(tracker.googleSessionState?.("profile-out")).toBe("signed-out");
+
+    // A fresh SID write schedules a debounced refresh, so callers fall back to live cookies until it completes.
+    signedOut.emit(
+      cookie({ name: "SID", domain: ".google.com", value: "fresh-sid" }),
+      "explicit",
+      false,
+    );
+    expect(tracker.googleSessionState?.("profile-out")).toBe("unknown");
   });
 });

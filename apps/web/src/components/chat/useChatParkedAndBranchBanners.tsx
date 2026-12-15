@@ -68,6 +68,7 @@ export interface UseChatParkedAndBranchBannersInput {
 }
 
 export interface ChatParkedAndBranchBannersState {
+  readonly activeThreadSettled: boolean;
   readonly composerBannerItems: ComposerBannerStackItem[];
   readonly handleSwitchCheckoutToThread: () => Promise<void>;
 }
@@ -424,6 +425,7 @@ export function useChatParkedAndBranchBanners(
   ]);
 
   return {
+    activeThreadSettled,
     composerBannerItems,
     handleSwitchCheckoutToThread,
   };

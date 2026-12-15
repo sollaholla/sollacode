@@ -255,6 +255,9 @@ describe("isPausedShell", () => {
     );
     assert.isFalse(isPausedShell({ ...paused, pendingWork: {} } as never));
     assert.isFalse(isPausedShell({ ...paused, archivedAt: "2026-11-01" } as never));
+    assert.isFalse(isPausedShell({ ...paused, settledOverride: "settled" } as never));
+    assert.isFalse(isPausedShell({ ...paused, id: "vibe-deploy:release-1" } as never));
+    assert.isFalse(isPausedShell({ ...paused, id: "vibe-item:item-1:worker" } as never));
     assert.isFalse(
       isPausedShell({
         ...paused,

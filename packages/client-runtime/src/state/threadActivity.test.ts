@@ -402,6 +402,40 @@ describe("otherUsageLockedThreads", () => {
         }),
       ),
     ).toBe(false);
+    expect(
+      isThreadUsageLocked(
+        thread("acp-dump", {
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            lastError:
+              'logout":{}},"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server"},"authMethods":[]}\nI1214 22:43:51.655360 84 auth.go:322] applyAuthResult: email=work@example.com, quotaProject=',
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("suppresses pause resumption and usage-locked state for Vibe-managed and settled threads", () => {
+    for (const id of [
+      "vibe-item:abc:worker",
+      "vibe-review:abc:1",
+      "vibe-advisor:abc:start",
+      "vibe-release:project-1",
+      "vibe-deploy:release-1",
+    ]) {
+      const vibeThread = thread(id);
+      expect(canResumeFailedThreadSession(vibeThread), id).toBe(false);
+      expect(isThreadUsageLocked(vibeThread), id).toBe(false);
+    }
+
+    const settledThread = thread("settled-chat", { settledOverride: "settled" });
+    expect(canResumeFailedThreadSession(settledThread)).toBe(false);
+    expect(isThreadUsageLocked(settledThread)).toBe(false);
+
+    const unsettledThread = thread("active-chat", { settledOverride: "active" });
+    expect(canResumeFailedThreadSession(unsettledThread)).toBe(true);
+    expect(isThreadUsageLocked(unsettledThread)).toBe(true);
   });
 
   it("finds other usage-locked chats across models/providers and puts the source provider first", () => {

@@ -70,6 +70,58 @@ export const ACCOUNT_PROVIDERS: Readonly<Record<PreviewAccountProvider, Provider
 
 const PROVIDER_IDS = Object.keys(ACCOUNT_PROVIDERS) as ReadonlyArray<PreviewAccountProvider>;
 
+const GOOGLE_ROOT_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
+  "SID",
+  "__Secure-1PSID",
+  "__Secure-3PSID",
+  "HSID",
+  "SSID",
+  "SAPISID",
+  "__Secure-1PAPISID",
+  "__Secure-3PAPISID",
+]);
+const GOOGLE_ACCOUNTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
+  "LSID",
+  "__Host-1PLSID",
+  "__Host-3PLSID",
+]);
+
+/**
+ * Whether a cookie list holds a non-empty, unexpired Google authentication
+ * session cookie on `.google.com` or `accounts.google.com`. Returns a boolean
+ * only so cookie names and values never leave the desktop process.
+ */
+export function hasGoogleSessionCookies(
+  cookies: ReadonlyArray<Pick<Cookie, "name" | "value" | "domain" | "expirationDate">>,
+  nowMs: number = Date.now(),
+): boolean {
+  for (const cookie of cookies) {
+    if (typeof cookie.value !== "string" || cookie.value.trim().length === 0) continue;
+    if (cookie.expirationDate !== undefined && cookie.expirationDate * 1_000 <= nowMs) continue;
+    const domain = (cookie.domain ?? "").trim().toLowerCase().replace(/^\./, "");
+    if (domain === "google.com" && GOOGLE_ROOT_SESSION_COOKIE_NAMES.has(cookie.name)) {
+      return true;
+    }
+    if (domain === "accounts.google.com" && GOOGLE_ACCOUNTS_SESSION_COOKIE_NAMES.has(cookie.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether an Electron browser session currently holds an authenticated
+ * Google session cookie without exposing any cookie values or account details.
+ */
+export async function sessionHasGoogleAuthCookie(
+  session: Pick<Session, "cookies"> | null | undefined,
+  nowMs: number = Date.now(),
+): Promise<boolean> {
+  if (!session?.cookies || typeof session.cookies.get !== "function") return false;
+  const cookies = await session.cookies.get({ url: "https://accounts.google.com/" });
+  return hasGoogleSessionCookies(cookies, nowMs);
+}
+
 export function providerForCookieDomain(domain: string): PreviewAccountProvider | null {
   const group = cookieSiteGroup(domain);
   return PROVIDER_IDS.find((id) => ACCOUNT_PROVIDERS[id].groups.has(group)) ?? null;
@@ -187,6 +239,13 @@ export interface BrowserAccountTracker {
   readonly recentEvents: () => ReadonlyArray<PreviewAccountEvent>;
   readonly flushLog?: () => Promise<void>;
   readonly hasLiveAccount: (directory: string, provider: PreviewAccountProvider) => boolean;
+  /**
+   * Tracker-verified Google session state for a profile directory.
+   * `"live"` means Google confirmed a signed-in account; `"signed-out"` means
+   * Google confirmed only signed-out remembered accounts and no cookie refresh
+   * is pending; `"unknown"` means callers should inspect the session cookie jar.
+   */
+  readonly googleSessionState?: (directory: string) => "live" | "signed-out" | "unknown";
   readonly findLiveElsewhere: (
     directory: string,
     provider: PreviewAccountProvider,
@@ -671,6 +730,12 @@ export function makeBrowserAccountTracker(
     },
     hasLiveAccount: (directory, provider) =>
       accountsIn(directory, provider).some((account) => account.live),
+    googleSessionState: (directory) => {
+      const known = accountsIn(directory, "google");
+      if (known.some((account) => account.live)) return "live";
+      if (refreshTimers.has(directory)) return "unknown";
+      return known.length > 0 ? "signed-out" : "unknown";
+    },
     findLiveElsewhere: (directory, provider) => {
       // Linking carries a profile's whole sign-in for this provider, and Google
       // keeps several accounts in one. So the profile adding the most accounts

@@ -102,6 +102,7 @@ import {
   type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
+  type VibeItemMergeWait,
   type VibeItemResourceWait,
   type VibeReleaseRejectInput,
   type VibeReleaseShipInput,
@@ -126,6 +127,17 @@ import {
   type RequestResourceLeaseResult,
   type ResourceLeaseStatusResult,
 } from "./hostResources.ts";
+import {
+  clearMergeWaitForOwnerTx,
+  clearMergeWaitForWorkerTx,
+  readWorkerMergeWaitStatus,
+  reconcileMergeWaitsTx,
+  requestMergeWaitTx,
+  toVibeItemMergeWait,
+  type ClearMergeWaitWorkerResult,
+  type MergeWaitStatusResult,
+  type RequestMergeWaitResult,
+} from "./mergeWaits.ts";
 import { describeCi } from "./attestedCi.ts";
 import {
   attachCi,
@@ -687,6 +699,24 @@ export interface VibeBoardsShape {
   readonly revokeResourceLease: (
     input: VibeResourceLeaseRevokeInput,
   ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  /** Reconciles same-board merge waits against live item statuses (merged, cancelled, deleted). */
+  readonly reconcileMergeWaits: (projectId?: ProjectId) => Effect.Effect<void>;
+  /** MCP: active worker declares that it is waiting for another item on the same board to merge. */
+  readonly requestMergeWait: (input: {
+    readonly threadId: ThreadId;
+    readonly targetItemId: VibeItemId;
+    readonly reason?: string | null | undefined;
+  }) => Effect.Effect<RequestMergeWaitResult, VibeError>;
+  /** MCP: active worker clears its own merge wait. */
+  readonly clearWorkerMergeWait: (input: {
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<ClearMergeWaitWorkerResult, VibeError>;
+  /** MCP: active worker inspects its current merge wait status. */
+  readonly mergeWaitStatus: (input: {
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<MergeWaitStatusResult, VibeError>;
+  /** Owner action: clears an item's merge wait so it resumes ahead of queued items. */
+  readonly clearMergeWait: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
 }
 
 export class VibeBoards extends Context.Service<VibeBoards, VibeBoardsShape>()(
@@ -724,6 +754,7 @@ export function nextInvalidatedReviewRound(
 export function toVibeItem(
   record: VibeItemRecord,
   resourceWait?: VibeItemResourceWait | null,
+  mergeWait?: VibeItemMergeWait | null,
 ): VibeItem {
   const pause = reviewerEditPause(record);
   return {
@@ -746,6 +777,7 @@ export function toVibeItem(
     reviewInvalidatedThroughRound: record.reviewInvalidatedThroughRound ?? null,
     submittedSummary: record.submittedSummary,
     ...(resourceWait ? { resourceWait } : {}),
+    ...(mergeWait ? { mergeWait } : {}),
     attention:
       record.attention && pause
         ? { ...record.attention, reviewerEditPause: pause }
@@ -2533,6 +2565,145 @@ export const make = Effect.gen(function* () {
       return yield* snapshot(projectId);
     });
 
+  const reconcileMergeWaits: VibeBoardsShape["reconcileMergeWaits"] = (projectId) =>
+    Effect.gen(function* () {
+      const existingWaits = yield* store.listMergeWaits(projectId);
+      if (existingWaits.length === 0) return;
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store.withTransaction(
+            reconcileMergeWaitsTx({
+              store,
+              now,
+              ...(projectId !== undefined ? { projectId } : {}),
+              addSystemNote: addLeaseSystemNote,
+            }),
+          );
+        }),
+      );
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.promotedAny);
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  const requestMergeWait: VibeBoardsShape["requestMergeWait"] = ({
+    threadId,
+    targetItemId,
+    reason,
+  }) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              requestMergeWaitTx({
+                store,
+                threadId,
+                targetItemId,
+                reason,
+                now,
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("waiting on another item to merge")));
+        }),
+      );
+      if (outcome.reconcileResources) {
+        yield* reconcileResourceLeases();
+      }
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
+      return outcome.result;
+    });
+
+  const clearWorkerMergeWait: VibeBoardsShape["clearWorkerMergeWait"] = ({ threadId }) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              clearMergeWaitForWorkerTx({
+                store,
+                threadId,
+                now,
+                canReclaimSlot: (waitingItem) =>
+                  Effect.gen(function* () {
+                    const boardOpt = yield* store.getBoard(waitingItem.projectId);
+                    if (Option.isNone(boardOpt) || boardOpt.value.status !== "running") {
+                      return false;
+                    }
+                    const gate = yield* activationGate(waitingItem.projectId).pipe(
+                      Effect.orElseSucceed(() => ({
+                        blockerId: null,
+                        blockerTitle: null,
+                        blockerQueued: false,
+                        blockerIsDeployRecovery: false,
+                        blockerIsCapacityHold: false,
+                        pendingInterrupts: true,
+                      })),
+                    );
+                    if (!vibeCanActivate(gate, waitingItem.itemId)) return false;
+                    const allCapacity = yield* store.listCapacityItems();
+                    const activeGlobal = allCapacity.filter((entry) =>
+                      vibeItemReservesAgentCapacity(entry),
+                    );
+                    if (activeGlobal.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) return false;
+                    const projectOccupied = activeGlobal.filter(
+                      (entry) => entry.projectId === waitingItem.projectId,
+                    ).length;
+                    const context = yield* projectContext(waitingItem.projectId).pipe(
+                      Effect.orElseSucceed(() => Option.none<VibeProjectContext>()),
+                    );
+                    const usesWorktrees =
+                      Option.isSome(context) && context.value.detection.kind === "worktree";
+                    const capacity = usesWorktrees
+                      ? Math.max(1, boardOpt.value.maxConcurrentAgents)
+                      : 1;
+                    return projectOccupied < capacity;
+                  }),
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("clearing merge wait")));
+        }),
+      );
+      yield* notifyLeaseChanges(outcome.changedProjects, outcome.wake);
+      return outcome.result;
+    });
+
+  const mergeWaitStatus: VibeBoardsShape["mergeWaitStatus"] = ({ threadId }) =>
+    Effect.gen(function* () {
+      yield* reconcileMergeWaits();
+      return yield* readWorkerMergeWaitStatus({ store, threadId }).pipe(
+        Effect.mapError(mapLeaseError("reading merge wait status")),
+      );
+    });
+
+  const clearMergeWait: VibeBoardsShape["clearMergeWait"] = (itemId) =>
+    Effect.gen(function* () {
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          const now = yield* nowIso;
+          return yield* store
+            .withTransaction(
+              clearMergeWaitForOwnerTx({
+                store,
+                itemId,
+                now,
+                addSystemNote: addLeaseSystemNote,
+              }),
+            )
+            .pipe(Effect.mapError(mapLeaseError("clearing merge wait")));
+        }),
+      );
+      if (outcome.wake) {
+        yield* finishChange(outcome.item.projectId);
+      } else {
+        yield* changed(outcome.item.projectId);
+      }
+      return toVibeItem(outcome.item, null, outcome.mergeWait);
+    });
+
   const resolveLegacyDeployScope = Effect.fn("VibeBoards.resolveLegacyDeployScope")(function* (
     board: VibeStoredBoard,
     context: VibeProjectContext,
@@ -3056,17 +3227,36 @@ export const make = Effect.gen(function* () {
           boardResources = view.boardResources;
         }
       }
+      const projectMergeWaits = items.some((item) => item.status === "waiting-merge")
+        ? yield* store
+            .listMergeWaits(projectId)
+            .pipe(Effect.mapError(storeFailure("reading merge waits")))
+        : [];
+      const itemTitlesById = new Map<VibeItemId, string>(
+        items.map((item) => [item.itemId, item.title]),
+      );
+      const mergeWaitsByItem = new Map<VibeItemId, VibeItemMergeWait>();
+      for (const waitRow of projectMergeWaits) {
+        mergeWaitsByItem.set(
+          waitRow.itemId,
+          toVibeItemMergeWait(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
+        );
+      }
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
         items: yield* Effect.forEach(items, (item) => {
           const wait =
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
+          const mergeWait =
+            item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
-                Effect.map((repositoryRoot) => toVibeItem({ ...item, repositoryRoot }, wait)),
+                Effect.map((repositoryRoot) =>
+                  toVibeItem({ ...item, repositoryRoot }, wait, mergeWait),
+                ),
               )
-            : Effect.succeed(toVibeItem(item, wait));
+            : Effect.succeed(toVibeItem(item, wait, mergeWait));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -3150,6 +3340,7 @@ export const make = Effect.gen(function* () {
         .reduce((total, row) => total + row.count, 0);
       const readyToRelease = count("ready-to-release");
       const waitingResource = count("waiting-resource");
+      const waitingMerge = count("waiting-merge");
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -3169,6 +3360,7 @@ export const make = Effect.gen(function* () {
           queued: count("queued"),
           working: count("working"),
           ...(waitingResource > 0 ? { waitingResource } : {}),
+          ...(waitingMerge > 0 ? { waitingMerge } : {}),
           reviewing: count("reviewing"),
           merging: count("merging"),
           ...(readyToRelease > 0 ? { readyToRelease } : {}),
@@ -3610,6 +3802,85 @@ export const make = Effect.gen(function* () {
             ? store.saveBoard(next)
             : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
+
+        // Apply delay and queue-policy changes immediately to waiting queued deploys and
+        // still-shipping releases in this deploy directory so lowering or clearing the
+        // settle delay does not trap already-queued releases on an obsolete countdown.
+        if (
+          deploySettings &&
+          (input.autoDeploySettleMinutes !== undefined || input.deployQueuePolicy !== undefined)
+        ) {
+          const nextSettleMinutes =
+            deploySettings.deployQueuePolicy === "newest"
+              ? deploySettings.autoDeploySettleMinutes
+              : 0;
+          const nowMs = Date.parse(now);
+          const waitingDeploys = (yield* store
+            .listActiveDeploys()
+            .pipe(Effect.mapError(storeFailure("loading queued deploys")))).filter(
+            (entry) =>
+              entry.projectId === input.projectId &&
+              entry.deployStatus === "queued" &&
+              entry.deployNotBefore !== null &&
+              sameVibeWorkspacePath(
+                entry.workspaceRoot ?? context.deployWorkspaceRoot,
+                context.deployWorkspaceRoot,
+              ),
+          );
+          for (const entry of waitingDeploys) {
+            const baseMs = entry.shippedAt ? Date.parse(entry.shippedAt) : Number.NaN;
+            const targetMs =
+              nextSettleMinutes > 0 && Number.isFinite(baseMs)
+                ? baseMs + nextSettleMinutes * 60_000
+                : Number.NaN;
+            const nextDeployNotBefore =
+              Number.isFinite(targetMs) && targetMs > nowMs
+                ? DateTime.formatIso(DateTime.makeUnsafe(targetMs))
+                : null;
+            const nextExecution =
+              entry.deployExecution != null &&
+              entry.deployExecution.autoDeploySettleMinutes !== nextSettleMinutes
+                ? { ...entry.deployExecution, autoDeploySettleMinutes: nextSettleMinutes }
+                : entry.deployExecution;
+            if (
+              nextDeployNotBefore !== entry.deployNotBefore ||
+              nextExecution !== entry.deployExecution
+            ) {
+              yield* store
+                .saveRelease({
+                  ...entry,
+                  deployNotBefore: nextDeployNotBefore,
+                  ...(nextExecution !== undefined ? { deployExecution: nextExecution } : {}),
+                })
+                .pipe(Effect.mapError(storeFailure("updating queued deploy delay")));
+            }
+          }
+          const shippingReleases = (yield* store
+            .listShippingReleases(input.projectId)
+            .pipe(Effect.mapError(storeFailure("loading shipping releases")))).filter(
+            (entry) =>
+              entry.deployStatus === null &&
+              entry.deployExecution != null &&
+              entry.deployExecution.autoDeploySettleMinutes !== nextSettleMinutes &&
+              sameVibeWorkspacePath(
+                entry.workspaceRoot ?? context.deployWorkspaceRoot,
+                context.deployWorkspaceRoot,
+              ),
+          );
+          for (const entry of shippingReleases) {
+            const execution = entry.deployExecution;
+            if (!execution) continue;
+            yield* store
+              .saveRelease({
+                ...entry,
+                deployExecution: {
+                  ...execution,
+                  autoDeploySettleMinutes: nextSettleMinutes,
+                },
+              })
+              .pipe(Effect.mapError(storeFailure("updating pending deploy delay")));
+          }
+        }
 
         if (input.gitRepoPath !== undefined) {
           detections.delete(current.gitRepoPath ?? current.projectRoot);
@@ -4281,7 +4552,8 @@ export const make = Effect.gen(function* () {
         const returningToQueue =
           item.status === "working" ||
           item.status === "reviewing" ||
-          item.status === "waiting-resource";
+          item.status === "waiting-resource" ||
+          item.status === "waiting-merge";
         if (item.status !== "queued" && !returningToQueue) {
           return yield* new VibeInvalidRequestError({
             detail: "Only queued, in-progress, or in-review items can be moved into the queue.",
@@ -5155,7 +5427,10 @@ export const make = Effect.gen(function* () {
           ),
         );
       }
-      if (notify) yield* finishChange(next.projectId);
+      if (notify) {
+        yield* reconcileMergeWaits(next.projectId);
+        yield* finishChange(next.projectId);
+      }
       return toVibeItem(next);
     });
 
@@ -5205,7 +5480,11 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
-        if (ownerQuestion || item.status === "waiting-resource") {
+        if (
+          ownerQuestion ||
+          item.status === "waiting-resource" ||
+          item.status === "waiting-merge"
+        ) {
           if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
           if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
           if (reviewerThreadId) yield* interruptThreadIfRunning(reviewerThreadId);
@@ -5216,6 +5495,7 @@ export const make = Effect.gen(function* () {
       Effect.tap(({ item, itemReviews, record }) =>
         Effect.gen(function* () {
           yield* reconcileResourceLeases();
+          yield* reconcileMergeWaits(item.projectId);
           yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
           yield* archiveDeletedItemThreads(item, itemReviews);
           yield* cleanUpItemReviewWorktreeBestEffort(item);
@@ -5786,6 +6066,8 @@ export const make = Effect.gen(function* () {
         const now = yield* nowIso;
         const shouldQueueOnItem =
           item.status === "queued" ||
+          item.status === "waiting-merge" ||
+          item.status === "waiting-resource" ||
           item.workerThreadId === null ||
           (item.status === "working" && item.promptSeq === 0 && item.promptMessageId === null) ||
           item.attention?.kind === "chat-deleted";
@@ -6118,7 +6400,10 @@ export const make = Effect.gen(function* () {
     ).pipe(
       Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap((item) =>
-        sweepStoppingLeaseProcesses(item.itemId).pipe(Effect.andThen(reconcileResourceLeases())),
+        sweepStoppingLeaseProcesses(item.itemId).pipe(
+          Effect.andThen(reconcileResourceLeases()),
+          Effect.andThen(reconcileMergeWaits(item.projectId)),
+        ),
       ),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
@@ -6226,7 +6511,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       const context = yield* projectContext(item.projectId);
-      const [notes, reviews, repositoryRoot, resourceWait] = yield* Effect.all([
+      const [notes, reviews, repositoryRoot, resourceWait, mergeWait] = yield* Effect.all([
         store
           .listItemNotes(itemId, VIBE_MAX_NOTES_PER_ITEM)
           .pipe(Effect.mapError(storeFailure("reading item notes"))),
@@ -6249,10 +6534,18 @@ export const make = Effect.gen(function* () {
               return view.itemWaits.get(item.itemId) ?? null;
             }).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
+        item.status === "waiting-merge"
+          ? Effect.gen(function* () {
+              const row = Option.getOrNull(yield* store.getMergeWait(item.itemId));
+              if (!row) return null;
+              const target = Option.getOrNull(yield* store.getItem(row.targetItemId));
+              return toVibeItemMergeWait(row, target?.title ?? null);
+            }).pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null),
       ]);
       const ownerCriteria = ownerCriteriaStatus(item, latestOpenReview(reviews));
       return {
-        item: toVibeItem({ ...item, repositoryRoot }, resourceWait),
+        item: toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait),
         notes,
         reviews: reviews.map((review) => ({
           ...toVibeReview(review),
@@ -6435,6 +6728,7 @@ export const make = Effect.gen(function* () {
       Effect.tap(({ deleted }) =>
         Effect.gen(function* () {
           if (deleted.length === 0) return;
+          yield* reconcileMergeWaits(input.projectId);
           const allAttachments = deleted.flatMap((entry) => entry.item.attachments ?? []);
           yield* removeUnreferencedAttachmentFiles(allAttachments);
           for (const entry of deleted) {
@@ -7128,6 +7422,7 @@ export const make = Effect.gen(function* () {
         "working",
         "reviewing",
         "waiting-resource",
+        "waiting-merge",
         "merging",
         "ready-to-release",
         "needs-you",
@@ -8516,7 +8811,12 @@ export const make = Effect.gen(function* () {
               detail: `This release was superseded by ${release.deploySupersededBy}. Deploy the newest release instead.`,
             });
           }
-          if (release.deployStatus === "queued" || release.deployStatus === "running") {
+          const isSettlingQueuedDeploy =
+            release.deployStatus === "queued" && release.deployNotBefore !== null;
+          if (
+            (release.deployStatus === "queued" && !isSettlingQueuedDeploy) ||
+            release.deployStatus === "running"
+          ) {
             return yield* new VibeInvalidRequestError({
               detail: "A deploy is already queued or running for this release.",
             });
@@ -9418,6 +9718,11 @@ export const make = Effect.gen(function* () {
     releaseResourceLease,
     resourceLeaseStatus,
     revokeResourceLease,
+    reconcileMergeWaits,
+    requestMergeWait,
+    clearWorkerMergeWait,
+    mergeWaitStatus,
+    clearMergeWait,
   } satisfies VibeBoardsShape;
 });
 

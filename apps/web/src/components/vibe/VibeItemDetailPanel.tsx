@@ -24,6 +24,7 @@ import {
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   isVibeItemAcceptHeld,
@@ -56,6 +57,7 @@ import {
   ClockIcon,
   ExternalLinkIcon,
   GitBranchIcon,
+  GitMergeIcon,
   ImageIcon,
   PaperclipIcon,
   PlayIcon,
@@ -196,6 +198,11 @@ function statusMeta(
     case "waiting-resource":
       return {
         label: formatVibeResourceWaitLabel(item.resourceWait),
+        className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+      };
+    case "waiting-merge":
+      return {
+        label: formatVibeMergeWaitLabel(item.mergeWait),
         className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
       };
     case "reviewing":
@@ -971,6 +978,7 @@ export function VibeItemDetailPanel({
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
@@ -1015,7 +1023,10 @@ export function VibeItemDetailPanel({
   const canEditBrief = item.status === "queued";
   const canStartNow = item.status === "queued";
   const canReturnToQueue =
-    item.status === "working" || item.status === "reviewing" || item.status === "waiting-resource";
+    item.status === "working" ||
+    item.status === "reviewing" ||
+    item.status === "waiting-resource" ||
+    item.status === "waiting-merge";
   const awaitsReviewerEdit = vibeItemAwaitsReviewerEditDecision(item);
   const editPause =
     awaitsReviewerEdit && item.attention
@@ -1437,6 +1448,28 @@ export function VibeItemDetailPanel({
     event.preventDefault();
     event.stopPropagation();
     void handleAddAttachmentFiles(files);
+  }
+
+  async function handleClearMergeWait() {
+    setSaving(true);
+    setError(null);
+    const result = await clearMergeWait({
+      environmentId,
+      input: { itemId: item.itemId },
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error ? failure.message : "Could not clear the merge wait on this item.",
+      );
+      return;
+    }
+    toastManager.add({
+      type: "success",
+      title: `Cleared merge wait on "${item.title}"`,
+      description: "Resuming on the next free slot ahead of queued items.",
+    });
   }
 
   async function handleReturnToQueue() {
@@ -2321,6 +2354,57 @@ export function VibeItemDetailPanel({
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {item.status === "waiting-merge" && item.mergeWait ? (
+            <section
+              aria-label="Merge wait dependency"
+              data-testid="vibe-detail-merge-wait"
+              className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] p-3"
+            >
+              <div className="flex items-start gap-2">
+                <GitMergeIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-medium text-foreground">
+                    {item.mergeWait.state === "ready"
+                      ? formatVibeMergeWaitLabel(item.mergeWait)
+                      : `Waiting on "${item.mergeWait.targetItemTitle}" to merge`}
+                  </p>
+                  {item.mergeWait.reason ? (
+                    <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+                      {item.mergeWait.reason}
+                    </p>
+                  ) : null}
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {item.mergeWait.state === "ready"
+                      ? "This item's wait is cleared and it will resume ahead of queued items as soon as a concurrency slot is free."
+                      : "Concurrency slot is freed so other items (including the dependency) can run. This item resumes automatically once the dependency lands."}
+                  </p>
+                </div>
+              </div>
+              {item.mergeWait.state !== "ready" ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    data-testid="vibe-detail-clear-merge-wait"
+                    disabled={saving}
+                    className={detailActionNeutralClass}
+                    onClick={() => void handleClearMergeWait()}
+                  >
+                    <PlayIcon
+                      className="size-3 text-amber-700 dark:text-amber-300"
+                      aria-hidden="true"
+                    />
+                    Clear wait &amp; resume
+                  </Button>
+                </div>
+              ) : null}
+            </section>
           ) : null}
 
           {item.deployRecovery ? (

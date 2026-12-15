@@ -278,6 +278,13 @@ export const PreviewAutomationStatus = Schema.Struct({
    */
   downloadApprovalRequired: Schema.optional(Schema.Boolean),
   /**
+   * True when this tab's browser profile already holds an authenticated Google
+   * session (live account or active Google session cookies). Boolean only: raw
+   * cookie values and account identities are never exposed. Optional for
+   * compatibility with older hosts.
+   */
+  googleSessionPresent: Schema.optional(Schema.Boolean),
+  /**
    * Filled by the server for the selected tab. "user" means the person has
    * taken it over: page actions on it are refused until `userControlUntil`
    * (status and snapshot still work). See the tab summary fields.

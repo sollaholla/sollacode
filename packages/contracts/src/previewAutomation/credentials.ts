@@ -101,7 +101,7 @@ export const PreviewAutomationCredentialRequestInput = Schema.Struct({
     Schema.Literals(["password", "code", "username", "person", "passkey"]),
   ).annotate({
     description:
-      "password (the default) asks for a username and password; username asks only for the account name, for a site that asks for it on a page of its own before the password; code asks for a PIN or one-time code; passkey asks to turn on passkeys Solla holds for this site, when it wants a passkey; person asks them to finish on the page themselves, for single sign-on, a phone approval, or anything with nothing to type. Google sign-in pages always use person.",
+      "password (the default) asks for a username and password; username asks only for the account name, for a site that asks for it on a page of its own before the password; code asks for a PIN or one-time code; passkey asks to turn on passkeys Solla holds for this site, when it wants a passkey; person asks them to finish on the page themselves, for single sign-on, a phone approval, or anything with nothing to type. Google sign-in pages always use person when user action is needed, though if a Google session is already signed in, try clicking through first.",
   }),
   reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
     description:
@@ -112,7 +112,7 @@ export const PreviewAutomationCredentialRequestInput = Schema.Struct({
   }),
   retryAfterFailure: Schema.optional(Schema.Boolean).annotate({
     description:
-      "Set when the site rejected a saved credential, so the person is asked again instead of being told one is already saved.",
+      "Set when the site rejected a saved credential, or when clicking through an existing Google sign-in session still hit a password, 2FA/phone approval, passkey, consent/account issue, or human verification gate, so the person is asked directly.",
   }),
 });
 export type PreviewAutomationCredentialRequestInput =

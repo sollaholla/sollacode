@@ -35,6 +35,7 @@ import {
   type VibeBoardRoleModelInput,
   type VibeBoardToolAction,
   type VibeBoardToolInput,
+  type VibeMergeWaitInput,
   type VibeReportProgressInput,
   type VibeResourceLeaseInput,
   type VibeSubmitDeployResultInput,
@@ -311,6 +312,71 @@ export const handleVibeResourceLease = Effect.fn("VibeToolkit.resourceLease")(fu
   }
 });
 
+export const handleVibeMergeWait = Effect.fn("VibeToolkit.mergeWait")(function* (
+  input: VibeMergeWaitInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  if (!isVibeWorkerThreadId(threadId)) {
+    return yield* new VibeToolError({
+      threadId,
+      detail: "Only an active Vibe Builder worker can declare or clear merge waits.",
+    });
+  }
+  const mapErr = toToolError(threadId);
+  switch (input.action) {
+    case "wait": {
+      if (!input.itemId) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "itemId is required for action='wait'.",
+        });
+      }
+      const res = yield* boards
+        .requestMergeWait({
+          threadId,
+          targetItemId: input.itemId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: "wait" as const,
+        status: res.status,
+        targetItemId: res.targetItemId,
+        targetItemTitle: res.targetItemTitle,
+        targetItemStatus: res.targetItemStatus,
+        reason: res.reason,
+        mergedCommit: res.mergedCommit,
+        mergedBranch: res.mergedBranch,
+        detail: res.detail,
+      };
+    }
+    case "clear": {
+      const res = yield* boards.clearWorkerMergeWait({ threadId }).pipe(Effect.mapError(mapErr));
+      return {
+        action: "clear" as const,
+        status: res.status,
+        ...(res.targetItemId ? { targetItemId: res.targetItemId } : {}),
+        ...(res.targetItemTitle ? { targetItemTitle: res.targetItemTitle } : {}),
+        detail: res.detail,
+      };
+    }
+    case "status": {
+      const res = yield* boards.mergeWaitStatus({ threadId }).pipe(Effect.mapError(mapErr));
+      return {
+        action: "status" as const,
+        status: res.status,
+        ...(res.targetItemId ? { targetItemId: res.targetItemId } : {}),
+        ...(res.targetItemTitle ? { targetItemTitle: res.targetItemTitle } : {}),
+        ...(res.targetItemStatus !== undefined ? { targetItemStatus: res.targetItemStatus } : {}),
+        ...(res.reason !== undefined ? { reason: res.reason } : {}),
+        ...(res.mergedCommit !== undefined ? { mergedCommit: res.mergedCommit } : {}),
+        ...(res.mergedBranch !== undefined ? { mergedBranch: res.mergedBranch } : {}),
+        detail: res.detail,
+      };
+    }
+  }
+});
+
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_ci_receipts: Effect.fn("VibeToolkit.ciReceipts")(function* (input: CiLookup) {
     const { threadId, boards } = yield* invokingVibeChat;
@@ -320,6 +386,7 @@ export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
         .pipe(Effect.mapError(toToolError(threadId))),
     };
   }),
+  vibe_merge_wait: handleVibeMergeWait,
   vibe_report_progress: handleVibeReportProgress,
   vibe_resource_lease: handleVibeResourceLease,
   vibe_submit_work: handleVibeSubmitWork,
@@ -1029,6 +1096,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         action: input.action,
         detail: `Revoked host resource lease ${input.leaseId}.`,
         board,
+      };
+    }
+    case "clear_merge_wait": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.clearMergeWait(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cleared merge wait on "${item.title}". It will resume on the next free slot.`,
+        item,
       };
     }
   }

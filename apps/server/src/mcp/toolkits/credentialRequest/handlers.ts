@@ -5,6 +5,8 @@ import {
 } from "@t3tools/contracts";
 import {
   credentialRequestFingerprint,
+  isGoogleSignInFlow,
+  isGoogleSignInHardGate,
   isPersonOnlySignInOrigin,
   type CredentialRequestMode,
 } from "@t3tools/shared/credentialRequest";
@@ -21,6 +23,9 @@ import { CredentialRequestToolkit, type CredentialRequestResult } from "./tools.
 
 const PENDING_MESSAGE =
   "The person has this request. Do not retry it, drive that tab, or ask for the secret in chat. End the turn now; in Agent mode emit AGENT_STOP. A fresh turn will tell you the outcome.";
+
+const GOOGLE_SESSION_NUDGE_MESSAGE =
+  "This browser profile already has a signed-in Google session. Try clicking through the Google sign-in, account chooser, or Continue flow on this tab first (inspect with preview_snapshot and click through with preview_click) instead of interrupting the person yet. If clicking through still hits a password prompt, 2FA/phone approval, passkey, consent/account issue, or human verification, stop automating any challenge and call preview_request_credentials again with retryAfterFailure true.";
 
 /** The site a request files under, or null where a secret must not be offered. */
 export function credentialRequestOrigin(url: string | null): string | null {
@@ -107,6 +112,37 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
     } satisfies CredentialRequestResult;
   }
 
+  const turnId = thread.value.session?.activeTurnId ?? thread.value.latestTurn?.turnId ?? null;
+  const googleNudgeKey = `google-session\n${status.tabId ?? ""}\n${turnId ?? ""}`;
+  if (
+    status.googleSessionPresent === true &&
+    input.retryAfterFailure !== true &&
+    isGoogleSignInFlow({
+      url: status.url,
+      title: status.title,
+      reason: input.reason,
+      mode,
+    }) &&
+    !isGoogleSignInHardGate({
+      url: status.url,
+      reason: input.reason,
+      humanVerification: status.humanVerification,
+    })
+  ) {
+    const shouldNudge = yield* broker.claimNudge({
+      threadId: invocation.threadId,
+      key: googleNudgeKey,
+    });
+    if (shouldNudge) {
+      return {
+        status: "try_existing_session",
+        origin,
+        mode,
+        message: GOOGLE_SESSION_NUDGE_MESSAGE,
+      } satisfies CredentialRequestResult;
+    }
+  }
+
   const prompt = yield* CredentialRequestPrompt.CredentialRequestPrompt;
   const requestId = yield* prompt.request(
     {
@@ -118,9 +154,12 @@ export const handleCredentialRequest = Effect.fn("CredentialRequest.handle")(fun
     },
     {
       threadId: invocation.threadId,
-      turnId: thread.value.session?.activeTurnId ?? thread.value.latestTurn?.turnId ?? null,
+      turnId,
     },
   );
+  if (turnId === null) {
+    yield* broker.clearNudge({ threadId: invocation.threadId, key: googleNudgeKey });
+  }
   yield* broker.rememberOpen({ threadId: invocation.threadId, requestId, fingerprint });
   return {
     status: "pending",

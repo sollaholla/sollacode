@@ -26,12 +26,14 @@ export type CanonicalThreadStatusKind =
   | "completed";
 
 export interface CanonicalThreadStatusInput {
+  readonly id?: string | null | undefined;
   readonly hasActionableProposedPlan: boolean;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   readonly latestTurn: OrchestrationLatestTurn | null;
   readonly session: OrchestrationSession | null;
   readonly archivedAt?: string | null | undefined;
+  readonly settledOverride?: string | null | undefined;
   readonly isSideChat?: boolean | undefined;
   readonly backgroundTasks?: NonNullable<
     Parameters<typeof liveBackgroundTasks>[0]

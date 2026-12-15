@@ -42,6 +42,7 @@ const fixture = vi.hoisted(() => ({
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
     async (_args?: unknown) =>
       ({
@@ -122,6 +123,7 @@ vi.mock("../../state/vibe", () => ({
     requeueItem: { _tag: "requeueItem" },
     durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
+    clearMergeWait: { _tag: "clearMergeWait" },
     steerItem: { _tag: "steerItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
@@ -146,11 +148,13 @@ vi.mock("../../state/use-atom-command", () => ({
                 ? fixture.moveItem
                 : command._tag === "startItem"
                   ? fixture.startItem
-                  : command._tag === "steerItem"
-                    ? fixture.steerItem
-                    : command._tag === "acceptItem"
-                      ? fixture.acceptItem
-                      : fixture.noopCommand,
+                  : command._tag === "clearMergeWait"
+                    ? fixture.clearMergeWait
+                    : command._tag === "steerItem"
+                      ? fixture.steerItem
+                      : command._tag === "acceptItem"
+                        ? fixture.acceptItem
+                        : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -3228,6 +3232,7 @@ describe("VibeItemDetailPanel review cards", () => {
       { status: "working", mergePriority: true },
       { status: "reviewing", mergePriority: true },
       { status: "waiting-resource", mergePriority: true },
+      { status: "waiting-merge", mergePriority: true },
       {
         status: "needs-you",
         mergePriority: true,
@@ -3939,6 +3944,45 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(doneSteerTrigger).toBeUndefined();
     } finally {
       await donePanel.unmount();
+    }
+  });
+
+  it("displays waiting-merge details with target title, reason, and owner Clear wait & resume override", async () => {
+    fixture.clearMergeWait.mockClear();
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "waiting-merge",
+        mergeWait: {
+          targetItemId: "item-dep-1" as VibeItemId,
+          targetItemTitle: "Add shared schema",
+          reason: "Needs the updated RPC contract first",
+          state: "waiting",
+          resolution: null,
+          requestedAt: "2026-12-10T10:00:00.000Z",
+          readyAt: null,
+        },
+      }),
+    });
+    try {
+      const section = panel.container.querySelector<HTMLElement>(
+        '[data-testid="vibe-detail-merge-wait"]',
+      );
+      expect(section).not.toBeNull();
+      expect(section?.textContent).toContain("Add shared schema");
+      expect(section?.textContent).toContain("Needs the updated RPC contract first");
+
+      const clearBtn = panel.container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-detail-clear-merge-wait"]',
+      );
+      expect(clearBtn).not.toBeNull();
+      await act(async () => clearBtn!.click());
+
+      expect(fixture.clearMergeWait).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+    } finally {
+      await panel.unmount();
     }
   });
 });

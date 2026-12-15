@@ -27,6 +27,8 @@ import {
   type VibeHostResourceName,
   VibeReview,
   type VibeItemId,
+  type VibeItemMergeWaitResolution,
+  type VibeItemMergeWaitState,
   type VibeWorktreeRetentionInput,
   type VibeItemStatus,
   VibeReleaseId,
@@ -299,6 +301,21 @@ export interface VibeResourceLeaseRow {
   readonly processObserved: boolean;
   readonly requestedAt: IsoDateTime;
   readonly grantedAt: IsoDateTime | null;
+}
+
+export interface VibeMergeWaitRow {
+  readonly seq: number;
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly targetItemId: VibeItemId;
+  readonly targetItemTitle: string;
+  readonly reason: string | null;
+  readonly state: VibeItemMergeWaitState;
+  readonly resolution: VibeItemMergeWaitResolution | null;
+  readonly mergedCommit: string | null;
+  readonly mergedBranch: string | null;
+  readonly requestedAt: IsoDateTime;
+  readonly readyAt: IsoDateTime | null;
 }
 
 export interface VibeProcessSessionInfo {
@@ -932,6 +949,38 @@ export interface VibeStoreShape {
     boolean,
     ProjectionRepositoryError
   >;
+
+  // Same-board merge-wait dependencies
+  readonly listMergeWaits: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  readonly getMergeWait: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  readonly upsertMergeWait: (input: {
+    readonly projectId: ProjectId;
+    readonly itemId: VibeItemId;
+    readonly targetItemId: VibeItemId;
+    readonly targetItemTitle: string;
+    readonly reason: string | null;
+    readonly requestedAt: IsoDateTime;
+  }) => Effect.Effect<VibeMergeWaitRow, ProjectionRepositoryError>;
+  readonly updateMergeWait: (input: {
+    readonly itemId: VibeItemId;
+    readonly targetItemTitle: string;
+    readonly state: VibeItemMergeWaitState;
+    readonly resolution: VibeItemMergeWaitResolution | null;
+    readonly mergedCommit: string | null;
+    readonly mergedBranch: string | null;
+    readonly readyAt: IsoDateTime | null;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteMergeWait: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeMergeWaitRow>, ProjectionRepositoryError>;
+  /** Unblocked merge waiters on this board ordered by priority to claim free concurrency slots. */
+  readonly listReadyMergeWaiters: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeMergeWaitRow>, ProjectionRepositoryError>;
 }
 
 /** A project's open pre-install drain. `drain` is null until the first observation is saved. */
