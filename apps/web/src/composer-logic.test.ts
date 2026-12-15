@@ -479,6 +479,20 @@ describe("classifyComposerFileIntake", () => {
     expect(intake.imageFiles.map((file) => file.name)).toEqual(["a.png"]);
     expect(intake.error).toContain("up to 10 images");
   });
+
+  it("classifies .heic and .heif files as image attachments even when file.type is empty", () => {
+    const typedHeic = new File(["heic"], "IMG_0001.heic", { type: "image/heic" });
+    const untypedHeic = new File(["heic"], "IMG_0002.HEIC", { type: "" });
+    const octetHeif = new File(["heif"], "IMG_0003.heif", { type: "application/octet-stream" });
+    const intake = classifyComposerFileIntake([typedHeic, untypedHeic, octetHeif], {
+      resolvePath: () => "/Users/me/Photos/IMG_0002.HEIC",
+      imageSlotsUsed: 0,
+      maxImages: 10,
+    });
+    expect(intake.imageFiles).toEqual([typedHeic, untypedHeic, octetHeif]);
+    expect(intake.referencedPaths).toEqual([]);
+    expect(intake.error).toBeNull();
+  });
 });
 
 describe("canReferenceLocalComposerFiles", () => {

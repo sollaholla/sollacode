@@ -7023,7 +7023,7 @@ export const make = Effect.gen(function* () {
             ? `Accepted Round ${targetReview.round} (min grade ${lowest}) as-is.`
             : "Accepted current work as-is.";
         const destinationNote = !isWorktree
-          ? " Marked Done."
+          ? " Marked Staged."
           : shouldMergeNow
             ? waitingOnPriorityBlocker
               ? ` ${formatVibeQueuedBehindBlocker(gateBlockerInfo(gate), releaseTargetBranch ?? item.baseBranch ?? "base branch")}`
@@ -8986,7 +8986,7 @@ export const make = Effect.gen(function* () {
         }
         if (targets.length === 0) {
           return yield* new VibeInvalidRequestError({
-            detail: "There are no Done items ready to ship in this release.",
+            detail: "There are no Staged items ready to ship in this release.",
           });
         }
         yield* requireActivation(input.projectId);

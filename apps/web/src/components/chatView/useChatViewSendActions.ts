@@ -671,7 +671,7 @@ export function useChatViewSendActions(
       sendInFlightRef.current = true;
       beginLocalDispatch({ preparingWorktree: false });
       try {
-        const attachments = await prepareComposerAttachmentsForSend(images);
+        const attachments = await prepareComposerAttachmentsForSend(images, { environmentId });
         const result = await startThreadTurn({
           environmentId,
           input: {
@@ -812,7 +812,9 @@ export function useChatViewSendActions(
                 ? "[Voice note attached]"
                 : IMAGE_ONLY_BOOTSTRAP_PROMPT),
           });
-    const turnAttachmentsPromise = prepareComposerAttachmentsForSend(composerImagesSnapshot);
+    const turnAttachmentsPromise = prepareComposerAttachmentsForSend(composerImagesSnapshot, {
+      environmentId,
+    });
     if (ownsComposer()) prepareTimelineForSend(messageIdForSend);
     setThreadError(threadIdForSend, null);
     // Keep the draft (including its files) until the outbox transaction commits.
@@ -1025,7 +1027,7 @@ export function useChatViewSendActions(
       if (readyVoiceTranscriptionTask) {
         dismissVoiceTranscriptionResult(readyVoiceTranscriptionTask.id);
       }
-      void prepareComposerAttachmentsForSend(draftImages)
+      void prepareComposerAttachmentsForSend(draftImages, { environmentId: sendEnvironmentId })
         // A screenshot that will not encode must not cost the user their words.
         .catch(() => [] as ReadonlyArray<never>)
         .then((attachments) =>

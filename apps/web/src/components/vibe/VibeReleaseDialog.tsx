@@ -1392,8 +1392,8 @@ export function VibeReleaseDialog({
           title: mode === "auto" ? "Auto-merge enabled" : "Manual release enabled",
           description:
             mode === "auto"
-              ? "Done items will automatically enter the Release workflow and merge."
-              : "Done items stay on their worktrees in the Done lane until you ship a Release.",
+              ? "Staged items will automatically enter the Release workflow and merge."
+              : "Staged items stay on their worktrees in the Staged lane until you ship a Release.",
         });
         refreshPreview();
       }

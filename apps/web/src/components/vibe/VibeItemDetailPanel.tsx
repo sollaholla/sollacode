@@ -243,7 +243,7 @@ function statusMeta(
           };
     case "done":
       return {
-        label: "Done",
+        label: "Staged",
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "needs-you":
@@ -1318,7 +1318,7 @@ export function VibeItemDetailPanel({
           title: review ? `Accepted Round ${review.round}` : "Accepted item",
           description:
             result.value.status === "done"
-              ? "Marked as Done."
+              ? "Marked as Staged."
               : result.value.status === "merging"
                 ? "Approved and merging into the base branch."
                 : "Staged in Release for final shipping.",
@@ -1491,7 +1491,9 @@ export function VibeItemDetailPanel({
     setUploadingAttachments(true);
     setError(null);
     try {
-      const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
+      const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining, {
+        environmentId,
+      });
       if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (rejectedReason) setError(rejectedReason);
       if (uploads.length === 0) return;
@@ -2415,7 +2417,7 @@ export function VibeItemDetailPanel({
                               <CheckCircle2Icon className="size-3" aria-hidden="true" />
                               {latestAcceptableReview
                                 ? `Accept Round ${latestAcceptableReview.round} (${lowestVibeGrade(latestAcceptableReview.grades) ?? "graded"})`
-                                : "Accept as Done"}
+                                : "Accept as Staged"}
                             </Button>
                           </TooltipTrigger>
                           <TooltipPopup>
@@ -3099,7 +3101,7 @@ export function VibeItemDetailPanel({
                   <input
                     ref={attachmentInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.heic,.heif"
                     multiple
                     className="hidden"
                     onChange={(event) => {
@@ -3514,7 +3516,7 @@ export function VibeItemDetailPanel({
                     )}
                     {target
                       ? `Accept Round ${target.round}${lowest ? ` (min ${lowest})` : ""}?`
-                      : "Accept current work as Done?"}
+                      : "Accept current work as Staged?"}
                   </DialogTitle>
                   <DialogDescription className="text-xs leading-relaxed">
                     {outcome.snapshotSummary}
