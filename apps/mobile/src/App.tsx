@@ -11,6 +11,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { ConfirmDialogHost } from "./components/ConfirmDialogHost";
 import { HostApprovalModalHost } from "./components/HostApprovalModalHost";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
+import { AppUpdateProvider } from "./features/updates/AppUpdateProvider";
 import {
   AppearancePreferencesProvider,
   useAppearancePreferences,
@@ -98,12 +99,14 @@ export default function App() {
                     the system is in dark mode. */}
               {/* Blur target for Android dropdown backdrops — see appBlurTarget.ts. */}
               <AppBlurTarget>
-                <IncomingShareProvider>
-                  <Navigation
-                    linking={appLinking}
-                    theme={colorScheme === "dark" ? DarkTheme : DefaultTheme}
-                  />
-                </IncomingShareProvider>
+                <AppUpdateProvider>
+                  <IncomingShareProvider>
+                    <Navigation
+                      linking={appLinking}
+                      theme={colorScheme === "dark" ? DarkTheme : DefaultTheme}
+                    />
+                  </IncomingShareProvider>
+                </AppUpdateProvider>
                 <ConfirmDialogHost />
                 <HostApprovalModalHost />
               </AppBlurTarget>

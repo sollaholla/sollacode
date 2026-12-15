@@ -1491,7 +1491,9 @@ export function VibeItemDetailPanel({
     setUploadingAttachments(true);
     setError(null);
     try {
-      const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
+      const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining, {
+        environmentId,
+      });
       if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (rejectedReason) setError(rejectedReason);
       if (uploads.length === 0) return;
@@ -3099,7 +3101,7 @@ export function VibeItemDetailPanel({
                   <input
                     ref={attachmentInputRef}
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.heic,.heif"
                     multiple
                     className="hidden"
                     onChange={(event) => {

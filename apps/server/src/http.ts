@@ -30,6 +30,7 @@ export {
   fileViewRouteLayer,
   missingFileViewStatus,
 } from "./http/fileViewRoutes.ts";
+export { imageConversionRouteLayer } from "./http/imageConversionRoutes.ts";
 export {
   LINK_PREVIEW_IMAGE_ROUTE_PATH,
   LINK_PREVIEW_ROUTE_PATH,

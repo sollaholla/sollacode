@@ -4,6 +4,8 @@ import { EventId, MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchem
 import { ThreadArtifactEntryResource, ThreadArtifactIconResource } from "./artifacts.ts";
 
 const ASSET_PATH_MAX_LENGTH = 1024;
+export const IMAGE_CONVERT_ROUTE_PATH = "/api/media/convert-image";
+export const IMAGE_CONVERT_MAX_INPUT_BYTES = 25 * 1024 * 1024;
 
 export const AssetResource = Schema.Union([
   Schema.TaggedStruct("workspace-file", {

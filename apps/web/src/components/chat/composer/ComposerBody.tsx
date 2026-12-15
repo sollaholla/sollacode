@@ -10,7 +10,7 @@ import type {
 import { isActionApprovalQuestion } from "@t3tools/shared/actionApproval";
 import { isCredentialRequestQuestion } from "@t3tools/shared/credentialRequest";
 import { isResponseApprovalQuestion } from "@t3tools/shared/responseApprovalPrompt";
-import { CircleAlertIcon, ScissorsIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, ImageIcon, ScissorsIcon, XIcon } from "lucide-react";
 import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "~/lib/utils";
@@ -427,6 +427,42 @@ export interface ComposerAttachmentsStripProps {
   onExpandImage: (preview: ExpandedImagePreview) => void;
 }
 
+function ComposerImageThumbnail(props: {
+  readonly image: ComposerImageAttachment;
+  readonly onExpand: () => void;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const hasPreview = Boolean(props.image.previewUrl) && failedSrc !== props.image.previewUrl;
+
+  if (!hasPreview) {
+    return (
+      <div
+        className="flex h-full w-full flex-col items-center justify-center gap-0.5 px-1.5 text-center text-muted-foreground"
+        title={props.image.name}
+      >
+        <ImageIcon className="size-4 shrink-0 opacity-70" aria-hidden="true" />
+        <span className="w-full truncate text-[10px] leading-tight">{props.image.name}</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="h-full w-full cursor-zoom-in"
+      aria-label={`Preview ${props.image.name}`}
+      onClick={props.onExpand}
+    >
+      <img
+        src={props.image.previewUrl}
+        alt={props.image.name}
+        className="h-full w-full object-cover"
+        onError={() => setFailedSrc(props.image.previewUrl)}
+      />
+    </button>
+  );
+}
+
 const ComposerAttachmentsStrip = memo(function ComposerAttachmentsStrip(
   props: ComposerAttachmentsStripProps,
 ) {
@@ -486,28 +522,14 @@ const ComposerAttachmentsStrip = memo(function ComposerAttachmentsStrip(
                 key={image.id}
                 className="relative h-16 w-16 overflow-hidden rounded-lg border border-border bg-background"
               >
-                {image.previewUrl ? (
-                  <button
-                    type="button"
-                    className="h-full w-full cursor-zoom-in"
-                    aria-label={`Preview ${image.name}`}
-                    onClick={() => {
-                      const preview = buildExpandedImagePreview(props.composerImages, image.id);
-                      if (!preview) return;
-                      props.onExpandImage(preview);
-                    }}
-                  >
-                    <img
-                      src={image.previewUrl}
-                      alt={image.name}
-                      className="h-full w-full object-cover"
-                    />
-                  </button>
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] text-muted-foreground">
-                    {image.name}
-                  </div>
-                )}
+                <ComposerImageThumbnail
+                  image={image}
+                  onExpand={() => {
+                    const preview = buildExpandedImagePreview(props.composerImages, image.id);
+                    if (!preview) return;
+                    props.onExpandImage(preview);
+                  }}
+                />
                 {props.nonPersistedComposerImageIdSet.has(image.id) && (
                   <Tooltip>
                     <TooltipTrigger

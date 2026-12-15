@@ -8,7 +8,10 @@ import {
   withTranscriptionDeadline,
   AUDIO_DECODE_DEADLINE_MS,
 } from "./pushToTalk";
-import { prepareImageAttachmentsForSend } from "./lib/sendImageCompression";
+import {
+  prepareImageAttachmentsForSend,
+  type PrepareImageForSendOptions,
+} from "./lib/sendImageCompression";
 
 /** Keep the compact original recording in the draft; prepare host-readable PCM only at send. */
 export function createVoiceNoteDraft(audio: Blob, durationMs: number): ComposerImageAttachment {
@@ -72,12 +75,13 @@ export async function prepareVoiceNoteForSend(file: File): Promise<UploadChatAtt
 
 export async function prepareComposerAttachmentsForSend(
   attachments: readonly ComposerImageAttachment[],
+  options?: PrepareImageForSendOptions,
 ): Promise<UploadChatAttachment[]> {
   const output: UploadChatAttachment[] = [];
   for (const attachment of attachments) {
     if (attachment.type === "audio") output.push(await prepareVoiceNoteForSend(attachment.file));
     else {
-      const [image] = await prepareImageAttachmentsForSend([attachment]);
+      const [image] = await prepareImageAttachmentsForSend([attachment], options);
       if (image)
         output.push({
           type: "image",

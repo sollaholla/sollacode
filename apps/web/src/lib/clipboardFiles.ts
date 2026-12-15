@@ -2,6 +2,7 @@
  * Pure DOM `DataTransfer` file extraction helpers shared by the chat composer
  * and Vibe dialogs/panels for both paste and drag-and-drop events.
  */
+import { isSupportedImageFile } from "./heicImage";
 
 function readFileKindItems(data: Pick<DataTransfer, "items">): DataTransferItem[] {
   try {
@@ -67,5 +68,5 @@ export function extractTransferImages(
   data: Pick<DataTransfer, "files" | "items"> | null,
 ): ReadonlyArray<File> {
   if (!data) return [];
-  return readClipboardFiles(data).filter((file) => file.type.toLowerCase().startsWith("image/"));
+  return readClipboardFiles(data).filter((file) => isSupportedImageFile(file));
 }
