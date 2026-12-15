@@ -307,6 +307,23 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
+const VIBE_LANE_MODE_PILL_BASE_CLASS =
+  "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors";
+const VIBE_LANE_MODE_PILL_AUTO_CLASS =
+  "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
+const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_BASE_CLASS,
+  "focus-visible:outline-2 focus-visible:outline-ring",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_CLASS,
+  "hover:bg-emerald-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS = cn(
+  VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+  "hover:text-foreground",
+);
 const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
 const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
 const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
@@ -5116,10 +5133,16 @@ export function VibeBoardPage({
                   aria-checked={autoDequeue}
                   aria-label="Toggle automatic dequeue"
                   className={cn(
-                    "h-7 gap-1.5 px-2.5 text-xs",
+                    "h-7 gap-1.5 px-2.5 text-xs before:hidden",
                     autoDequeue
-                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
-                      : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+                      ? cn(
+                          VIBE_LANE_MODE_PILL_AUTO_CLASS,
+                          "dark:bg-emerald-500/12 [:hover,[data-pressed]]:bg-emerald-500/20 dark:[:hover,[data-pressed]]:bg-emerald-500/20",
+                        )
+                      : cn(
+                          VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+                          "hover:text-foreground dark:bg-background/70 [:hover,[data-pressed]]:bg-background/70 dark:[:hover,[data-pressed]]:bg-background/70",
+                        ),
                   )}
                   onClick={() =>
                     void updateBoard({
@@ -5128,6 +5151,17 @@ export function VibeBoardPage({
                     })
                   }
                 >
+                  {autoDequeue ? (
+                    <SparklesIcon
+                      className="size-3.5 shrink-0 text-current opacity-100"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <PlayIcon
+                      className="size-3.5 shrink-0 text-current opacity-100"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span>Queue: {autoDequeue ? "Auto" : "Manual"}</span>
                 </Button>
               </div>
@@ -5241,12 +5275,17 @@ export function VibeBoardPage({
                   <span className="font-medium text-foreground">Auto-dequeue queue</span>
                   <span
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                      VIBE_LANE_MODE_PILL_BASE_CLASS,
                       autoDequeue
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                        ? VIBE_LANE_MODE_PILL_AUTO_CLASS
+                        : VIBE_LANE_MODE_PILL_MANUAL_CLASS,
                     )}
                   >
+                    {autoDequeue ? (
+                      <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    )}
                     {autoDequeue ? "Auto" : "Manual"}
                   </span>
                 </button>
@@ -6048,14 +6087,19 @@ export function VibeBoardPage({
                                     })
                                   }
                                   className={cn(
-                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                    VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
                                     autoDequeue
-                                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                      : "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
+                                      ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                      : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
                                   )}
                                 />
                               }
                             >
+                              {autoDequeue ? (
+                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              )}
                               {autoDequeue ? "Auto" : "Manual"}
                             </TooltipTrigger>
                             <TooltipPopup>
@@ -6610,10 +6654,10 @@ export function VibeBoardPage({
                                       })
                                     }
                                     className={cn(
-                                      "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
                                       releaseApproval === "auto"
-                                        ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                        : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
                                     )}
                                   />
                                 }

@@ -4120,6 +4120,169 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("matches Queue lane Auto/Manual toggle styling and icons to the Done lane Auto-merge/Manual release toggle across desktop header and mobile controls", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ usesWorktrees: true, autoDequeue: true, releaseApproval: "auto" }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    const getQueueHeaderToggle = () =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        ),
+      ].find((button) => button.closest("#vibe-board-mobile-tools") === null);
+
+    try {
+      await render();
+
+      // Auto state: Queue lane header toggle matches Done lane Auto-merge toggle classes and icon.
+      const queueAutoToggle = getQueueHeaderToggle();
+      const doneAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(queueAutoToggle).not.toBeNull();
+      expect(queueAutoToggle).toBeDefined();
+      expect(doneAutoToggle).not.toBeNull();
+      expect(queueAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(queueAutoToggle?.textContent).toBe("Auto");
+      expect(queueAutoToggle?.className).toBe(doneAutoToggle?.className);
+      expect(queueAutoToggle?.className).toContain("h-5");
+      expect(queueAutoToggle?.className).toContain("gap-1");
+      expect(queueAutoToggle?.className).toContain("rounded-full");
+      expect(queueAutoToggle?.className).not.toContain("min-h-11");
+      expect(queueAutoToggle?.className).not.toContain("h-11");
+
+      const queueAutoIcon = queueAutoToggle?.querySelector("svg");
+      const doneAutoIcon = doneAutoToggle?.querySelector("svg");
+      expect(queueAutoIcon).not.toBeNull();
+      expect(doneAutoIcon).not.toBeNull();
+      expect(queueAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      await act(async () => {
+        queueAutoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: false },
+      });
+
+      // Open mobile More tools drawer and Models settings drawer in Auto state.
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')
+          ?.click();
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+
+      const mobileToolsAutoToggle = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileToolsAutoToggle).not.toBeNull();
+      expect(mobileToolsAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(mobileToolsAutoToggle?.textContent).toBe("Queue: Auto");
+      expect(mobileToolsAutoToggle?.className).toContain("border-emerald-500/35");
+      expect(mobileToolsAutoToggle?.className).toContain("bg-emerald-500/12");
+      expect(mobileToolsAutoToggle?.className).not.toContain("amber-");
+      expect(mobileToolsAutoToggle?.className).not.toContain("min-h-11");
+      const mobileToolsAutoIcon = mobileToolsAutoToggle?.querySelector("svg");
+      expect(mobileToolsAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(mobileToolsAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      const mobileDrawerAutoSwitch = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-model-settings button[role="switch"]',
+      );
+      expect(mobileDrawerAutoSwitch?.getAttribute("aria-checked")).toBe("true");
+      const mobileDrawerAutoPill =
+        mobileDrawerAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileDrawerAutoPill?.textContent).toBe("Auto");
+      expect(mobileDrawerAutoPill?.className).toContain("h-5");
+      expect(mobileDrawerAutoPill?.className).toContain("gap-1");
+      expect(mobileDrawerAutoPill?.className).toContain("border-emerald-500/35");
+      expect(mobileDrawerAutoPill?.className).toContain("bg-emerald-500/12");
+      expect(mobileDrawerAutoPill?.className).not.toContain("amber-");
+      expect(mobileDrawerAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      // Manual state: Queue lane header toggle matches Done lane Manual release toggle neutral chrome & PlayIcon.
+      fixture.updateBoard.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+      );
+      await render();
+
+      const queueManualToggle = getQueueHeaderToggle();
+      const doneManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(queueManualToggle).toBeDefined();
+      expect(doneManualToggle).not.toBeNull();
+      expect(queueManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(queueManualToggle?.textContent).toBe("Manual");
+      expect(queueManualToggle?.className).toBe(doneManualToggle?.className);
+      expect(queueManualToggle?.className).toContain("border-border/80");
+      expect(queueManualToggle?.className).toContain("bg-background/70");
+      expect(queueManualToggle?.className).toContain("text-muted-foreground");
+      expect(queueManualToggle?.className).not.toContain("amber-");
+
+      const queueManualIcon = queueManualToggle?.querySelector("svg");
+      const doneManualIcon = doneManualToggle?.querySelector("svg");
+      expect(queueManualIcon).not.toBeNull();
+      expect(doneManualIcon).not.toBeNull();
+      expect(queueManualIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueManualIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueManualIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
+      expect(queueManualIcon?.innerHTML).not.toBe(doneAutoIcon?.innerHTML);
+
+      await act(async () => {
+        queueManualToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: true },
+      });
+
+      const mobileToolsManualToggle = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileToolsManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(mobileToolsManualToggle?.textContent).toBe("Queue: Manual");
+      expect(mobileToolsManualToggle?.className).toContain("border-border/80");
+      expect(mobileToolsManualToggle?.className).toContain("bg-background/70");
+      expect(mobileToolsManualToggle?.className).toContain("text-muted-foreground");
+      expect(mobileToolsManualToggle?.className).not.toContain("amber-");
+      expect(mobileToolsManualToggle?.querySelector("svg")?.innerHTML).toBe(
+        doneManualIcon?.innerHTML,
+      );
+
+      const mobileDrawerManualSwitch = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-model-settings button[role="switch"]',
+      );
+      expect(mobileDrawerManualSwitch?.getAttribute("aria-checked")).toBe("false");
+      const mobileDrawerManualPill =
+        mobileDrawerManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileDrawerManualPill?.textContent).toBe("Manual");
+      expect(mobileDrawerManualPill?.className).toContain("border-border/80");
+      expect(mobileDrawerManualPill?.className).toContain("bg-background/70");
+      expect(mobileDrawerManualPill?.className).toContain("text-muted-foreground");
+      expect(mobileDrawerManualPill?.className).not.toContain("amber-");
+      expect(mobileDrawerManualPill?.querySelector("svg")?.innerHTML).toBe(
+        doneManualIcon?.innerHTML,
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("places the Deploy role tile inside the responsive role grid alongside the other four roles", async () => {
     for (const usesWorktrees of [true, false]) {
       fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees }));
@@ -9735,6 +9898,114 @@ describe("VibeBoardPage", () => {
         );
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
       } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies Queue Auto/Manual toggle matches Done Auto-merge/Manual release toggle in light/dark themes and stays compact on mobile",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          for (const isAuto of [true, false] as const) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                autoDequeue: isAuto,
+                releaseApproval: isAuto ? "auto" : "manual",
+              }),
+            );
+            await act(async () => page.viewport(1280, 800));
+            await render();
+
+            const queueToggle = [
+              ...container.querySelectorAll<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+              ),
+            ].find((button) => button.closest("#vibe-board-mobile-tools") === null)!;
+            const doneToggle = container.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic merge"]',
+            )!;
+            expect(queueToggle).toBeDefined();
+            expect(doneToggle).not.toBeNull();
+
+            const queueRect = queueToggle.getBoundingClientRect();
+            const doneRect = doneToggle.getBoundingClientRect();
+            expect(Math.abs(queueRect.height - 20)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueRect.height - doneRect.height)).toBeLessThanOrEqual(0.5);
+
+            const queueStyle = getComputedStyle(queueToggle);
+            const doneStyle = getComputedStyle(doneToggle);
+            expect(queueStyle.backgroundColor).toBe(doneStyle.backgroundColor);
+            expect(queueStyle.borderTopColor).toBe(doneStyle.borderTopColor);
+            expect(queueStyle.color).toBe(doneStyle.color);
+            expect(queueStyle.borderRadius).toBe(doneStyle.borderRadius);
+            expect(queueStyle.columnGap).toBe(doneStyle.columnGap);
+
+            const queueIconRect = queueToggle.querySelector("svg")!.getBoundingClientRect();
+            const doneIconRect = doneToggle.querySelector("svg")!.getBoundingClientRect();
+            expect(Math.abs(queueIconRect.width - 10)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueIconRect.width - doneIconRect.width)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueIconRect.height - doneIconRect.height)).toBeLessThanOrEqual(0.5);
+          }
+
+          // Narrow mobile viewport: verify More tools drawer toggle & settings drawer pill stay compact.
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+          );
+          await act(async () => page.viewport(390, 844));
+          await render();
+          if (!container.querySelector("#vibe-board-mobile-tools")) {
+            await act(async () => {
+              container
+                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
+                .click();
+            });
+          }
+          if (!container.querySelector("#vibe-board-model-settings")) {
+            await act(async () => {
+              container
+                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+                .click();
+            });
+          }
+
+          const mobileToolsToggle = container.querySelector<HTMLButtonElement>(
+            '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+          )!;
+          expect(
+            Math.abs(mobileToolsToggle.getBoundingClientRect().height - 28),
+          ).toBeLessThanOrEqual(0.5);
+          const mobileToolsIcon = mobileToolsToggle.querySelector("svg")!;
+          expect(getComputedStyle(mobileToolsIcon).color).toBe(
+            getComputedStyle(mobileToolsToggle).color,
+          );
+
+          const mobileDrawerPill = container.querySelector<HTMLSpanElement>(
+            '#vibe-board-model-settings button[role="switch"] span.rounded-full',
+          )!;
+          expect(
+            Math.abs(mobileDrawerPill.getBoundingClientRect().height - 20),
+          ).toBeLessThanOrEqual(0.5);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
         document.documentElement.classList.toggle("dark", hadDarkClass);
         await unmount();
         container.remove();
