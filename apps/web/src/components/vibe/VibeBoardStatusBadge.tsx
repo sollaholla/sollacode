@@ -13,7 +13,7 @@ import {
   PlayCircleIcon,
   RocketIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -149,8 +149,9 @@ export function VibeBoardStatusBadge({
 }
 
 export interface VibeBoardStatusLightProps {
-  /** `null` while the board snapshot is still hydrating. */
-  readonly status: VibeBoardDisplayStatus | null;
+  readonly status: VibeBoardDisplayStatus;
+  readonly open?: boolean | undefined;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   readonly maxConcurrentAgents?: number | undefined;
   readonly targetGrade?: VibeGrade | undefined;
   readonly autoDequeue?: boolean | undefined;
@@ -185,12 +186,14 @@ const STATUS_POPOVER_ACCENT_CLASS: Record<VibeBoardDisplayStatus["kind"], string
 
 /**
  * Compact tappable status indicator light for mobile Vibe board headers.
- * Tapping opens a small popover with full status details and quick scheduler
- * or deployment actions without inflating header chrome or running continuous
- * animations.
+ * Tapping opens a small popover with full status details, live board
+ * telemetry, and a contextual deployment drill-down without inflating header
+ * chrome or running continuous animations.
  */
 export function VibeBoardStatusLight({
   status,
+  open: controlledOpen,
+  triggerRef,
   maxConcurrentAgents,
   targetGrade,
   autoDequeue,
@@ -201,33 +204,15 @@ export function VibeBoardStatusLight({
   onOpenChange,
   className,
 }: VibeBoardStatusLightProps) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
 
   const handleOpenChange = (nextOpen: boolean) => {
-    setOpen(nextOpen);
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(nextOpen);
+    }
     onOpenChange?.(nextOpen);
   };
-
-  if (status === null) {
-    return (
-      <span
-        data-testid="vibe-board-status-light"
-        data-status-kind="loading"
-        aria-label="Loading board status"
-        aria-busy="true"
-        className={cn(
-          "inline-flex size-7 shrink-0 items-center justify-center rounded-[10px] border",
-          TOOLBAR_CONTROL_OUTLINE_SURFACE,
-          className,
-        )}
-      >
-        <span
-          aria-hidden="true"
-          className="size-2.5 rounded-full bg-muted-foreground/35 ring-[3px] ring-muted-foreground/15"
-        />
-      </span>
-    );
-  }
 
   const description = formatVibeBoardDisplayStatusTitle(status);
   const showDeployAction =
@@ -239,6 +224,7 @@ export function VibeBoardStatusLight({
       <PopoverTrigger
         render={
           <button
+            ref={triggerRef}
             type="button"
             data-testid="vibe-board-status-light"
             data-status-kind={status.kind}
@@ -262,7 +248,7 @@ export function VibeBoardStatusLight({
         side="bottom"
         align="end"
         sideOffset={6}
-        className="w-[min(18rem,calc(100vw-1rem))]"
+        className="w-[min(18rem,calc(100vw-1rem))] md:hidden"
         viewportClassName="p-3"
       >
         <div className="flex flex-col gap-2.5">

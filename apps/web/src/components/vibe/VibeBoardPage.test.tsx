@@ -6510,7 +6510,7 @@ describe("VibeBoardPage", () => {
           }
         }
 
-        // 5. Desktop (1280px with normal project title): consolidated single-row primary header + summary bar with Auto-tag.
+        // 5. Desktop (1280px with normal project title): preserved single-row layout with single Deploying badge next to title and Release without duplicate Deploying text on right.
         fixture.projects = [
           {
             environmentId: ENV_ID,
@@ -6524,9 +6524,6 @@ describe("VibeBoardPage", () => {
         await render();
         await vi.waitFor(() => {
           const desktopHeader = container.querySelector<HTMLElement>("header")!;
-          const summaryBar = container.querySelector<HTMLElement>(
-            '[data-slot="vibe-board-summary-bar"]',
-          )!;
           const desktopStatus = desktopHeader.querySelector<HTMLElement>(
             '[data-testid="vibe-board-status-badge"]',
           )!;
@@ -6535,14 +6532,19 @@ describe("VibeBoardPage", () => {
           const desktopPause = desktopButtons.find(
             (b) => b.getAttribute("aria-label") === "Pause Vibe board",
           );
-          const desktopRelease = desktopButtons.find((b) => b.textContent?.includes("Release"));
-          const desktopAutoTag = summaryBar.querySelector<HTMLButtonElement>(
-            'button[aria-label="Auto-tag untagged items"]',
+          const desktopRelease = desktopHeader.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
           );
+          const desktopAutoTag = desktopButtons.find(
+            (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
+          );
+          expect(
+            desktopHeader.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
           expect(desktopNew).toBeDefined();
           expect(desktopPause).toBeDefined();
-          expect(desktopRelease).toBeDefined();
-          expect(desktopAutoTag).not.toBeNull();
+          expect(desktopRelease).not.toBeNull();
+          expect(desktopAutoTag).toBeDefined();
           expect(desktopAutoTag!.innerText).toContain("Auto-tag");
           expect(desktopAutoTag!.getBoundingClientRect().width).toBeGreaterThan(56);
           expect(desktopAutoTag!.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
@@ -6552,7 +6554,7 @@ describe("VibeBoardPage", () => {
             distinctRowCenters([
               heading,
               desktopStatus,
-              desktopRelease!,
+              desktopAutoTag!,
               desktopPause!,
               desktopNew!,
             ]),
@@ -8075,9 +8077,6 @@ describe("VibeBoardPage", () => {
         await act(async () => desktopStorageBtn.click());
 
         const desktopHeader = container.querySelector<HTMLElement>("header")!;
-        const desktopSummaryBar = container.querySelector<HTMLElement>(
-          '[data-slot="vibe-board-summary-bar"]',
-        )!;
         const desktopChips = desktopHeader.querySelectorAll<HTMLElement>(
           '[data-slot="host-vitals-chip"]',
         );
@@ -8090,7 +8089,7 @@ describe("VibeBoardPage", () => {
         const desktopNewBtn = [...desktopHeader.querySelectorAll<HTMLButtonElement>("button")].find(
           (b) => b.textContent?.trim() === "New item",
         )!;
-        const desktopAgentsSelect = desktopSummaryBar.querySelector<HTMLElement>(
+        const desktopAgentsSelect = desktopHeader.querySelector<HTMLElement>(
           '[aria-label="Concurrent agents"]',
         )!;
         const desktopHeaderRect = desktopHeader.getBoundingClientRect();
@@ -8098,29 +8097,32 @@ describe("VibeBoardPage", () => {
         expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
         expect(desktopBtnRect.height).toBeGreaterThanOrEqual(24);
         expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
-        // Consolidated desktop primary header stays strictly single-row even in a 992px sidebar-open pane.
+        // Storage chip stays on Row 1 aligned with heading & status, never orphaned onto a 3rd row.
+        expect(distinctRowCenters([desktopHeading, desktopStatus, desktopStorageBtn])).toHaveLength(
+          1,
+        );
         expect(
-          distinctRowCenters([desktopHeading, desktopStatus, desktopStorageBtn, desktopNewBtn]),
-        ).toHaveLength(1);
-        expect(desktopHeaderRect.height).toBeLessThanOrEqual(56);
-        expect(desktopAgentsSelect.getBoundingClientRect().height).toBeLessThanOrEqual(32);
+          distinctRowCenters([
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
+            desktopAgentsSelect,
+            desktopNewBtn,
+          ]).length,
+        ).toBeLessThanOrEqual(2);
+        expect(desktopHeaderRect.height).toBeLessThanOrEqual(96);
 
-        // 3. Wide desktop (1520px viewport with 288px sidebar -> 1232px main pane): single-row header and summary bar.
+        // 3. Wide desktop (1520px viewport with 288px sidebar -> 1232px main pane): single-row header.
         await page.viewport(1520, 900);
         container.style.width = "1232px";
         await render();
         expect(
-          distinctRowCenters([desktopHeading, desktopStatus, desktopStorageBtn, desktopNewBtn]),
-        ).toHaveLength(1);
-        expect(
           distinctRowCenters([
-            desktopSummaryBar.querySelector<HTMLElement>(
-              '[data-testid="vibe-board-models-toggle"]',
-            )!,
+            desktopHeading,
+            desktopStatus,
+            desktopStorageBtn,
             desktopAgentsSelect,
-            desktopSummaryBar.querySelector<HTMLElement>(
-              '[data-testid="vibe-board-steer-button"]',
-            )!,
+            desktopNewBtn,
           ]),
         ).toHaveLength(1);
       } finally {
@@ -8442,21 +8444,19 @@ describe("VibeBoardPage", () => {
     try {
       await render();
       const header = container.querySelector<HTMLElement>("header")!;
-      const summaryBar = container.querySelector<HTMLElement>(
-        '[data-slot="vibe-board-summary-bar"]',
-      )!;
 
-      const agentsSelect = summaryBar.querySelector<HTMLElement>(
-        '[aria-label="Concurrent agents"]',
-      )!;
-      const gradeSelect = summaryBar.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
-      const autoTagBtn = summaryBar.querySelector<HTMLButtonElement>(
+      const agentsSelect = header.querySelector<HTMLElement>('[aria-label="Concurrent agents"]')!;
+      const gradeSelect = header.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+      const autoTagBtn = header.querySelector<HTMLButtonElement>(
         'button[aria-label="Auto-tag untagged items"]',
       )!;
       const gitInfoChip = header.querySelector<HTMLElement>('[data-slot="vibe-git-info-chip"]')!;
-      const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-        b.textContent?.includes("Release"),
+      const releaseBtn = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-desktop-release-button"]',
       )!;
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
       const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
         (b) => b.getAttribute("aria-label") === "Pause Vibe board",
       )!;
@@ -8568,13 +8568,10 @@ describe("VibeBoardPage", () => {
           await render();
 
           const header = container.querySelector<HTMLElement>("header")!;
-          const summaryBar = container.querySelector<HTMLElement>(
-            '[data-slot="vibe-board-summary-bar"]',
-          )!;
-          const agentsSelect = summaryBar.querySelector<HTMLElement>(
+          const agentsSelect = header.querySelector<HTMLElement>(
             '[aria-label="Concurrent agents"]',
           )!;
-          const gradeSelect = summaryBar.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
+          const gradeSelect = header.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
           const runScriptBtn = header.querySelector<HTMLButtonElement>(
             'button[aria-label="Run Build & Relaunch Release"]',
           )!;
@@ -8596,12 +8593,15 @@ describe("VibeBoardPage", () => {
           const gitDivider = header.querySelector<HTMLElement>(
             '[aria-label="Git actions"] [data-slot="separator"]',
           )!;
-          const autoTagBtn = summaryBar.querySelector<HTMLButtonElement>(
+          const autoTagBtn = header.querySelector<HTMLButtonElement>(
             'button[aria-label="Auto-tag untagged items"]',
           )!;
           const releaseBtn = header.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-desktop-release-button"]',
           )!;
+          expect(
+            header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
           const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
             (b) => b.getAttribute("aria-label") === "Pause Vibe board",
           )!;
@@ -8609,18 +8609,19 @@ describe("VibeBoardPage", () => {
             (b) => b.textContent?.trim() === "New item",
           )!;
 
-          const headerDesktopControls = [
+          const allDesktopControls = [
+            agentsSelect,
+            gradeSelect,
             runScriptBtn,
             scriptActionsBtn,
             gitInfoChip,
             pushBtn,
             gitOptionsBtn,
+            autoTagBtn,
             releaseBtn,
             pauseBtn,
             newItemBtn,
           ];
-          const summaryBarControls = [agentsSelect, gradeSelect, autoTagBtn];
-          const allDesktopControls = [...headerDesktopControls, ...summaryBarControls];
           const outlinedControls = [
             agentsSelect,
             gradeSelect,
@@ -8635,10 +8636,7 @@ describe("VibeBoardPage", () => {
           ];
 
           const expectedHeight = 28;
-          const headerCenterY =
-            runScriptBtn.getBoundingClientRect().top +
-            runScriptBtn.getBoundingClientRect().height / 2;
-          const summaryCenterY =
+          const firstCenterY =
             agentsSelect.getBoundingClientRect().top +
             agentsSelect.getBoundingClientRect().height / 2;
           const expectedBorderColor = isDark ? "rgba(255, 255, 255, 0.38)" : "rgba(0, 0, 0, 0.46)";
@@ -8646,28 +8644,17 @@ describe("VibeBoardPage", () => {
             expectedBorderColor,
           );
 
-          // Every desktop control shares the exact 28px height and clean single-row alignment within its bar.
+          // Every desktop control shares the exact 28px height and single-row vertical center.
           for (const control of allDesktopControls) {
             const rect = control.getBoundingClientRect();
             expect(
               Math.abs(rect.height - expectedHeight),
               `${themeLabel} height for ${control.getAttribute("aria-label") ?? control.textContent}`,
             ).toBeLessThanOrEqual(0.5);
-          }
-          for (const control of headerDesktopControls) {
-            const rect = control.getBoundingClientRect();
             const centerY = rect.top + rect.height / 2;
             expect(
-              Math.abs(centerY - headerCenterY),
-              `${themeLabel} header vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
-            ).toBeLessThanOrEqual(1);
-          }
-          for (const control of summaryBarControls) {
-            const rect = control.getBoundingClientRect();
-            const centerY = rect.top + rect.height / 2;
-            expect(
-              Math.abs(centerY - summaryCenterY),
-              `${themeLabel} summary bar vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
+              Math.abs(centerY - firstCenterY),
+              `${themeLabel} vertical alignment for ${control.getAttribute("aria-label") ?? control.textContent}`,
             ).toBeLessThanOrEqual(1);
           }
 
@@ -8778,21 +8765,17 @@ describe("VibeBoardPage", () => {
           }
         }
 
-        // Narrow desktop widths (md=768px and 1024px): summary bar Auto-tag keeps its icon + text label without horizontal overflow.
+        // Narrow desktop widths (md=768px and 1024px): Auto-tag keeps its icon + text label without horizontal overflow.
         document.documentElement.classList.remove("dark");
         fixture.boardResult = AsyncResult.success(baseSnapshot);
         for (const desktopWidth of [768, 1024]) {
           await page.viewport(desktopWidth, 800);
           await render();
           const narrowDesktopHeader = container.querySelector<HTMLElement>("header")!;
-          const narrowSummaryBar = container.querySelector<HTMLElement>(
-            '[data-slot="vibe-board-summary-bar"]',
-          )!;
           expect(narrowDesktopHeader.scrollWidth).toBeLessThanOrEqual(
             narrowDesktopHeader.clientWidth,
           );
-          expect(narrowSummaryBar.scrollWidth).toBeLessThanOrEqual(narrowSummaryBar.clientWidth);
-          const narrowDesktopAutoTag = narrowSummaryBar.querySelector<HTMLButtonElement>(
+          const narrowDesktopAutoTag = narrowDesktopHeader.querySelector<HTMLButtonElement>(
             'button[aria-label="Auto-tag untagged items"]',
           )!;
           const autoTagRect = narrowDesktopAutoTag.getBoundingClientRect();
@@ -8800,7 +8783,7 @@ describe("VibeBoardPage", () => {
           expect(autoTagRect.width).toBeGreaterThan(56);
           expect(Math.abs(autoTagRect.height - 28)).toBeLessThanOrEqual(0.5);
           expect(autoTagRect.right).toBeLessThanOrEqual(
-            narrowSummaryBar.getBoundingClientRect().right + 0.5,
+            narrowDesktopHeader.getBoundingClientRect().right + 0.5,
           );
           expect(narrowDesktopAutoTag.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
         }
@@ -10670,16 +10653,21 @@ describe("VibeBoardPage", () => {
         await act(async () => light.click());
       }
 
-      // Desktop consolidation: Concurrent agents, Target grade, and Auto-tag live once in summary bar (not duplicated in header or models drawer).
+      // Desktop header preserves Concurrent agents, Target grade, and unique Release testid; models drawer never duplicates mobile switches/selects.
       const header = container.querySelector<HTMLElement>("header")!;
       const summaryBar = container.querySelector<HTMLElement>(
         '[data-slot="vibe-board-summary-bar"]',
       )!;
-      expect(header.querySelector('[aria-label="Concurrent agents"]')).toBeNull();
-      expect(header.querySelector('[aria-label="Target grade"]')).toBeNull();
-      expect(header.querySelector('button[aria-label="Auto-tag untagged items"]')).toBeNull();
-      expect(summaryBar.querySelectorAll('[aria-label="Concurrent agents"]')).toHaveLength(1);
-      expect(summaryBar.querySelectorAll('[aria-label="Target grade"]')).toHaveLength(1);
+      expect(header.querySelectorAll('[aria-label="Concurrent agents"]')).toHaveLength(1);
+      expect(header.querySelectorAll('[aria-label="Target grade"]')).toHaveLength(1);
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
+      expect(
+        header
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')
+          ?.getAttribute("aria-label"),
+      ).toContain("deploying");
 
       await act(async () =>
         summaryBar
@@ -10697,7 +10685,7 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
-    "keeps mobile status popover and nested three-dots menu host vitals interactive within viewport bounds in light and dark themes",
+    "keeps mobile status popover and nested three-dots menu host vitals interactive within viewport bounds and closes mobile popovers cleanly on resize to desktop",
     async () => {
       const { page } = await import("vite-plus/test/browser");
       await import("../../index.css");
@@ -10706,6 +10694,16 @@ describe("VibeBoardPage", () => {
         ...makeSnapshot({ status: "running", usesWorktrees: true, items: [] }),
         activeDeployCount: 1,
       });
+      fixture.boardTerminals = [
+        {
+          target: {
+            environmentId: ENV_ID,
+            threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+            terminalId: "term-1",
+          },
+          state: { hasRunningSubprocess: true },
+        },
+      ];
       fixture.primaryEnvironmentId = ENV_ID;
       fixture.hostVitalsByEnv.set(ENV_ID, {
         readAt: DateTime.makeUnsafe(0),
@@ -10719,12 +10717,12 @@ describe("VibeBoardPage", () => {
       const { render, unmount } = renderBoard(container);
       const hadDark = document.documentElement.classList.contains("dark");
       try {
-        await page.viewport(375, 812);
         for (const isDark of [false, true]) {
+          await page.viewport(375, 812);
           document.documentElement.classList.toggle("dark", isDark);
           await render();
 
-          // Status light popover stays strictly inside the 375px viewport.
+          // Status light popover stays strictly inside the 375px viewport and returns focus to status light after closing Release dialog.
           const light = container.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-status-light"]',
           )!;
@@ -10735,12 +10733,32 @@ describe("VibeBoardPage", () => {
           const statusRect = statusPopover.getBoundingClientRect();
           expect(statusRect.left).toBeGreaterThanOrEqual(0);
           expect(statusRect.right).toBeLessThanOrEqual(375.5);
-          await act(async () => light.click());
+          const openDeploymentsBtn = Array.from(
+            statusPopover.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((button) => button.textContent?.includes("Open deployments"))!;
+          await act(async () => openDeploymentsBtn.click());
+          const releaseCloseBtn = container.querySelector<HTMLButtonElement>(
+            '[role="dialog"][aria-label="Release & Deploy"] button',
+          )!;
+          await act(async () => releaseCloseBtn.click());
+          expect(document.activeElement).toBe(light);
 
-          // Nested StorageCleanupPopover inside three-dots menu opens cleanly and remains mounted.
+          // Resizing from mobile to desktop while the status popover is open closes it so it is never orphaned over the desktop header.
+          await act(async () => light.click());
+          expect(
+            document.querySelector('[data-testid="vibe-board-status-popover"]'),
+          ).not.toBeNull();
+          await page.viewport(1280, 800);
+          await render();
+          expect(document.querySelector('[data-testid="vibe-board-status-popover"]')).toBeNull();
+
+          // Back to 375px: nested StorageCleanupPopover inside three-dots menu opens cleanly and remains mounted.
+          await page.viewport(375, 812);
+          await render();
           const menuToggle = container.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-mobile-menu-toggle"]',
           )!;
+          expect(menuToggle.getAttribute("aria-label")).toContain("deploying");
           await act(async () => menuToggle.click());
           const menu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
           const menuRect = menu.getBoundingClientRect();
@@ -10754,7 +10772,19 @@ describe("VibeBoardPage", () => {
           expect(document.body.textContent).toContain("Free up storage space");
           await act(async () => storageTrigger.click());
 
+          // Toggling the project terminal from inside the mobile menu closes the menu cleanly.
+          const terminalToggle = menu.querySelector<HTMLButtonElement>(
+            'button[aria-label="Show project terminal"]',
+          )!;
+          await act(async () => terminalToggle.click());
+          expect(menuToggle.getAttribute("aria-expanded")).toBe("false");
+          const drawerHideBtn = container.querySelector<HTMLButtonElement>(
+            '[data-slot="vibe-board-terminal-drawer"] button[aria-label="Hide project terminal"]',
+          )!;
+          await act(async () => drawerHideBtn.click());
+
           // Opening Models & settings from the three-dots menu and clicking Hide restores focus to the menu button.
+          await act(async () => menuToggle.click());
           const modelsBtn = menu.querySelector<HTMLButtonElement>(
             'button[aria-label="Models and board settings"]',
           )!;
