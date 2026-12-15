@@ -39,11 +39,14 @@ import {
   normalizeWorktreePathKey,
   parseWorktreeList,
   prepareVibeMergeInWorktree,
+  prepareVibeReviewWorktree,
+  removeVibeReviewWorktree,
   restoreMissingVibeWorktree,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
   vibeBranchName,
   vibeItemIdSuffix,
+  vibeReviewWorktreePath,
   workspaceFingerprint,
   type VibeGitRunner,
 } from "./vibeGit.ts";
@@ -2621,4 +2624,148 @@ describe("helpers", () => {
       normalizeWorktreePathKey("\\\\server\\share\\worktrees\\vibe-1"),
     );
   });
+});
+
+describe("vibe pipeline git efficiency optimizations", () => {
+  it.effect(
+    "caches verified ensureVibeScratchExcluded entries via stat and re-verifies if info/exclude changes",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        let revParseCalls = 0;
+        const countingRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "rev-parse" && args.includes("info/exclude")) {
+              revParseCalls += 1;
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+
+        yield* ensureVibeScratchExcluded(countingRunner, worktree);
+        expect(revParseCalls).toBe(1);
+
+        // Second call sees unchanged stat (mtimeMs/size/ino) and avoids spawning git.
+        yield* ensureVibeScratchExcluded(countingRunner, worktree);
+        expect(revParseCalls).toBe(1);
+
+        // External edit removing the rule invalidates the stat cache and re-adds it.
+        const excludePath = git(
+          worktree,
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          "info/exclude",
+        );
+        NodeFS.writeFileSync(excludePath, "# cleared\n");
+        yield* ensureVibeScratchExcluded(countingRunner, worktree);
+        expect(revParseCalls).toBe(2);
+        expect(NodeFS.readFileSync(excludePath, "utf8")).toContain(".solla-cache/");
+      }),
+  );
+
+  it.effect(
+    "prepareVibeReviewWorktree skips teardown on fresh creation and refreshes existing review worktrees in place",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        write(repo, ".gitignore", "node_modules/\n");
+        NodeFS.mkdirSync(NodePath.join(repo, "node_modules", "sample-pkg"), { recursive: true });
+        write(repo, "node_modules/sample-pkg/index.js", "module.exports = 1;\n");
+        git(repo, "add", ".gitignore");
+        git(repo, "commit", "--message", "ignore node_modules");
+
+        const worktree = makeItemWorktree();
+        write(worktree, "app.txt", "round 1\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "round 1");
+        const commit1 = git(worktree, "rev-parse", "HEAD");
+
+        write(worktree, "app.txt", "round 2\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "round 2");
+        const commit2 = git(worktree, "rev-parse", "HEAD");
+
+        const reviewPath = vibeReviewWorktreePath(worktree, "item-fast-review")!;
+        const commands: Array<ReadonlyArray<string>> = [];
+        const recordingRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            commands.push(args);
+            return runner.run(cwd, args, options);
+          },
+        };
+
+        // Round 1 (fresh): no wasted `worktree remove` or `worktree prune`.
+        const round1 = yield* prepareVibeReviewWorktree(recordingRunner, {
+          repositoryRoot: repo,
+          worktreePath: reviewPath,
+          commit: commit1,
+          linkNodeModulesFrom: repo,
+        });
+        expect(round1.ok).toBe(true);
+        expect(commands.some((args) => args[0] === "worktree" && args[1] === "remove")).toBe(false);
+        expect(commands.some((args) => args[0] === "worktree" && args[1] === "prune")).toBe(false);
+        expect(NodeFS.readFileSync(NodePath.join(reviewPath, "app.txt"), "utf8")).toBe("round 1\n");
+        expect(NodeFS.existsSync(NodePath.join(reviewPath, "node_modules", "sample-pkg"))).toBe(
+          true,
+        );
+
+        // Leave untracked scratch file inside the review worktree, then refresh to commit2.
+        write(reviewPath, "reviewer-scratch.log", "temp\n");
+        commands.length = 0;
+        const round2 = yield* prepareVibeReviewWorktree(recordingRunner, {
+          repositoryRoot: repo,
+          worktreePath: reviewPath,
+          commit: commit2,
+          linkNodeModulesFrom: repo,
+        });
+        expect(round2.ok).toBe(true);
+        expect(commands.some((args) => args[0] === "worktree" && args[1] === "add")).toBe(false);
+        expect(commands.some((args) => args[0] === "checkout" && args.includes("--detach"))).toBe(
+          true,
+        );
+        expect(NodeFS.readFileSync(NodePath.join(reviewPath, "app.txt"), "utf8")).toBe("round 2\n");
+        expect(NodeFS.existsSync(NodePath.join(reviewPath, "reviewer-scratch.log"))).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(reviewPath, "node_modules", "sample-pkg"))).toBe(
+          true,
+        );
+
+        yield* removeVibeReviewWorktree(runner, { repositoryRoot: repo, worktreePath: reviewPath });
+      }),
+  );
+
+  it.effect(
+    "prepareVibeMergeInWorktree reuses the branch commit from ensureLocalBranch without duplicating rev-parse",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "app.txt", "clean merge\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "change");
+
+        let mainRevParseCount = 0;
+        const countingRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "rev-parse" && args.includes("refs/heads/main")) {
+              mainRevParseCount += 1;
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+
+        const prepared = yield* prepareVibeMergeInWorktree(countingRunner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+          title: "Reuse target commit",
+        });
+        expect(prepared.kind).toBe("clean");
+        expect(mainRevParseCount).toBe(1);
+      }),
+  );
 });

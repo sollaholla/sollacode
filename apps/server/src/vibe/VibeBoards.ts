@@ -2283,6 +2283,10 @@ export const make = Effect.gen(function* () {
 
   const reconcileResourceLeases: VibeBoardsShape["reconcileResourceLeases"] = () =>
     Effect.gen(function* () {
+      // Fast-path: when no leases exist anywhere in the store, skip sweeping,
+      // taking the global board mutation lock, and opening a write transaction.
+      const existingLeases = yield* store.listResourceLeases();
+      if (existingLeases.length === 0) return;
       yield* sweepUninspectedRestartLeases;
       const outcome = yield* withLock(
         Effect.gen(function* () {
@@ -6820,15 +6824,17 @@ export const make = Effect.gen(function* () {
       }
       const context = yield* requireProject(input.projectId);
       const board = yield* ensureBoard(input.projectId);
-      const latestModel = yield* store
-        .latestProjectModelSelection(input.projectId)
-        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
-      const modelSelection =
+      let modelSelection: ModelSelection | null =
         input.modelSelection ??
         board.modelSelection ??
         context.defaultModelSelection ??
-        board.advisorModelSelection ??
-        Option.getOrNull(latestModel);
+        board.advisorModelSelection;
+      if (modelSelection === null) {
+        const latestModel = yield* store
+          .latestProjectModelSelection(input.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+        modelSelection = Option.getOrNull(latestModel);
+      }
       if (modelSelection === null) {
         return yield* new VibeInvalidRequestError({
           detail: "Choose a Builder or Advisor model on the Vibe board before using Auto intake.",
@@ -6841,6 +6847,45 @@ export const make = Effect.gen(function* () {
         input.attachments,
       );
       recordIntakeAttachments(attachments);
+
+      // Preload a compact list of open board items so the intake agent can route
+      // directly in a single LLM turn without an extra `get_board` round-trip.
+      const openStatuses = [
+        "working",
+        "reviewing",
+        "waiting-resource",
+        "merging",
+        "ready-to-release",
+        "needs-you",
+        "queued",
+      ] as const;
+      const openItemRecords = yield* store
+        .listProjectItemsByStatus(input.projectId, [...openStatuses])
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+      const statusOrder = new Map<string, number>(
+        openStatuses.map((status, index) => [status, index]),
+      );
+      const orderedOpenItems = [...openItemRecords].toSorted(
+        (left, right) =>
+          (statusOrder.get(left.status) ?? 99) - (statusOrder.get(right.status) ?? 99) ||
+          left.position - right.position,
+      );
+      const INTAKE_OPEN_ITEMS_LIMIT = 25;
+      const preloadedOpenItems = orderedOpenItems
+        .slice(0, INTAKE_OPEN_ITEMS_LIMIT)
+        .map((entry) => ({
+          itemId: entry.itemId,
+          status: entry.status,
+          title: entry.title,
+          itemType: entry.itemType ?? null,
+          priority: entry.priority ?? null,
+          tags: entry.tags ?? [],
+          workerThreadId: entry.workerThreadId,
+        }));
+      const openItemsTruncatedCount = Math.max(
+        0,
+        orderedOpenItems.length - preloadedOpenItems.length,
+      );
 
       const keep = input.keepWorktree ?? (yield* defaultRetention(board));
       const threadId = ThreadId.make(
@@ -6887,6 +6932,8 @@ export const make = Effect.gen(function* () {
               prompt,
               attachments: attachments.map((entry) => ({ id: entry.id, name: entry.name })),
               allowedTags: resolveVibeAllowedTags(board.allowedTags),
+              openItems: preloadedOpenItems,
+              openItemsTruncatedCount,
             }),
             inputOrigin: "agent-loop",
             attachments: [...attachments],
@@ -6906,7 +6953,7 @@ export const make = Effect.gen(function* () {
           ),
         );
 
-      if (input.keepWorktree !== undefined) {
+      if (input.keepWorktree !== undefined && board.keepWorktreeDefault !== input.keepWorktree) {
         yield* updateBoard({ projectId: input.projectId, keepWorktreeDefault: input.keepWorktree });
       }
       return { threadId };
