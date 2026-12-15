@@ -399,6 +399,10 @@
       "types": "./src/state/vibeBoardStatus.ts",
       "default": "./src/state/vibeBoardStatus.ts"
     },
+    "./state/vibe-schedule": {
+      "types": "./src/state/vibeSchedule.ts",
+      "default": "./src/state/vibeSchedule.ts"
+    },
     "./files/file-path": {
       "types": "./src/files/filePath.ts",
       "default": "./src/files/filePath.ts"

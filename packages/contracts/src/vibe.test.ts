@@ -11,11 +11,14 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeItemAttestInput,
+  VibeItemCreateInput,
   VibeItemMoveInput,
+  VibeItemSchedule,
   VibeItemStartInput,
   VibeItemStatus,
   VibeItemSteerInput,
   VibeItemSteerResult,
+  VibeItemUpdateInput,
   VibeKnownItemStatus,
   VibeReleasePreviewResult,
   VibeReviewEvidence,
@@ -434,5 +437,79 @@ describe("Vibe forward-compatible item status decoding", () => {
     });
 
     expect(preview.stagedItems[0]?.status).toBe("waiting-approval");
+  });
+});
+
+describe("Vibe item schedule contracts", () => {
+  const decodeSchedule = Schema.decodeUnknownSync(VibeItemSchedule);
+  const decodeCreate = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdate = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+  it("decodes one-time, interval, daily, weekly, and cron schedules", () => {
+    expect(decodeSchedule({ kind: "once", runAt: "2026-12-20T14:00:00.000Z" })).toEqual({
+      kind: "once",
+      runAt: "2026-12-20T14:00:00.000Z",
+    });
+
+    expect(
+      decodeSchedule({
+        kind: "interval",
+        everyMinutes: 60,
+        startAt: "2026-12-20T14:00:00.000Z",
+        enabled: true,
+      }),
+    ).toEqual({
+      kind: "interval",
+      everyMinutes: 60,
+      startAt: "2026-12-20T14:00:00.000Z",
+      enabled: true,
+    });
+
+    expect(
+      decodeSchedule({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" }),
+    ).toEqual({ kind: "daily", hour: 9, minute: 30, timezone: "America/New_York" });
+
+    expect(
+      decodeSchedule({
+        kind: "weekly",
+        weekdays: [1, 3, 5],
+        hour: 8,
+        minute: 0,
+        timezone: "UTC",
+        enabled: false,
+      }),
+    ).toEqual({
+      kind: "weekly",
+      weekdays: [1, 3, 5],
+      hour: 8,
+      minute: 0,
+      timezone: "UTC",
+      enabled: false,
+    });
+
+    expect(decodeSchedule({ kind: "cron", expression: "0 9 * * 1-5", timezone: "UTC" })).toEqual({
+      kind: "cron",
+      expression: "0 9 * * 1-5",
+      timezone: "UTC",
+    });
+  });
+
+  it("rejects out-of-range schedule fields and supports null clearing in update", () => {
+    expect(() => decodeSchedule({ kind: "interval", everyMinutes: 0 })).toThrow();
+    expect(() => decodeSchedule({ kind: "daily", hour: 24, minute: 0, timezone: "UTC" })).toThrow();
+    expect(() =>
+      decodeSchedule({ kind: "weekly", weekdays: [], hour: 9, minute: 0, timezone: "UTC" }),
+    ).toThrow();
+
+    const created = decodeCreate({
+      projectId: "proj-acme",
+      title: "Weekly audit",
+      description: "Audit dependencies",
+      schedule: { kind: "weekly", weekdays: [1], hour: 9, minute: 0, timezone: "UTC" },
+    });
+    expect(created.schedule?.kind).toBe("weekly");
+
+    const cleared = decodeUpdate({ itemId: "item-1", schedule: null });
+    expect(cleared.schedule).toBeNull();
   });
 });

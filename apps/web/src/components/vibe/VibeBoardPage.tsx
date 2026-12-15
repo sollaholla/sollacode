@@ -32,6 +32,13 @@ import {
   resolveVibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
 import {
+  createDefaultVibeScheduleDraft,
+  draftToVibeSchedule,
+  getVibeItemSchedulePresentation,
+  type VibeScheduleDraft,
+} from "@t3tools/client-runtime/state/vibe-schedule";
+import { isVibeItemHeldBySchedule } from "@t3tools/shared/vibeSchedule";
+import {
   isVibeTagThreadId,
   ProviderDriverKind,
   VIBE_DEFAULT_RELEASE_APPROVAL,
@@ -112,6 +119,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  ClockIcon,
   CloudUploadIcon,
   CompassIcon,
   EllipsisIcon,
@@ -127,6 +135,7 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  RepeatIcon,
   RocketIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
@@ -247,6 +256,7 @@ import {
   type VibeItemSteerOutcome,
 } from "./VibeItemSteerControl";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
+import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -1092,6 +1102,7 @@ function VibeItemCard({
   dragHandleLabel,
   mobileActions,
   mergeHoldTooltip,
+  scheduleNowMs,
   isOverlay,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -1118,9 +1129,11 @@ function VibeItemCard({
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly mergeHoldTooltip?: string | null | undefined;
+  readonly scheduleNowMs?: number | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
   const steer = useVibeItemSteer({ item, onSteer: isOverlay ? undefined : onSteer });
+  const scheduleInfo = getVibeItemSchedulePresentation(item, scheduleNowMs ?? Date.now());
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
     latestReview &&
@@ -1239,6 +1252,33 @@ function VibeItemCard({
         ) : null}
       </div>
 
+      {scheduleInfo.hasSchedule && scheduleInfo.badgeLabel ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <span
+            data-testid={`vibe-item-schedule-${item.itemId}`}
+            data-schedule-held={scheduleInfo.isFutureHeld ? "true" : undefined}
+            title={scheduleInfo.fullTooltip ?? undefined}
+            className={cn(
+              "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none",
+              scheduleInfo.isPaused
+                ? "border-border bg-muted/70 text-muted-foreground"
+                : scheduleInfo.isDueNow
+                  ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
+                  : "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+            )}
+          >
+            {scheduleInfo.isPaused ? (
+              <PauseIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            ) : scheduleInfo.isRecurring ? (
+              <RepeatIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 truncate">{scheduleInfo.badgeLabel}</span>
+          </span>
+        </div>
+      ) : null}
+
       {hasTagRow ? (
         <div className="flex flex-wrap items-center gap-1">
           {item.priority ? (
@@ -1354,7 +1394,9 @@ function VibeItemCard({
           ? "border-primary/60 bg-card shadow-lg"
           : selected
             ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
-            : "border-border/80 hover:border-primary/40 hover:shadow-xs",
+            : scheduleInfo.isFutureHeld
+              ? "border-dashed border-indigo-500/35 bg-indigo-500/[0.025] hover:border-indigo-500/55 hover:shadow-xs dark:bg-indigo-500/[0.04]"
+              : "border-border/80 hover:border-primary/40 hover:shadow-xs",
       )}
     >
       <div className="flex min-w-0 items-start gap-1.5">
@@ -1498,7 +1540,7 @@ function VibeItemCard({
                     }
                   >
                     <PlayIcon className="size-2.5" aria-hidden="true" />
-                    Start
+                    {scheduleInfo.isFutureHeld ? "Start now" : "Start"}
                     <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
                   </MenuTrigger>
                   <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
@@ -1538,7 +1580,7 @@ function VibeItemCard({
                   }}
                 >
                   <PlayIcon className="size-2.5" aria-hidden="true" />
-                  Start
+                  {scheduleInfo.isFutureHeld ? "Start now" : "Start"}
                 </Button>
               ) : onStop ? (
                 <Button
@@ -1584,6 +1626,7 @@ function SortableQueuedCard({
   onSwapStart,
   onSteer,
   mobileActions,
+  scheduleNowMs,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly item: VibeItem;
@@ -1601,6 +1644,7 @@ function SortableQueuedCard({
   readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly scheduleNowMs?: number | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.itemId,
@@ -1639,6 +1683,7 @@ function SortableQueuedCard({
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
+        scheduleNowMs={scheduleNowMs}
       />
     </div>
   );
@@ -2553,6 +2598,11 @@ export function VibeBoardPage({
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
+  const [newScheduleOpen, setNewScheduleOpen] = useState(false);
+  const [newScheduleDraft, setNewScheduleDraft] = useState<VibeScheduleDraft>(() =>
+    createDefaultVibeScheduleDraft(Date.now()),
+  );
+  const [scheduleClockMs, setScheduleClockMs] = useState(() => Date.now());
   const [newAttachments, setNewAttachments] = useState<ReadonlyArray<VibeDraftAttachment>>([]);
   const newAttachmentsRef = useRef(newAttachments);
   const draftAttachmentGenerationRef = useRef(0);
@@ -3642,9 +3692,34 @@ export function VibeBoardPage({
     }
   }
 
+  const hasAnyScheduledItem = useMemo(
+    () => (snapshot?.items ?? []).some((entry) => entry.schedule != null),
+    [snapshot?.items],
+  );
+  useEffect(() => {
+    if (!hasAnyScheduledItem) return;
+    setScheduleClockMs(Date.now());
+    const timer = window.setInterval(() => setScheduleClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyScheduledItem]);
+
+  const scheduledQueuedCount = useMemo(
+    () => columns.queued.filter((entry) => isVibeItemHeldBySchedule(entry, scheduleClockMs)).length,
+    [columns.queued, scheduleClockMs],
+  );
+
   async function handleCreateItem() {
     const trimmed = newTitle.trim();
     if (!trimmed || creatingRef.current) return;
+    let resolvedSchedule: VibeItem["schedule"] | undefined;
+    if (newScheduleDraft.mode !== "none") {
+      const converted = draftToVibeSchedule(newScheduleDraft, new Date().toISOString());
+      if (!converted.ok) {
+        setCreateError(converted.error);
+        return;
+      }
+      resolvedSchedule = converted.schedule;
+    }
     draftAttachmentGenerationRef.current += 1;
     creatingRef.current = true;
     setCreating(true);
@@ -3663,6 +3738,7 @@ export function VibeBoardPage({
           ...(newAttachments.length > 0
             ? { attachments: newAttachments.map((entry) => entry.upload) }
             : {}),
+          ...(resolvedSchedule != null ? { schedule: resolvedSchedule } : {}),
         },
       });
       if (result._tag === "Failure") {
@@ -3674,6 +3750,8 @@ export function VibeBoardPage({
       setNewItemType(null);
       setNewPriority(null);
       setNewTags([]);
+      setNewScheduleOpen(false);
+      setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()));
       clearNewAttachments();
       setCreateOpen(false);
     } finally {
@@ -6070,6 +6148,16 @@ export function VibeBoardPage({
                           <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
                             {columns.queued.length}
                           </span>
+                          {scheduledQueuedCount > 0 ? (
+                            <span
+                              data-slot="vibe-queue-scheduled-count"
+                              title="Scheduled tickets are held out of automatic dequeue until their scheduled time arrives"
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-indigo-700 dark:text-indigo-300"
+                            >
+                              <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              {scheduledQueuedCount}
+                            </span>
+                          ) : null}
                         </div>
                         <div className="flex items-center gap-1.5">
                           <Tooltip>
@@ -6255,13 +6343,16 @@ export function VibeBoardPage({
                           !itemHeld && slotsFull && swappableActiveItems.length > 0;
                         const startDisabled =
                           itemHeld || itemBusy || (slotsFull && swappableActiveItems.length === 0);
+                        const isFutureScheduled = isVibeItemHeldBySchedule(item, scheduleClockMs);
                         const startTooltip = itemHeld
                           ? namedHoldMessage
                           : slotsFull && swappableActiveItems.length === 0
                             ? "All agent slots are currently busy with items that cannot be swapped."
                             : slotsFull
                               ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
-                              : "Start this item now";
+                              : isFutureScheduled
+                                ? "Start immediately ahead of schedule"
+                                : "Start this item now";
                         return (
                           <SortableQueuedCard
                             key={item.itemId}
@@ -6291,6 +6382,7 @@ export function VibeBoardPage({
                             }
                             onSteer={(message) => handleSteerItem(item, message)}
                             mobileActions={queuedMobileActions}
+                            scheduleNowMs={scheduleClockMs}
                           />
                         );
                       })}
@@ -8426,6 +8518,78 @@ export function VibeBoardPage({
                     </div>
                   ) : null}
                 </div>
+
+                {/* Optional schedule / recurrence */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <ClockIcon className="size-3 text-muted-foreground" aria-hidden="true" />
+                      Schedule
+                    </span>
+                    <button
+                      type="button"
+                      data-slot="vibe-create-schedule-toggle"
+                      aria-expanded={newScheduleOpen}
+                      onClick={() => {
+                        setNewScheduleOpen((prev) => {
+                          const next = !prev;
+                          if (next && newScheduleDraft.mode === "none") {
+                            setNewScheduleDraft((current) => ({ ...current, mode: "once" }));
+                          }
+                          return next;
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                    >
+                      {newScheduleOpen
+                        ? "Hide"
+                        : newScheduleDraft.mode === "none"
+                          ? "Schedule or repeat…"
+                          : "Edit schedule"}
+                    </button>
+                  </div>
+                  {newScheduleOpen ? (
+                    <VibeScheduleEditor
+                      draft={newScheduleDraft}
+                      onChange={setNewScheduleDraft}
+                      disabled={creating}
+                      compact
+                    />
+                  ) : newScheduleDraft.mode !== "none" ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/[0.06] px-2.5 py-1.5 text-[11px] text-indigo-800 dark:text-indigo-200">
+                      <span className="truncate">
+                        {(() => {
+                          const res = draftToVibeSchedule(
+                            newScheduleDraft,
+                            new Date().toISOString(),
+                          );
+                          if (!res.ok) return res.error;
+                          const info = getVibeItemSchedulePresentation(
+                            {
+                              status: "queued",
+                              startedAt: null,
+                              workerThreadId: null,
+                              schedule: res.schedule,
+                              nextRunAt: res.nextRunAt,
+                              lastTriggeredAt: null,
+                            },
+                            Date.now(),
+                          );
+                          return info.fullTooltip ?? "Scheduled";
+                        })()}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewScheduleDraft(createDefaultVibeScheduleDraft(Date.now()))
+                        }
+                        className="shrink-0 font-medium underline underline-offset-2"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             )}
           </DialogPanel>
@@ -8463,8 +8627,16 @@ export function VibeBoardPage({
                   disabled={creating || newTitle.trim().length === 0}
                   onClick={() => void handleCreateItem()}
                 >
-                  <PlusIcon className="size-3.5" />
-                  {creating ? "Adding…" : "Add to queue"}
+                  {newScheduleDraft.mode !== "none" ? (
+                    <ClockIcon className="size-3.5" />
+                  ) : (
+                    <PlusIcon className="size-3.5" />
+                  )}
+                  {creating
+                    ? "Adding…"
+                    : newScheduleDraft.mode !== "none"
+                      ? "Schedule item"
+                      : "Add to queue"}
                 </Button>
               )}
             </div>

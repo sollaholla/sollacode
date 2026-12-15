@@ -302,11 +302,22 @@ function VibeProjectCard({
       )}
 
       <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
-        <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
+        <div
+          className="rounded-lg bg-muted/45 px-1.5 py-1.5"
+          title={
+            (board?.counts.scheduled ?? 0) > 0
+              ? `${board?.counts.scheduled} scheduled for later`
+              : undefined
+          }
+        >
           <div className="tabular-nums font-semibold text-foreground">
             {board?.counts.queued ?? 0}
           </div>
-          <div className="text-[10px] text-muted-foreground">Queue</div>
+          <div className="text-[10px] text-muted-foreground">
+            {(board?.counts.scheduled ?? 0) > 0
+              ? `Queue (${board?.counts.scheduled} sched.)`
+              : "Queue"}
+          </div>
         </div>
         <div
           className={cn(

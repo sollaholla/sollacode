@@ -1460,3 +1460,179 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "vibe_board exposes and updates schedule fields across create_item, update_item, get_board, and get_item_detail",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-sched-mcp");
+      const itemId = VibeItemId.make("item-sched-mcp");
+      let currentItem: VibeItem = {
+        itemId,
+        projectId,
+        title: "Daily audit",
+        description: "Audit logs daily",
+        status: "queued",
+        position: 1,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 0,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        itemType: "chore",
+        priority: "medium",
+        tags: ["infra" as never],
+        attachments: [],
+        schedule: { kind: "daily", hour: 9, minute: 0, timezone: "UTC" },
+        nextRunAt: "2026-12-16T09:00:00.000Z" as never,
+        lastTriggeredAt: null,
+        scheduleRunCount: 0,
+        createdAt: "2026-12-15T10:00:00.000Z",
+        updatedAt: "2026-12-15T10:00:00.000Z",
+        startedAt: null,
+        completedAt: null,
+      };
+      const baseBoard = {
+        projectId,
+        status: "running" as const,
+        maxConcurrentAgents: 2,
+        targetGrade: "A" as const,
+        maxReviewRounds: 6,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "auto" as const,
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
+        deployMode: "manual" as const,
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        allowedTags: null,
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-15T00:00:00.000Z",
+      };
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("thread-owner-1"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          createItem: (input) =>
+            Effect.sync(() => {
+              currentItem = {
+                ...currentItem,
+                title: input.title,
+                description: input.description,
+                schedule: input.schedule ?? null,
+                nextRunAt:
+                  input.schedule && input.schedule.enabled !== false
+                    ? ("2026-12-16T09:00:00.000Z" as never)
+                    : null,
+              };
+              return currentItem;
+            }),
+          updateItem: (input) =>
+            Effect.sync(() => {
+              currentItem = {
+                ...currentItem,
+                ...(input.schedule !== undefined
+                  ? {
+                      schedule: input.schedule,
+                      nextRunAt:
+                        input.schedule && input.schedule.enabled !== false
+                          ? ("2026-12-17T10:30:00.000Z" as never)
+                          : null,
+                    }
+                  : {}),
+              };
+              return currentItem;
+            }),
+          snapshot: () =>
+            Effect.succeed({
+              board: baseBoard,
+              items: [currentItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
+          itemDetail: () =>
+            Effect.succeed({
+              item: currentItem,
+              notes: [],
+              reviews: [],
+            }),
+        }),
+      );
+
+      const created = yield* handleVibeBoard({
+        action: "create_item",
+        title: "Daily audit",
+        description: "Audit logs daily",
+        schedule: { kind: "daily", hour: 9, minute: 0, timezone: "UTC" },
+      }).pipe(Effect.provide(layer));
+      assert.include(created.detail, "Scheduled");
+      assert.strictEqual(created.item?.schedule?.kind, "daily");
+      assert.strictEqual(created.item?.nextRunAt, "2026-12-16T09:00:00.000Z");
+
+      const board = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+      assert.strictEqual(board.board?.items[0]?.schedule?.kind, "daily");
+      assert.strictEqual(board.board?.items[0]?.nextRunAt, "2026-12-16T09:00:00.000Z");
+
+      const paused = yield* handleVibeBoard({
+        action: "update_item",
+        itemId,
+        schedule: { kind: "daily", hour: 9, minute: 0, timezone: "UTC", enabled: false },
+      }).pipe(Effect.provide(layer));
+      assert.include(paused.detail, "schedule paused");
+      assert.strictEqual(paused.item?.schedule?.enabled, false);
+      assert.strictEqual(paused.item?.nextRunAt, null);
+
+      const detail = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(detail.itemDetail?.item.schedule?.enabled, false);
+
+      const cleared = yield* handleVibeBoard({
+        action: "update_item",
+        itemId,
+        schedule: null,
+      }).pipe(Effect.provide(layer));
+      assert.include(cleared.detail, "schedule cleared");
+      assert.strictEqual(cleared.item?.schedule, null);
+    }),
+);
