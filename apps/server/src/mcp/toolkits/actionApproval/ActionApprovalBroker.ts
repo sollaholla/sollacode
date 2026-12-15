@@ -30,6 +30,7 @@ type BrokerEntry = PendingApproval | RetiredApproval;
 
 const MAX_RETIRED_APPROVALS = 256;
 const MAX_APPROVED_FINGERPRINTS = 256;
+const MAX_CLAIMED_NUDGES = 256;
 
 type OpenFingerprint = {
   readonly threadId: ThreadId;
@@ -79,6 +80,20 @@ export class ActionApprovalBroker extends Context.Service<
       readonly fingerprint: string;
       readonly workStartedAt: string;
     }) => Effect.Effect<boolean>;
+    /**
+     * Records a one-shot nudge for a thread (such as telling an agent to try
+     * clicking through an existing Google session before asking the person).
+     * Returns `true` the first time the key is seen and `false` thereafter so
+     * a repeat request escalates instead of looping.
+     */
+    readonly claimNudge: (input: {
+      readonly threadId: ThreadId;
+      readonly key: string;
+    }) => Effect.Effect<boolean>;
+    readonly clearNudge: (input: {
+      readonly threadId: ThreadId;
+      readonly key: string;
+    }) => Effect.Effect<void>;
   }
 >()("t3/mcp/toolkits/actionApproval/ActionApprovalBroker") {}
 
@@ -90,6 +105,7 @@ const make = Effect.fn("ActionApprovalBroker.make")(function* () {
   const fingerprintByRequest = new Map<ApprovalRequestId, OpenFingerprint>();
   // Fingerprint key -> the work an approval of it belongs to, oldest first.
   const approvedWorkByFingerprint = new Map<string, string>();
+  const claimedNudges = new Set<string>();
 
   const forgetFingerprint = (requestId: ApprovalRequestId) => {
     const open = fingerprintByRequest.get(requestId);
@@ -212,6 +228,29 @@ const make = Effect.fn("ActionApprovalBroker.make")(function* () {
     });
   });
 
+  const claimNudge: ActionApprovalBroker["Service"]["claimNudge"] = Effect.fn(
+    "ActionApprovalBroker.claimNudge",
+  )(function* (input) {
+    return yield* Effect.sync(() => {
+      const key = fingerprintKey(input.threadId, input.key);
+      if (claimedNudges.has(key)) return false;
+      claimedNudges.add(key);
+      for (const oldest of claimedNudges) {
+        if (claimedNudges.size <= MAX_CLAIMED_NUDGES) break;
+        claimedNudges.delete(oldest);
+      }
+      return true;
+    });
+  });
+
+  const clearNudge: ActionApprovalBroker["Service"]["clearNudge"] = Effect.fn(
+    "ActionApprovalBroker.clearNudge",
+  )(function* (input) {
+    yield* Effect.sync(() => {
+      claimedNudges.delete(fingerprintKey(input.threadId, input.key));
+    });
+  });
+
   return ActionApprovalBroker.of({
     register,
     resolve,
@@ -219,6 +258,8 @@ const make = Effect.fn("ActionApprovalBroker.make")(function* () {
     rememberOpen,
     findOpen,
     wasApproved,
+    claimNudge,
+    clearNudge,
   });
 });
 

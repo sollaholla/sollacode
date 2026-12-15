@@ -136,6 +136,8 @@ const run = (
           }),
         findOpen: ({ fingerprint }) => Effect.succeed(openByFingerprint.get(fingerprint) ?? null),
         wasApproved: () => Effect.succeed(false),
+        claimNudge: () => Effect.succeed(true),
+        clearNudge: () => Effect.void,
       }),
     ),
     Effect.provide(ServerSettingsService.layerTest({ agentModeAnswers })),

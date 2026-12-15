@@ -46,7 +46,7 @@ export function buildResponseRequestNudgePrompt(input: {
   const toolLines = [
     "- Multiple-choice, multi-select, or free-text question card: prefer your provider's native structured question tool when available (for example `AskUserQuestion`, `ask_question`, or `request_user_input`). If a native question tool is missing or unsupported in this session, fall back to the Solla host tool `ask_user_question` so the user still gets clean selectable options or a focused prompt card.",
     "- Action approval card: call `request_action_approval` when you need confirmation or corrections before a consequential external action (sending an email/message, posting/publishing, making a purchase, or changing an account), with the exact destination and content in `preview`.",
-    '- Browser sign-in / credential card: call `preview_request_credentials` on the open sign-in tab when the user needs to sign in, enter a password/username/code, enable passkeys, or complete a manual/Google login (`kind: "password" | "username" | "code" | "passkey" | "person"`).',
+    '- Browser sign-in / credential card: if the browser profile already has a signed-in Google session on a Google sign-in / "Continue with Google" flow, try clicking through the account chooser / Continue flow first; otherwise call `preview_request_credentials` on the open sign-in tab when the user needs to sign in, enter a password/username/code, enable passkeys, or complete a manual/Google login (`kind: "password" | "username" | "code" | "passkey" | "person"`).',
     ...(input.isCustomAgent === true
       ? [
           '- Waiting-on-you blocker card: call `agent_workspace` with `action: "report_blocker"` (include `blockerUrl` and `blockerDetail`) when work is blocked on a standing user action.',

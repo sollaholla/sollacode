@@ -1732,6 +1732,78 @@ describe("PreviewManager", () => {
   );
 
   effectIt.effect(
+    "reports googleSessionPresent in automationStatus without exposing cookie values",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const secretCookieValue = "super-secret-google-sid-value";
+          const makeGuestWithCookies = (
+            id: number,
+            cookies: ReadonlyArray<{ name: string; domain: string; value: string }>,
+          ) =>
+            ({
+              id,
+              isDestroyed: () => false,
+              getType: () => "webview",
+              getURL: () => "https://accounts.google.com/o/oauth2/v2/auth?client_id=acme",
+              getTitle: () => "Sign in - Google Accounts",
+              isLoading: () => false,
+              isDevToolsOpened: () => false,
+              getZoomFactor: () => 1,
+              setZoomFactor: vi.fn(),
+              setBackgroundThrottling: vi.fn(),
+              invalidate: vi.fn(),
+              executeJavaScript: vi.fn(async () => ({ width: 1280, height: 800 })),
+              session: {
+                storagePath: `/tmp/partitions/t3code-preview-guest-${id}`,
+                cookies: {
+                  get: vi.fn(async () => cookies),
+                },
+              },
+              on: vi.fn(),
+              once: vi.fn(),
+              off: vi.fn(),
+              ipc: { on: vi.fn(), off: vi.fn() },
+              send: webviewSend,
+              navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+              setWindowOpenHandler: vi.fn(),
+              debugger: {
+                isAttached: () => false,
+                attach: vi.fn(),
+                detach: vi.fn(),
+                sendCommand: vi.fn(async () => ({})),
+                on: vi.fn(),
+                off: vi.fn(),
+              },
+            }) as unknown as Electron.WebContents;
+
+          const signedInGuest = makeGuestWithCookies(61, [
+            { name: "SID", domain: ".google.com", value: secretCookieValue },
+          ]);
+          const signedOutGuest = makeGuestWithCookies(62, [
+            { name: "NID", domain: ".google.com", value: "anon" },
+          ]);
+          fromId.mockImplementation((id) =>
+            id === 61 ? signedInGuest : id === 62 ? signedOutGuest : null,
+          );
+
+          yield* manager.createTab("tab_google_signed_in");
+          yield* manager.registerWebview("tab_google_signed_in", 61);
+          yield* manager.createTab("tab_google_signed_out");
+          yield* manager.registerWebview("tab_google_signed_out", 62);
+
+          const signedInStatus = yield* manager.automationStatus("tab_google_signed_in");
+          expect(signedInStatus.googleSessionPresent).toBe(true);
+          expect(Object.values(signedInStatus)).not.toContain(secretCookieValue);
+          expect(Object.keys(signedInStatus)).not.toContain("cookies");
+
+          const signedOutStatus = yield* manager.automationStatus("tab_google_signed_out");
+          expect(signedOutStatus.googleSessionPresent).toBeUndefined();
+        }),
+      ),
+  );
+
+  effectIt.effect(
     "foregrounds every live tab immediately and releases the fleet one minute after activity",
     () =>
       withManager((manager) =>
