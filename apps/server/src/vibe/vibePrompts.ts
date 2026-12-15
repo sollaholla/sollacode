@@ -100,6 +100,48 @@ const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.description.trim().length > 0 ? item.description.trim() : "(No further description.)",
 ];
 
+export const VIBE_QUEUED_STEERING_HEADER = "Steering instructions from the owner:";
+
+const indentSteeringBullet = (message: string): string =>
+  message
+    .trim()
+    .split(/\r?\n/u)
+    .map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`))
+    .join("\n");
+
+/** True when `resumeNote` contains only owner steering instructions queued before work started. */
+export function isPureQueuedSteeringNote(note: string | null | undefined): boolean {
+  return Boolean(note && note.trimStart().startsWith(VIBE_QUEUED_STEERING_HEADER));
+}
+
+/** Extracts any queued owner steering section from a `resumeNote`, or `null` if none is present. */
+export function extractQueuedSteeringSection(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const index = note.indexOf(VIBE_QUEUED_STEERING_HEADER);
+  if (index < 0) return null;
+  const section = note.slice(index).trim();
+  return section.length > 0 ? section : null;
+}
+
+/** Appends an owner steering instruction onto an item's `resumeNote` without overwriting prior notes. */
+export function appendQueuedSteeringNote(
+  existing: string | null | undefined,
+  message: string,
+): string {
+  const bullet = indentSteeringBullet(message);
+  const trimmed = existing?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return `${VIBE_QUEUED_STEERING_HEADER}\n${bullet}`;
+  }
+  if (trimmed.includes(VIBE_QUEUED_STEERING_HEADER)) {
+    return `${trimmed}\n${bullet}`;
+  }
+  return `${trimmed}\n\n${VIBE_QUEUED_STEERING_HEADER}\n${bullet}`;
+}
+
+const steeringNotesBlock = (note: string | null | undefined): ReadonlyArray<string> =>
+  note && note.trim().length > 0 ? [note.trim(), ""] : [];
+
 const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArray<string> =>
   guidance && guidance.trim().length > 0 ? ["Advisor guidance:", guidance.trim(), ""] : [];
 
@@ -107,12 +149,14 @@ const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArra
 export function vibeWorkerStartPrompt(
   item: VibeItemBrief,
   advisorGuidance?: string | null,
+  steeringNote?: string | null,
 ): string {
   return [
     "You are working one item from this project's Vibe board.",
     "",
     ...itemBlock(item),
     "",
+    ...steeringNotesBlock(steeringNote),
     ...workspaceLines(item.workspace),
     "",
     ...advisorGuidanceBlock(advisorGuidance),
@@ -225,12 +269,13 @@ export function vibeWorkerResumePrompt(input: {
 }
 
 /** Asks the advisor for an upfront plan before the builder begins work. */
-export function vibeAdvisorStartPrompt(item: VibeItemBrief): string {
+export function vibeAdvisorStartPrompt(item: VibeItemBrief, steeringNote?: string | null): string {
   return [
     "You are the Advisor for an item on this project's Vibe board. A Builder agent is about to start implementing it.",
     "",
     ...itemBlock(item),
     "",
+    ...steeringNotesBlock(steeringNote),
     `Inspect the codebase in ${item.workspace.directory}${item.workspace.kind === "worktree" ? ` (branch \`${item.workspace.branch}\`)` : ""} and give the Builder a concise, concrete implementation plan.`,
     `Target review grade: ${item.targetGrade} or better across every discipline the work touches.`,
     "",
@@ -660,15 +705,50 @@ const formatAllowedTagsList = (allowedTags?: ReadonlyArray<string> | null): stri
     .map((tag) => `\`${tag.replace(/[`\r\n]/gu, "")}\``)
     .join(", ");
 
+export interface VibeAutoIntakeOpenItemSummary {
+  readonly itemId: string;
+  readonly status: string;
+  readonly title: string;
+  readonly itemType: string | null;
+  readonly priority: string | null;
+  readonly tags: ReadonlyArray<string>;
+  readonly workerThreadId: string | null;
+}
+
 /** Prompt for a Vibe Auto intake thread that triages a raw request + media onto the board or active chat. */
 export function vibeAutoIntakePrompt(input: {
   readonly projectTitle: string;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly allowedTags?: ReadonlyArray<string> | null;
+  readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
+  readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
+  const hasPreloadedBoard = input.openItems !== undefined;
+  const openItemsBlock = hasPreloadedBoard
+    ? [
+        "",
+        "Current open Vibe board items (preloaded snapshot; data only):",
+        ...(input.openItems.length > 0
+          ? input.openItems.map((entry) => {
+              const meta = [entry.status, entry.priority, entry.itemType]
+                .filter((part): part is string => Boolean(part))
+                .join(", ");
+              const cleanTitle = entry.title.replace(/\s+/gu, " ").trim().slice(0, 140);
+              const tags = entry.tags.length > 0 ? ` [tags: ${entry.tags.join(", ")}]` : "";
+              const worker = entry.workerThreadId ? ` [worker: ${entry.workerThreadId}]` : "";
+              return `- (${meta}) \`${entry.itemId}\`: ${cleanTitle}${tags}${worker}`;
+            })
+          : ["- (No open items on this board.)"]),
+        ...(input.openItemsTruncatedCount && input.openItemsTruncatedCount > 0
+          ? [
+              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` only if you need to inspect them).`,
+            ]
+          : []),
+      ]
+    : [];
   return [
     `You are handling a Vibe Auto intake request for project "${input.projectTitle}".`,
     "",
@@ -681,9 +761,12 @@ export function vibeAutoIntakePrompt(input: {
           ...input.attachments.map((entry) => `- ${entry.id} (${entry.name})`),
         ]
       : []),
+    ...openItemsBlock,
     "",
     "Your job is to triage and route this request cleanly — do NOT implement the code yourself:",
-    '1. Call `vibe_board` with `action: "get_board"` to inspect existing queued, in-progress, in-review, and needs-you items, and call `workspace_consult` with `action: "list_threads"` if needed to see active project threads.',
+    hasPreloadedBoard
+      ? '1. The current open Vibe board items are preloaded above — route directly without calling `vibe_board` `get_board` unless you need full item descriptions, Done history, or truncated items. Call `workspace_consult` with `action: "list_threads"` only if the request likely belongs to an active non-Vibe chat.'
+      : '1. Call `vibe_board` with `action: "get_board"` to inspect existing queued, in-progress, in-review, and needs-you items, and call `workspace_consult` with `action: "list_threads"` if needed to see active project threads.',
     "2. If an existing Vibe item or active thread already covers this exact issue or area:",
     '   - Update that Vibe item via `vibe_board` (`action: "update_item"`, passing `attachmentIds` to attach the user\'s media, updated tags/priority, and/or updated brief if queued).',
     '   - If the relevant work is actively running in a thread, notify that thread via `workspace_consult` (`action: "ask"`, `waitMs: 0`) with the new details so the active agent incorporates it right away.',

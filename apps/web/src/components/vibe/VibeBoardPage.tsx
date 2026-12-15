@@ -150,7 +150,7 @@ import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
   getCustomModelOptionsByInstance,
@@ -219,7 +219,6 @@ import {
 } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
-import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -231,9 +230,21 @@ import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import {
+  useVibeItemSteer,
+  VibeItemSteerPanel,
+  VibeItemSteerTrigger,
+  type VibeItemSteerHandler,
+  type VibeItemSteerOutcome,
+} from "./VibeItemSteerControl";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
+import {
+  VibeRequestComposer,
+  type VibeAttachmentFeedback,
+  type VibeDraftAttachment,
+} from "./VibeRequestComposer";
 import {
   activeVibeTagFilterCount,
   EMPTY_VIBE_TAG_FILTER,
@@ -1048,6 +1059,7 @@ function VibeItemCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onSteer,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
@@ -1071,12 +1083,14 @@ function VibeItemCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly mergeHoldTooltip?: string | null | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
+  const steer = useVibeItemSteer({ item, onSteer: isOverlay ? undefined : onSteer });
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
     latestReview &&
@@ -1092,7 +1106,7 @@ function VibeItemCard({
   const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
-  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop);
+  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop || steer.eligible);
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
   const hasFooterRow = hasQuickAction || hasWorkflowChats;
@@ -1375,85 +1389,91 @@ function VibeItemCard({
               </span>
             ) : null}
           </div>
-          {hasSwapMenu ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    aria-label={`Start ${item.title}`}
-                    disabled={startDisabled}
-                    title={startTooltip}
-                    className="ml-auto h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                    onClick={(event) => event.stopPropagation()}
-                  />
-                }
-              >
-                <PlayIcon className="size-2.5" aria-hidden="true" />
-                Start
-                <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
-              </MenuTrigger>
-              <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
-                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                  {swapCapacityLabel
-                    ? `Slots full (${swapCapacityLabel}) — pause & swap:`
-                    : "Slots full — pause & swap:"}
-                </div>
-                <MenuSeparator />
-                {swapOptions?.map((active) => (
-                  <MenuItem
-                    key={active.itemId}
-                    disabled={startDisabled}
-                    onClick={() => onSwapStart?.(active)}
+          {hasQuickAction ? (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
+              {hasSwapMenu ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        aria-label={`Start ${item.title}`}
+                        disabled={startDisabled}
+                        title={startTooltip}
+                        className="h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                        onClick={(event) => event.stopPropagation()}
+                      />
+                    }
                   >
-                    <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span className="min-w-0 flex-1 truncate">{active.title}</span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {active.status === "reviewing" ? "Review" : "Working"}
-                    </span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-          ) : onStart ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              aria-label={`Start ${item.title}`}
-              disabled={startDisabled}
-              title={startTooltip}
-              className="ml-auto h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-              onClick={(event) => {
-                event.stopPropagation();
-                onStart();
-              }}
-            >
-              <PlayIcon className="size-2.5" aria-hidden="true" />
-              Start
-            </Button>
-          ) : onStop ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              aria-label={`Stop ${item.title}`}
-              disabled={stopDisabled}
-              title={stopTooltip}
-              className="ml-auto h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
-              onClick={(event) => {
-                event.stopPropagation();
-                onStop();
-              }}
-            >
-              <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
-              Stop
-            </Button>
+                    <PlayIcon className="size-2.5" aria-hidden="true" />
+                    Start
+                    <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
+                  </MenuTrigger>
+                  <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
+                    <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                      {swapCapacityLabel
+                        ? `Slots full (${swapCapacityLabel}) — pause & swap:`
+                        : "Slots full — pause & swap:"}
+                    </div>
+                    <MenuSeparator />
+                    {swapOptions?.map((active) => (
+                      <MenuItem
+                        key={active.itemId}
+                        disabled={startDisabled}
+                        onClick={() => onSwapStart?.(active)}
+                      >
+                        <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                        <span className="min-w-0 flex-1 truncate">{active.title}</span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {active.status === "reviewing" ? "Review" : "Working"}
+                        </span>
+                      </MenuItem>
+                    ))}
+                  </MenuPopup>
+                </Menu>
+              ) : onStart ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Start ${item.title}`}
+                  disabled={startDisabled}
+                  title={startTooltip}
+                  className="h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onStart();
+                  }}
+                >
+                  <PlayIcon className="size-2.5" aria-hidden="true" />
+                  Start
+                </Button>
+              ) : onStop ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`Stop ${item.title}`}
+                  disabled={stopDisabled}
+                  title={stopTooltip}
+                  className="h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onStop();
+                  }}
+                >
+                  <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
+                  Stop
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}
+      {!isOverlay ? <VibeItemSteerPanel item={item} steer={steer} variant="card" /> : null}
     </div>
   );
 }
@@ -1473,6 +1493,7 @@ function SortableQueuedCard({
   swapOptions,
   swapCapacityLabel,
   onSwapStart,
+  onSteer,
   mobileActions,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -1489,6 +1510,7 @@ function SortableQueuedCard({
   readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
   readonly swapCapacityLabel?: string | undefined;
   readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -1524,6 +1546,7 @@ function SortableQueuedCard({
         swapOptions={swapOptions}
         swapCapacityLabel={swapCapacityLabel}
         onSwapStart={onSwapStart}
+        onSteer={onSteer}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
@@ -1555,6 +1578,7 @@ function DraggableActiveCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onSteer,
   mobileActions,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -1569,6 +1593,7 @@ function DraggableActiveCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const isActiveStatus =
@@ -1603,6 +1628,7 @@ function DraggableActiveCard({
         onStop={onStop}
         stopDisabled={stopDisabled}
         stopTooltip={stopTooltip}
+        onSteer={onSteer}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={dragHandleLabel}
         mobileActions={mobileActions}
@@ -1822,6 +1848,7 @@ export function VibeBoardPage({
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
   });
@@ -2369,9 +2396,45 @@ export function VibeBoardPage({
   // New item dialog state ("auto" quick triage vs "manual" structured card)
   const [createOpen, setCreateOpen] = useState(false);
   const [keepChoice, setKeepChoice] = useState<boolean>();
+  const [mobileModelControlsExpanded, setMobileModelControlsExpanded] = useState(false);
+  const [mobileManualMetaExpanded, setMobileManualMetaExpanded] = useState(false);
+  const [createDragOver, setCreateDragOver] = useState(false);
+  const createDragDepthRef = useRef(0);
+  const [attachmentFeedback, setAttachmentFeedback] = useState<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
+  const attachmentFeedbackRef = useRef<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
+  const [attachmentStatusMessage, setAttachmentStatusMessage] = useState("");
+  const attachmentFeedbackTimerRef = useRef<number | null>(null);
+  const attachmentFeedbackSeqRef = useRef(0);
+  const clearAttachmentFeedbackTimer = useCallback(() => {
+    if (attachmentFeedbackTimerRef.current !== null) {
+      window.clearTimeout(attachmentFeedbackTimerRef.current);
+      attachmentFeedbackTimerRef.current = null;
+    }
+  }, []);
+  const setAttachmentFeedbackState = useCallback(
+    (next: (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null) => {
+      attachmentFeedbackRef.current = next;
+      setAttachmentFeedback(next);
+    },
+    [],
+  );
+  useEffect(() => clearAttachmentFeedbackTimer, [clearAttachmentFeedbackTimer]);
   useEffect(() => {
-    if (!createOpen) setKeepChoice(undefined);
-  }, [createOpen]);
+    if (!createOpen) {
+      setKeepChoice(undefined);
+      setMobileModelControlsExpanded(false);
+      setMobileManualMetaExpanded(false);
+      setCreateDragOver(false);
+      createDragDepthRef.current = 0;
+      clearAttachmentFeedbackTimer();
+      setAttachmentFeedbackState(null);
+      setAttachmentStatusMessage("");
+    }
+  }, [createOpen, clearAttachmentFeedbackTimer, setAttachmentFeedbackState]);
   const projectKeep = snapshot?.board.keepWorktreeDefault;
   const canChooseRetention = snapshot?.usesWorktrees && projectKeep !== undefined;
   const keepInput =
@@ -2386,15 +2449,17 @@ export function VibeBoardPage({
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
-  const [newAttachments, setNewAttachments] = useState<
-    ReadonlyArray<{ readonly id: string; readonly upload: UploadChatImageAttachment }>
-  >([]);
+  const [newAttachments, setNewAttachments] = useState<ReadonlyArray<VibeDraftAttachment>>([]);
   const newAttachmentsRef = useRef(newAttachments);
   const draftAttachmentGenerationRef = useRef(0);
   const nextDraftAttachmentIdRef = useRef(0);
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const createDialogPopupRef = useRef<HTMLDivElement | null>(null);
+  const createAutoPromptRef = useRef<HTMLTextAreaElement | null>(null);
+  const createManualTitleRef = useRef<HTMLInputElement | null>(null);
+  const createManualDescriptionRef = useRef<HTMLTextAreaElement | null>(null);
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
@@ -2611,6 +2676,18 @@ export function VibeBoardPage({
       ) ?? null,
     [effectiveAutoIntakeSelection.instanceId, instanceEntries],
   );
+  const autoIntakeCompactModelLabel = useMemo(
+    () => formatCompactRoleModel(effectiveAutoIntakeSelection, instanceEntries),
+    [effectiveAutoIntakeSelection, instanceEntries],
+  );
+  const manualMetaCompactLabel = useMemo(() => {
+    const parts: string[] = [];
+    if (newItemType) parts.push(VIBE_ITEM_TYPE_META[newItemType].label);
+    if (newPriority) parts.push(VIBE_PRIORITY_META[newPriority].label);
+    return parts.length > 0 ? parts.join(" · ") : "Type & Priority";
+  }, [newItemType, newPriority]);
+  const isMacShortcuts =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform || navigator.userAgent);
   const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
 
   const boardDiscoveryInstanceIds = useMemo(
@@ -3219,19 +3296,71 @@ export function VibeBoardPage({
     setNewTags((prev) => [...prev, nextTag]);
   }
 
+  function announceAttachmentFeedback(
+    verb: "Pasted" | "Attached",
+    message: string,
+    statusMessage: string,
+    addedIds: ReadonlyArray<string>,
+  ) {
+    clearAttachmentFeedbackTimer();
+    attachmentFeedbackSeqRef.current += 1;
+    const feedbackId = attachmentFeedbackSeqRef.current;
+    setAttachmentFeedbackState({ id: feedbackId, verb, message, addedIds });
+    setAttachmentStatusMessage(statusMessage);
+    attachmentFeedbackTimerRef.current = window.setTimeout(() => {
+      attachmentFeedbackTimerRef.current = null;
+      if (attachmentFeedbackRef.current?.id === feedbackId) {
+        setAttachmentFeedbackState(null);
+      }
+    }, 3500);
+  }
+
   function clearNewAttachments() {
     draftAttachmentGenerationRef.current += 1;
     newAttachmentsRef.current = [];
     setNewAttachments([]);
+    clearAttachmentFeedbackTimer();
+    setAttachmentFeedbackState(null);
+    setAttachmentStatusMessage("");
   }
 
   function removeNewAttachment(id: string) {
+    const removed = newAttachmentsRef.current.find((entry) => entry.id === id);
     const next = newAttachmentsRef.current.filter((entry) => entry.id !== id);
     newAttachmentsRef.current = next;
     setNewAttachments(next);
+    const currentFeedback = attachmentFeedbackRef.current;
+    if (currentFeedback && currentFeedback.addedIds.includes(id)) {
+      const remainingEntries = currentFeedback.addedIds
+        .filter((addedId) => addedId !== id)
+        .map((addedId) => next.find((entry) => entry.id === addedId))
+        .filter((entry): entry is VibeDraftAttachment => entry !== undefined);
+      if (remainingEntries.length === 0) {
+        clearAttachmentFeedbackTimer();
+        setAttachmentFeedbackState(null);
+      } else {
+        const updatedMessage =
+          remainingEntries.length === 1
+            ? `${currentFeedback.verb} ${remainingEntries[0]!.upload.name}`
+            : `${currentFeedback.verb} ${remainingEntries.length} images`;
+        setAttachmentFeedbackState({
+          ...currentFeedback,
+          message: updatedMessage,
+          addedIds: remainingEntries.map((entry) => entry.id),
+        });
+      }
+    }
+    if (removed) {
+      setAttachmentStatusMessage(
+        `Removed ${removed.upload.name} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+      );
+    }
   }
 
-  async function addNewItemFiles(files: ReadonlyArray<File>) {
+  async function addNewItemFiles(
+    files: ReadonlyArray<File>,
+    source: "paste" | "drop" | "pick" = "pick",
+  ) {
     if (files.length === 0 || creatingRef.current) return;
     const generation = draftAttachmentGenerationRef.current;
     const initialRemaining = Math.max(
@@ -3267,6 +3396,17 @@ export function VibeBoardPage({
       const next = [...current, ...staged];
       newAttachmentsRef.current = next;
       setNewAttachments(next);
+      const verb = source === "paste" ? "Pasted" : "Attached";
+      const summary =
+        acceptedUploads.length === 1
+          ? `${verb} ${acceptedUploads[0]!.name}`
+          : `${verb} ${acceptedUploads.length} images`;
+      announceAttachmentFeedback(
+        verb,
+        summary,
+        `${summary} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
+        staged.map((entry) => entry.id),
+      );
     }
     if (rejectedReason) {
       setCreateError(rejectedReason);
@@ -3284,7 +3424,7 @@ export function VibeBoardPage({
     event.preventDefault();
     event.stopPropagation();
     if (creatingRef.current) return;
-    void addNewItemFiles(files);
+    void addNewItemFiles(files, "paste");
   }
 
   function handleCreateDialogDrop(event: ReactDragEvent<HTMLElement>) {
@@ -3294,7 +3434,7 @@ export function VibeBoardPage({
     event.preventDefault();
     event.stopPropagation();
     if (creatingRef.current) return;
-    void addNewItemFiles(files);
+    void addNewItemFiles(files, "drop");
   }
 
   async function changeRetention(itemId: VibeItemId, keep: boolean, deletedCheckoutId?: string) {
@@ -3777,6 +3917,29 @@ export function VibeBoardPage({
       markItemPending(item.itemId, false);
     }
   };
+  const handleSteerItem = useCallback(
+    async (item: VibeItem, message: string): Promise<VibeItemSteerOutcome> => {
+      const result = await steerItem({
+        environmentId,
+        input: { itemId: item.itemId, message },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send steering instruction.",
+        };
+      }
+      return {
+        ok: true,
+        delivery: result.value.delivery,
+      };
+    },
+    [environmentId, steerItem],
+  );
   const projectRefs = useMemo(
     () => [scopeProjectRef(environmentId, projectId)],
     [environmentId, projectId],
@@ -5896,6 +6059,7 @@ export function VibeBoardPage({
                                 ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
                                 : undefined
                             }
+                            onSteer={(message) => handleSteerItem(item, message)}
                             mobileActions={queuedMobileActions}
                           />
                         );
@@ -5986,6 +6150,7 @@ export function VibeBoardPage({
                               selected={selectedItemId === item.itemId}
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onSteer={(message) => handleSteerItem(item, message)}
                               mobileActions={
                                 acceptEligible
                                   ? [
@@ -6076,6 +6241,7 @@ export function VibeBoardPage({
                               ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
                               : "Stop and return to queue"
                           }
+                          onSteer={(message) => handleSteerItem(item, message)}
                           mobileActions={[
                             {
                               id: "return-queue",
@@ -6161,6 +6327,7 @@ export function VibeBoardPage({
                                 ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
                                 : "Stop review and return to queue"
                             }
+                            onSteer={(message) => handleSteerItem(item, message)}
                             mobileActions={[
                               {
                                 id: "return-queue",
@@ -6317,6 +6484,7 @@ export function VibeBoardPage({
                           item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
                         }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                        onSteer={(message) => handleSteerItem(item, message)}
                       />
                     ))}
                     {columns.done.length === 0 ? (
@@ -7381,28 +7549,54 @@ export function VibeBoardPage({
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent
-          focusPopupOnOpen
+          ref={createDialogPopupRef}
+          initialFocus={() => {
+            if (isCoarsePointerDevice()) {
+              return createDialogPopupRef.current;
+            }
+            return createMode === "auto"
+              ? (createAutoPromptRef.current ?? createDialogPopupRef.current)
+              : (createManualTitleRef.current ?? createDialogPopupRef.current);
+          }}
           className="max-w-lg"
           onPaste={handleCreateDialogPaste}
+          onDragEnter={(event) => {
+            if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+            createDragDepthRef.current += 1;
+            setCreateDragOver(true);
+          }}
           onDragOver={(event) => {
             if (Array.from(event.dataTransfer.types).includes("Files")) {
               event.preventDefault();
             }
           }}
-          onDrop={handleCreateDialogDrop}
+          onDragLeave={(event) => {
+            if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+            createDragDepthRef.current = Math.max(0, createDragDepthRef.current - 1);
+            if (createDragDepthRef.current === 0) {
+              setCreateDragOver(false);
+            }
+          }}
+          onDrop={(event) => {
+            createDragDepthRef.current = 0;
+            setCreateDragOver(false);
+            handleCreateDialogDrop(event);
+          }}
         >
-          <DialogHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+          <DialogHeader className="shrink-0 max-sm:px-4 max-sm:pt-4 max-sm:pb-2.5 max-md:[[data-keyboard-open=true]_&]:gap-1 max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-8 max-md:[[data-keyboard-open=true]_&]:flex-nowrap max-md:[[data-keyboard-open=true]_&]:gap-1.5">
+              <div className="flex min-w-0 items-center gap-2 max-md:[[data-keyboard-open=true]_&]:gap-1.5">
+                <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary max-sm:[[data-keyboard-open=true]_&]:hidden">
                   <SparklesIcon className="size-3.5" />
                 </span>
-                <DialogTitle>New Vibe request</DialogTitle>
+                <DialogTitle className="max-md:[[data-keyboard-open=true]_&]:truncate max-md:[[data-keyboard-open=true]_&]:text-[15px]">
+                  New Vibe request
+                </DialogTitle>
               </div>
               <div
                 role="tablist"
                 aria-label="New request mode"
-                className="inline-flex max-w-full flex-wrap rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
+                className="inline-flex max-w-full shrink-0 flex-wrap rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
                 onKeyDown={(event) => {
                   let nextMode: "auto" | "manual" | null = null;
                   if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -7434,7 +7628,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors max-md:[[data-keyboard-open=true]_&]:px-2 max-md:[[data-keyboard-open=true]_&]:py-0.5",
                     createMode === "auto"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -7456,7 +7650,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors max-md:[[data-keyboard-open=true]_&]:px-2 max-md:[[data-keyboard-open=true]_&]:py-0.5",
                     createMode === "manual"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -7467,41 +7661,60 @@ export function VibeBoardPage({
                 </button>
               </div>
             </div>
-            <DialogDescription className="max-md:in-[[data-keyboard-open=true]]:hidden">
+            <DialogDescription className="max-md:[[data-keyboard-open=true]_&]:hidden">
               {createMode === "auto"
-                ? "Drop a quick bug report, tweak, or screenshots (⌘V). An agent routes it to the right active thread/item or creates a new card with the right tags."
+                ? "Drop a quick bug report, tweak, or screenshots. An agent routes it to the right active thread/item or creates a new card with the right tags."
                 : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="flex flex-col gap-4">
+          <DialogPanel className="flex flex-col gap-3.5 max-sm:px-4 max-sm:pb-3 max-md:[[data-keyboard-open=true]_&]:gap-2 max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:pb-2">
+            <input
+              ref={createAttachmentInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                if (creatingRef.current) return;
+                void addNewItemFiles(files, "pick");
+              }}
+            />
             {canChooseRetention ? (
-              <KeepWorktreeSwitch
-                checked={
-                  keepChoice ?? projectKeep ?? environmentSettings.keepVibeWorktrees ?? false
-                }
-                disabled={creating || savingRetention}
-                onChange={setKeepChoice}
-              >
-                Keep after completion or deletion.{" "}
-                {keepChoice !== undefined
-                  ? "This project will remember your choice."
-                  : projectKeep != null
-                    ? "Using this project’s last choice."
-                    : "Following Settings."}
-                {projectKeep != null ? (
-                  <button
-                    type="button"
-                    disabled={creating || savingRetention}
-                    onClick={() => void resetRetentionDefault()}
-                    className="ml-1 font-medium text-foreground underline underline-offset-2"
-                  >
-                    Use Settings default
-                  </button>
-                ) : null}
-              </KeepWorktreeSwitch>
+              <div className="max-md:[[data-keyboard-open=true]_&]:hidden">
+                <KeepWorktreeSwitch
+                  checked={
+                    keepChoice ?? projectKeep ?? environmentSettings.keepVibeWorktrees ?? false
+                  }
+                  disabled={creating || savingRetention}
+                  onChange={setKeepChoice}
+                >
+                  Keep after completion or deletion.{" "}
+                  {keepChoice !== undefined
+                    ? "This project will remember your choice."
+                    : projectKeep != null
+                      ? "Using this project’s last choice."
+                      : "Following Settings."}
+                  {projectKeep != null ? (
+                    <button
+                      type="button"
+                      disabled={creating || savingRetention}
+                      onClick={() => void resetRetentionDefault()}
+                      className="ml-1 font-medium text-foreground underline underline-offset-2"
+                    >
+                      Use Settings default
+                    </button>
+                  ) : null}
+                </KeepWorktreeSwitch>
+              </div>
             ) : null}
             {createError ? (
-              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs leading-snug text-destructive">
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-1.5 text-xs leading-snug text-destructive"
+              >
                 <VibeCollapsibleText text={createError} expandLabel="Show full error" />
               </div>
             ) : null}
@@ -7511,92 +7724,130 @@ export function VibeBoardPage({
                 id="vibe-create-tabpanel-auto"
                 role="tabpanel"
                 aria-labelledby="vibe-create-tab-auto"
-                className="flex flex-col gap-3"
+                className="flex flex-col gap-3 max-md:[[data-keyboard-open=true]_&]:gap-2"
               >
                 {envProviders.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">
-                        Auto-route model &amp; account
+                    <button
+                      type="button"
+                      data-slot="vibe-auto-model-compact-toggle"
+                      aria-expanded={mobileModelControlsExpanded}
+                      aria-controls="vibe-auto-model-controls"
+                      onClick={() => setMobileModelControlsExpanded((prev) => !prev)}
+                      className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 text-[11px] text-muted-foreground">Model</span>
+                        <span className="min-w-0 truncate font-medium">
+                          {autoIntakeCompactModelLabel}
+                        </span>
                       </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        Remembered for this project
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                        <span>{mobileModelControlsExpanded ? "Hide" : "Change"}</span>
+                        {mobileModelControlsExpanded ? (
+                          <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                        )}
                       </span>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <ProviderModelPicker
-                        environmentId={environmentId}
-                        activeInstanceId={effectiveAutoIntakeSelection.instanceId}
-                        model={effectiveAutoIntakeSelection.model}
-                        lockedProvider={null}
-                        instanceEntries={instanceEntries}
-                        modelOptionsByInstance={autoIntakeModelOptionsByInstance}
-                        triggerVariant="outline"
-                        triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-                        triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
-                        onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
-                          const nextSelection = selectAppModelWithHighEffort(
-                            effectiveAutoIntakeSelection,
-                            createModelSelection(instanceId, model),
-                            envProviders,
-                          );
-                          updateAutoIntakeModel(nextSelection);
-                        }}
-                      />
-                      <TraitsPicker
-                        provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
-                        models={activeAutoIntakeEntry?.models ?? []}
-                        model={effectiveAutoIntakeSelection.model}
-                        prompt=""
-                        onPromptChange={() => {}}
-                        modelOptions={effectiveAutoIntakeSelection.options}
-                        allowPromptInjectedEffort={false}
-                        triggerVariant="outline"
-                        triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-                        onModelOptionsChange={(nextOptions) => {
-                          updateAutoIntakeModel(
-                            createModelSelection(
-                              effectiveAutoIntakeSelection.instanceId,
+                    </button>
+                    <div
+                      id="vibe-auto-model-controls"
+                      className={cn(
+                        "flex flex-col gap-1.5",
+                        !mobileModelControlsExpanded &&
+                          "max-md:[[data-keyboard-open=true]_&]:hidden",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 max-md:[[data-keyboard-open=true]_&]:hidden">
+                        <span className="text-xs font-medium text-foreground">
+                          Auto-route model &amp; account
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          Remembered for this project
+                        </span>
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <ProviderModelPicker
+                          environmentId={environmentId}
+                          activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                          model={effectiveAutoIntakeSelection.model}
+                          lockedProvider={null}
+                          instanceEntries={instanceEntries}
+                          modelOptionsByInstance={autoIntakeModelOptionsByInstance}
+                          triggerVariant="outline"
+                          triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                          triggerAriaLabel="Auto-route model"
+                          onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
+                          onInstanceModelChange={(
+                            instanceId: ProviderInstanceId,
+                            model: string,
+                          ) => {
+                            const nextSelection = selectAppModelWithHighEffort(
+                              effectiveAutoIntakeSelection,
+                              createModelSelection(instanceId, model),
+                              envProviders,
+                            );
+                            updateAutoIntakeModel(nextSelection);
+                          }}
+                        />
+                        <TraitsPicker
+                          provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
+                          models={activeAutoIntakeEntry?.models ?? []}
+                          model={effectiveAutoIntakeSelection.model}
+                          prompt=""
+                          onPromptChange={() => {}}
+                          modelOptions={effectiveAutoIntakeSelection.options}
+                          allowPromptInjectedEffort={false}
+                          triggerVariant="outline"
+                          triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                          onModelOptionsChange={(nextOptions) => {
+                            updateAutoIntakeModel(
+                              createModelSelection(
+                                effectiveAutoIntakeSelection.instanceId,
+                                effectiveAutoIntakeSelection.model,
+                                nextOptions,
+                              ),
+                            );
+                          }}
+                        />
+                        <ProviderAccountSwitcher
+                          providers={envProviders}
+                          activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                          activeSwitch={accountSwitch.providerAccountSwitch}
+                          activeModel={effectiveAutoIntakeSelection.model}
+                          environmentId={environmentId}
+                          triggerLabel="Auto-route provider account"
+                          onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
+                          onUseAccount={(instanceId, model) => {
+                            const nextSelection = selectAppModelWithHighEffort(
+                              effectiveAutoIntakeSelection,
+                              createModelSelection(instanceId, model),
+                              envProviders,
+                            );
+                            updateAutoIntakeModel(nextSelection);
+                          }}
+                          onSignInAccount={(instanceId) =>
+                            void accountSwitch.beginProviderAccountSwitch(instanceId)
+                          }
+                          addingAccount={claudeAccounts.addingClaudeAccount}
+                          onAddAccount={() =>
+                            triggerAddClaudeAccount(
+                              "autoIntake",
                               effectiveAutoIntakeSelection.model,
-                              nextOptions,
-                            ),
-                          );
-                        }}
-                      />
-                      <ProviderAccountSwitcher
-                        providers={envProviders}
-                        activeInstanceId={effectiveAutoIntakeSelection.instanceId}
-                        activeSwitch={accountSwitch.providerAccountSwitch}
-                        activeModel={effectiveAutoIntakeSelection.model}
-                        environmentId={environmentId}
-                        triggerLabel="Auto-route provider account"
-                        onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
-                        onUseAccount={(instanceId, model) => {
-                          const nextSelection = selectAppModelWithHighEffort(
-                            effectiveAutoIntakeSelection,
-                            createModelSelection(instanceId, model),
-                            envProviders,
-                          );
-                          updateAutoIntakeModel(nextSelection);
-                        }}
-                        onSignInAccount={(instanceId) =>
-                          void accountSwitch.beginProviderAccountSwitch(instanceId)
-                        }
-                        addingAccount={claudeAccounts.addingClaudeAccount}
-                        onAddAccount={() =>
-                          triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
-                        }
-                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                        onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                        onManageAccounts={manageProviderAccounts}
-                        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-                      />
+                            )
+                          }
+                          selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                          onManageAccounts={manageProviderAccounts}
+                          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                        />
+                      </div>
                     </div>
                   </div>
                 ) : null}
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-auto-prompt"
@@ -7604,25 +7855,25 @@ export function VibeBoardPage({
                     >
                       Request
                     </label>
-                    <span className="text-[11px] text-muted-foreground">
-                      Paste screenshots anywhere with ⌘V
-                    </span>
                   </div>
-                  <Textarea
+                  <VibeRequestComposer
                     id="vibe-auto-prompt"
-                    size="lg"
+                    textareaRef={createAutoPromptRef}
                     value={autoPrompt}
-                    onChange={(event) => setAutoPrompt(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                        event.preventDefault();
-                        void handleAutoIntake();
-                      }
-                    }}
+                    onChange={setAutoPrompt}
+                    onSubmitShortcut={() => void handleAutoIntake()}
                     rows={4}
-                    textareaClassName="min-h-28 max-sm:min-h-28 max-h-72 overflow-y-auto resize-none sm:pointer-fine:resize-y"
+                    disabled={creating}
+                    textareaClassName="min-h-28 max-sm:min-h-24 max-h-72 max-md:[[data-keyboard-open=true]_&]:min-h-20 max-md:[[data-keyboard-open=true]_&]:max-h-36"
                     placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
-                    aria-label="Auto request"
+                    ariaLabel="Auto request"
+                    attachments={newAttachments}
+                    maxAttachments={VIBE_MAX_ITEM_ATTACHMENTS}
+                    onPickFiles={() => createAttachmentInputRef.current?.click()}
+                    onRemoveAttachment={removeNewAttachment}
+                    attachmentFeedback={attachmentFeedback}
+                    statusAnnouncement={attachmentStatusMessage}
+                    isDragOver={createDragOver}
                   />
                 </div>
               </div>
@@ -7631,85 +7882,125 @@ export function VibeBoardPage({
                 id="vibe-create-tabpanel-manual"
                 role="tabpanel"
                 aria-labelledby="vibe-create-tab-manual"
-                className="flex flex-col gap-4"
+                className="flex flex-col gap-3.5 max-md:[[data-keyboard-open=true]_&]:gap-2"
               >
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
                   <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
                     Title
                   </label>
                   <Input
+                    ref={createManualTitleRef}
                     id="vibe-new-title"
                     value={newTitle}
                     onChange={(event) => setNewTitle(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing) return;
                       if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                         event.preventDefault();
                         void handleCreateItem();
+                        return;
+                      }
+                      if (
+                        event.key === "Enter" &&
+                        !event.shiftKey &&
+                        !event.altKey &&
+                        !event.metaKey &&
+                        !event.ctrlKey
+                      ) {
+                        event.preventDefault();
+                        createManualDescriptionRef.current?.focus();
                       }
                     }}
+                    enterKeyHint="next"
                     placeholder="e.g. Add keyboard navigation to the Kanban board"
                     aria-label="New item title"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-foreground">Type</span>
-                    <Select
-                      value={newItemType ?? "__none__"}
-                      onValueChange={(value) =>
-                        setNewItemType(
-                          value && value !== "__none__" ? (value as VibeItemType) : null,
-                        )
-                      }
-                    >
-                      <SelectTrigger
-                        size="sm"
-                        aria-label="New item type"
-                        className="w-full min-w-0 text-xs"
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    data-slot="vibe-manual-meta-compact-toggle"
+                    aria-expanded={mobileManualMetaExpanded}
+                    aria-controls="vibe-manual-meta-controls"
+                    onClick={() => setMobileManualMetaExpanded((prev) => !prev)}
+                    className="hidden h-7 w-full items-center justify-between gap-2 rounded-md border border-border/75 bg-muted/40 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-muted/70 max-md:[[data-keyboard-open=true]_&]:inline-flex"
+                  >
+                    <span className="min-w-0 truncate font-medium">{manualMetaCompactLabel}</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                      <span>{mobileManualMetaExpanded ? "Hide" : "Options"}</span>
+                      {mobileManualMetaExpanded ? (
+                        <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+                  <div
+                    id="vibe-manual-meta-controls"
+                    className={cn(
+                      "grid grid-cols-2 gap-2.5",
+                      !mobileManualMetaExpanded && "max-md:[[data-keyboard-open=true]_&]:hidden",
+                    )}
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-foreground">Type</span>
+                      <Select
+                        value={newItemType ?? "__none__"}
+                        onValueChange={(value) =>
+                          setNewItemType(
+                            value && value !== "__none__" ? (value as VibeItemType) : null,
+                          )
+                        }
                       >
-                        {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value="__none__">None</SelectItem>
-                        {VIBE_ITEM_TYPES.map((type) => (
-                          <SelectItem key={type} value={type}>
-                            {VIBE_ITEM_TYPE_META[type].label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-xs font-medium text-foreground">Priority</span>
-                    <Select
-                      value={newPriority ?? "__none__"}
-                      onValueChange={(value) =>
-                        setNewPriority(
-                          value && value !== "__none__" ? (value as VibeItemPriority) : null,
-                        )
-                      }
-                    >
-                      <SelectTrigger
-                        size="sm"
-                        aria-label="New item priority"
-                        className="w-full min-w-0 text-xs"
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="New item type"
+                          className="w-full min-w-0 text-xs"
+                        >
+                          {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="__none__">None</SelectItem>
+                          {VIBE_ITEM_TYPES.map((type) => (
+                            <SelectItem key={type} value={type}>
+                              {VIBE_ITEM_TYPE_META[type].label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-xs font-medium text-foreground">Priority</span>
+                      <Select
+                        value={newPriority ?? "__none__"}
+                        onValueChange={(value) =>
+                          setNewPriority(
+                            value && value !== "__none__" ? (value as VibeItemPriority) : null,
+                          )
+                        }
                       >
-                        {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
-                      </SelectTrigger>
-                      <SelectPopup>
-                        <SelectItem value="__none__">None</SelectItem>
-                        {VIBE_ITEM_PRIORITIES.map((priority) => (
-                          <SelectItem key={priority} value={priority}>
-                            {VIBE_PRIORITY_META[priority].label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="New item priority"
+                          className="w-full min-w-0 text-xs"
+                        >
+                          {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="__none__">None</SelectItem>
+                          {VIBE_ITEM_PRIORITIES.map((priority) => (
+                            <SelectItem key={priority} value={priority}>
+                              {VIBE_PRIORITY_META[priority].label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5 max-md:[[data-keyboard-open=true]_&]:gap-1">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-new-description"
@@ -7717,23 +8008,28 @@ export function VibeBoardPage({
                     >
                       Brief &amp; acceptance criteria
                     </label>
-                    <span className="text-[11px] text-muted-foreground">Markdown supported</span>
+                    <span className="text-[11px] text-muted-foreground max-md:[[data-keyboard-open=true]_&]:hidden">
+                      Markdown supported
+                    </span>
                   </div>
-                  <Textarea
+                  <VibeRequestComposer
                     id="vibe-new-description"
-                    size="lg"
+                    textareaRef={createManualDescriptionRef}
                     value={newDescription}
-                    onChange={(event) => setNewDescription(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                        event.preventDefault();
-                        void handleCreateItem();
-                      }
-                    }}
+                    onChange={setNewDescription}
+                    onSubmitShortcut={() => void handleCreateItem()}
                     rows={4}
-                    textareaClassName="min-h-26 max-sm:min-h-24 max-h-72 overflow-y-auto resize-none sm:pointer-fine:resize-y"
+                    disabled={creating}
+                    textareaClassName="min-h-26 max-sm:min-h-22 max-h-72 max-md:[[data-keyboard-open=true]_&]:min-h-18 max-md:[[data-keyboard-open=true]_&]:max-h-32"
                     placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
-                    aria-label="New item description"
+                    ariaLabel="New item description"
+                    attachments={newAttachments}
+                    maxAttachments={VIBE_MAX_ITEM_ATTACHMENTS}
+                    onPickFiles={() => createAttachmentInputRef.current?.click()}
+                    onRemoveAttachment={removeNewAttachment}
+                    attachmentFeedback={attachmentFeedback}
+                    statusAnnouncement={attachmentStatusMessage}
+                    isDragOver={createDragOver}
                   />
                 </div>
 
@@ -7795,79 +8091,16 @@ export function VibeBoardPage({
                 </div>
               </div>
             )}
-
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  {createMode === "auto" ? "Media & screenshots" : "Attachments"}
-                </span>
-                <input
-                  ref={createAttachmentInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    if (creatingRef.current) return;
-                    void addNewItemFiles(files);
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
-                  onClick={() => createAttachmentInputRef.current?.click()}
-                >
-                  <PaperclipIcon className="size-3" />
-                  Add images
-                </Button>
-              </div>
-              {newAttachments.length > 0 ? (
-                <div className="grid grid-cols-3 gap-2">
-                  {newAttachments.map(({ id, upload }) => (
-                    <div
-                      key={id}
-                      className="group relative overflow-hidden rounded-lg border border-border/80 bg-muted/30"
-                    >
-                      <img
-                        src={upload.dataUrl}
-                        alt={upload.name}
-                        className="aspect-video w-full object-cover"
-                      />
-                      <div className="truncate border-t border-border/70 bg-card/90 px-1.5 py-1 text-[10px] text-muted-foreground">
-                        {upload.name}
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${upload.name}`}
-                        onClick={() => removeNewAttachment(id)}
-                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
-                      >
-                        <XIcon className="size-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-center text-[11px] text-muted-foreground">
-                  Press ⌘V to paste screenshots, drop images here, or click Add images.
-                </p>
-              )}
-            </div>
           </DialogPanel>
-          <DialogFooter className="sm:items-center sm:justify-between max-md:in-[[data-keyboard-open=true]]:py-2">
-            <span className="hidden text-[11px] text-muted-foreground sm:inline">
+          <DialogFooter className="shrink-0 max-sm:px-4 max-sm:py-3 sm:items-center sm:justify-between max-md:[[data-keyboard-open=true]_&]:px-4 max-md:[[data-keyboard-open=true]_&]:py-2">
+            <span className="hidden text-[11px] text-muted-foreground sm:pointer-fine:inline">
               Press{" "}
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
-                ⌘↵
+                {isMacShortcuts ? "⌘↵" : "Ctrl+↵"}
               </kbd>{" "}
               {createMode === "auto" ? "to route" : "to queue"}
             </span>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:in-[[data-keyboard-open=true]]:flex-row max-md:in-[[data-keyboard-open=true]]:justify-end">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:[[data-keyboard-open=true]_&]:flex-row max-md:[[data-keyboard-open=true]_&]:justify-end">
               <Button
                 type="button"
                 variant="ghost"

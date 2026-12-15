@@ -42,6 +42,13 @@ const fixture = vi.hoisted(() => ({
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  steerItem: vi.fn(
+    async (_args?: unknown) =>
+      ({
+        _tag: "Success",
+        value: { delivery: "thread", threadId: "vibe-item:item-1" },
+      }) as unknown,
+  ),
   acceptItem: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
   ),
@@ -115,6 +122,7 @@ vi.mock("../../state/vibe", () => ({
     requeueItem: { _tag: "requeueItem" },
     durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
+    steerItem: { _tag: "steerItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
@@ -138,9 +146,11 @@ vi.mock("../../state/use-atom-command", () => ({
                 ? fixture.moveItem
                 : command._tag === "startItem"
                   ? fixture.startItem
-                  : command._tag === "acceptItem"
-                    ? fixture.acceptItem
-                    : fixture.noopCommand,
+                  : command._tag === "steerItem"
+                    ? fixture.steerItem
+                    : command._tag === "acceptItem"
+                      ? fixture.acceptItem
+                      : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -3271,10 +3281,16 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(actionButtons.map((el) => el.textContent?.trim())).toEqual([
         "Accept Round 3 (A-)",
         "Return to queue",
+        "Steer",
       ]);
-      const [acceptButton, returnButton] = actionButtons as [HTMLButtonElement, HTMLButtonElement];
+      const [acceptButton, returnButton, steerButton] = actionButtons as [
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+      ];
       expectUnifiedCompactButtonControl(acceptButton);
       expectUnifiedCompactButtonControl(returnButton);
+      expectUnifiedCompactButtonControl(steerButton);
 
       // Positive primary action uses subtle semantic emerald styling; secondary action uses calm neutral surface.
       expect(acceptButton.className).toContain("bg-emerald-500/10");
@@ -3741,6 +3757,66 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(dialog.querySelector('[role="group"][aria-label="Curated tags"]')).not.toBeNull();
     } finally {
       await unmount();
+    }
+  });
+
+  it("steers an active item inline from the detail header and hides Steer on completed items", async () => {
+    fixture.steerItem.mockReset();
+    fixture.steerItem.mockResolvedValue({
+      _tag: "Success",
+      value: { delivery: "thread", threadId: "vibe-item:item-1" },
+    });
+
+    const activePanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        workerThreadId: "vibe-item:item-1" as ThreadId,
+      }),
+    });
+    try {
+      const steerTrigger = Array.from(
+        activePanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Steer");
+      expect(steerTrigger).toBeDefined();
+
+      await act(async () => steerTrigger!.click());
+      const textarea = activePanel.container.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(textarea).not.toBeNull();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          textarea,
+          "Verify dark mode contrast as well.",
+        );
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const sendBtn =
+        activePanel.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      await act(async () => sendBtn.click());
+
+      expect(fixture.steerItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, message: "Verify dark mode contrast as well." },
+      });
+      const statusTexts = Array.from(
+        activePanel.container.querySelectorAll<HTMLElement>('[role="status"]'),
+      ).map((el) => el.textContent);
+      expect(statusTexts.some((text) => text?.includes("Steering sent to builder"))).toBe(true);
+    } finally {
+      await activePanel.unmount();
+    }
+
+    const donePanel = await renderPanel({
+      item: makeItem({ status: "done" }),
+    });
+    try {
+      const doneSteerTrigger = Array.from(
+        donePanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Steer");
+      expect(doneSteerTrigger).toBeUndefined();
+    } finally {
+      await donePanel.unmount();
     }
   });
 });

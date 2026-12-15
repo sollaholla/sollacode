@@ -1426,4 +1426,18 @@ describe("cross-platform reviewer verification veto", () => {
     expect(prompt).toContain("this host (macOS)");
     expect(prompt).toContain("status waived");
   });
+
+  it("omits the 2D/3D graphics capture rubric in evidencePrompt for non-graphics items while keeping it for graphics items", () => {
+    const backendItem = {
+      title: "Optimize Vibe scheduler wakeups",
+      description:
+        "## Acceptance\n- [execution] Verify scheduler wakes immediately on turn completion",
+    };
+    const backendPrompt = evidencePrompt(backendItem, round, "darwin");
+    expect(backendPrompt).not.toContain("Graphics require reviewer captures");
+    expect(backendPrompt).toContain("C1 [requires execution]");
+
+    const artPrompt = evidencePrompt(item, round, "darwin");
+    expect(artPrompt).toContain("Graphics require reviewer captures");
+  });
 });

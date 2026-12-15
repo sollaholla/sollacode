@@ -392,6 +392,7 @@ export const selectWorktreeDestination = (input: {
   Effect.gen(function* () {
     const readFree = input.readFree ?? destinationFreeBytes;
     const primaryBucket = worktreeDiskDirectory(input.primaryWorktreesDir, input.root);
+    let measuredPrimaryFree: number | null | undefined;
     const primaryPause = yield* input.budget({
       root: input.root,
       directory: primaryBucket,
@@ -399,8 +400,12 @@ export const selectWorktreeDestination = (input: {
       reserve: input.reserve,
       ...(input.strict !== undefined ? { strict: input.strict } : {}),
       ...(input.polling !== undefined ? { polling: input.polling } : {}),
+      onMeasuredFree: (freeBytes) => {
+        measuredPrimaryFree = freeBytes;
+      },
     });
-    const primaryFree = yield* readFree(primaryBucket);
+    const primaryFree =
+      measuredPrimaryFree !== undefined ? measuredPrimaryFree : yield* readFree(primaryBucket);
     const overflowThreshold = Math.max(
       input.reserve * 2.5,
       input.overflowHeadroomBytes ?? VIBE_OVERFLOW_HEADROOM_BYTES,
@@ -417,6 +422,7 @@ export const selectWorktreeDestination = (input: {
         : yield* probeWorktreeRootUsable(input.backupWorktreesDir);
       if (probed.usable) {
         const backupBucket = worktreeDiskDirectory(probed.path, input.root);
+        let measuredBackupFree: number | null | undefined;
         const backupPause = yield* input.budget({
           root: input.root,
           directory: backupBucket,
@@ -424,9 +430,13 @@ export const selectWorktreeDestination = (input: {
           reserve: input.reserve,
           ...(input.strict !== undefined ? { strict: input.strict } : {}),
           ...(input.polling !== undefined ? { polling: input.polling } : {}),
+          onMeasuredFree: (freeBytes) => {
+            measuredBackupFree = freeBytes;
+          },
         });
         if (backupPause === null) {
-          const backupFree = yield* readFree(backupBucket);
+          const backupFree =
+            measuredBackupFree !== undefined ? measuredBackupFree : yield* readFree(backupBucket);
           return {
             ok: true as const,
             worktreesDir: probed.path,
@@ -521,18 +531,19 @@ export function makeWorktreeBudget(
       options,
     );
     const tree = rev.stdout.trim();
-    if (rev.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree)) return null;
+    if (rev.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree))
+      return { bytes: null, fromCache: true as const };
     const key = strict ? "strict:" + tree : tree;
     const cached = sizes.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) return { bytes: cached, fromCache: true as const };
     if (strict && polling && (failedUntil.get(key) ?? 0) > (yield* Clock.currentTimeMillis))
-      return null;
+      return { bytes: null, fromCache: true as const };
     const failed = Effect.gen(function* () {
       if (strict) {
         if (failedUntil.size >= 64) failedUntil.clear();
         failedUntil.set(key, (yield* Clock.currentTimeMillis) + 60000);
       }
-      return null;
+      return { bytes: null, fromCache: false as const };
     });
     const listing = yield* git
       .run(root, ["ls-tree", "-r", "--format=%(objectsize)", tree], {
@@ -571,7 +582,7 @@ export function makeWorktreeBudget(
     if (sizes.size >= 64) sizes.clear();
     failedUntil.delete(key);
     sizes.set(key, bytes);
-    return bytes;
+    return { bytes, fromCache: false as const };
   });
 
   return Effect.fn("Vibe.checkWorktreeBudget")(function* (input: {
@@ -581,24 +592,32 @@ export function makeWorktreeBudget(
     reserve: number;
     strict?: boolean;
     polling?: boolean;
+    onMeasuredFree?: (freeBytes: number | null) => void;
   }) {
     if (input.reserve === 0) return null;
     const resume = "Vibe will retry automatically when space is available.";
     const free = yield* readFree(input.directory);
+    input.onMeasuredFree?.(free);
     if (free === null)
       return `Paused because Vibe cannot measure free space on the worktree volume. Check its mount and permissions. ${resume}`;
     const buffer = GiB / 4;
     if (!input.strict && free < input.reserve + buffer) {
       return `Paused with ${formatGiB(free)} free. Vibe needs ${formatGiB(input.reserve)} in reserve plus checkout space and a 256 MiB working buffer. ${resume}`;
     }
-    const bytes = yield* estimate(input.root, input.branch, !!input.strict, !!input.polling).pipe(
-      Effect.orElseSucceed(() => null),
-    );
+    const estimated = yield* estimate(
+      input.root,
+      input.branch,
+      !!input.strict,
+      !!input.polling,
+    ).pipe(Effect.orElseSucceed(() => ({ bytes: null, fromCache: false as const })));
+    const bytes = estimated.bytes;
     if (input.strict && bytes === null)
       return "Cannot safely estimate checkout size. Check Git objects, submodules and tree size, then Retry.";
     // Older Git versions and oversized listings get a conservative allowance.
     const required = input.reserve + buffer + (bytes ?? GiB);
-    const latest = yield* readFree(input.directory);
+    // Only re-probe free space when `estimate` ran a slow uncached tree walk.
+    const latest = estimated.fromCache ? free : yield* readFree(input.directory);
+    input.onMeasuredFree?.(latest);
     if (latest !== null && latest >= required) return null;
     return `Paused because ${latest === null ? "free space is unknown" : `only ${formatGiB(latest)} is free`} on the worktree volume. Free up space for ${formatGiB(required)} including the checkout, working buffer and reserve. ${resume}`;
   });

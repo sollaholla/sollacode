@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Orchestrates one sandboxed run on the host filesystem.
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -275,6 +276,149 @@ export function linkReadOnlyNodeModules(repositoryRoot: string, workDir: string)
         continue;
       }
       linkDir(NodePath.join(top.name, sub.name));
+    }
+  }
+  return linkedRoots;
+}
+
+/**
+ * Non-blocking async version of {@link linkReadOnlyNodeModules} for server-side
+ * disposable review worktrees so projecting monorepo `node_modules` symlinks
+ * never blocks the Node.js event loop.
+ */
+export async function linkReadOnlyNodeModulesAsync(
+  repositoryRoot: string,
+  workDir: string,
+): Promise<string[]> {
+  let realRepo: string;
+  try {
+    realRepo = await NodeFSP.realpath(repositoryRoot);
+  } catch {
+    return [];
+  }
+  const linkedRoots: string[] = [];
+  const repoPrefix = realRepo.endsWith(NodePath.sep) ? realRepo : realRepo + NodePath.sep;
+  const isWorkspaceTarget = (realTarget: string) =>
+    realTarget.startsWith(repoPrefix) &&
+    !realTarget.includes(`${NodePath.sep}node_modules${NodePath.sep}`) &&
+    !realTarget.endsWith(`${NodePath.sep}node_modules`);
+
+  const pathExists = async (target: string) => {
+    try {
+      await NodeFSP.lstat(target);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const linkSingleEntry = async (srcPath: string, dstPath: string) => {
+    try {
+      const real = await NodeFSP.realpath(srcPath);
+      const target = isWorkspaceTarget(real)
+        ? NodePath.join(workDir, NodePath.relative(realRepo, real))
+        : isWindows
+          ? real
+          : srcPath;
+      if (isWindows) {
+        if (!(await NodeFSP.stat(real)).isDirectory()) return;
+        await NodeFSP.symlink(target, dstPath, "junction");
+        return;
+      }
+      await NodeFSP.symlink(target, dstPath);
+    } catch {
+      // Skip broken or unreadable entries without weakening snapshot integrity.
+    }
+  };
+
+  const linkDir = async (relDir: string) => {
+    const srcNm = NodePath.join(realRepo, relDir, "node_modules");
+    const dstParent = NodePath.join(workDir, relDir);
+    const dstNm = NodePath.join(dstParent, "node_modules");
+    const [srcExists, dstParentExists, dstNmExists] = await Promise.all([
+      pathExists(srcNm),
+      pathExists(dstParent),
+      pathExists(dstNm),
+    ]);
+    if (!srcExists || !dstParentExists || dstNmExists) return;
+    let stat: NodeFS.Stats;
+    try {
+      stat = await NodeFSP.lstat(srcNm);
+    } catch {
+      return;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+    await NodeFSP.mkdir(dstNm, { recursive: true, mode: 0o700 });
+    linkedRoots.push(srcNm);
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = await NodeFSP.readdir(srcNm, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const batch: Array<Promise<void>> = [];
+    for (const entry of entries) {
+      if (WRITABLE_NODE_MODULES_SKIP.has(entry.name)) continue;
+      const srcPath = NodePath.join(srcNm, entry.name);
+      const dstPath = NodePath.join(dstNm, entry.name);
+      if (entry.name.startsWith("@") && entry.isDirectory() && !entry.isSymbolicLink()) {
+        await NodeFSP.mkdir(dstPath, { recursive: true, mode: 0o700 });
+        let subEntries: NodeFS.Dirent[];
+        try {
+          subEntries = await NodeFSP.readdir(srcPath, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const sub of subEntries) {
+          batch.push(
+            linkSingleEntry(NodePath.join(srcPath, sub.name), NodePath.join(dstPath, sub.name)),
+          );
+        }
+      } else {
+        batch.push(linkSingleEntry(srcPath, dstPath));
+      }
+      if (batch.length >= 32) {
+        await Promise.all(batch.splice(0, batch.length));
+      }
+    }
+    if (batch.length > 0) await Promise.all(batch);
+  };
+
+  await linkDir(".");
+  let topEntries: NodeFS.Dirent[] = [];
+  try {
+    topEntries = await NodeFSP.readdir(realRepo, { withFileTypes: true });
+  } catch {
+    return linkedRoots;
+  }
+  for (const top of topEntries) {
+    if (
+      !top.isDirectory() ||
+      top.isSymbolicLink() ||
+      top.name === "node_modules" ||
+      top.name === ".git"
+    ) {
+      continue;
+    }
+    await linkDir(top.name);
+    let subEntries: NodeFS.Dirent[] = [];
+    try {
+      subEntries = await NodeFSP.readdir(NodePath.join(realRepo, top.name), {
+        withFileTypes: true,
+      });
+    } catch {
+      continue;
+    }
+    for (const sub of subEntries) {
+      if (
+        !sub.isDirectory() ||
+        sub.isSymbolicLink() ||
+        sub.name === "node_modules" ||
+        sub.name === ".git"
+      ) {
+        continue;
+      }
+      await linkDir(NodePath.join(top.name, sub.name));
     }
   }
   return linkedRoots;

@@ -25,7 +25,7 @@ import {
   type VibeRefUpdateError,
 } from "./vibeRefTransaction.ts";
 import { reviewWorktreeCaches } from "./vibeWorktreeCaches.ts";
-import { linkReadOnlyNodeModules } from "./verification/runner.ts";
+import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
 /**
@@ -182,7 +182,14 @@ export const ensureLocalBranch = (
   Effect.gen(function* () {
     const ref = `refs/heads/${input.branch}`;
     const existing = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", ref]);
-    if (existing.exitCode === 0) return { ok: true as const, created: false };
+    const existingCommit = firstLine(existing.stdout);
+    if (existing.exitCode === 0) {
+      return {
+        ok: true as const,
+        created: false,
+        commit: existingCommit.length > 0 ? existingCommit : null,
+      };
+    }
     if (input.requireExisting) {
       return {
         ok: false as const,
@@ -198,7 +205,7 @@ export const ensureLocalBranch = (
         detail: `Could not create branch ${input.branch} from ${startPoint}: ${brief(created)}`,
       };
     }
-    return { ok: true as const, created: true };
+    return { ok: true as const, created: true, commit: null as string | null };
   });
 
 const PREVIEW_DIFF_MAX_CHARS = 120_000;
@@ -314,8 +321,9 @@ export const removeVibeReviewWorktree = (
   });
 
 /**
- * Creates a fresh detached disposable review worktree at `commit` so the Reviewer
- * can run unrestricted commands, builds, and tests without touching the Builder's worktree.
+ * Creates (or refreshes in-place) a detached disposable review worktree at
+ * `commit` so the Reviewer can run unrestricted commands, builds, and tests
+ * without touching the Builder's worktree.
  */
 export const prepareVibeReviewWorktree = (
   git: VibeGitRunner,
@@ -330,10 +338,45 @@ export const prepareVibeReviewWorktree = (
     if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) {
       return { ok: false as const, detail: "Refused non-review worktree path." };
     }
-    yield* removeVibeReviewWorktree(git, {
-      repositoryRoot: input.repositoryRoot,
-      worktreePath: input.worktreePath,
-    });
+    const linkDeps = input.linkNodeModulesFrom
+      ? Effect.tryPromise(() =>
+          linkReadOnlyNodeModulesAsync(input.linkNodeModulesFrom!, input.worktreePath),
+        ).pipe(Effect.ignore)
+      : Effect.void;
+
+    const alreadyExists = yield* pathExistsOnDisk(input.worktreePath);
+    if (alreadyExists) {
+      // Fast-path: refresh an existing valid review worktree in-place instead
+      // of tearing down and re-checking out the full tree + node_modules links.
+      const belongsToRepo = yield* isVibeWorktreeOfRepository(
+        git,
+        input.repositoryRoot,
+        input.worktreePath,
+      ).pipe(Effect.orElseSucceed(() => false));
+      if (belongsToRepo) {
+        const checkedOut = yield* git
+          .run(input.worktreePath, ["checkout", "--detach", "--force", input.commit], {
+            timeoutMs: 60_000,
+          })
+          .pipe(Effect.result);
+        if (checkedOut._tag === "Success" && checkedOut.success.exitCode === 0) {
+          // `git clean -fd` (without `-x`) removes untracked reviewer scratch
+          // while preserving gitignored symlinked `node_modules`.
+          const cleaned = yield* git
+            .run(input.worktreePath, ["clean", "-fd"], { timeoutMs: 60_000 })
+            .pipe(Effect.result);
+          if (cleaned._tag === "Success" && cleaned.success.exitCode === 0) {
+            yield* linkDeps;
+            return { ok: true as const, worktreePath: input.worktreePath };
+          }
+        }
+      }
+      yield* removeVibeReviewWorktree(git, {
+        repositoryRoot: input.repositoryRoot,
+        worktreePath: input.worktreePath,
+      });
+    }
+
     const mkdir = yield* Effect.tryPromise(() =>
       NodeFSP.mkdir(NodePath.dirname(input.worktreePath), { recursive: true }),
     ).pipe(Effect.result);
@@ -343,7 +386,7 @@ export const prepareVibeReviewWorktree = (
         detail: `Could not create review worktree parent directory: ${String(mkdir.failure)}`,
       };
     }
-    const added = yield* git
+    let added = yield* git
       .run(
         input.repositoryRoot,
         ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
@@ -351,10 +394,29 @@ export const prepareVibeReviewWorktree = (
       )
       .pipe(Effect.result);
     if (added._tag === "Failure" || added.success.exitCode !== 0) {
+      // When `!alreadyExists`, stale Git worktree admin metadata can still
+      // block `worktree add`. Prune once and retry before giving up.
       yield* removeVibeReviewWorktree(git, {
         repositoryRoot: input.repositoryRoot,
         worktreePath: input.worktreePath,
       });
+      if (!alreadyExists) {
+        added = yield* git
+          .run(
+            input.repositoryRoot,
+            ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
+            { timeoutMs: 120_000 },
+          )
+          .pipe(Effect.result);
+        if (added._tag === "Failure" || added.success.exitCode !== 0) {
+          yield* removeVibeReviewWorktree(git, {
+            repositoryRoot: input.repositoryRoot,
+            worktreePath: input.worktreePath,
+          });
+        }
+      }
+    }
+    if (added._tag === "Failure" || added.success.exitCode !== 0) {
       return {
         ok: false as const,
         detail:
@@ -363,16 +425,7 @@ export const prepareVibeReviewWorktree = (
             : `Could not create disposable review worktree: ${brief(added.success)}`,
       };
     }
-    if (input.linkNodeModulesFrom) {
-      const sourceRoot = input.linkNodeModulesFrom;
-      yield* Effect.sync(() => {
-        try {
-          linkReadOnlyNodeModules(sourceRoot, input.worktreePath);
-        } catch {
-          // Best-effort node_modules projection; non-JS repos or custom layouts run fine without it.
-        }
-      });
-    }
+    yield* linkDeps;
     return { ok: true as const, worktreePath: input.worktreePath };
   });
 
@@ -386,7 +439,14 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
         reason: "That directory is not inside a Git work tree.",
       } satisfies VibeWorkspaceDetection;
     }
-    const top = yield* git.run(root, ["rev-parse", "--show-toplevel"]);
+    const [top, head, branch] = yield* Effect.all(
+      [
+        git.run(root, ["rev-parse", "--show-toplevel"]),
+        git.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]),
+        git.run(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+      ],
+      { concurrency: "unbounded" },
+    );
     const repositoryRoot = top.stdout.replace(/\r?\n$/u, "");
     if (top.exitCode !== 0 || repositoryRoot.length === 0) {
       return {
@@ -394,7 +454,6 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
         reason: "Could not find the top of the git repository.",
       } satisfies VibeWorkspaceDetection;
     }
-    const head = yield* git.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     if (head.exitCode !== 0) {
       return {
         kind: "folder",
@@ -402,7 +461,6 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
         reason: "The repository has no commits yet, so there is nothing to branch from.",
       } satisfies VibeWorkspaceDetection;
     }
-    const branch = yield* git.run(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
     const baseBranch = firstLine(branch.stdout);
     if (branch.exitCode !== 0 || baseBranch.length === 0) {
       return {
@@ -587,8 +645,33 @@ export function formatUntrackedVibeArchiveDetail(paths: ReadonlyArray<string>): 
  * account names, and a commit keeps them in history. Never fails: without the
  * rule Vibe behaves as it did before, so a write error is only logged.
  */
+const SCRATCH_EXCLUDE_CACHE_MAX = 256;
+const verifiedScratchExcludeCache = new Map<
+  string,
+  {
+    readonly excludePath: string;
+    readonly mtimeMs: number;
+    readonly size: number;
+    readonly ino: number;
+  }
+>();
+
 export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) =>
   Effect.gen(function* () {
+    const cached = verifiedScratchExcludeCache.get(worktree);
+    if (cached) {
+      const unchanged = yield* Effect.tryPromise(async () => {
+        const stat = await NodeFSP.stat(cached.excludePath);
+        return (
+          stat.isFile() &&
+          stat.mtimeMs === cached.mtimeMs &&
+          stat.size === cached.size &&
+          stat.ino === cached.ino
+        );
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (unchanged) return;
+      verifiedScratchExcludeCache.delete(worktree);
+    }
     const located = yield* git.run(worktree, [
       "rev-parse",
       "--path-format=absolute",
@@ -608,13 +691,29 @@ export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) 
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
           throw error;
         });
-        if (current.split(/\r?\n/u).some((line) => line.trim() === VIBE_SCRATCH_EXCLUDE)) return;
-        await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
-        const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
-        await NodeFSP.appendFile(
-          excludePath,
-          `${separator}# Solla Vibe: agent scratch output is never committed.\n${VIBE_SCRATCH_EXCLUDE}\n`,
-        );
+        if (!current.split(/\r?\n/u).some((line) => line.trim() === VIBE_SCRATCH_EXCLUDE)) {
+          await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
+          const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
+          await NodeFSP.appendFile(
+            excludePath,
+            `${separator}# Solla Vibe: agent scratch output is never committed.\n${VIBE_SCRATCH_EXCLUDE}\n`,
+          );
+        }
+        const stat = await NodeFSP.stat(excludePath);
+        if (stat.isFile()) {
+          verifiedScratchExcludeCache.delete(worktree);
+          verifiedScratchExcludeCache.set(worktree, {
+            excludePath,
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            ino: stat.ino,
+          });
+          while (verifiedScratchExcludeCache.size > SCRATCH_EXCLUDE_CACHE_MAX) {
+            const oldest = verifiedScratchExcludeCache.keys().next().value;
+            if (oldest === undefined) break;
+            verifiedScratchExcludeCache.delete(oldest);
+          }
+        }
       },
       catch: (error) =>
         new VibeGitError({ operation: "Update Git exclude file", detail: String(error) }),
@@ -813,7 +912,11 @@ const snapshotVibeCheckoutInScope = (
   worktree: string,
   options?: { readonly persistObjects?: boolean },
 ): Effect.Effect<
-  { readonly snapshot: VibeCheckoutSnapshot; readonly objectEnv?: NodeJS.ProcessEnv },
+  {
+    readonly snapshot: VibeCheckoutSnapshot;
+    readonly headTree?: string;
+    readonly objectEnv?: NodeJS.ProcessEnv;
+  },
   VibeGitError,
   Scope.Scope
 > =>
@@ -856,7 +959,7 @@ const snapshotVibeCheckoutInScope = (
       ) {
         return yield* new VibeGitError({ operation: "Read checkout refs", detail: brief(rev) });
       }
-      return { snapshot: { head, indexTree: headTree, worktreeTree: headTree } };
+      return { snapshot: { head, indexTree: headTree, worktreeTree: headTree }, headTree };
     }
 
     const directory = yield* Effect.acquireRelease(
@@ -1230,7 +1333,9 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
         } as const;
       }
     }
-    const current = yield* snapshotVibeCheckout(git, worktree);
+    const { snapshot: current, headTree } = yield* Effect.scoped(
+      snapshotVibeCheckoutInScope(git, worktree),
+    );
     if (input.commit === false) {
       return checkoutFingerprint(current) === checkoutFingerprint(accepted)
         ? ({ kind: "committed", commit: current.head } as const)
@@ -1244,6 +1349,13 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
     }
     let commit = current.head;
     if (current.head === accepted.head) {
+      if (
+        headTree !== undefined &&
+        current.indexTree === accepted.worktreeTree &&
+        headTree === accepted.worktreeTree
+      ) {
+        return { kind: "committed", commit } as const;
+      }
       const originalTree = yield* git.run(worktree, ["rev-parse", `${current.head}^{tree}`]);
       if (originalTree.exitCode !== 0)
         return { kind: "blocked", detail: brief(originalTree) } as const;
@@ -1369,12 +1481,24 @@ export const inspectVibeItemChanges = (
     const rangeDotDot = `${input.baseBranch}..HEAD`;
     const rangeTriple = `${input.baseBranch}...HEAD`;
 
-    const logResult = yield* git.run(input.worktree, [
-      "log",
-      `--max-count=${PREVIEW_MAX_COMMITS}`,
-      "--format=%H%x1f%h%x1f%aI%x1f%s",
-      rangeDotDot,
-    ]);
+    const [logResult, nameStatusResult, numstatResult, diffResult, mergeTree] = yield* Effect.all(
+      [
+        git.run(input.worktree, [
+          "log",
+          `--max-count=${PREVIEW_MAX_COMMITS}`,
+          "--format=%H%x1f%h%x1f%aI%x1f%s",
+          rangeDotDot,
+        ]),
+        git.run(input.worktree, ["diff", "--name-status", "--no-ext-diff", rangeTriple]),
+        git.run(input.worktree, ["diff", "--numstat", "--no-ext-diff", rangeTriple]),
+        git.run(input.worktree, ["diff", "--no-ext-diff", "--no-color", rangeTriple], {
+          maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2,
+          allowTruncation: true,
+        }),
+        git.run(input.worktree, ["merge-tree", "--write-tree", input.baseBranch, "HEAD"]),
+      ],
+      { concurrency: "unbounded" },
+    );
     const commits: Array<VibeReleaseCommit> = [];
     if (logResult.exitCode === 0) {
       for (const line of logResult.stdout.split(/\r?\n/u)) {
@@ -1390,12 +1514,6 @@ export const inspectVibeItemChanges = (
       }
     }
 
-    const nameStatusResult = yield* git.run(input.worktree, [
-      "diff",
-      "--name-status",
-      "--no-ext-diff",
-      rangeTriple,
-    ]);
     const statusByPath = new Map<string, VibeReleaseFileStatus>();
     if (nameStatusResult.exitCode === 0) {
       for (const line of nameStatusResult.stdout.split(/\r?\n/u)) {
@@ -1407,12 +1525,6 @@ export const inspectVibeItemChanges = (
       }
     }
 
-    const numstatResult = yield* git.run(input.worktree, [
-      "diff",
-      "--numstat",
-      "--no-ext-diff",
-      rangeTriple,
-    ]);
     const files: Array<VibeReleaseChangedFile> = [];
     let totalAdditions = 0;
     let totalDeletions = 0;
@@ -1449,23 +1561,12 @@ export const inspectVibeItemChanges = (
       });
     }
 
-    const diffResult = yield* git.run(
-      input.worktree,
-      ["diff", "--no-ext-diff", "--no-color", rangeTriple],
-      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2, allowTruncation: true },
-    );
     const rawDiff = diffResult.exitCode === 0 ? diffResult.stdout : "";
     const diffTruncated =
       diffResult.stdoutTruncated === true || rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
     const diff =
       rawDiff.length > PREVIEW_DIFF_MAX_CHARS ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
 
-    const mergeTree = yield* git.run(input.worktree, [
-      "merge-tree",
-      "--write-tree",
-      input.baseBranch,
-      "HEAD",
-    ]);
     let mergeStatus: VibeReleaseMergeStatus = "unknown";
     let conflictFiles: ReadonlyArray<string> = [];
     if (mergeTree.exitCode === 0) {
@@ -1545,7 +1646,8 @@ export const prepareVibeMergeInWorktree = (
       return { kind: "blocked", detail: ensured.detail };
     }
 
-    const targetCommit = yield* localBranchHead(git, input.root, input.targetBranch);
+    const targetCommit =
+      ensured.commit ?? (yield* localBranchHead(git, input.root, input.targetBranch));
     if (targetCommit === null) {
       return { kind: "blocked", detail: `Could not read the branch ${input.targetBranch}.` };
     }
