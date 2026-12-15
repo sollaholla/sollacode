@@ -9433,6 +9433,67 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("never renders a Review chat button on an In review card while reviewerThreadExists is false, then shows it once created", async () => {
+    const reviewingItem: VibeItem = {
+      ...makeItem("item-pending-review", "reviewing"),
+      title: "Polish Acme settings header",
+      workerThreadId: "vibe-item:item-pending-review" as ThreadId,
+      reviewRound: 1,
+    };
+    const pendingReview: VibeReview = {
+      reviewId: "rev-pending-1" as VibeReview["reviewId"],
+      itemId: reviewingItem.itemId,
+      round: 1,
+      reviewerThreadId: "vibe-review:item-pending-review" as ThreadId,
+      reviewerThreadExists: false,
+      status: "running",
+      targetGrade: "A+",
+      grades: [],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-15T10:00:00.000Z",
+      completedAt: null,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [reviewingItem],
+        reviews: [pendingReview],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const chatStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-card-workflow-chats"]',
+      );
+      expect(chatStrip).not.toBeNull();
+      const linksBefore = Array.from(chatStrip!.querySelectorAll<HTMLAnchorElement>("a")).map(
+        (el) => el.textContent?.trim() ?? "",
+      );
+      expect(linksBefore.some((text) => text.includes("Review chat"))).toBe(false);
+      expect(linksBefore.some((text) => text.includes("Builder chat"))).toBe(true);
+      expect(chatStrip!.querySelector('button[aria-label^="All workflow chats"]')).toBeNull();
+
+      // Once the reviewer thread is created, Review chat R1 appears cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [reviewingItem],
+          reviews: [{ ...pendingReview, reviewerThreadExists: true }],
+        }),
+      );
+      await render();
+      const primaryLinkAfter = chatStrip!.querySelector<HTMLAnchorElement>("a");
+      expect(primaryLinkAfter?.textContent?.trim()).toContain("Review chat");
+      expect(primaryLinkAfter?.textContent?.trim()).toContain("R1");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("shows inline Steer on queued and active ticket cards without opening detail panel and hides it on done cards", async () => {
     const queuedItem: VibeItem = {
       ...makeItem("item-queued", "queued"),

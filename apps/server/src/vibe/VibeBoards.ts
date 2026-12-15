@@ -951,7 +951,10 @@ export function toVibeItem(
   };
 }
 
-export function toVibeReview(record: VibeReviewRecord): VibeReview {
+export function toVibeReview(
+  record: VibeReviewRecord,
+  options?: { readonly reviewerThreadExists?: boolean | undefined },
+): VibeReview {
   // Keep raw envelopes off the board stream. Only expose server-bound identifiers.
   const ciReceipts = record.evidence?.attestations?.map(({ criterion, keySha256 }) => ({
     criterion,
@@ -963,6 +966,9 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
     itemId: record.itemId,
     round: record.round,
     reviewerThreadId: record.reviewerThreadId,
+    ...(options?.reviewerThreadExists !== undefined
+      ? { reviewerThreadExists: options.reviewerThreadExists }
+      : {}),
     status: record.status,
     targetGrade: record.targetGrade,
     grades: record.grades,
@@ -3321,6 +3327,32 @@ export const make = Effect.gen(function* () {
     return { kind: "ready" } as const;
   });
 
+  /**
+   * Checks which `reviewerThreadId`s currently exist in the thread projection so
+   * board snapshots and item details never advertise Review chat links for pending,
+   * never-created, or deleted reviewer threads.
+   */
+  const resolveExistingReviewerThreads = Effect.fn("VibeBoards.resolveExistingReviewerThreads")(
+    function* (reviews: ReadonlyArray<VibeReviewRecord>, skipItemIds?: ReadonlySet<VibeItemId>) {
+      const threadIds = new Set<ThreadId>();
+      for (const review of reviews) {
+        if (skipItemIds?.has(review.itemId)) continue;
+        threadIds.add(review.reviewerThreadId);
+      }
+      const existing = new Map<ThreadId, boolean>();
+      for (const threadId of threadIds) {
+        const found = yield* projections.getThreadShellById(threadId).pipe(
+          Effect.map(Option.isSome),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (found !== undefined) {
+          existing.set(threadId, found);
+        }
+      }
+      return existing;
+    },
+  );
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
       const storedBoard = yield* ensureBoard(projectId);
@@ -3498,6 +3530,7 @@ export const make = Effect.gen(function* () {
         );
       }
       const steering = yield* resolveBoardSteering(storedBoard);
+      const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -3522,7 +3555,9 @@ export const make = Effect.gen(function* () {
         deployHolds,
         notes,
         reviews: reviews.map((review) => {
-          const dto = toVibeReview(review);
+          const dto = toVibeReview(review, {
+            reviewerThreadExists: reviewerThreadExistsById.get(review.reviewerThreadId),
+          });
           if (!doneItemIds.has(review.itemId)) {
             if (!review.evidence?.checks.length) return dto;
             return {
@@ -6649,7 +6684,7 @@ export const make = Effect.gen(function* () {
           item.status === "waiting-merge" ||
           item.status === "waiting-resource" ||
           item.workerThreadId === null ||
-          (item.status === "working" && item.promptSeq === 0 && item.promptMessageId === null) ||
+          (item.status === "working" && item.promptMessageId === null) ||
           item.attention?.kind === "chat-deleted";
 
         if (shouldQueueOnItem) {
@@ -6739,6 +6774,18 @@ export const make = Effect.gen(function* () {
             ) === true
           : false;
 
+        // Capture the target thread's live/settled state BEFORE dispatching
+        // thread.turn.start so we can tell whether the steer starts a fresh
+        // turn or joins/queues behind an already-running turn.
+        const targetThreadBusy = vibeThreadHasActiveTurn(shell.value);
+        const targetThreadSettled =
+          !targetThreadBusy &&
+          shell.value.latestTurn !== null &&
+          (shell.value.latestTurn.state === "completed" ||
+            shell.value.latestTurn.state === "incomplete" ||
+            shell.value.latestTurn.state === "error" ||
+            shell.value.latestTurn.state === "interrupted");
+
         const messageId = MessageId.make(
           `vibe-steer:${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
         );
@@ -6776,8 +6823,81 @@ export const make = Effect.gen(function* () {
                 ),
             }),
           );
+        const nextBuilderPromptFields = {
+          promptSeq: item.promptSeq + 1,
+          promptText: message,
+          promptMessageId: messageId,
+          promptDispatchedAt: now,
+          promptAttempts: 0,
+        };
         let nextItem = item;
-        if (isOwnerQuestion && canClearOwnerQuestion) {
+        if (roleLabel === "builder" && item.status === "reviewing") {
+          const { next, reviewerThreadIdToInterrupt } = yield* store
+            .withTransaction(
+              Effect.gen(function* () {
+                const abandoned = yield* abandonActiveReview(
+                  item,
+                  now,
+                  "Interrupted when the owner steered the builder.",
+                );
+                const bumpedReviewRoundLimit =
+                  abandoned.invalidated && item.reviewRoundLimit > 0
+                    ? item.reviewRoundLimit + 1
+                    : item.reviewRoundLimit;
+                const next: VibeItemRecord = {
+                  ...item,
+                  ...CLEARED_REVIEW_FIELDS,
+                  submittedSummary: null,
+                  status: "working",
+                  attention: null,
+                  reviewRoundLimit: bumpedReviewRoundLimit,
+                  ...(targetThreadBusy ? {} : nextBuilderPromptFields),
+                  updatedAt: now,
+                };
+                yield* store.saveItem(next);
+                return {
+                  next,
+                  reviewerThreadIdToInterrupt: abandoned.reviewerThreadId,
+                };
+              }),
+            )
+            .pipe(Effect.mapError(storeFailure("returning the item to work after steering")));
+          nextItem = next;
+          if (reviewerThreadIdToInterrupt !== null) {
+            const reviewerShell = yield* projections
+              .getThreadShellById(reviewerThreadIdToInterrupt)
+              .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+            if (Option.isSome(reviewerShell)) {
+              yield* interruptThreadIfRunning(reviewerThreadIdToInterrupt);
+            }
+          }
+        } else if (roleLabel === "builder" && item.status === "working") {
+          if (targetThreadSettled) {
+            const steeredWorking: VibeItemRecord = {
+              ...item,
+              submittedAt: null,
+              submittedSummary: null,
+              ...nextBuilderPromptFields,
+              updatedAt: now,
+            };
+            yield* store
+              .saveItem(steeredWorking)
+              .pipe(Effect.mapError(storeFailure("updating builder prompt state after steering")));
+            nextItem = steeredWorking;
+          } else if (item.submittedAt !== null) {
+            const steeredWorking: VibeItemRecord = {
+              ...item,
+              submittedAt: null,
+              submittedSummary: null,
+              promptDispatchedAt: now,
+              updatedAt: now,
+            };
+            yield* store
+              .saveItem(steeredWorking)
+              .pipe(Effect.mapError(storeFailure("clearing pending hand-in after steering")));
+            nextItem = steeredWorking;
+          }
+        } else if (isOwnerQuestion && canClearOwnerQuestion) {
           const gate = yield* activationGate(item.projectId);
           if (!gate.pendingInterrupts) {
             if (parkedReview !== null) {
@@ -6792,6 +6912,13 @@ export const make = Effect.gen(function* () {
                 ...item,
                 status: "working",
                 attention: null,
+                ...(roleLabel === "builder"
+                  ? {
+                      submittedAt: null,
+                      submittedSummary: null,
+                      ...(targetThreadSettled ? nextBuilderPromptFields : {}),
+                    }
+                  : {}),
                 updatedAt: now,
               };
               yield* store
@@ -7182,12 +7309,17 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.orElseSucceed(() => null))
           : Effect.succeed(null),
       ]);
-      const ownerCriteria = ownerCriteriaStatus(item, latestOpenReview(reviews));
+      const [ownerCriteria, reviewerThreadExistsById] = [
+        ownerCriteriaStatus(item, latestOpenReview(reviews)),
+        yield* resolveExistingReviewerThreads(reviews),
+      ];
       return {
         item: toVibeItem({ ...item, repositoryRoot }, resourceWait, mergeWait),
         notes,
         reviews: reviews.map((review) => ({
-          ...toVibeReview(review),
+          ...toVibeReview(review, {
+            reviewerThreadExists: reviewerThreadExistsById.get(review.reviewerThreadId),
+          }),
           evidence: review.evidence ?? null,
         })),
         ...(ownerCriteria.length ? { ownerCriteria } : {}),

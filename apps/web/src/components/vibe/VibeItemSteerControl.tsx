@@ -279,7 +279,9 @@ export function VibeItemSteerTrigger({
   const label = isCard ? `Steer ${item.title}` : "Steer";
   const tooltip = steer.willQueue
     ? "Save a steering note for when this item starts"
-    : "Send a steering instruction to this item's builder chat";
+    : item.status === "reviewing"
+      ? "Interrupt review and steer this item's builder chat"
+      : "Send a steering instruction to this item's builder chat";
 
   return (
     <Button
@@ -442,7 +444,9 @@ export function VibeItemSteerPanel({
         <span id={steer.hintId} className="text-[10px] leading-tight text-muted-foreground">
           {steer.willQueue
             ? "Saved for when work starts · Enter to save"
-            : "Sends to builder chat · Enter to send"}
+            : item.status === "reviewing"
+              ? "Interrupts review and sends to builder · Enter to send"
+              : "Sends to builder chat · Enter to send"}
         </span>
         <div className={cn("flex shrink-0 items-center gap-1", isCard ? "justify-end" : "ml-auto")}>
           <Button

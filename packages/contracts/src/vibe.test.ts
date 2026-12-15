@@ -30,6 +30,7 @@ import {
   VibeItemUpdateInput,
   VibeKnownItemStatus,
   VibeReleasePreviewResult,
+  VibeReview,
   VibeReviewEvidence,
   VibeSchedulerStall,
 } from "./vibe.ts";
@@ -599,6 +600,32 @@ describe("board-level Vibe steering contracts", () => {
     });
     expect(summary.steering?.active).toBe(true);
     expect(summary.steering?.threadId).toBe(steering.threadId);
+  });
+});
+
+describe("VibeReview reviewerThreadExists contract", () => {
+  const decodeReview = Schema.decodeUnknownSync(VibeReview);
+  const baseReview = {
+    reviewId: "rev-1",
+    itemId: "item-1",
+    round: 1,
+    reviewerThreadId: "vibe-review:item-1",
+    status: "running" as const,
+    targetGrade: "A+" as const,
+    grades: [],
+    summary: null,
+    createdAt: "2026-12-15T10:00:00.000Z",
+    completedAt: null,
+  };
+
+  it("preserves explicit reviewerThreadExists booleans and accepts legacy payloads omitting it", () => {
+    expect(decodeReview(baseReview).reviewerThreadExists).toBeUndefined();
+    expect(decodeReview({ ...baseReview, reviewerThreadExists: false }).reviewerThreadExists).toBe(
+      false,
+    );
+    expect(decodeReview({ ...baseReview, reviewerThreadExists: true }).reviewerThreadExists).toBe(
+      true,
+    );
   });
 });
 

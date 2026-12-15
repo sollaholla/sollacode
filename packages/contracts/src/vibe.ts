@@ -803,6 +803,13 @@ export const VibeReview = Schema.Struct({
   itemId: VibeItemId,
   round: NonNegativeInt,
   reviewerThreadId: ThreadId,
+  /**
+   * Whether `reviewerThreadId` currently exists as an active (non-deleted) thread.
+   * Omitted on legacy payloads (treated as true). Set to `false` while the reviewer
+   * chat is pending creation or if it was never created / was deleted, so clients
+   * never render a Review chat link pointing to a non-existent thread.
+   */
+  reviewerThreadExists: Schema.optionalKey(Schema.Boolean),
   status: VibeReviewStatus,
   targetGrade: VibeGrade,
   grades: Schema.Array(VibeDisciplineGrade),

@@ -623,14 +623,20 @@ function VibeReviewCard({
               ) : null}
             </Tooltip>
           ) : null}
-          <Link
-            to="/$environmentId/$threadId"
-            params={buildThreadRouteParams(reviewThreadRef)}
-            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-          >
-            Review chat
-            <ExternalLinkIcon className="size-3" aria-hidden="true" />
-          </Link>
+          {review.reviewerThreadExists !== false ? (
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams(reviewThreadRef)}
+              className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+            >
+              Review chat
+              <ExternalLinkIcon className="size-3" aria-hidden="true" />
+            </Link>
+          ) : review.status === "running" ? (
+            <span className="inline-flex shrink-0 items-center text-[11px] text-muted-foreground">
+              Starting review…
+            </span>
+          ) : null}
         </div>
       </div>
 

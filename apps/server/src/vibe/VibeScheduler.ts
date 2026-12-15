@@ -2666,7 +2666,9 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
       if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
-        yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit));
+        yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit), {
+          builderAttempt: true,
+        });
         return;
       }
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
@@ -2708,7 +2710,9 @@ export const make = Effect.gen(function* () {
           !leftovers.success.ok &&
           leftovers.success.reason === "untracked-archive"
         ) {
-          yield* needsYou(item, "review-not-submitted", leftovers.success.detail);
+          yield* needsYou(item, "review-not-submitted", leftovers.success.detail, {
+            builderAttempt: true,
+          });
           return;
         }
         if (leftovers._tag === "Failure") {
@@ -2738,6 +2742,7 @@ export const make = Effect.gen(function* () {
           item,
           "review-not-submitted",
           "Could not verify the checkout before starting review. Retry when Git can read the checkout.",
+          { builderAttempt: true },
         );
         return;
       }
@@ -2764,9 +2769,15 @@ export const make = Effect.gen(function* () {
         .withLock(
           Effect.gen(function* () {
             const latest = yield* store.getItem(item.itemId);
-            if (Option.isNone(latest) || latest.value.status !== "working") return null;
+            if (Option.isNone(latest)) return null;
             const current = latest.value;
-            if (current.reviewRound !== item.reviewRound) return null;
+            if (
+              !sameBuilderAttempt(current, item) ||
+              current.reviewRound !== item.reviewRound ||
+              current.submittedAt === null
+            ) {
+              return null;
+            }
             // The limit may have been reached since this tick read the item.
             if (current.reviewRoundLimit > 0 && round > current.reviewRoundLimit) {
               const capped: VibeItemRecord = {
@@ -3795,7 +3806,9 @@ export const make = Effect.gen(function* () {
           )
             return;
           if (observed.state === "interrupted") {
-            yield* needsYou(item, "stopped", "Someone stopped the agent in its chat.");
+            yield* needsYou(item, "stopped", "Someone stopped the agent in its chat.", {
+              builderAttempt: true,
+            });
             return;
           }
           if (observed.state === "error") {
@@ -3808,11 +3821,14 @@ export const make = Effect.gen(function* () {
                 item,
                 "usage-limit",
                 `Builder paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Builder model or account to resume.`,
+                { builderAttempt: true },
               );
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
-            yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.");
+            yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.", {
+              builderAttempt: true,
+            });
             return;
           }
           if (observed.state === "incomplete") {
@@ -3870,7 +3886,7 @@ export const make = Effect.gen(function* () {
               VIBE_REVIEW_SUMMARY_MAX_LENGTH,
             );
             const saved = yield* patchItem(item, (latest, now) =>
-              latest.status === "working"
+              sameBuilderAttempt(latest, item)
                 ? { ...latest, submittedSummary: summary, submittedAt: now, updatedAt: now }
                 : null,
             );
@@ -3882,6 +3898,7 @@ export const make = Effect.gen(function* () {
             item,
             "no-submit",
             "The agent stopped without handing the work in for review.",
+            { builderAttempt: true },
           );
           return;
         }
@@ -4692,6 +4709,24 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const isReviewStillActive = Effect.fn("VibeScheduler.isReviewStillActive")(function* (
+    itemId: VibeItemId,
+    reviewId: VibeReviewId,
+  ) {
+    return yield* boards
+      .withLock(
+        Effect.gen(function* () {
+          const current = Option.getOrNull(yield* store.getItem(itemId));
+          if (current?.status !== "reviewing" || current.activeReviewId !== reviewId) {
+            return false;
+          }
+          const latestReview = Option.getOrNull(yield* store.getReview(reviewId));
+          return latestReview?.status === "running";
+        }),
+      )
+      .pipe(Effect.orElseSucceed(() => false));
+  });
+
   const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const reviewOption =
@@ -4742,6 +4777,10 @@ export const make = Effect.gen(function* () {
           : null;
       if (review.promptDispatchedAt === null && !previous) {
         const preparedReviewWorktree = yield* ensureReviewWorktree(item, review, context);
+        if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
+          yield* cleanupReviewWorktree(item);
+          return;
+        }
         if (Option.isNone(shell)) {
           const workerShell = item.workerThreadId
             ? yield* getShell(item.workerThreadId)
@@ -4749,8 +4788,10 @@ export const make = Effect.gen(function* () {
           const modelSelection =
             reviewerModel ?? (Option.isSome(workerShell) ? workerShell.value.modelSelection : null);
           if (modelSelection === null) {
-            yield* closeReview(review, "invalid", item);
-            yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
+            const closed = yield* closeReview(review, "invalid", item);
+            if (closed !== null) {
+              yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
+            }
             return;
           }
           const reuseAsSideChat =
@@ -4770,6 +4811,10 @@ export const make = Effect.gen(function* () {
             }));
             if (updatedReview === null) return;
             targetReviewerThreadId = freshId;
+          }
+          if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
+            yield* cleanupReviewWorktree(item);
+            return;
           }
           const openReviewerChat = (threadId: ThreadId) =>
             createChat({
@@ -4809,17 +4854,25 @@ export const make = Effect.gen(function* () {
               created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
           }
           if (created._tag === "Failure" || Option.isNone(createdShell)) {
-            yield* closeReview(review, "invalid", item);
-            yield* needsYou(
-              item,
-              "setup-failed",
-              created._tag === "Failure"
-                ? `Could not open the reviewer's chat: ${created.failure.message}`
-                : "The reviewer's chat was not active after creation.",
-            );
+            const closed = yield* closeReview(review, "invalid", item);
+            if (closed !== null) {
+              yield* needsYou(
+                item,
+                "setup-failed",
+                created._tag === "Failure"
+                  ? `Could not open the reviewer's chat: ${created.failure.message}`
+                  : "The reviewer's chat was not active after creation.",
+              );
+            }
             return;
           }
-          // Wake immediately so the reviewer prompt dispatches as soon as the new chat is projected.
+          if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
+            yield* cleanupReviewWorktree(item);
+            return;
+          }
+          // Broadcast so clients immediately learn that the reviewer chat exists
+          // (and receive any fallback reviewerThreadId), then wake to dispatch the prompt.
+          yield* boards.changed(item.projectId);
           yield* boards.wake;
           return;
         }

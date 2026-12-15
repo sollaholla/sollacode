@@ -18128,6 +18128,7 @@ describe("inline item steering (steerItem)", () => {
       });
       assert.strictEqual(reviewingResult.delivery, "thread");
       assert.strictEqual(reviewingResult.threadId, item.workerThreadId);
+      assert.strictEqual(reviewingResult.item.status, "working");
       assert.strictEqual(lastTurnStart(world).threadId, item.workerThreadId);
       assert.strictEqual(lastTurnStart(world).message.text, "Also add an Escape-key test.");
 
@@ -18150,6 +18151,360 @@ describe("inline item steering (steerItem)", () => {
       assert.strictEqual(lastTurnStart(world).message.text, "Continue from where you paused.");
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "aborts an in-flight startReview transition when steered concurrently during git snapshotting and stays in working",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Race steer with startReview");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "First pass done." });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "completed",
+        });
+
+        // Prime settleSeen, then pause startReview during its unlocked git verification step.
+        yield* scheduler.drain;
+        yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+
+        const enteredStartReviewGit = yield* Deferred.make<void>();
+        const releaseStartReviewGit = yield* Deferred.make<void>();
+        let pausedOnce = false;
+        world.onGitExecute = ({ args }) =>
+          !pausedOnce && args[0] === "rev-parse"
+            ? Effect.gen(function* () {
+                pausedOnce = true;
+                yield* Deferred.succeed(enteredStartReviewGit, undefined);
+                yield* Deferred.await(releaseStartReviewGit);
+              })
+            : Effect.void;
+
+        const drainFiber = yield* Effect.forkChild(scheduler.drain);
+        yield* Deferred.await(enteredStartReviewGit);
+
+        // Steer concurrently while startReview is mid-flight before locking its review commit.
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Include retry backoff for timeouts too.",
+        });
+        assert.strictEqual(steered.delivery, "thread");
+        assert.strictEqual(steered.threadId, item.workerThreadId);
+        assert.strictEqual(steered.item.status, "working");
+
+        yield* Deferred.succeed(releaseStartReviewGit, undefined);
+        yield* Fiber.join(drainFiber);
+        world.onGitExecute = undefined;
+
+        // startReview must have aborted cleanly with no review row and no In review transition.
+        const afterRace = yield* getItem(item.itemId);
+        assert.strictEqual(afterRace.status, "working");
+        assert.isNull(afterRace.activeReviewId);
+        assert.strictEqual(afterRace.reviewRound, 0);
+        assert.isNull(afterRace.submittedAt);
+        assert.strictEqual(
+          (yield* boards.snapshot(projectId)).reviews.filter((r) => r.itemId === item.itemId)
+            .length,
+          0,
+        );
+
+        // Subsequent drains while the steered turn is still starting must NOT re-enter review on the old turn.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+        // Completing the steered turn transitions cleanly into Review Round 1.
+        const steerMsgId = lastTurnStart(world).message.messageId;
+        assert.strictEqual(afterRace.promptMessageId, steerMsgId);
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: steerMsgId,
+          state: "completed",
+          reply: "Added retry backoff and verified.\n\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        const reviewing = yield* getItem(item.itemId);
+        assert.strictEqual(reviewing.status, "reviewing");
+        assert.strictEqual(reviewing.reviewRound, 1);
+        assert.strictEqual(reviewing.submittedSummary, "Added retry backoff and verified.");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "reports reviewerThreadExists=false before chat creation, returns cleanly to working when steered before chat creation, and creates no orphan reviewer thread",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Steer pending review chat");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+        const initialLimit = item.reviewRoundLimit;
+
+        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Initial pass." });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "completed",
+        });
+        // Commit startReview (status -> reviewing), but stop BEFORE stepReviewing creates the reviewer chat.
+        yield* drainSettled;
+
+        const pendingItem = yield* getItem(item.itemId);
+        assert.strictEqual(pendingItem.status, "reviewing");
+        assert.strictEqual(pendingItem.reviewRound, 1);
+        assert.ok(pendingItem.activeReviewId);
+
+        // Snapshot and detail must both report reviewerThreadExists=false while the reviewer thread does not exist.
+        const pendingSnapshot = yield* boards.snapshot(projectId);
+        const pendingSnapReview = pendingSnapshot.reviews.find((r) => r.itemId === item.itemId);
+        assert.ok(pendingSnapReview);
+        assert.strictEqual(pendingSnapReview.reviewerThreadExists, false);
+        const pendingDetail = yield* boards.itemDetail(item.itemId);
+        assert.strictEqual(pendingDetail.reviews[0]?.reviewerThreadExists, false);
+
+        const interruptsBefore = world.commands.filter(
+          (cmd) => cmd.type === "thread.turn.interrupt",
+        ).length;
+
+        // Steering while in review with a pending (uncreated) reviewer chat must abandon Round 1 and return to working.
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Use the compact banner layout instead.",
+        });
+        assert.strictEqual(steered.delivery, "thread");
+        assert.strictEqual(steered.threadId, item.workerThreadId);
+        assert.strictEqual(steered.item.status, "working");
+        assert.strictEqual(steered.item.reviewRoundLimit, initialLimit + 1);
+
+        // No noisy interrupt for the non-existent reviewer thread.
+        assert.strictEqual(
+          world.commands.filter((cmd) => cmd.type === "thread.turn.interrupt").length,
+          interruptsBefore,
+        );
+
+        // Draining the scheduler must NOT create the abandoned Round 1 reviewer chat.
+        yield* scheduler.drain;
+        assert.isFalse(world.shells.has(pendingSnapReview.reviewerThreadId));
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+        const afterSteerSnap = yield* boards.snapshot(projectId);
+        const abandonedReview = afterSteerSnap.reviews.find(
+          (r) => r.reviewId === pendingSnapReview.reviewId,
+        );
+        assert.ok(abandonedReview);
+        assert.strictEqual(abandonedReview.status, "invalid");
+        assert.strictEqual(abandonedReview.reviewerThreadExists, false);
+
+        // Once the steered turn completes and hands in, Round 2 starts and creates a live reviewer thread.
+        const steerMsgId = lastTurnStart(world).message.messageId;
+        yield* boards.submitWork({
+          threadId: item.workerThreadId,
+          summary: "Switched to compact banner layout.",
+        });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: steerMsgId,
+          state: "completed",
+        });
+        yield* drainSettled; // startReview R2
+        yield* scheduler.drain; // createChat R2
+        const liveSnapshot = yield* boards.snapshot(projectId);
+        const round2 = liveSnapshot.reviews.find((r) => r.itemId === item.itemId && r.round === 2);
+        assert.ok(round2);
+        assert.strictEqual(round2.status, "running");
+        assert.strictEqual(round2.reviewerThreadExists, true);
+        assert.isTrue(world.shells.has(round2.reviewerThreadId));
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "skips orphan reviewer thread creation when steered concurrently while stepReviewing is preparing to create the chat",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Race steer with stepReviewing createChat");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Ready for review." });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled; // status -> reviewing, reviewer chat not yet created
+
+        const reviewing = yield* getItem(item.itemId);
+        assert.strictEqual(reviewing.status, "reviewing");
+        const review = Option.getOrThrow(
+          yield* (yield* VibeStore).getReview(reviewing.activeReviewId as never),
+        );
+
+        // Stall stepReviewing when it reads the reviewer shell before calling createChat.
+        const enteredStepReviewing = yield* Deferred.make<void>();
+        const releaseStepReviewing = yield* Deferred.make<void>();
+        world.stallShellOnce = {
+          threadId: review.reviewerThreadId,
+          entered: enteredStepReviewing,
+          release: releaseStepReviewing,
+          uninterruptible: false,
+        };
+
+        const drainFiber = yield* Effect.forkChild(scheduler.drain);
+        yield* Deferred.await(enteredStepReviewing);
+
+        // Steer concurrently before stepReviewing creates the reviewer thread.
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Hold review — add one more check.",
+        });
+        assert.strictEqual(steered.item.status, "working");
+
+        yield* Deferred.succeed(releaseStepReviewing, undefined);
+        yield* Fiber.join(drainFiber);
+
+        // Reviewer thread must never have been created.
+        assert.isFalse(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.create" && cmd.threadId === review.reviewerThreadId,
+          ),
+        );
+        assert.isFalse(world.shells.has(review.reviewerThreadId));
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "interrupts an active reviewer chat, invalidates the open review, and returns to working when steered in review",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Steer active review");
+        assert.ok(item.workerThreadId);
+
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const snapBefore = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          snapBefore.reviews.find((r) => r.reviewId === review.reviewId)?.reviewerThreadExists,
+          true,
+        );
+
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Also cover empty input states.",
+        });
+        assert.strictEqual(steered.delivery, "thread");
+        assert.strictEqual(steered.threadId, item.workerThreadId);
+        assert.strictEqual(steered.item.status, "working");
+
+        // Open review was invalidated and the live reviewer thread was interrupted.
+        const updatedReview = Option.getOrThrow(yield* store.getReview(review.reviewId));
+        assert.strictEqual(updatedReview.status, "invalid");
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.turn.interrupt" && cmd.threadId === review.reviewerThreadId,
+          ),
+        );
+
+        // A late verdict from the interrupted reviewer must be rejected.
+        const lateSubmit = yield* Effect.flip(
+          boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Late approval.",
+          }),
+        );
+        assert.include(lateSubmit.message, "already closed");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "clears a pending vibe_submit_work hand-in when steered while the builder turn is still running",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Steer after submitWork mid-turn");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        // Builder is mid-turn and calls vibe_submit_work before finishing.
+        const runningTurnId = TurnId.make(`turn-${item.promptMessageId}`);
+        const runningNow = DateTime.formatIso(yield* DateTime.now);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES (${item.workerThreadId}, ${runningTurnId}, ${item.promptMessageId}, 'running', ${runningNow}, '[]')
+        `;
+        const workerShell = world.shells.get(item.workerThreadId)!;
+        world.shells.set(item.workerThreadId, {
+          ...workerShell,
+          session: {
+            threadId: item.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: runningTurnId,
+            lastError: null,
+            updatedAt: runningNow,
+          } as never,
+        });
+        yield* boards.submitWork({
+          threadId: item.workerThreadId,
+          summary: "Pre-steer hand-in.",
+        });
+        assert.isNotNull((yield* getItem(item.itemId)).submittedAt);
+
+        // User steers before the builder turn finishes.
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Wait, include the CLI flag too.",
+        });
+        assert.strictEqual(steered.delivery, "thread");
+        assert.strictEqual(steered.item.status, "working");
+
+        const afterSteer = yield* getItem(item.itemId);
+        assert.isNull(afterSteer.submittedAt);
+        assert.isNull(afterSteer.submittedSummary);
+
+        // If the turn stops without a post-steer hand-in, stale submittedAt must NOT move it to review.
+        yield* sql`
+          UPDATE projection_turns
+          SET state = 'interrupted'
+          WHERE thread_id = ${item.workerThreadId} AND turn_id = ${runningTurnId}
+        `;
+        world.shells.set(item.workerThreadId, {
+          ...workerShell,
+          session: null,
+          latestTurn: {
+            turnId: runningTurnId,
+            state: "interrupted",
+            requestedAt: runningNow,
+            startedAt: runningNow,
+            completedAt: runningNow,
+            assistantMessageId: null,
+          },
+        });
+        yield* drainSettled;
+        const afterStop = yield* getItem(item.itemId);
+        assert.strictEqual(afterStop.status, "needs-you");
+        assert.strictEqual(afterStop.attention?.kind, "stopped");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 
   it.effect(
     "persists steering notes on queued items without a worker thread and delivers them on start",

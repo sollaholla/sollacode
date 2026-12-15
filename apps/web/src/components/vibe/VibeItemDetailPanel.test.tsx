@@ -3949,6 +3949,60 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  it("omits Review chat links when reviewerThreadExists is false and shows Starting review for pending rounds", async () => {
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "reviewing",
+        reviewRound: 1,
+        workerThreadId: "vibe-item:item-1" as ThreadId,
+      }),
+      reviews: [
+        makeReview({
+          round: 1,
+          status: "running",
+          reviewerThreadId: "vibe-review:pending-1" as ThreadId,
+          reviewerThreadExists: false,
+          grades: [],
+          summary: null,
+          completedAt: null,
+        }),
+      ],
+    });
+    try {
+      const links = Array.from(panel.container.querySelectorAll<HTMLAnchorElement>("a"));
+      expect(links.some((link) => link.textContent?.includes("Review chat"))).toBe(false);
+      expect(panel.container.textContent).toContain("Starting review…");
+      expect(links.some((link) => link.textContent?.includes("Builder chat"))).toBe(true);
+    } finally {
+      await panel.unmount();
+    }
+
+    const abandonedPanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        reviewRound: 1,
+        workerThreadId: "vibe-item:item-1" as ThreadId,
+      }),
+      reviews: [
+        makeReview({
+          round: 1,
+          status: "invalid",
+          reviewerThreadId: "vibe-review:abandoned-1" as ThreadId,
+          reviewerThreadExists: false,
+          grades: [],
+          summary: "Interrupted when the owner steered the builder.",
+        }),
+      ],
+    });
+    try {
+      const links = Array.from(abandonedPanel.container.querySelectorAll<HTMLAnchorElement>("a"));
+      expect(links.some((link) => link.textContent?.includes("Review chat"))).toBe(false);
+      expect(abandonedPanel.container.textContent).not.toContain("Starting review…");
+    } finally {
+      await abandonedPanel.unmount();
+    }
+  });
+
   it("displays waiting-merge details with target title, reason, and owner Clear wait & resume override", async () => {
     fixture.clearMergeWait.mockClear();
     const panel = await renderPanel({

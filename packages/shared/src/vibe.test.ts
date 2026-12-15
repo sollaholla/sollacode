@@ -1275,6 +1275,68 @@ describe("resolveVibeItemWorkflowChats", () => {
     expect(held.chats.map((c) => c.role)).toEqual(["builder"]);
   });
 
+  it("never exposes a Review chat link when reviewerThreadExists is false and falls back primaryChat to builder", () => {
+    const pendingFirstRound = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:pending-r1"),
+          reviewerThreadExists: false,
+          status: "running",
+        },
+      ],
+    });
+    expect(pendingFirstRound.chats.map((c) => c.role)).toEqual(["builder"]);
+    expect(pendingFirstRound.primaryChat?.role).toBe("builder");
+
+    const pendingSecondRound = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:r1"),
+          reviewerThreadExists: true,
+          status: "failed",
+        },
+        {
+          round: 2,
+          reviewerThreadId: ThreadId.make("vibe-review:pending-r2"),
+          reviewerThreadExists: false,
+          status: "running",
+        },
+      ],
+    });
+    expect(pendingSecondRound.chats.map((c) => [c.role, c.threadId, c.active])).toEqual([
+      ["builder", "vibe-item:1", false],
+      ["reviewer", "vibe-review:r1", false],
+    ]);
+    expect(pendingSecondRound.primaryChat?.role).toBe("builder");
+
+    const abandonedWhileWorking = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "working",
+      },
+      reviews: [
+        {
+          round: 1,
+          reviewerThreadId: ThreadId.make("vibe-review:abandoned-r1"),
+          reviewerThreadExists: false,
+          status: "invalid",
+        },
+      ],
+    });
+    expect(abandonedWhileWorking.chats.map((c) => c.role)).toEqual(["builder"]);
+    expect(abandonedWhileWorking.primaryChat?.role).toBe("builder");
+  });
+
   it("resolves unique release chats for release history entries", () => {
     const item2 = VibeItemId.make("item-2");
     const itemsById = new Map([

@@ -1529,7 +1529,10 @@ type VibeWorkflowChatItemInput = Pick<
   readonly deployRecovery?: VibeItem["deployRecovery"] | undefined;
 };
 
-type VibeWorkflowChatReviewInput = Pick<VibeReview, "round" | "reviewerThreadId" | "status">;
+type VibeWorkflowChatReviewInput = Pick<
+  VibeReview,
+  "round" | "reviewerThreadId" | "reviewerThreadExists" | "status"
+>;
 
 type VibeWorkflowChatReleaseInput = Pick<
   VibeReleaseHistoryEntry,
@@ -1577,21 +1580,32 @@ export function resolveVibeItemWorkflowChats(input: {
   }
 
   let latestReview: VibeWorkflowChatReviewInput | undefined;
+  let latestExistingReview: VibeWorkflowChatReviewInput | undefined;
   if (reviews && reviews.length > 0) {
     for (const candidate of reviews) {
       if (latestReview === undefined || candidate.round >= latestReview.round) {
         latestReview = candidate;
       }
+      if (
+        candidate.reviewerThreadExists !== false &&
+        (latestExistingReview === undefined || candidate.round >= latestExistingReview.round)
+      ) {
+        latestExistingReview = candidate;
+      }
     }
   }
-  if (latestReview?.reviewerThreadId) {
+  const latestReviewIsPending =
+    item.status === "reviewing" &&
+    latestReview !== undefined &&
+    latestReview.reviewerThreadExists === false;
+  if (latestExistingReview?.reviewerThreadId) {
     pushChat({
       role: "reviewer",
-      threadId: latestReview.reviewerThreadId,
+      threadId: latestExistingReview.reviewerThreadId,
       label: "Review chat",
       shortLabel: "Review",
-      detail: latestReview.round > 0 ? `R${latestReview.round}` : undefined,
-      active: item.status === "reviewing",
+      detail: latestExistingReview.round > 0 ? `R${latestExistingReview.round}` : undefined,
+      active: item.status === "reviewing" && !latestReviewIsPending,
     });
   }
 
@@ -1638,7 +1652,7 @@ export function resolveVibeItemWorkflowChats(input: {
   let primaryChat: VibeWorkflowChatEntry | null = null;
   switch (item.status) {
     case "reviewing":
-      primaryChat = byRole("reviewer") ?? byRole("builder");
+      primaryChat = (!latestReviewIsPending ? byRole("reviewer") : null) ?? byRole("builder");
       break;
     case "working":
       primaryChat = byRole("advisor") ?? byRole("builder");

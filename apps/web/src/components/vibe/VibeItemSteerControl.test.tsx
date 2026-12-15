@@ -345,4 +345,22 @@ describe("VibeItemSteerControl", () => {
       await unmount();
     }
   });
+
+  it("explains that steering an in-review item interrupts review and sends to the builder", async () => {
+    const onSteer = vi.fn<VibeItemSteerHandler>();
+    const { container, unmount } = await renderHarness({
+      item: makeItem({ status: "reviewing", reviewRound: 1 }),
+      onSteer,
+    });
+    try {
+      const trigger = container.querySelector<HTMLButtonElement>("button")!;
+      expect(trigger.title).toContain("Interrupt review");
+      await act(async () => {
+        trigger.click();
+      });
+      expect(container.textContent).toContain("Interrupts review and sends to builder");
+    } finally {
+      await unmount();
+    }
+  });
 });
