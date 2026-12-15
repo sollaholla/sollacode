@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as RpcClient from "effect/unstable/rpc/RpcClient";
+import { RpcClientError } from "effect/unstable/rpc";
 import * as RpcSerialization from "effect/unstable/rpc/RpcSerialization";
 import * as Socket from "effect/unstable/socket/Socket";
 
@@ -129,11 +130,43 @@ export const make = Effect.gen(function* () {
     const socketLayer = Socket.layerWebSocket(connection.socketUrl, {
       openTimeout: SOCKET_OPEN_TIMEOUT,
     }).pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor, webSocketConstructor)));
+    const disconnectedProtocolError = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketCloseError({
+        code: 1006,
+        closeReason: `${connection.label} disconnected.`,
+      }),
+    });
     const protocolLayer = Layer.effect(
       RpcClient.Protocol,
-      RpcClient.makeProtocolSocket({
-        retryTransientErrors: false,
-        retryPolicy: Schedule.recurs(0),
+      Effect.gen(function* () {
+        const protocol = yield* RpcClient.makeProtocolSocket({
+          retryTransientErrors: false,
+          retryPolicy: Schedule.recurs(0),
+        });
+        // `RpcClient.makeProtocolSocket` invokes `onDisconnect` after the
+        // underlying socket closes its write latch and before `currentError`
+        // is populated. Guard `send` against `disconnected` so interrupting an
+        // in-flight RPC (such as a foreground liveness probe) on disconnect
+        // cannot block forever waiting for the closed socket latch to reopen.
+        return RpcClient.Protocol.of({
+          ...protocol,
+          send: (clientId, request, transferables) =>
+            Deferred.isDone(disconnected).pipe(
+              Effect.flatMap((isClosed) =>
+                isClosed
+                  ? Effect.fail(disconnectedProtocolError)
+                  : protocol
+                      .send(clientId, request, transferables)
+                      .pipe(
+                        Effect.raceFirst(
+                          Deferred.await(disconnected).pipe(
+                            Effect.mapError(() => disconnectedProtocolError),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+        });
       }),
     ).pipe(
       Layer.provide(
@@ -162,6 +195,7 @@ export const make = Effect.gen(function* () {
         ).pipe(Effect.mapError(mapSessionRpcError)),
       ),
       Effect.asVoid,
+      Effect.raceFirst(Deferred.await(disconnected)),
       Effect.withSpan("clientRuntime.connection.rpcSession.probe"),
     );
 

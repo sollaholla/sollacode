@@ -6,11 +6,20 @@ import {
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import {
+  type BrowserConnectivityEnvironment,
   canRetainCachedPlatformRegistrationAfterRefreshFailure,
   canReuseCachedPlatformRegistration,
+  createBrowserConnectivity,
+  createBrowserWakeups,
   primaryRegistrationToRetainAfterTopologyRead,
   provisionDesktopSshEnvironment,
   readPrimaryEnvironmentTargetResult,
@@ -222,4 +231,265 @@ describe("primary topology cache", () => {
       }),
     ).toBeUndefined();
   });
+});
+
+function createFakeBrowserEnvironment(initial?: {
+  readonly onLine?: boolean;
+  readonly visibilityState?: DocumentVisibilityState;
+}) {
+  const windowTarget = new EventTarget();
+  const documentTarget = new EventTarget();
+  const connectionTarget = new EventTarget();
+  let onLine = initial?.onLine ?? true;
+  let visibilityState: DocumentVisibilityState = initial?.visibilityState ?? "visible";
+  let nextIntervalId = 1;
+  const intervals = new Map<number, () => void>();
+  let windowListenerCount = 0;
+  let documentListenerCount = 0;
+  let connectionListenerCount = 0;
+  const subscribed = Deferred.makeUnsafe<void>();
+
+  const env: BrowserConnectivityEnvironment = {
+    window: {
+      addEventListener: ((type: string, listener: EventListenerOrEventListenerObject) => {
+        windowListenerCount += 1;
+        windowTarget.addEventListener(type, listener);
+        Deferred.doneUnsafe(subscribed, Exit.void);
+      }) as Window["addEventListener"],
+      removeEventListener: ((type: string, listener: EventListenerOrEventListenerObject) => {
+        windowListenerCount -= 1;
+        windowTarget.removeEventListener(type, listener);
+      }) as Window["removeEventListener"],
+      setInterval: (handler) => {
+        const id = nextIntervalId;
+        nextIntervalId += 1;
+        intervals.set(id, handler);
+        return id;
+      },
+      clearInterval: (handle) => {
+        intervals.delete(handle as number);
+      },
+    },
+    document: {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: ((type: string, listener: EventListenerOrEventListenerObject) => {
+        documentListenerCount += 1;
+        documentTarget.addEventListener(type, listener);
+      }) as Document["addEventListener"],
+      removeEventListener: ((type: string, listener: EventListenerOrEventListenerObject) => {
+        documentListenerCount -= 1;
+        documentTarget.removeEventListener(type, listener);
+      }) as Document["removeEventListener"],
+    },
+    navigator: {
+      get onLine() {
+        return onLine;
+      },
+      connection: {
+        addEventListener: (type, listener) => {
+          connectionListenerCount += 1;
+          connectionTarget.addEventListener(type, listener);
+        },
+        removeEventListener: (type, listener) => {
+          connectionListenerCount -= 1;
+          connectionTarget.removeEventListener(type, listener);
+        },
+      },
+    },
+  };
+
+  return {
+    env,
+    setOnLine: (value: boolean) => {
+      onLine = value;
+    },
+    setVisibilityState: (value: DocumentVisibilityState) => {
+      visibilityState = value;
+    },
+    dispatchWindow: (event: Event) => {
+      windowTarget.dispatchEvent(event);
+    },
+    dispatchDocument: (event: Event) => {
+      documentTarget.dispatchEvent(event);
+    },
+    dispatchConnectionChange: () => {
+      connectionTarget.dispatchEvent(new Event("change"));
+    },
+    tickIntervals: () => {
+      for (const handler of Array.from(intervals.values())) {
+        handler();
+      }
+    },
+    activeIntervalCount: () => intervals.size,
+    awaitSubscribed: Deferred.await(subscribed).pipe(Effect.andThen(Effect.yieldNow)),
+    listenerCounts: () => ({
+      window: windowListenerCount,
+      document: documentListenerCount,
+      connection: connectionListenerCount,
+    }),
+  };
+}
+
+describe("browser connectivity and wakeups", () => {
+  it.effect("recovers from a missed online event on visibilitychange, pageshow, and focus", () =>
+    Effect.gen(function* () {
+      const browser = createFakeBrowserEnvironment({ onLine: true, visibilityState: "visible" });
+      const connectivity = createBrowserConnectivity(() => browser.env);
+      const events = yield* Queue.unbounded<string>();
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* connectivity.changes.pipe(
+            Stream.runForEach((status) => Queue.offer(events, status)),
+            Effect.forkScoped,
+          );
+          yield* browser.awaitSubscribed;
+
+          // Go offline and background the iOS web app.
+          browser.setOnLine(false);
+          browser.dispatchWindow(new Event("offline"));
+          expect(yield* Queue.take(events)).toBe("offline");
+          expect(browser.activeIntervalCount()).toBe(1);
+
+          browser.setVisibilityState("hidden");
+          browser.dispatchDocument(new Event("visibilitychange"));
+          expect(browser.activeIntervalCount()).toBe(0);
+
+          // Network returns while backgrounded without firing a window "online" event.
+          browser.setOnLine(true);
+          browser.setVisibilityState("visible");
+          browser.dispatchDocument(new Event("visibilitychange"));
+          expect(yield* Queue.take(events)).toBe("online");
+          expect(browser.activeIntervalCount()).toBe(0);
+
+          // Repeated wakeups while already online emit nothing extra.
+          browser.dispatchWindow(new Event("focus"));
+          browser.dispatchWindow(new Event("pageshow"));
+          yield* Effect.yieldNow;
+          expect(yield* Queue.size(events)).toBe(0);
+
+          // Missed online event recovered via pageshow (e.g. BFCache / PWA restore).
+          browser.setOnLine(false);
+          browser.dispatchWindow(new Event("offline"));
+          expect(yield* Queue.take(events)).toBe("offline");
+          browser.setOnLine(true);
+          browser.dispatchWindow(new Event("pageshow"));
+          expect(yield* Queue.take(events)).toBe("online");
+
+          // Missed online event recovered via focus (e.g. dismissing iOS Control Center).
+          browser.setOnLine(false);
+          browser.dispatchWindow(new Event("offline"));
+          expect(yield* Queue.take(events)).toBe("offline");
+          browser.setOnLine(true);
+          browser.dispatchWindow(new Event("focus"));
+          expect(yield* Queue.take(events)).toBe("online");
+        }),
+      );
+
+      expect(browser.activeIntervalCount()).toBe(0);
+      expect(browser.listenerCounts()).toEqual({ window: 0, document: 0, connection: 0 });
+    }),
+  );
+
+  it.effect(
+    "rechecks navigator.onLine while visible and offline when no foreground event fires",
+    () =>
+      Effect.gen(function* () {
+        const browser = createFakeBrowserEnvironment({ onLine: false, visibilityState: "visible" });
+        const connectivity = createBrowserConnectivity(() => browser.env);
+        const events = yield* Queue.unbounded<string>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            expect(yield* connectivity.status).toBe("offline");
+            yield* connectivity.changes.pipe(
+              Stream.runForEach((status) => Queue.offer(events, status)),
+              Effect.forkScoped,
+            );
+            yield* browser.awaitSubscribed;
+
+            expect(browser.activeIntervalCount()).toBe(1);
+
+            // Still offline on the first recheck.
+            browser.tickIntervals();
+            yield* Effect.yieldNow;
+            expect(yield* Queue.size(events)).toBe(0);
+
+            // iOS flips navigator.onLine back to true without dispatching "online".
+            browser.setOnLine(true);
+            browser.tickIntervals();
+            expect(yield* Queue.take(events)).toBe("online");
+            expect(browser.activeIntervalCount()).toBe(0);
+          }),
+        );
+
+        expect(browser.activeIntervalCount()).toBe(0);
+        expect(browser.listenerCounts()).toEqual({ window: 0, document: 0, connection: 0 });
+      }),
+  );
+
+  it.effect("re-syncs connectivity when navigator.connection changes", () =>
+    Effect.gen(function* () {
+      const browser = createFakeBrowserEnvironment({ onLine: false, visibilityState: "visible" });
+      const connectivity = createBrowserConnectivity(() => browser.env);
+      const events = yield* Queue.unbounded<string>();
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* connectivity.changes.pipe(
+            Stream.runForEach((status) => Queue.offer(events, status)),
+            Effect.forkScoped,
+          );
+          yield* browser.awaitSubscribed;
+
+          browser.setOnLine(true);
+          browser.dispatchConnectionChange();
+          expect(yield* Queue.take(events)).toBe("online");
+        }),
+      );
+    }),
+  );
+
+  it.effect("emits application-active wakeups on visibilitychange, pageshow, and focus", () =>
+    Effect.gen(function* () {
+      const browser = createFakeBrowserEnvironment({ onLine: true, visibilityState: "hidden" });
+      const wakeups = createBrowserWakeups(() => browser.env);
+      const events = yield* Queue.unbounded<string>();
+      const scope = yield* Scope.make();
+
+      const fiber = yield* wakeups.changes.pipe(
+        Stream.runForEach((reason) => Queue.offer(events, reason)),
+        Effect.forkIn(scope),
+      );
+      yield* browser.awaitSubscribed;
+
+      // Hidden document ignores visibilitychange and focus.
+      browser.dispatchDocument(new Event("visibilitychange"));
+      browser.dispatchWindow(new Event("focus"));
+      yield* Effect.yieldNow;
+      expect(yield* Queue.size(events)).toBe(0);
+
+      // Persisted BFCache pageshow wakes even before visibilityState flips.
+      const persistedPageShow = Object.assign(new Event("pageshow"), { persisted: true });
+      browser.dispatchWindow(persistedPageShow);
+      expect(yield* Queue.take(events)).toBe("application-active");
+
+      // Returning to visible emits wakeup on visibilitychange, pageshow, and focus.
+      browser.setVisibilityState("visible");
+      browser.dispatchDocument(new Event("visibilitychange"));
+      expect(yield* Queue.take(events)).toBe("application-active");
+
+      browser.dispatchWindow(new Event("pageshow"));
+      expect(yield* Queue.take(events)).toBe("application-active");
+
+      browser.dispatchWindow(new Event("focus"));
+      expect(yield* Queue.take(events)).toBe("application-active");
+
+      yield* Scope.close(scope, Exit.void);
+      yield* Fiber.await(fiber);
+      expect(browser.listenerCounts()).toEqual({ window: 0, document: 0, connection: 0 });
+    }),
+  );
 });
