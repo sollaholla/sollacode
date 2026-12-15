@@ -21,6 +21,7 @@ import {
   isVibeTagThreadId,
   isVibeWorkerThreadId,
   type ThreadId,
+  type VibeBoard,
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
@@ -402,6 +403,118 @@ export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
     buildLatestActiveDeployByScope(releases, scope),
     scope,
   );
+}
+
+export interface VibePendingManualDeploy {
+  /** The newest shipped release awaiting manual deploy (target of the Deploy action). */
+  readonly latestRelease: VibeReleaseHistoryEntry;
+  /** Number of shipped undeployed releases awaiting manual deploy in that scope (at least 1). */
+  readonly pendingCount: number;
+}
+
+/** Short user-facing label for a release (version badge, short commit SHA, or release ID prefix). */
+export function formatVibeReleaseDeployLabel(
+  entry: Pick<VibeReleaseHistoryEntry, "releaseId" | "releaseVersion" | "landedCommits">,
+): string {
+  const version = entry.releaseVersion?.trim();
+  if (version) return version;
+  const commit = entry.landedCommits[0]?.trim();
+  if (commit) return commit.slice(0, 7);
+  return entry.releaseId.slice(0, 8);
+}
+
+/**
+ * Resolves the latest shipped release awaiting manual deploy on a board in manual deploy mode,
+ * along with how many undeployed shipped releases have landed in that scope.
+ * Returns `null` when the board is not in manual mode, deploy is unconfigured, or no newer
+ * undeployed shipped release with landed commits or a version is waiting.
+ */
+export function resolveVibePendingManualDeploy(input: {
+  readonly board:
+    | Pick<VibeBoard, "deployMode" | "deployWorkflowFiles" | "deployPrompt" | "targetBranch">
+    | null
+    | undefined;
+  readonly recentReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly usesWorktrees?: boolean | undefined;
+  readonly deployWorkspaceRoot?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly baseBranch?: string | null | undefined;
+}): VibePendingManualDeploy | null {
+  const board = input.board;
+  if (!board || board.deployMode !== "manual") return null;
+  if (
+    !hasVibeDeployConfig({
+      deployWorkflowFiles: board.deployWorkflowFiles,
+      deployPrompt: board.deployPrompt,
+    })
+  ) {
+    return null;
+  }
+  if (input.recentReleases.length === 0) return null;
+
+  const legacyFallbackScope = resolveVibeReleaseLegacyFallbackScope({
+    usesWorktrees: input.usesWorktrees === true,
+    deployWorkspaceRoot: input.deployWorkspaceRoot ?? input.workspaceRoot ?? null,
+    repositoryRoot: input.repositoryRoot,
+    targetBranch: board.targetBranch ?? input.baseBranch ?? null,
+  });
+  const latestDeployedByScope = input.recentReleases.some(
+    (entry) => entry.supersededByDeploy === undefined,
+  )
+    ? buildLatestDeployedByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+  const latestActiveByScope = input.recentReleases.some(
+    (entry) => entry.blockedByNewerDeploy === undefined,
+  )
+    ? buildLatestActiveDeployByScope(input.recentReleases, legacyFallbackScope)
+    : undefined;
+
+  const isSuperseded = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.supersededByDeploy === true ||
+    Boolean(entry.deploySupersededBy) ||
+    (entry.supersededByDeploy === undefined &&
+      latestDeployedByScope !== undefined &&
+      findSupersedingDeployedReleaseFromMap(entry, latestDeployedByScope, legacyFallbackScope) !==
+        null);
+
+  const isBlockedByActive = (entry: VibeReleaseHistoryEntry): boolean =>
+    entry.blockedByNewerDeploy === true ||
+    (entry.blockedByNewerDeploy === undefined &&
+      latestActiveByScope !== undefined &&
+      findNewerActiveDeployFromMap(entry, latestActiveByScope, legacyFallbackScope) !== null);
+
+  const shippedByScope = new Map<string, Array<VibeReleaseHistoryEntry>>();
+  for (const entry of input.recentReleases) {
+    if (entry.status !== "shipped") continue;
+    if (entry.deployConfigured === false) continue;
+    const hasLandedCodeOrVersion =
+      entry.landedCommits.length > 0 ||
+      (entry.releaseVersion !== null && entry.releaseVersion.trim().length > 0);
+    if (!hasLandedCodeOrVersion) continue;
+    const key = vibeReleaseDeployScopeKey(entry, legacyFallbackScope);
+    const list = shippedByScope.get(key);
+    if (list) list.push(entry);
+    else shippedByScope.set(key, [entry]);
+  }
+
+  let best: VibePendingManualDeploy | null = null;
+  for (const entries of shippedByScope.values()) {
+    entries.sort((left, right) => compareVibeReleaseOrder(right, left));
+    let latestRelease: VibeReleaseHistoryEntry | null = null;
+    let pendingCount = 0;
+    for (const entry of entries) {
+      if (entry.deployStatus !== null) break;
+      if (isSuperseded(entry) || isBlockedByActive(entry)) continue;
+      if (latestRelease === null) latestRelease = entry;
+      pendingCount += 1;
+    }
+    if (latestRelease === null) continue;
+    if (best === null || compareVibeReleaseOrder(latestRelease, best.latestRelease) > 0) {
+      best = { latestRelease, pendingCount };
+    }
+  }
+  return best;
 }
 
 /** Rank of a grade: 0 is the best (`A+`). */

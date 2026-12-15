@@ -59,6 +59,7 @@ import {
   type VibeKeptWorktreeDetail,
   type VibeStorageCleanupResult,
   type VibeNote,
+  type VibeReleaseHistoryEntry,
   type VibeReview,
   type VibeReleaseId,
   type VibeTag,
@@ -69,11 +70,13 @@ import { KeepWorktreeSwitch, StorageSummary, WorktreeRow, storageRows } from "./
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
+  formatVibeReleaseDeployLabel,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
@@ -84,6 +87,7 @@ import {
   lowestVibeGrade,
   resolveVibeAllowedTags,
   resolveVibeItemWorkflowChats,
+  resolveVibePendingManualDeploy,
   sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
@@ -1895,6 +1899,7 @@ export function VibeBoardPage({
   });
   const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
+  const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
@@ -2395,6 +2400,10 @@ export function VibeBoardPage({
     "current",
   );
   const [quickShipping, setQuickShipping] = useState(false);
+  const [manualDeployingReleaseId, setManualDeployingReleaseId] = useState<VibeReleaseId | null>(
+    null,
+  );
+  const manualDeployingReleaseIdRef = useRef<VibeReleaseId | null>(null);
   const [autoTaggingBoard, setAutoTaggingBoard] = useState(false);
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
   const [customAgentsInput, setCustomAgentsInput] = useState("");
@@ -3657,6 +3666,27 @@ export function VibeBoardPage({
       snapshot?.activeDeployCount ?? snapshot?.recentReleases.filter(isActiveDeploy).length ?? 0,
     [snapshot?.activeDeployCount, snapshot?.recentReleases],
   );
+  const pendingManualDeploy = useMemo(
+    () =>
+      snapshot
+        ? resolveVibePendingManualDeploy({
+            board: snapshot.board,
+            recentReleases: snapshot.recentReleases ?? [],
+            usesWorktrees: snapshot.usesWorktrees,
+            deployWorkspaceRoot: snapshot.deployWorkspaceRoot,
+            workspaceRoot: snapshot.workspaceRoot,
+            repositoryRoot: snapshot.repositoryRoot,
+            baseBranch: snapshot.baseBranch,
+          })
+        : null,
+    [snapshot],
+  );
+  const manualDeployLabel = pendingManualDeploy
+    ? formatVibeReleaseDeployLabel(pendingManualDeploy.latestRelease)
+    : null;
+  const manualDeploying =
+    pendingManualDeploy !== null &&
+    manualDeployingReleaseId === pendingManualDeploy.latestRelease.releaseId;
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
@@ -4286,6 +4316,40 @@ export function VibeBoardPage({
       }
     } finally {
       setQuickShipping(false);
+    }
+  };
+
+  const handleManualDeployRelease = async (release: VibeReleaseHistoryEntry) => {
+    if (manualDeployingReleaseIdRef.current !== null) return;
+    manualDeployingReleaseIdRef.current = release.releaseId;
+    setManualDeployingReleaseId(release.releaseId);
+    try {
+      const result = await deployRelease({
+        environmentId,
+        input: { releaseId: release.releaseId },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not start deployment",
+            description: redactSensitiveTextInline(
+              failure instanceof Error ? failure.message : String(failure),
+            ),
+          });
+        }
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Deploy Agent queued",
+        });
+      }
+    } finally {
+      if (manualDeployingReleaseIdRef.current === release.releaseId) {
+        manualDeployingReleaseIdRef.current = null;
+      }
+      setManualDeployingReleaseId((current) => (current === release.releaseId ? null : current));
     }
   };
 
@@ -6575,6 +6639,77 @@ export function VibeBoardPage({
                         </Button>
                       </div>
                     ) : null}
+                    {pendingManualDeploy && manualDeployLabel ? (
+                      <div
+                        data-slot="vibe-manual-deploy-banner"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2 text-xs",
+                          pendingManualDeploy.latestRelease.deployApprovalRequired
+                            ? "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100"
+                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100",
+                        )}
+                      >
+                        <div
+                          role="status"
+                          aria-live="polite"
+                          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1"
+                        >
+                          <CloudUploadIcon
+                            aria-hidden="true"
+                            className={cn(
+                              "size-3.5 shrink-0",
+                              pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-emerald-600 dark:text-emerald-400",
+                            )}
+                          />
+                          <span className="font-medium">
+                            {pendingManualDeploy.latestRelease.deployApprovalRequired
+                              ? "Deploy approval"
+                              : "Ready to deploy"}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex max-w-full items-center truncate rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
+                              pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? "border-amber-500/35 bg-background/75 text-amber-900 dark:bg-amber-500/15 dark:text-amber-200"
+                                : "border-emerald-500/35 bg-background/75 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200",
+                            )}
+                          >
+                            {manualDeployLabel}
+                          </span>
+                          {pendingManualDeploy.pendingCount > 1 ? (
+                            <span className="text-[11px] opacity-80">
+                              (+{pendingManualDeploy.pendingCount - 1} earlier)
+                            </span>
+                          ) : null}
+                        </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          disabled={manualDeploying}
+                          aria-busy={manualDeploying || undefined}
+                          aria-label={
+                            manualDeploying
+                              ? `Deploying ${manualDeployLabel}`
+                              : pendingManualDeploy.latestRelease.deployApprovalRequired
+                                ? `Approve deploy ${manualDeployLabel}`
+                                : `Deploy ${manualDeployLabel}`
+                          }
+                          onClick={() =>
+                            void handleManualDeployRelease(pendingManualDeploy.latestRelease)
+                          }
+                        >
+                          <CloudUploadIcon aria-hidden="true" className="size-3" />
+                          {manualDeploying
+                            ? "Deploying…"
+                            : pendingManualDeploy.latestRelease.deployApprovalRequired
+                              ? "Approve deploy"
+                              : "Deploy"}
+                        </Button>
+                      </div>
+                    ) : null}
                     {columns.done.map((item) => (
                       <VibeItemCard
                         key={item.itemId}
@@ -6965,6 +7100,9 @@ export function VibeBoardPage({
               const files = entry.ignoredFileCount
                 ? "local files, including ignored files and directories"
                 : "local files";
+              if (entry.reason === "remove-failed") {
+                return "Discard this worktree? Git index flags, submodules, or unfinished Git metadata may hide local changes that will be lost. This cannot be undone.";
+              }
               if (entry.reason === "unmerged-commits") {
                 return entry.dirtyFileCount
                   ? `Discard this worktree? You will lose its unmerged commits and ${files}. This cannot be undone.`

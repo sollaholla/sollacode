@@ -558,6 +558,8 @@ export interface VibeBoardsShape {
     input: ProjectId | VibeCleanupStorageInput,
   ) => Effect.Effect<VibeStorageCleanupResult, VibeError>;
   readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
+  /** Archives idle orphaned per-item Vibe threads whose owning item was deleted. */
+  readonly archiveOrphanedItemThreads: (projectId?: ProjectId) => Effect.Effect<void>;
   /**
    * Registers a worktree path/branch as actively being created so concurrent
    * `snapshot` / `cleanupStorage` checks never classify an in-flight `git worktree add`
@@ -1278,6 +1280,8 @@ export const make = Effect.gen(function* () {
     for (const ref of protectedRefs) {
       if (ref.worktreePath !== null) {
         activeItemPaths.add(ref.worktreePath);
+        const reviewPath = vibeReviewWorktreePath(ref.worktreePath, ref.itemId);
+        if (reviewPath !== null) activeItemPaths.add(reviewPath);
       } else {
         const prefix = vibeItemIdSuffix(ref.itemId);
         if (prefix.length === 8) protectedItemIdPrefixes.add(prefix);
@@ -1374,55 +1378,88 @@ export const make = Effect.gen(function* () {
       );
   };
 
+  const archiveIdleThreads = (threadIds: ReadonlyArray<ThreadId>, commandPrefix: string) => {
+    if (Option.isNone(engine) || threadIds.length === 0) return Effect.void;
+    const orchestration = engine.value;
+    return Effect.gen(function* () {
+      const parentThreads: Array<ThreadId> = [];
+      const sideChatThreads: Array<ThreadId> = [];
+      for (const threadId of threadIds) {
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell) || shell.value.archivedAt !== null) continue;
+        if (shell.value.isSideChat === true) sideChatThreads.push(threadId);
+        else parentThreads.push(threadId);
+      }
+      // Archive parent threads first so `thread.archive` cascades to their side
+      // chats, then archive any remaining unarchived side chats (e.g. whose
+      // parent was already archived, deleted, rotated, or unset).
+      for (const threadId of [...parentThreads, ...sideChatThreads]) {
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell) || shell.value.archivedAt !== null) continue;
+        if (
+          shell.value.session?.status === "starting" ||
+          shell.value.session?.status === "running" ||
+          shell.value.session?.activeTurnId != null
+        ) {
+          continue;
+        }
+        yield* orchestration
+          .dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(
+              `${commandPrefix}:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+            ),
+            threadId,
+          })
+          .pipe(Effect.asVoid, Effect.ignoreCause({ log: false }));
+      }
+    });
+  };
+
   const archiveDeletedItemThreads = (
     item: VibeItemRecord,
     reviews: ReadonlyArray<VibeReviewRecord>,
-  ) => {
-    if (Option.isNone(engine)) return Effect.void;
-    const threadIds = new Set<ThreadId>();
-    if (item.workerThreadId) threadIds.add(item.workerThreadId);
-    if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
-    const canonicalReleasePrefix = `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`;
-    const isSharedReleaseThread =
-      item.releaseThreadId !== null &&
-      (item.releaseThreadId === canonicalReleasePrefix ||
-        (item.releaseThreadId.startsWith(`${canonicalReleasePrefix}:e`) &&
-          /^e\d+$/u.test(item.releaseThreadId.slice(canonicalReleasePrefix.length + 1))));
-    if (item.releaseThreadId && !isSharedReleaseThread) {
-      threadIds.add(item.releaseThreadId);
-    }
-    for (const review of reviews) {
-      threadIds.add(review.reviewerThreadId);
-    }
-    return Effect.forEach(
-      [...threadIds],
-      (threadId) =>
-        Effect.gen(function* () {
-          const shell = yield* projections
-            .getThreadShellById(threadId)
-            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
-          if (Option.isNone(shell)) return;
-          if (shell.value.archivedAt !== null || shell.value.isSideChat === true) return;
-          if (
-            shell.value.session?.status === "starting" ||
-            shell.value.session?.status === "running" ||
-            shell.value.session?.activeTurnId != null
-          ) {
-            return;
-          }
-          yield* engine.value
-            .dispatch({
-              type: "thread.archive",
-              commandId: CommandId.make(
-                `vibe-archive-deleted:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
-              ),
-              threadId,
-            })
-            .pipe(Effect.asVoid, Effect.ignoreCause({ log: false }));
-        }),
-      { discard: true },
-    );
-  };
+  ) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) return;
+      const threadIds = new Set<ThreadId>();
+      if (item.workerThreadId) threadIds.add(item.workerThreadId);
+      if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
+      const canonicalReleasePrefix = `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`;
+      const isSharedReleaseThread =
+        item.releaseThreadId !== null &&
+        (item.releaseThreadId === canonicalReleasePrefix ||
+          (item.releaseThreadId.startsWith(`${canonicalReleasePrefix}:e`) &&
+            /^e\d+$/u.test(item.releaseThreadId.slice(canonicalReleasePrefix.length + 1))));
+      if (item.releaseThreadId && !isSharedReleaseThread) {
+        threadIds.add(item.releaseThreadId);
+      }
+      for (const review of reviews) {
+        threadIds.add(review.reviewerThreadId);
+      }
+      // Include rotated worker chats, past per-round advisors, and past per-item
+      // release chats whose thread IDs were cleared or replaced on the item row.
+      const discovered = yield* store
+        .listItemThreads(item.itemId, item.projectId)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
+      for (const threadId of discovered) {
+        threadIds.add(threadId);
+      }
+      yield* archiveIdleThreads([...threadIds], "vibe-archive-deleted");
+    });
+
+  const archiveOrphanedItemThreads: VibeBoardsShape["archiveOrphanedItemThreads"] = (projectId) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) return;
+      const orphaned = yield* store
+        .listOrphanedVibeItemThreads({ ...(projectId ? { projectId } : {}), limit: 100 })
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
+      yield* archiveIdleThreads(orphaned, "vibe-archive-orphan");
+    });
 
   type CleanupCandidate = VibeItemRecord | DeletedWorktree;
   const isManagedCheckout = (item: CleanupCandidate, managedDirs: ReadonlyArray<string>) =>
@@ -1581,6 +1618,63 @@ export const make = Effect.gen(function* () {
         return kept;
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
+      // Deleted worktrees that were previously retained sparsely by Vibe still
+      // have skip-worktree index flags + sparse metadata. Restore the verified
+      // sparse journal before clean removal so auto-cleanup can reclaim them.
+      if (
+        !options?.discardTokens &&
+        "checkoutId" in item &&
+        Option.isSome(serverConfig) &&
+        serverConfig.value.stateDir
+      ) {
+        const { stateDir } = serverConfig.value;
+        const journal = yield* Effect.tryPromise(() =>
+          readJournal(journalPath(stateDir, item.itemId, worktree)),
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => "invalid" as const),
+        );
+        if (journal !== null && journal !== "invalid") {
+          const worktreesDir = matchingWorktreesDir(
+            worktree,
+            managedDirs,
+            hostPlatform === "win32",
+          );
+          const check = stillInactive(item, false);
+          const restored = yield* withLock(
+            Effect.gen(function* () {
+              if (!(yield* check))
+                return { kind: "blocked", message: "Active, kept or deploy-held worktree." };
+              return yield* manageSparse(
+                git,
+                {
+                  stateDir,
+                  worktreesDir,
+                  itemId: item.itemId,
+                  root,
+                  path: worktree,
+                  branch,
+                  base: baseBranch,
+                  merged: null,
+                },
+                null,
+                minWorktreeFreeDiskBytes(),
+                "restore",
+                "",
+                check,
+              );
+            }),
+          ).pipe(
+            Effect.orElseSucceed(() => ({
+              kind: "blocked",
+              message: "Cannot restore sparse deleted worktree.",
+            })),
+          );
+          if (restored.kind !== "full") {
+            return { ...kept, notes: [restored.message] };
+          }
+        }
+      }
       // Sparse retention only ever shrinks a checkout that main's removal keeps.
       // An interrupted operation is finished first; otherwise removal runs as on main.
       let retainSparse: Effect.Effect<{ kind: string; message: string }> | null = null;
@@ -1715,6 +1809,11 @@ export const make = Effect.gen(function* () {
         return message ? { ...result, notes: [...result.notes, message] } : result;
       }
       if (result.worktreeRemoved) {
+        if (Option.isSome(serverConfig) && serverConfig.value.stateDir) {
+          yield* Effect.tryPromise(() =>
+            NodeFSP.unlink(journalPath(serverConfig.value.stateDir, item.itemId, worktree)),
+          ).pipe(Effect.ignoreCause({ log: false }));
+        }
         if ("checkoutId" in item) {
           yield* store.forgetDeletedWorktree(item).pipe(Effect.ignoreCause({ log: false }));
           return result;
@@ -6555,6 +6654,7 @@ export const make = Effect.gen(function* () {
           yield* removeUnreferencedAttachmentFiles(allAttachments);
           for (const entry of deleted) {
             yield* archiveDeletedItemThreads(entry.item, entry.reviews);
+            yield* cleanUpItemReviewWorktreeBestEffort(entry.item);
             if (entry.record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(entry.record));
           }
           yield* finishChange(input.projectId);
@@ -6776,6 +6876,9 @@ export const make = Effect.gen(function* () {
       const normalized = typeof input === "string" ? { projectId: input } : input;
       const { projectId } = normalized;
       const dryRun = normalized.dryRun === true;
+      if (!dryRun) {
+        yield* archiveOrphanedItemThreads(projectId);
+      }
       const forceRemoveIds = new Set(normalized.forceRemoveItemIds ?? []);
       const forceRemovePaths = new Set(
         (normalized.forceRemovePaths ?? []).map((entry) => NodePath.resolve(entry)),
@@ -6871,14 +6974,14 @@ export const make = Effect.gen(function* () {
                     : {}),
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
-          const verified =
+          const ownerVerified =
             isManaged &&
-            item.branch &&
+            !!item.branch &&
             !ownership.protectedBranches.has(item.branch) &&
             inspection !== null &&
-            inspection.reason !== "unregistered" &&
-            inspection.reason !== "remove-failed";
-          // A lock or recovery index prevents removal but does not erase
+            inspection.reason !== "unregistered";
+          const verified = ownerVerified && inspection.reason !== "remove-failed";
+          // A lock or recovery index prevents automatic removal but does not erase
           // ownership. A different checkout or branch invalidates the match.
           if (deleted && !verified) {
             if (inspection?.reason !== "remove-failed") return null;
@@ -6898,6 +7001,7 @@ export const make = Effect.gen(function* () {
             inspection?.removableCleanly &&
             (deleted || item.mergedCommit)
           );
+          const canDiscard = !!(!item.keepWorktree && ownerVerified && inspection?.discard);
           return {
             ...(deleted ? { deletedItemId: item.itemId, deletedCheckoutId: item.checkoutId } : {}),
             keepWorktree: !!item.keepWorktree,
@@ -6913,8 +7017,8 @@ export const make = Effect.gen(function* () {
                 : !inspection || (inspection.removableCleanly && !removableCleanly)
                   ? "Could not verify worktree ownership and release."
                   : inspection.detail,
-            discardable: !!(!item.keepWorktree && verified && inspection?.discard),
-            ...(!item.keepWorktree && verified && inspection?.discard
+            discardable: canDiscard,
+            ...(canDiscard && inspection?.discard
               ? { discardToken: inspection.discard.token }
               : {}),
             removableCleanly,
@@ -9498,6 +9602,7 @@ export const make = Effect.gen(function* () {
     cleanupStorage,
     setWorktreeRetention,
     clearThreadWorktreePath,
+    archiveOrphanedItemThreads,
     withInFlightWorktree,
     autoIntake,
     autoTag,

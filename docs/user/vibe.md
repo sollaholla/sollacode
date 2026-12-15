@@ -210,6 +210,8 @@ The receipt records the commit and tree, snapshot kind, sandbox version and hash
 
 The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled.
 
+When the board uses **manual deploy** mode with deployment configured and a newer shipped release lands, the top of **Done** also shows a compact **Ready to deploy** card with the release version and a direct **Deploy** button (or **Approve deploy** when approval is required). Selecting it queues that release's Deploy Agent directly and transitions into the active deployment status once started.
+
 On phones, project actions, Git, Pause or Resume, and **New** sit beside the project title. Board status and host vitals stay together below it. **Release**, **Filter**, board settings, and **Auto-tag** move together to another row when space is tight.
 
 ## Failed deployments

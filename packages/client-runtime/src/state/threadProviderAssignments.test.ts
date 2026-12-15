@@ -19,6 +19,7 @@ import {
   buildBulkThreadAssignments,
   describeThreadAssignmentOutcome,
   isAssignableThread,
+  isBulkSwitchableThread,
   pausedOnAnotherInstance,
   type RunningTurnSwitch,
   runningTurnSwitch,
@@ -496,5 +497,48 @@ describe("isAssignableThread", () => {
       .map((row) => row.id);
 
     expect(kept).toEqual([activeProject.id, liveAgent.id, liveSide.id]);
+
+    const vibeDeploy = {
+      id: ThreadId.make("vibe-deploy:release-1"),
+      projectId: ProjectId.make("project-acme"),
+      archivedAt: null,
+    };
+    expect(
+      isBulkSwitchableThread(vibeDeploy, {
+        getThread: (id) => byId.get(id),
+        liveAgentThreadIds,
+      }),
+    ).toBe(false);
+    expect(
+      pausedOnAnotherInstance(
+        {
+          id: "vibe-item:item-1:worker",
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            providerInstanceId: primary,
+            lastError: "You've hit your usage limit",
+          },
+          pendingWork: null,
+        },
+        { instanceId: alternate, model: "replacement" },
+      ),
+    ).toBe(false);
+    expect(
+      pausedOnAnotherInstance(
+        {
+          id: "thread-settled",
+          settledOverride: "settled",
+          session: {
+            status: "stopped",
+            activeTurnId: null,
+            providerInstanceId: primary,
+            lastError: "You've hit your usage limit",
+          },
+          pendingWork: null,
+        },
+        { instanceId: alternate, model: "replacement" },
+      ),
+    ).toBe(false);
   });
 });

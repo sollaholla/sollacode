@@ -14,6 +14,7 @@ import type { ProviderAdapterRequestError } from "../../Errors.ts";
 import {
   buildAntigravityAcpArgs,
   findAcpConfigOption,
+  isAntigravityNativeLogLine,
   isAntigravityUnauthenticatedErrorText,
   parseAntigravityAcpConfigOptions,
   parseAntigravityAcpLine,
@@ -325,8 +326,9 @@ export function makeProcessLifecycle(
                   return Effect.fail(error("run", trimmed));
                 })
               : Effect.sync(() => {
-                  // Native logs may contain account details. Keep only direct CLI errors.
-                  if (!chunk.startsWith("ERROR: logging before google.Init:")) {
+                  // Native glog lines may contain account details, ACP handshake JSON,
+                  // and `quotaProject=` metadata. Keep only direct CLI errors.
+                  if (!isAntigravityNativeLogLine(chunk)) {
                     proc.stderr = (proc.stderr + chunk + "\n").slice(-16_384);
                   }
                 }),

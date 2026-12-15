@@ -397,6 +397,54 @@ describe("detectThreadUsageLimit", () => {
     expect(staleResult).toMatchObject({ source: "session-paused", reason: "usage-limit" });
     expect(staleResult?.resetsAt).toBeUndefined();
   });
+
+  it("ignores raw Antigravity ACP handshake payloads and settled sessions when headroom remains", () => {
+    const agy = makeProvider({
+      driver: "antigravity",
+      instanceId: "antigravity",
+      displayName: "AGY",
+      accountUsage: {
+        kind: "antigravity-usage",
+        models: [
+          {
+            label: "Gemini 4 Carbon",
+            remainingPercent: 63,
+            resetAt: FUTURE_ISO,
+          },
+        ],
+      },
+    });
+    const acpDump = [
+      'logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true},"autoReview":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.31"},"authMethods":[{"id":"oauth-personal","name":"Continue with Google"}]}',
+      "I1214 22:43:51.655360      84 auth.go:322] applyAuthResult: email=work@example.com, authMethod=consumer, quotaProject=",
+    ].join("\n");
+    const acpThread = makeThread({
+      id: ThreadId.make("vibe-deploy:release-1"),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-carbon-high",
+      },
+      session: {
+        threadId: ThreadId.make("vibe-deploy:release-1"),
+        status: "stopped",
+        providerName: "antigravity",
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: acpDump,
+        updatedAt: REPORTED_AT,
+      },
+    });
+    expect(detectThreadUsageLimit(acpThread, [agy], NOW_MS)).toBeNull();
+
+    const settledPausedThread = makeThread({
+      settledOverride: "settled",
+      settledAt: REPORTED_AT,
+    });
+    expect(
+      detectThreadUsageLimit(settledPausedThread, [agy], NOW_MS, { checkProviderHeadroom: false }),
+    ).toBeNull();
+  });
 });
 
 describe("alternatives and message formatting", () => {

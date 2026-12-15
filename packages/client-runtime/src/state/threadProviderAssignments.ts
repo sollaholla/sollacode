@@ -2,6 +2,7 @@ import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isProviderAvailable } from "@t3tools/shared/providerDriver";
 import {
+  isVibeThreadId,
   MessageId,
   type ModelSelection,
   type ModelAccessPolicy,
@@ -19,7 +20,7 @@ import {
   threadModelPolicyChain,
 } from "@t3tools/shared/modelAccessPolicy";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
-import { isPausedFailedSession } from "@t3tools/shared/threadPause";
+import { isChatPauseUiSuppressed, isPausedFailedSession } from "@t3tools/shared/threadPause";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
@@ -87,6 +88,7 @@ export function isBulkSwitchableThread(
   },
 ): boolean {
   if (isOrchestratorThreadId(String(thread.id))) return false;
+  if (isVibeThreadId(String(thread.id))) return false;
   return isAssignableThread(thread, options);
 }
 
@@ -229,11 +231,16 @@ export function runsOnAnotherInstance(
  */
 export function pausedOnAnotherInstance(
   row: {
-    readonly session?: AssignmentSession | null;
+    readonly id?: string | null | undefined;
+    readonly settledOverride?: string | null | undefined;
+    readonly session?:
+      | (AssignmentSession & { readonly threadId?: string | null | undefined })
+      | null;
     readonly pendingWork?: unknown;
   },
   selection: ModelSelection,
 ): boolean {
+  if (isChatPauseUiSuppressed(row)) return false;
   const instanceId = row.session?.providerInstanceId;
   return (
     isPausedFailedSession(row) && instanceId !== undefined && instanceId !== selection.instanceId
@@ -353,7 +360,9 @@ type AssignmentRow = Pick<
   EnvironmentThreadShell,
   "modelSelection" | "backgroundTasks" | "runtimeMode" | "interactionMode"
 > & {
-  readonly session?: AssignmentSession | null;
+  readonly id?: string | null | undefined;
+  readonly settledOverride?: string | null | undefined;
+  readonly session?: (AssignmentSession & { readonly threadId?: string | null | undefined }) | null;
   readonly pendingWork?: EnvironmentThreadShell["pendingWork"];
 };
 
@@ -465,7 +474,7 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
       saved += 1;
     }
     const now = commands.latest(row) ?? row;
-    if (isPausedFailedSession(now)) {
+    if (!isChatPauseUiSuppressed(now) && isPausedFailedSession(now)) {
       paused.push({ row: now, selection });
       continue;
     }

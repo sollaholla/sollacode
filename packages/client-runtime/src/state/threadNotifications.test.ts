@@ -85,6 +85,23 @@ describe("thread notifications", () => {
           id: ThreadId.make("outage"),
           session: { ...failedSession, lastError: "Provider unavailable" },
         },
+        {
+          ...base,
+          id: ThreadId.make("vibe-deploy:release-1"),
+          session: { ...failedSession, threadId: ThreadId.make("vibe-deploy:release-1") },
+        },
+        {
+          ...base,
+          id: ThreadId.make("vibe-item:item-1:worker"),
+          session: { ...failedSession, threadId: ThreadId.make("vibe-item:item-1:worker") },
+        },
+        {
+          ...base,
+          id: ThreadId.make("settled"),
+          settledOverride: "settled",
+          settledAt: time,
+          session: { ...failedSession, threadId: ThreadId.make("settled") },
+        },
         { ...base, id: ThreadId.make("archived"), archivedAt: time, hasPendingUserInput: true },
       ],
       new Map(),

@@ -25,6 +25,7 @@ import {
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import {
   classifyThreadPause,
+  isChatPauseUiSuppressed,
   isPausedFailedSession,
   isUsageLockedError,
   isUsageLockedPauseReason,
@@ -122,6 +123,7 @@ export function isPausedProviderFailureActivity(activity: { readonly kind: strin
 
 export {
   classifyThreadPause,
+  isChatPauseUiSuppressed,
   isPausedFailedSession,
   isUsageLockedError,
   isUsageLockedPauseReason,
@@ -168,12 +170,19 @@ export function describeRunningBackgroundTasks(count: number): string {
  * A persisted session failure is actionable even when no turn or output
  * survived. This is what a paused thread is: every provider failure ends here,
  * and the person chooses what happens next.
+ *
+ * Vibe-managed threads (whose lifecycle, retry, and model switching belong to
+ * Vibe) and explicitly settled threads are excluded from user-facing pause UI
+ * and chat-level usage-limit notifications.
  */
 export function canResumeFailedThreadSession(
   thread:
     | {
+        readonly id?: string | null | undefined;
+        readonly settledOverride?: string | null | undefined;
         readonly session?:
           | {
+              readonly threadId?: string | null | undefined;
               readonly status: string;
               readonly activeTurnId?: string | null | undefined;
               readonly lastError?: string | null | undefined;
@@ -185,6 +194,7 @@ export function canResumeFailedThreadSession(
     | null
     | undefined,
 ): boolean {
+  if (isChatPauseUiSuppressed(thread)) return false;
   return isPausedFailedSession(thread);
 }
 
@@ -241,9 +251,12 @@ export function otherThreadsPausedOn<
 export function isThreadUsageLocked(
   thread:
     | {
+        readonly id?: string | null | undefined;
         readonly archivedAt?: string | null | undefined;
+        readonly settledOverride?: string | null | undefined;
         readonly session?:
           | {
+              readonly threadId?: string | null | undefined;
               readonly status: string;
               readonly activeTurnId?: string | null | undefined;
               readonly lastError?: string | null | undefined;

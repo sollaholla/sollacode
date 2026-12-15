@@ -165,7 +165,24 @@ describe("UsageLimitNotificationHost", () => {
         lastError: "API error: 503 overloaded",
       },
     });
-    const notices = newUsageLimitNotices([older, newer, outage], new Set());
+    const acpHandshake = makeThread("d", {
+      session: {
+        ...makeThread("d").session!,
+        lastError:
+          'logout":{}},"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server"},"authMethods":[]}\nI1214 22:43:51.655360 84 auth.go:322] applyAuthResult: email=work@example.com, quotaProject=',
+      },
+    });
+    const vibeDeploy = makeThread("vibe-deploy:release-1", { title: "Deploy main" });
+    const vibeBuilder = makeThread("vibe-item:item-1:worker", { title: "Builder" });
+    const settled = makeThread("settled-1", {
+      title: "Settled thread",
+      settledOverride: "settled",
+      settledAt: "2026-11-30T10:05:00.000Z",
+    });
+    const notices = newUsageLimitNotices(
+      [older, newer, outage, acpHandshake, vibeDeploy, vibeBuilder, settled],
+      new Set(),
+    );
     expect(notices.map((notice) => notice.thread.id)).toEqual(["b", "a"]);
   });
 
