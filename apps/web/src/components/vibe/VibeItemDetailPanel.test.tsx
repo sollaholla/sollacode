@@ -2493,8 +2493,13 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
       expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
 
-      // Auto-apply sparkle button stays available when legacy tags are present.
-      expect(container.querySelector('button[aria-label="Auto-apply tags"]')).not.toBeNull();
+      // Auto-tag button stays visible with its "Auto-tag" label when legacy tags are present.
+      const autoTagBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Auto-tag item"]',
+      );
+      expect(autoTagBtn).not.toBeNull();
+      expect(autoTagBtn?.textContent?.trim()).toBe("Auto-tag");
+      expect(autoTagBtn?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
 
       // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
       const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');
@@ -2898,8 +2903,10 @@ describe("VibeItemDetailPanel review cards", () => {
         ),
       ).toBe(true);
 
-      // Round 1 (summary-only, no grades): expandable, collapsed initially, shows summary when toggled.
+      // Round 1 (summary-only, no grades): expandable, collapsed initially, shows interrupted label and summary when toggled.
       const summaryOnlyCard = cards[1]!;
+      expect(summaryOnlyCard.textContent).toContain("Round 1 · interrupted (not counted)");
+      expect(summaryOnlyCard.textContent).not.toContain("· invalid");
       const summaryToggle =
         summaryOnlyCard.querySelector<HTMLButtonElement>("button[aria-expanded]");
       expect(summaryToggle?.getAttribute("aria-expanded")).toBe("false");
@@ -3608,6 +3615,21 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, beforeItemId: null, pauseAutoDequeue: true },
       });
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("shows Waiting to merge and the priority blocker hold when a merging item is held", async () => {
+    const holdText = 'Waiting for priority blocker "Fix frame times" to finish first.';
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "merging" }),
+      activationHold: holdText,
+    });
+    try {
+      expect(container.textContent).toContain("Waiting to merge");
+      expect(container.textContent).toContain(holdText);
+      expect(container.textContent).not.toContain("Shipping");
     } finally {
       await unmount();
     }

@@ -1,17 +1,204 @@
 // @effect-diagnostics nodeBuiltinImport:off - Builds a run directory and sandbox argv on the host.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { RUNNER_ENV } from "./config.ts";
-import { isWindows, systemRoot } from "./files.ts";
+import { isForbiddenWorkspaceRootPath } from "@t3tools/shared/fileView";
+import { RUNNER_ENV, fullyQualified } from "./config.ts";
+import { isWindows, sha256Hex, systemRoot } from "./files.ts";
+import { removeRunFolder } from "./removal.ts";
 import { RUNNER_DIRECTORY } from "./repoPaths.ts";
 
+const RUN_TEMP_PREFIX = "solla-vibe-verify-tmp-";
+
+function isPathInside(child: string, parent: string, windows: boolean): boolean {
+  const normalize = (value: string) => {
+    const unified = value.replaceAll("\\", "/").replace(/\/+$/u, "");
+    return windows ? unified.toLowerCase() : unified;
+  };
+  const a = normalize(child);
+  const b = normalize(parent);
+  if (!b) return false;
+  return a === b || a.startsWith(`${b}/`);
+}
+
+function canonicalPathEvenIfMissing(target: string): string {
+  const resolved = NodePath.resolve(target);
+  const parts: string[] = [];
+  let current = resolved;
+  while (!NodeFS.existsSync(current)) {
+    const parent = NodePath.dirname(current);
+    if (parent === current) break;
+    parts.push(NodePath.basename(current));
+    current = parent;
+  }
+  let base = current;
+  try {
+    base = NodeFS.realpathSync.native(current);
+  } catch {
+    // Keep resolved path when no ancestor can be realpathed.
+  }
+  const joined = parts.length > 0 ? NodePath.join(base, ...parts.toReversed()) : base;
+  return isWindows ? joined.toLowerCase() : joined;
+}
+
+function currentUidSafe(): number {
+  try {
+    return NodeOS.userInfo().uid;
+  } catch {
+    return -1;
+  }
+}
+
+export interface RunTempOptions {
+  readonly stateDir?: string | undefined;
+  readonly baseDir?: string | undefined;
+  readonly homeDir?: string | undefined;
+  readonly osTmpDir?: string | undefined;
+}
+
+/** Deterministic per-runsDirectory prefix so startup sweeps only remove this server's temp dirs. */
+export function runTempPrefix(runsDirectory: string): string {
+  const scope = sha256Hex(canonicalPathEvenIfMissing(runsDirectory)).slice(0, 12);
+  return `${RUN_TEMP_PREFIX}${scope}-`;
+}
+
+function candidateTempParents(options: RunTempOptions = {}): string[] {
+  const raw = [options.osTmpDir ?? NodeOS.tmpdir(), ...(isWindows ? [] : ["/tmp"])];
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+  for (const candidate of raw) {
+    if (!candidate) continue;
+    let real: string;
+    try {
+      real = NodeFS.realpathSync.native(candidate);
+      if (!NodeFS.statSync(real).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const key = isWindows ? real.toLowerCase() : real;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    resolved.push(real);
+  }
+  return resolved;
+}
+
 /**
- * One run's directories. The snapshot is the sandbox's only writable root;
- * the runner's own output, temp and home directories sit inside it under a
- * name no snapshot path may use. The per-run Codex home and the canary are
- * siblings outside it, so the command can neither read nor change them.
+ * Picks the server's real OS temp directory outside `runsDirectory`, `stateDir`,
+ * and `baseDir`, preferring a location that also passes `isForbiddenWorkspaceRootPath`
+ * for child fixture repos (falling back to `/tmp` on POSIX if `TMPDIR` was tainted).
+ */
+export function resolveRunTempParent(
+  runsDirectory: string,
+  options: RunTempOptions = {},
+): string | undefined {
+  const excluded = [runsDirectory, options.stateDir, options.baseDir]
+    .filter((entry): entry is string => Boolean(entry && entry.length > 0))
+    .map((entry) => canonicalPathEvenIfMissing(entry));
+  const homeDir = options.homeDir ?? NodeOS.homedir();
+  const candidates = candidateTempParents(options).filter((dir) => {
+    if (!fullyQualified(dir, isWindows)) return false;
+    const canonical = isWindows ? dir.toLowerCase() : dir;
+    return !excluded.some((root) => isPathInside(canonical, root, isWindows));
+  });
+  for (const dir of candidates) {
+    const probe = NodePath.join(dir, `${RUN_TEMP_PREFIX}probe`);
+    if (
+      !isForbiddenWorkspaceRootPath(probe, {
+        stateDir: options.stateDir,
+        baseDir: options.baseDir,
+        homeDir,
+      })
+    ) {
+      return dir;
+    }
+  }
+  // On Windows the OS temp directory (`%LOCALAPPDATA%\Temp`) sits under `AppData/Local`,
+  // which is hard-denied as a workspace root; still keep run temp outside stateDir/baseDir.
+  return isWindows ? candidates[0] : undefined;
+}
+
+/**
+ * Creates a private `0700` per-run temp directory under the server's real OS temp
+ * folder, outside `stateDir` and `baseDir`, returning its canonical real path.
+ */
+export function createRunTempDirectory(
+  runsDirectory: string,
+  options: RunTempOptions = {},
+): string | undefined {
+  const parent = resolveRunTempParent(runsDirectory, options);
+  if (!parent) return undefined;
+  const prefix = runTempPrefix(runsDirectory);
+  let created: string | undefined;
+  try {
+    created = NodeFS.mkdtempSync(NodePath.join(parent, prefix));
+    if (!isWindows) {
+      NodeFS.chmodSync(created, 0o700);
+      const stat = NodeFS.lstatSync(created);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0) {
+        NodeFS.rmSync(created, { recursive: true, force: true });
+        return undefined;
+      }
+    }
+    const real = NodeFS.realpathSync.native(created);
+    if (!fullyQualified(real, isWindows)) {
+      NodeFS.rmSync(created, { recursive: true, force: true });
+      return undefined;
+    }
+    return real;
+  } catch {
+    if (created) {
+      try {
+        NodeFS.rmSync(created, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of a partially created temp directory.
+      }
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Removes leftover per-run temp directories scoped to `runsDirectory` from the
+ * host OS temp folder(s). Called during server startup alongside sweeping `runsDirectory`.
+ */
+export async function sweepRunTempDirectories(
+  runsDirectory: string,
+  options: RunTempOptions = {},
+): Promise<void> {
+  const prefix = runTempPrefix(runsDirectory);
+  const uid = isWindows ? -1 : currentUidSafe();
+  for (const parent of candidateTempParents(options)) {
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = NodeFS.readdirSync(parent, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.name.startsWith(prefix)) continue;
+      const fullPath = NodePath.join(parent, entry.name);
+      let stat: NodeFS.Stats;
+      try {
+        stat = NodeFS.lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      if (!isWindows && (uid < 0 || stat.uid !== uid)) continue;
+      await removeRunFolder(fullPath);
+    }
+  }
+}
+
+/**
+ * One run's directories. The snapshot and the run's private OS temp folder are
+ * the sandbox's writable roots; the runner's own output and home directories
+ * sit inside the snapshot under a name no snapshot path may use. The per-run
+ * Codex home and the canary are siblings outside it, so the command can neither
+ * read nor change them.
  */
 export interface RunLayout {
   readonly root: string;
@@ -28,14 +215,30 @@ export interface RunLayout {
   readonly canary: string;
 }
 
-export function runLayout(root: string): RunLayout {
-  const work = NodePath.join(root, "work");
+/**
+ * Candidate per-run folder names under `runsDirectory`, tried in order until
+ * `mkdirSync` succeeds without `EEXIST`. On Windows, prefer an 8-char prefix
+ * so deep native-asset build paths stay under the legacy 260-char MAX_PATH.
+ */
+export function runDirectoryCandidates(
+  receiptId: string,
+  windows: boolean = isWindows,
+): ReadonlyArray<string> {
+  if (!windows) return [receiptId];
+  const short = receiptId.slice(0, 8);
+  if (!short || short === receiptId) return [receiptId];
+  const medium = receiptId.slice(0, 12);
+  return medium !== short && medium !== receiptId ? [short, medium, receiptId] : [short, receiptId];
+}
+
+export function runLayout(root: string, tmp?: string, windows: boolean = isWindows): RunLayout {
+  const work = NodePath.join(root, windows ? "w" : "work");
   const runner = NodePath.join(work, RUNNER_DIRECTORY);
   return {
     root,
     work,
     output: NodePath.join(runner, "output"),
-    tmp: NodePath.join(runner, "tmp"),
+    tmp: tmp ?? NodePath.join(runner, "tmp"),
     home: NodePath.join(runner, "home"),
     codexHome: NodePath.join(root, "codex-home"),
     localAppData: NodePath.join(root, "local-app-data"),
@@ -67,11 +270,11 @@ export const sandboxProfile = () => "solla_verify_" + NodeCrypto.randomBytes(6).
 
 /**
  * `codex sandbox` arguments for one command. Minimal platform read access,
- * write access to the working directory only, owner read roots, and no
- * network. On Windows the unelevated MXC sandbox is requested; Codex refuses
- * this profile in its elevated sandbox, so there is no silent fallback.
- * Paths are validated to contain no quote or control character before they
- * reach the TOML literal strings below.
+ * write access to the working directory and private run temp directory, owner
+ * read roots, and no network. On Windows the unelevated MXC sandbox is
+ * requested; Codex refuses this profile in its elevated sandbox, so there is
+ * no silent fallback. Paths are validated to contain no quote or control
+ * character before they reach the TOML literal strings below.
  */
 export function sandboxArgs(
   spec: Pick<SandboxSpec, "readRoots" | "layout">,
@@ -82,9 +285,17 @@ export function sandboxArgs(
 ): string[] {
   const effectiveCwd = cwdOverride ?? spec.layout.work;
   // When running in a subdirectory of the snapshot, keep the whole snapshot
-  // root writable so runner directories (`.solla-verify/tmp`, `home`, `output`)
+  // root writable so runner directories (`.solla-verify/home`, `output`)
   // and workspace-level caches remain accessible.
   const workRootWrite = effectiveCwd !== spec.layout.work ? `,'${spec.layout.work}'='write'` : "";
+  // When the per-run temp directory lives outside the snapshot (in the host OS
+  // temp folder), grant write access explicitly because the profile allows only
+  // the workspace root and denies shared `/tmp`.
+  const tmpInsideWork = isPathInside(spec.layout.tmp, spec.layout.work, windows);
+  if (!tmpInsideWork && !fullyQualified(spec.layout.tmp, windows)) {
+    throw new Error("Invalid verification run temp directory path");
+  }
+  const tmpRootWrite = tmpInsideWork ? "" : `,'${spec.layout.tmp}'='write'`;
   const reads = spec.readRoots.map((root) => `,'${root}'='read'`).join("");
   // Codex's write mode also opens the shared /tmp; commands get their own temp instead.
   const sharedTmp = windows ? "" : `,':slash_tmp'='none'`;
@@ -99,7 +310,7 @@ export function sandboxArgs(
     "-P",
     profile,
     "-c",
-    `permissions.${profile}.filesystem={':minimal'='read',':workspace_roots'={'.'='write'}${workRootWrite}${sharedTmp}${reads}}`,
+    `permissions.${profile}.filesystem={':minimal'='read',':workspace_roots'={'.'='write'}${workRootWrite}${tmpRootWrite}${sharedTmp}${reads}}`,
     "-c",
     `permissions.${profile}.network.enabled=false`,
     "--",

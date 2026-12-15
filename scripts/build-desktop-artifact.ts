@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 // @effect-diagnostics nodeBuiltinImport:off - Standalone electron-builder orchestration; runs under plain node, not an Effect runtime.
+import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
@@ -21,6 +22,11 @@ import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
 import { desktopBuildLock, desktopBuildLockDir } from "./lib/desktop-build-lock.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+import {
+  formatWindowsPayloadManifest,
+  WINDOWS_PAYLOAD_FILES,
+  windowsUnpackedDirName,
+} from "./lib/windows-payload-manifest.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -147,6 +153,7 @@ interface BuildCliInput {
   readonly verbose: Option.Option<boolean>;
   readonly wslPrebuild: Option.Option<string>;
   readonly resourceMonitorPrebuild: Option.Option<string>;
+  readonly payloadManifestOut: Option.Option<string>;
   readonly builderTimeoutMinutes: Option.Option<number>;
 }
 
@@ -187,6 +194,29 @@ export class UnsupportedDesktopBuildArchitectureError extends Schema.TaggedError
 ) {
   override get message(): string {
     return `Unsupported architecture '${this.arch}' for ${this.platform}.`;
+  }
+}
+
+export class PayloadManifestUnsupportedPlatformError extends Schema.TaggedErrorClass<PayloadManifestUnsupportedPlatformError>()(
+  "PayloadManifestUnsupportedPlatformError",
+  {
+    platform: BuildPlatform,
+  },
+) {
+  override get message(): string {
+    return `--payload-manifest-out is only supported for Windows builds, not ${this.platform}.`;
+  }
+}
+
+export class WindowsPayloadFileMissingError extends Schema.TaggedErrorClass<WindowsPayloadFileMissingError>()(
+  "WindowsPayloadFileMissingError",
+  {
+    payloadPath: Schema.String,
+    filePath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `The Windows build has no ${this.payloadPath} to fingerprint (looked for ${this.filePath}).`;
   }
 }
 
@@ -567,6 +597,7 @@ interface ResolvedBuildOptions {
   readonly verbose: boolean;
   readonly wslPrebuild: string | undefined;
   readonly resourceMonitorPrebuild: string | undefined;
+  readonly payloadManifestOut: string | undefined;
   readonly builderTimeoutMinutes: number;
 }
 
@@ -878,6 +909,11 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const resourceMonitorPrebuild =
     Option.getOrUndefined(input.resourceMonitorPrebuild) ??
     Option.getOrUndefined(env.resourceMonitorPrebuild);
+  // Flag only: the release reuses its build environment for the Mac build.
+  const payloadManifestOut = Option.getOrUndefined(input.payloadManifestOut);
+  if (payloadManifestOut !== undefined && platform !== "win") {
+    return yield* new PayloadManifestUnsupportedPlatformError({ platform });
+  }
   const builderTimeoutMinutes = mergeOptions(
     input.builderTimeoutMinutes,
     env.builderTimeoutMinutes,
@@ -896,6 +932,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     verbose,
     wslPrebuild,
     resourceMonitorPrebuild,
+    payloadManifestOut:
+      payloadManifestOut === undefined ? undefined : path.resolve(repoRoot, payloadManifestOut),
     builderTimeoutMinutes,
   } satisfies ResolvedBuildOptions;
 });
@@ -1717,6 +1755,37 @@ const stageWslNodePtyPrebuild = Effect.fn("stageWslNodePtyPrebuild")(function* (
   );
 });
 
+const sha256File = Effect.fn("sha256File")(function* (filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const hash = NodeCrypto.createHash("sha256");
+  // Streamed, so file size never decides memory use.
+  yield* fs
+    .stream(filePath)
+    .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
+  return hash.digest("hex");
+});
+
+export const writeWindowsPayloadManifest = Effect.fn("writeWindowsPayloadManifest")(
+  function* (input: { readonly unpackedDir: string; readonly outputPath: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const files: Array<{ readonly path: string; readonly sha256: string }> = [];
+    for (const payloadPath of WINDOWS_PAYLOAD_FILES) {
+      const filePath = path.join(input.unpackedDir, ...payloadPath.split("/"));
+      const stat = yield* fs.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (!stat || stat.type !== "File") {
+        return yield* new WindowsPayloadFileMissingError({ payloadPath, filePath });
+      }
+      files.push({ path: payloadPath, sha256: yield* sha256File(filePath) });
+    }
+    yield* fs.makeDirectory(path.dirname(input.outputPath), { recursive: true });
+    yield* fs.writeFileString(input.outputPath, formatWindowsPayloadManifest(files));
+    yield* Effect.log(
+      `[desktop-artifact] Wrote Windows payload manifest to ${input.outputPath} (app.asar ${files[0]?.sha256.slice(0, 12) ?? "?"}).`,
+    );
+  },
+);
+
 const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   options: ResolvedBuildOptions,
 ) {
@@ -2103,6 +2172,19 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     });
   }
 
+  // The unpacked app lives in the scoped stage, so fingerprint it before the
+  // stage goes away. The guarded Windows installer compares these hashes with
+  // the installed files.
+  if (options.payloadManifestOut !== undefined && options.platform === "win") {
+    yield* writeWindowsPayloadManifest({
+      unpackedDir: path.join(
+        stageDistDir,
+        windowsUnpackedDirName(options.arch === "arm64" ? "arm64" : "x64"),
+      ),
+      outputPath: options.payloadManifestOut,
+    });
+  }
+
   const stageEntries = yield* fs.readDirectory(stageDistDir);
   yield* fs.makeDirectory(options.outputDir, { recursive: true });
 
@@ -2176,6 +2258,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   wslPrebuild: Flag.string("wsl-prebuild").pipe(
     Flag.withDescription(
       "Path to a prebuilt Linux node-pty (pty.node) for the target arch, staged for the WSL backend (env: T3CODE_DESKTOP_WSL_PREBUILD).",
+    ),
+    Flag.optional,
+  ),
+  payloadManifestOut: Flag.string("payload-manifest-out").pipe(
+    Flag.withDescription(
+      "Windows only: write SHA-256 hashes of the built payload here, for the guarded installer to verify.",
     ),
     Flag.optional,
   ),

@@ -13,7 +13,11 @@ import {
 } from "@t3tools/contracts";
 import { vibeGradeMeetsTarget, vibeReviewPasses } from "@t3tools/shared/vibe";
 import type { VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
-import { noRunnerGate, type RunnerGate } from "./verification/VibeVerification.ts";
+import {
+  noRunnerGate,
+  type ProvenReceipt,
+  type RunnerGate,
+} from "./verification/VibeVerification.ts";
 
 export const evidenceBytes = (evidence: VibeReviewEvidence) =>
   Buffer.byteLength(JSON.stringify(evidence));
@@ -385,7 +389,7 @@ export function evidencePrompt(item: Brief, review: Round) {
         : `${id} [requires ${required}] ${text}`,
     ),
     `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
+    "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
   ].join("\n");
@@ -404,6 +408,19 @@ function ownerPromptLines(item: Brief) {
 /** A runner check names its receipt as `receipt:<id>` (or the bare id) in `artifact`. */
 const receiptIdOf = (artifact: string) =>
   /^(?:receipt:)?([0-9a-f]{32})$/u.exec(artifact.trim())?.[1];
+
+/** Why a proven receipt cannot stand for a criterion its command is not bound to. */
+const runnerBindingMismatch = (criterion: string, receiptId: string, proven: ProvenReceipt) => {
+  const source = proven.adHoc
+    ? `ad-hoc runner check ${proven.commandId}`
+    : `runner command ${proven.commandId}`;
+  const scope = proven.criteria.length
+    ? `which is bound to ${proven.criteria.join(", ")}, not ${criterion}`
+    : proven.adHoc
+      ? `which was run without criteria; rerun it with criteria including ${criterion}`
+      : "which proves no criterion until the owner binds it in vibe-verification.json";
+  return `${criterion} cites receipt ${receiptId} from ${source}, ${scope}`;
+};
 
 /**
  * Why a review cannot approve its item yet. `runner` holds the receipts Solla
@@ -449,12 +466,15 @@ export function reviewBlockers(
     // A receipt Solla proved for this commit is the other attested form of execution.
     if (check.source === "runner") {
       const receiptId = receiptIdOf(check.artifact);
-      if (check.status !== "passed" || !receiptId || !runner.provenReceipts.has(receiptId))
+      const proven = receiptId ? runner.provenReceipts.get(receiptId) : undefined;
+      if (check.status !== "passed" || !receiptId || !proven)
         issues.push(
           `${check.criterion} cites no runner receipt that passed at this commit (${check.status})`,
         );
       else if (check.kind !== "execution")
         issues.push(`${check.criterion} requires kind execution for a runner receipt`);
+      else if (!proven.criteria.includes(check.criterion))
+        issues.push(runnerBindingMismatch(check.criterion, receiptId, proven));
       continue;
     }
     if (check.source === "attested-ci" && ci) {

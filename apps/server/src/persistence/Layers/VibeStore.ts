@@ -13,6 +13,8 @@ import {
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
   VibeBoardStatus,
   VibeDeployAttempt,
@@ -172,6 +174,7 @@ const ReleaseDbRow = Schema.Struct({
   deployNotBefore: Schema.NullOr(IsoDateTime),
   duplicateOf: Schema.NullOr(VibeReleaseId),
   carriedBy: NullableString,
+  deploySupersededBy: NullableString,
   deployExecution: Schema.NullOr(Schema.fromJsonString(VibeDeployExecution)),
   releaseId: VibeReleaseId,
   projectId: ProjectId,
@@ -208,6 +211,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployDrain: deployDrainOrNull(row.deployDrain),
   ...(row.duplicateOf ? { duplicateOf: row.duplicateOf } : {}),
   carriedBy: row.carriedBy,
+  deploySupersededBy: row.deploySupersededBy,
   deployExecution: row.deployExecution,
   workspaceIdentity: row.workspaceIdentity,
   projectId: row.projectId,
@@ -535,6 +539,7 @@ const RELEASE_COLUMNS = `
   workspace_root AS "workspaceRoot",
   deployed_commit AS "deployedCommit", deploy_not_before AS "deployNotBefore", carried_by AS "carriedBy",
   deploy_drain_json AS "deployDrain",
+  deploy_superseded_by AS "deploySupersededBy",
   deploy_execution_json AS "deployExecution",
   workspace_identity AS "workspaceIdentity",
   release_id AS "releaseId",
@@ -627,6 +632,15 @@ const makeVibeStore = Effect.gen(function* () {
       AND t.project_id = i.project_id AND t.worktree_path = i.worktree_path
       AND instr(t.thread_id || ':', ${VIBE_ADVISOR_THREAD_ID_PREFIX} || i.item_id || ':') = 1`;
 
+  // Landing clears release_thread_id (and worker rotation replaces worker_thread_id).
+  // Recover settled per-item release and rotated worker chats scoped to the same item checkout
+  // so they never pin a shipped or deleted worktree on disk for days.
+  const isPastItemLifecycleChat = sql`t.project_id = i.project_id AND t.worktree_path = i.worktree_path
+      AND (
+        instr(t.thread_id || ':', ${VIBE_RELEASE_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+        OR instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || i.item_id || ':') = 1
+      )`;
+
   // Allocate in the same SQLite write as the queue transition. Repeated saves,
   // worker starts, late completions and acknowledgments must retain this order.
   const nextAttemptOrder = (projectId: ProjectId) => sql`(
@@ -636,7 +650,7 @@ const makeVibeStore = Effect.gen(function* () {
 
   const initialAttemptOrder = (release: VibeReleaseRecord) => {
     const autoDeploy =
-      release.status === "shipping" &&
+      (release.status === "shipping" || release.status === "changes-requested") &&
       (release.deployExecution != null || release.deployStatus === "failed");
     return release.deployStatus === "queued" || autoDeploy
       ? nextAttemptOrder(release.projectId)
@@ -838,7 +852,12 @@ const makeVibeStore = Effect.gen(function* () {
             WHERE t.deleted_at IS NULL
               AND t.is_side_chat = 0
               AND t.archived_at IS NULL
-              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+              AND (
+                t.settled_override IS NULL
+                OR t.settled_override != 'settled'
+                OR t.settled_at IS NULL
+                OR t.pending_user_input_count > 0
+              )
               AND (
                 t.thread_id = item.worker_thread_id
                 OR t.thread_id = item.advisor_thread_id
@@ -856,7 +875,12 @@ const makeVibeStore = Effect.gen(function* () {
               AND t.deleted_at IS NULL
               AND t.is_side_chat = 0
               AND t.archived_at IS NULL
-              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+              AND (
+                t.settled_override IS NULL
+                OR t.settled_override != 'settled'
+                OR t.settled_at IS NULL
+                OR t.pending_user_input_count > 0
+              )
           )
         )
       ORDER BY item.completed_at DESC, item.updated_at DESC
@@ -961,7 +985,7 @@ const makeVibeStore = Effect.gen(function* () {
     workspaceRoot: Schema.NullOr(Schema.String),
     baseBranch: Schema.NullOr(Schema.String),
     releaseVersion: Schema.String,
-    status: Schema.Literals(["shipping", "shipped"]),
+    status: Schema.Literals(["shipping", "changes-requested", "shipped"]),
     createdAt: IsoDateTime,
     shippedAt: Schema.NullOr(IsoDateTime),
   });
@@ -1071,7 +1095,7 @@ const makeVibeStore = Effect.gen(function* () {
     Result: ReleaseDbRow,
     execute: (projectId) => sql`
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
-      WHERE project_id = ${projectId} AND status = 'shipping'
+      WHERE project_id = ${projectId} AND status IN ('shipping', 'changes-requested')
       ORDER BY created_at DESC, release_id DESC
     `,
   });
@@ -1108,7 +1132,7 @@ const makeVibeStore = Effect.gen(function* () {
         shipped_at AS "shippedAt"
       FROM vibe_releases
       WHERE project_id = ${projectId}
-        AND status IN ('shipped', 'shipping')
+        AND status IN ('shipped', 'shipping', 'changes-requested')
         AND release_version IS NOT NULL
         AND TRIM(release_version) != ''
       ORDER BY
@@ -1573,7 +1597,7 @@ const makeVibeStore = Effect.gen(function* () {
     }),
     execute: () => sql`
       SELECT project_id AS "projectId", status,
-        CASE WHEN status = 'done' THEN workspace_kind END AS "workspaceKind",
+        workspace_kind AS "workspaceKind",
         CASE WHEN status = 'done' AND NULLIF(merged_commit, '') IS NOT NULL THEN 'landed' END AS "mergedCommit",
         COUNT(*) AS count
       FROM vibe_items
@@ -1673,7 +1697,7 @@ const makeVibeStore = Effect.gen(function* () {
         AND (
           deploy_status IN ('queued', 'running', 'succeeded', 'failed')
           OR ever_deployed = 1
-          OR (status = 'shipping' AND deploy_execution_json IS NOT NULL)
+          OR (status IN ('shipping', 'changes-requested') AND deploy_execution_json IS NOT NULL)
         )
       )
       SELECT
@@ -2007,7 +2031,7 @@ const makeVibeStore = Effect.gen(function* () {
                 ? Effect.void
                 : sql`UPDATE vibe_releases SET deploy_execution_json = NULL
                       WHERE project_id = ${board.projectId} AND workspace_root IN ${sql.in(disarmRoots)}
-                      AND status = 'shipping' AND deploy_status IS NULL`,
+                      AND status IN ('shipping', 'changes-requested') AND deploy_status IS NULL`,
             ),
             Effect.asVoid,
           ),
@@ -2063,8 +2087,18 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.mapError(mapStoreError("VibeStore.countActiveItems")),
       ),
     activationBlocker: (projectId) =>
-      sql<{ itemId: VibeItemId; status: VibeItemStatus }>`
-        SELECT item_id AS "itemId", status FROM vibe_items
+      sql<{
+        itemId: VibeItemId;
+        title: string;
+        status: VibeItemStatus;
+        deployRecoveryJson: string | null;
+      }>`
+        SELECT
+          item_id AS "itemId",
+          title,
+          status,
+          deploy_recovery_json AS "deployRecoveryJson"
+        FROM vibe_items
         WHERE project_id = ${projectId} AND merge_priority = 1
           AND status IN ('working', 'reviewing', 'merging', 'queued', 'needs-you')
           AND (
@@ -2096,7 +2130,28 @@ const makeVibeStore = Effect.gen(function* () {
           position, created_at, item_id
         LIMIT 1
       `.pipe(
-        Effect.map((rows) => rows[0] ?? null),
+        Effect.map((rows) => {
+          const row = rows[0];
+          if (!row) return null;
+          let isCapacityHold = false;
+          if (row.deployRecoveryJson !== null) {
+            try {
+              const parsed = JSON.parse(row.deployRecoveryJson) as {
+                capacityHold?: unknown;
+              } | null;
+              isCapacityHold = parsed?.capacityHold === true;
+            } catch {
+              isCapacityHold = false;
+            }
+          }
+          return {
+            itemId: row.itemId,
+            title: row.title,
+            status: row.status,
+            isDeployRecovery: row.deployRecoveryJson !== null,
+            isCapacityHold,
+          };
+        }),
         Effect.mapError(mapStoreError("VibeStore.activationBlocker")),
       ),
     listProjectItemsByStatus: (projectId, statuses) =>
@@ -2293,6 +2348,7 @@ const makeVibeStore = Effect.gen(function* () {
         SELECT item_id, project_id, repository_root, worktree_path, branch, base_branch, ${record.checkoutId}, keep_worktree,
           json_array(worker_thread_id, advisor_thread_id, release_thread_id,
             json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastAdvisor})),
+            json((SELECT json_group_array(t.thread_id) FROM projection_threads t WHERE ${isPastItemLifecycleChat})),
             json((SELECT json_group_array(reviewer_thread_id) FROM vibe_reviews
              WHERE item_id = ${record.itemId} AND status != 'running')))
         FROM vibe_items i WHERE item_id = ${record.itemId}`.pipe(
@@ -2400,6 +2456,7 @@ const makeVibeStore = Effect.gen(function* () {
           SELECT advisor_thread_id FROM finished UNION ALL
           SELECT release_thread_id FROM finished UNION ALL
           SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastAdvisor} UNION ALL
+          SELECT t.thread_id FROM finished i JOIN projection_threads t ON ${isPastItemLifecycleChat} UNION ALL
           SELECT r.reviewer_thread_id FROM vibe_reviews r JOIN finished f ON f.item_id = r.item_id
           WHERE r.status != 'running'
         )
@@ -2918,6 +2975,23 @@ const makeVibeStore = Effect.gen(function* () {
       UPDATE vibe_releases SET carried_by = ${label}
       WHERE project_id = ${projectId} AND release_id = ${releaseId} AND ever_deployed = 0 AND carried_by IS NULL
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.recordCarrier"))),
+    supersedeQueuedDeploy: (releaseId, label) =>
+      sql<{ releaseId: string }>`
+      UPDATE vibe_releases SET deploy_superseded_by = ${label.slice(0, 160)},
+        deploy_status = NULL, deploy_not_before = NULL, deploy_execution_json = NULL,
+        deploy_drain_json = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_drain_json END,
+        deploy_summary = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_summary END,
+        deploy_error = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_error END,
+        deploy_started_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_started_at END,
+        deploy_completed_at = CASE WHEN deploy_thread_id IS NULL THEN NULL ELSE deploy_completed_at END,
+        deploy_prompt_message_id = NULL, deploy_prompt_dispatched_at = NULL,
+        deploy_prompt_attempts = 0, deploy_nudged_at = NULL
+      WHERE release_id = ${releaseId} AND status = 'shipped' AND deploy_status = 'queued'
+      RETURNING release_id AS "releaseId"
+    `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.supersedeQueuedDeploy")),
+      ),
     listProjectActiveDeploys: (projectId) =>
       listProjectActiveDeployRows(projectId).pipe(
         Effect.map((rows) =>
@@ -3047,7 +3121,7 @@ const makeVibeStore = Effect.gen(function* () {
           shipped_at = ${release.shippedAt},
           deploy_attempt_order = CASE
             WHEN (${release.deployStatus ?? null} = 'queued' AND deploy_status IS NOT 'queued')
-              OR (${release.status === "shipping" && release.deployExecution ? 1 : 0} = 1 AND deploy_execution_json IS NULL)
+              OR (${(release.status === "shipping" || release.status === "changes-requested") && release.deployExecution ? 1 : 0} = 1 AND deploy_execution_json IS NULL)
               THEN ${nextAttemptOrder(release.projectId)}
             ELSE deploy_attempt_order
           END,

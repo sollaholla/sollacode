@@ -55,7 +55,7 @@ The checked-in **Build & Relaunch Release** project action performs an optional 
 before the local macOS release. It discovers online Windows peers from `tailscale status`, probes
 them using non-interactive SSH key authentication, then builds the Windows x64 NSIS installer,
 copies it over SSH, installs it, and relaunches one interactive-session `--auto-resume` process. The
-Windows step must pass installed-version, listener, local HTTP, remote HTTP, and post-settle health
+Windows step must pass installed-version, installed-payload, listener, local HTTP, remote HTTP, and post-settle health
 checks before its build can be reused by macOS. If the Windows release fails, the action reports the
 failure, continues with a full macOS build and relaunch, then exits unsuccessfully so the Windows
 problem remains visible. If no Windows SSH target is reachable, the action reports the skip and
@@ -67,7 +67,19 @@ which can otherwise keep installed files open. Then it force-stops what is left.
 installer 10 minutes. If it runs longer, the script stops only the installer's own process tree.
 When the installer fails or times out, the error names the processes holding the installed files
 open. The SSH step has a 30-minute backstop on top of that. A failure before or during the install
-reopens the version that was already installed. An installer built with
+reopens the version that was already installed.
+
+Every build of one version has the same ProductVersion, so the version check cannot tell builds
+apart. The Windows build therefore passes `--payload-manifest-out` to `build-desktop-artifact.ts`,
+which records SHA-256 hashes of `resources/app.asar`, the unpacked server entry
+(`app.asar.unpacked/apps/server/dist/bin.mjs`) and the bundled web `index.html`. The guarded script
+gets that manifest as `-PayloadManifestPath` and compares it with the installed files after the
+install. A mismatch or missing file fails the release, reopens whatever is installed, and says
+whether the previous build was simply left in place. The verified hashes are listed under `Payload`
+in the script's final JSON. The manifest format and its validation rules live in
+`scripts/lib/windows-payload-manifest.ts`.
+
+An installer built with
 `apps/desktop/resources/installer.nsh` never shows the "failed to uninstall old application files"
 dialog when run silently. It exits with code 2 instead, because a dialog in the SSH session has no
 one to answer it.

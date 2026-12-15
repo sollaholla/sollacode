@@ -11,7 +11,12 @@ import {
   type VibeItemId,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { resolveVibeAllowedTags, validateVibeAgentTags } from "@t3tools/shared/vibe";
+import {
+  formatVibeQueuedBehindBlocker,
+  resolveVibeAllowedTags,
+  validateVibeAgentTags,
+  vibeCanActivate,
+} from "@t3tools/shared/vibe";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -206,11 +211,18 @@ export const handleVibeVerification = Effect.fn("VibeToolkit.verification")(func
       };
     case "run":
       if (input.argv && input.argv.length > 0) {
+        if (!input.criteria?.length)
+          return yield* new VibeToolError({
+            threadId,
+            detail:
+              "criteria is required for an argv run: list the criterion IDs (such as C1) it proves. Its receipt counts for those only.",
+          });
         return {
           action: "run",
           result: yield* service.value
             .runAdHoc(threadId, {
               argv: input.argv,
+              criteria: input.criteria,
               ...(input.includeRoots ? { includeRoots: input.includeRoots } : {}),
               ...(input.cwd ? { cwd: input.cwd } : {}),
               ...(input.timeoutSeconds !== undefined
@@ -344,6 +356,27 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   const mapErr = toToolError(threadId);
 
   switch (input.action) {
+    case "check_verification_config": {
+      const service = yield* Effect.serviceOption(VibeVerification);
+      if (Option.isNone(service))
+        return {
+          action: input.action,
+          detail: "The verification runner is not available on this server.",
+        };
+      const report = yield* service.value.check;
+      return {
+        action: input.action,
+        detail:
+          report.file === "absent"
+            ? "No vibe-verification.json: the runner is off."
+            : report.file === "invalid"
+              ? `vibe-verification.json is invalid: ${report.reason}.`
+              : report.file === "error"
+                ? (report.reason ?? "The check could not complete.")
+                : `Checked ${report.projects.length} runner ${report.projects.length === 1 ? "project" : "projects"}: ${report.problems} ${report.problems === 1 ? "problem" : "problems"}.`,
+        verificationConfig: report,
+      };
+    }
     case "list_boards": {
       const overview = yield* boards.overview.pipe(Effect.mapError(mapErr));
       return {
@@ -569,9 +602,40 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.shipImmediately != null ? { shipImmediately: input.shipImmediately } : {}),
         })
         .pipe(Effect.mapError(mapErr));
+      const holdNote =
+        item.status === "merging"
+          ? yield* boards.activationGate(item.projectId).pipe(
+              Effect.flatMap((gate) => {
+                if (vibeCanActivate(gate, item.itemId)) return Effect.succeed(null);
+                const readTargetBranch =
+                  typeof boards.store?.getItem === "function"
+                    ? boards.store.getItem(item.itemId).pipe(
+                        Effect.map((opt) => Option.getOrNull(opt)?.releaseTargetBranch ?? null),
+                        Effect.catchCause(() => Effect.succeed(null)),
+                      )
+                    : Effect.succeed(null);
+                return Effect.map(readTargetBranch, (releaseTargetBranch) =>
+                  formatVibeQueuedBehindBlocker(
+                    gate.blockerId !== null && gate.blockerTitle !== null
+                      ? {
+                          itemId: gate.blockerId,
+                          title: gate.blockerTitle,
+                          isDeployRecovery: gate.blockerIsDeployRecovery,
+                          isCapacityHold: gate.blockerIsCapacityHold,
+                        }
+                      : null,
+                    releaseTargetBranch ?? item.baseBranch ?? "base branch",
+                  ),
+                );
+              }),
+              Effect.catchCause(() => Effect.succeed(null)),
+            )
+          : null;
       return {
         action: input.action,
-        detail: `Accepted "${item.title}" (${item.status}).`,
+        detail: holdNote
+          ? `Accepted "${item.title}" (${item.status}). ${holdNote}`
+          : `Accepted "${item.title}" (${item.status}).`,
         item,
       };
     }

@@ -2027,6 +2027,22 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           supersededByDeploy: false,
           blockedByNewerDeploy: true,
         };
+        const retiredQueued: VibeReleaseHistoryEntry = {
+          ...FAILED_RELEASE,
+          releaseId: "rel-retired-queued" as VibeReleaseId,
+          releaseVersion: "v1.6.0",
+          itemTitles: ["Queued release covered by a newer deploy"],
+          createdAt: "2026-12-10T09:00:00.000Z",
+          shippedAt: "2026-12-10T09:05:00.000Z",
+          deployStatus: null,
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          carriedBy: "v1.9.0",
+          deploySupersededBy: "v1.9.0",
+          supersededByDeploy: true,
+          blockedByNewerDeploy: false,
+        };
         root.render(
           <RegistryContext.Provider value={registry}>
             <TooltipProvider>
@@ -2042,6 +2058,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                   blockedOlder,
                   blockedFailed,
                   blockedSucceeded,
+                  retiredQueued,
                 ]}
                 onOpenChange={() => {}}
                 environmentId={ENV_ID}
@@ -2106,6 +2123,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           (button) => button.textContent?.trim() ?? "",
         ),
       ).not.toContain("Redeploy");
+
+      const retiredRow = Array.from(
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      ).find((row) => row.textContent?.includes("v1.6.0"));
+      expect(retiredRow).toBeDefined();
+      const retiredStatus = retiredRow!.querySelector<HTMLElement>(
+        "[role='status'][aria-live='polite']",
+      );
+      expect(retiredStatus?.textContent).toBe("Superseded by v1.9.0");
+      expect(retiredRow!.textContent).not.toContain("Deploy queued");
+      expect(retiredRow!.textContent).not.toContain("Awaiting deploy");
+      // The badge already names the release, so the carrier line is not repeated.
+      expect(retiredRow!.textContent).not.toContain("Carried by");
+      expect(
+        Array.from(retiredRow!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Deploy");
     } finally {
       await act(async () => {
         root.unmount();
@@ -2943,6 +2978,69 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(historyPanel.textContent).toContain("Auto-merged");
       expect(historyPanel.textContent).toContain("Auto-deploy pending");
       expect(historyPanel.textContent).toContain("Cancel auto-deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("renders kicked-back releases as Changes requested instead of Shipping in Release history", async () => {
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Approved"),
+      stagedItems: [],
+      shippingItems: [],
+      releaseApproval: "manual",
+      deployMode: "manual",
+    });
+
+    const kickedBackRelease: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-changes-requested" as VibeReleaseId,
+      releaseVersion: "v2.6.0",
+      status: "changes-requested",
+      autoApproved: false,
+      itemIds: ["item-kicked" as VibeItemId],
+      itemTitles: ["Fix auth race"],
+      landedCommits: [],
+      deployStatus: null,
+      deployError: null,
+      deploySummary: null,
+      deployThreadId: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      pendingAutoDeploy: false,
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              initialTab="history"
+              recentReleases={[kickedBackRelease]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(historyPanel.textContent).toContain("v2.6.0");
+      expect(historyPanel.textContent).toContain("Changes requested");
+      expect(historyPanel.textContent).toContain("Fix auth race");
+      expect(historyPanel.textContent).not.toContain("Shipping…");
     } finally {
       await act(async () => {
         root.unmount();

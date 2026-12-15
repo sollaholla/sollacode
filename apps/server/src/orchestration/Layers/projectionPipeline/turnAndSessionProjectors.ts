@@ -28,6 +28,7 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
     projectionTurnRepository,
     projectionPendingApprovalRepository,
     threadWorkObligationRepository,
+    refreshPendingUserInputSummary,
     getTurnStartCausality,
     completeResumeOwnerForTurn,
   } = ctx;
@@ -501,6 +502,7 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
             messageId: pendingTurnStart.value.messageId,
           });
         }
+        yield* refreshPendingUserInputSummary(event.payload.threadId);
         return;
       }
 

@@ -13,25 +13,34 @@ import * as Schema from "effect/Schema";
 import { ServerConfig } from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
+  cleanUpOrphanedVibeWorktree,
+  cleanUpPartialVibeWorktree,
   cleanUpVibeItem,
   cleanUpVibeItemDetailed,
+  commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   countOrphanedVibeWorktreeDirs,
   detectVibeWorkspace,
+  ensureVibeScratchExcluded,
   fastForwardTargetToWorktree,
+  findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
+  formatUntrackedVibeArchiveDetail,
   inspectOrphanedVibeWorktrees,
   inspectReviewerEdit,
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
+  isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
   isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
+  prepareVibeMergeInWorktree,
   restoreMissingVibeWorktree,
+  snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
   vibeBranchName,
   vibeItemIdSuffix,
@@ -139,6 +148,11 @@ describe("missing builder checkout", () => {
         );
         expect(git(path, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
         expect(git(path, "branch", "--show-current")).toBe(branch);
+        // The restored builder's own `git add -A` already skips agent scratch.
+        NodeFS.mkdirSync(NodePath.join(path, ".solla-cache"));
+        write(path, ".solla-cache/capture.tar", "scratch\n");
+        git(path, "add", "-A");
+        expect(git(path, "diff", "--cached", "--name-only")).toBe("");
       }),
   );
   it.effect("refuses an existing destination or a branch already attached elsewhere", () =>
@@ -675,6 +689,474 @@ describe("workspaceFingerprint", () => {
     }),
   );
 
+  describe("agent scratch under .solla-cache/", () => {
+    const writeScratch = (dir: string) => {
+      NodeFS.mkdirSync(NodePath.join(dir, ".solla-cache", "task"), { recursive: true });
+      write(dir, ".solla-cache/task/capture.tar", "tar header with a local account name\n");
+      NodeFS.mkdirSync(NodePath.join(dir, "apps", ".solla-cache"), { recursive: true });
+      write(dir, "apps/.solla-cache/log.txt", "nested scratch\n");
+    };
+    const committedPaths = (dir: string) => git(dir, "ls-tree", "-r", "--name-only", "HEAD");
+    const excludeFile = () => NodePath.join(repo, ".git", "info", "exclude");
+
+    it.effect("leaves scratch out of the leftover commit without a .gitignore rule", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        expect(NodeFS.existsSync(NodePath.join(worktree, ".gitignore"))).toBe(false);
+        writeScratch(worktree);
+        write(worktree, "feature.txt", "real work\n");
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Scratch test",
+        });
+
+        expect(result).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree).split("\n").toSorted()).toEqual(["app.txt", "feature.txt"]);
+        // The scratch stays on disk for the agent; only the commit skips it.
+        expect(read(worktree, ".solla-cache/task/capture.tar")).toContain("tar header");
+        expect(git(worktree, "status", "--porcelain=v1", "--untracked-files=all")).toBe("");
+      }),
+    );
+
+    it.effect("does not commit when scratch is the only leftover", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        const head = git(worktree, "rev-parse", "HEAD");
+        writeScratch(worktree);
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Scratch only",
+        });
+
+        expect(result).toEqual({ ok: true, committed: false });
+        expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+      }),
+    );
+
+    it.effect("keeps the checkout fingerprint unchanged when scratch appears", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const before = yield* workspaceFingerprint(runner, repo);
+        writeScratch(repo);
+        expect(yield* workspaceFingerprint(runner, repo)).toBe(before);
+      }),
+    );
+
+    it.effect("commits an accepted snapshot while scratch is present", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "feature.txt", "accepted work\n");
+        writeScratch(worktree);
+        const accepted = yield* snapshotVibeCheckout(runner, worktree);
+
+        const outcome = yield* commitAcknowledgedVibeCheckout(runner, {
+          worktree,
+          title: "Accepted with scratch",
+          accepted,
+        });
+
+        expect(outcome.kind).toBe("committed");
+        expect(committedPaths(worktree)).not.toContain(".solla-cache");
+        expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+      }),
+    );
+
+    it.effect("keeps scratch out of a builder's own git add -A once excluded", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        yield* ensureVibeScratchExcluded(runner, worktree);
+        writeScratch(worktree);
+        write(worktree, "feature.txt", "real work\n");
+        git(worktree, "add", "-A");
+        expect(git(worktree, "diff", "--cached", "--name-only")).toBe("feature.txt");
+      }),
+    );
+
+    it.effect("adds the exclude rule once, after any existing rules", () =>
+      Effect.gen(function* () {
+        initRepo();
+        NodeFS.mkdirSync(NodePath.dirname(excludeFile()), { recursive: true });
+        NodeFS.writeFileSync(excludeFile(), "# local\n*.swp");
+
+        yield* ensureVibeScratchExcluded(runner, repo);
+        yield* ensureVibeScratchExcluded(runner, makeItemWorktree());
+
+        const lines = NodeFS.readFileSync(excludeFile(), "utf8").split("\n");
+        expect(lines.slice(0, 2)).toEqual(["# local", "*.swp"]);
+        expect(lines.filter((line) => line === ".solla-cache/")).toHaveLength(1);
+        expect(runGit(repo, ["check-ignore", "-q", ".solla-cache/x"]).exitCode).toBe(0);
+      }),
+    );
+
+    it.effect("still commits leftovers when the exclude file cannot be written", () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        NodeFS.rmSync(NodePath.dirname(excludeFile()), { recursive: true, force: true });
+        // A file where the info directory belongs makes the write fail.
+        NodeFS.writeFileSync(NodePath.dirname(excludeFile()), "not a directory");
+        write(worktree, "feature.txt", "real work\n");
+
+        const result = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Unwritable exclude",
+        });
+
+        expect(result).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:feature.txt")).toBe("real work");
+      }),
+    );
+  });
+
+  describe("untracked binary archives outside .solla-cache/", () => {
+    const committedPaths = (dir: string) =>
+      git(dir, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean).toSorted();
+    const excludeFile = () => NodePath.join(repo, ".git", "info", "exclude");
+
+    const initRepoWithTrackedArchive = () => {
+      initRepo();
+      NodeFS.mkdirSync(NodePath.join(repo, "apps", "mobile", "deps"), { recursive: true });
+      write(repo, "apps/mobile/deps/pkg.tgz", "tracked tgz v1\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "track mobile tgz");
+    };
+
+    it("recognizes binary archive filenames without matching directories or plain files", () => {
+      expect(isBinaryArchivePath("x.tar")).toBe(true);
+      expect(isBinaryArchivePath("apps/mobile/deps/pkg.tgz")).toBe(true);
+      expect(isBinaryArchivePath("nested/bundle.tar.gz")).toBe(true);
+      expect(isBinaryArchivePath("nested/bundle.TAR.ZST")).toBe(true);
+      expect(isBinaryArchivePath("out/release.zip")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.7z")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.rar")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.tbz2")).toBe(true);
+      expect(isBinaryArchivePath("out/archive.txz")).toBe(true);
+      expect(isBinaryArchivePath("dir.tar/")).toBe(false);
+      expect(isBinaryArchivePath("dir.tar/notes.txt")).toBe(false);
+      expect(isBinaryArchivePath(".tar")).toBe(false);
+      expect(isBinaryArchivePath("x.tar.bak")).toBe(false);
+      expect(isBinaryArchivePath("src/index.ts")).toBe(false);
+    });
+
+    it.effect(
+      "refuses untracked x.tar and nested archives without hiding them in info/exclude",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithTrackedArchive();
+          const worktree = makeItemWorktree();
+          const head = git(worktree, "rev-parse", "HEAD");
+          write(worktree, "feature.txt", "real work\n");
+          write(worktree, "x.tar", "tar header bytes\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "out"), { recursive: true });
+          write(worktree, "out/bundle.zip", "zip bytes\n");
+
+          const result = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree,
+            title: "Untracked archive test",
+          });
+
+          expect(result).toEqual({
+            ok: false,
+            reason: "untracked-archive",
+            untrackedArchives: ["out/bundle.zip", "x.tar"],
+            detail: formatUntrackedVibeArchiveDetail(["out/bundle.zip", "x.tar"]),
+          });
+          expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+          expect(committedPaths(worktree)).not.toContain("out/bundle.zip");
+          // Real leftovers stay safely on disk until the untracked archives are resolved.
+          expect(read(worktree, "feature.txt")).toBe("real work\n");
+          // Main checkout's own untracked archives stay visible (not hidden in info/exclude).
+          write(repo, "owner-backup.tar", "owner archive\n");
+          expect(git(repo, "status", "--porcelain=v1", "--untracked-files=all")).toContain(
+            "?? owner-backup.tar",
+          );
+          expect(NodeFS.readFileSync(excludeFile(), "utf8")).not.toContain("*.tar");
+        }),
+    );
+
+    it.effect("still commits modified, deleted, and renamed tracked .tgz archives", () =>
+      Effect.gen(function* () {
+        initRepoWithTrackedArchive();
+        const worktree = makeItemWorktree();
+
+        // 1. Modify a tracked archive in place.
+        write(worktree, "apps/mobile/deps/pkg.tgz", "tracked tgz v2\n");
+        const modified = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Modify tracked archive",
+        });
+        expect(modified).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg.tgz")).toBe("tracked tgz v2");
+
+        // 2. Rename a tracked archive via plain filesystem rename (unstaged).
+        NodeFS.renameSync(
+          NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
+          NodePath.join(worktree, "apps/mobile/deps/pkg-renamed.tgz"),
+        );
+        const renamedPlain = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Plain rename tracked archive",
+        });
+        expect(renamedPlain).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-renamed.tgz");
+        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+
+        // 3. Rename a tracked archive via git mv and modify its contents.
+        git(worktree, "mv", "apps/mobile/deps/pkg-renamed.tgz", "apps/mobile/deps/pkg-v3.tgz");
+        write(worktree, "apps/mobile/deps/pkg-v3.tgz", "tracked tgz v3\n");
+        const renamedGit = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Git mv tracked archive",
+        });
+        expect(renamedGit).toEqual({ ok: true, committed: true });
+        expect(git(worktree, "show", "HEAD:apps/mobile/deps/pkg-v3.tgz")).toBe("tracked tgz v3");
+
+        // 4. Delete a tracked archive.
+        NodeFS.unlinkSync(NodePath.join(worktree, "apps/mobile/deps/pkg-v3.tgz"));
+        const deleted = yield* commitVibeWorktreeLeftovers(runner, {
+          worktree,
+          title: "Delete tracked archive",
+        });
+        expect(deleted).toEqual({ ok: true, committed: true });
+        expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg-v3.tgz");
+      }),
+    );
+
+    it.effect(
+      "allows a deliberately staged archive while refusing a separate untracked archive",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          write(worktree, "deliberate.tgz", "explicitly staged\n");
+          git(worktree, "add", "deliberate.tgz");
+          expect(yield* findUntrackedVibeArchives(runner, worktree)).toEqual([]);
+
+          const committed = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree,
+            title: "Staged archive",
+          });
+          expect(committed).toEqual({ ok: true, committed: true });
+          expect(committedPaths(worktree)).toContain("deliberate.tgz");
+        }),
+    );
+
+    it.effect(
+      "blocks commitAcknowledgedVibeCheckout cleanly without a changed loop when x.tar is present",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          write(worktree, "feature.txt", "accepted work\n");
+          const cleanAccepted = yield* snapshotVibeCheckout(runner, worktree);
+
+          // Case 1: x.tar appears AFTER the accepted snapshot.
+          write(worktree, "x.tar", "untracked archive\n");
+          const afterSnapshot = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Archive after snapshot",
+            accepted: cleanAccepted,
+          });
+          expect(afterSnapshot.kind).toBe("blocked");
+          if (afterSnapshot.kind === "blocked") {
+            expect(afterSnapshot.detail).toContain("x.tar");
+          }
+
+          // Case 2: x.tar was already present when the snapshot was captured.
+          const withArchiveAccepted = yield* snapshotVibeCheckout(runner, worktree);
+          const atSnapshot = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Archive at snapshot",
+            accepted: withArchiveAccepted,
+          });
+          expect(atSnapshot.kind).toBe("blocked");
+          if (atSnapshot.kind === "blocked") {
+            expect(atSnapshot.detail).toContain("x.tar");
+            expect(atSnapshot.detail).not.toContain("The staged changes changed before commit.");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+
+          // Removing x.tar lets the original cleanAccepted snapshot commit immediately.
+          NodeFS.unlinkSync(NodePath.join(worktree, "x.tar"));
+          const recovered = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree,
+            title: "Recovered after removing archive",
+            accepted: cleanAccepted,
+          });
+          expect(recovered.kind).toBe("committed");
+          expect(git(worktree, "show", "HEAD:feature.txt")).toBe("accepted work");
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+        }),
+    );
+
+    it.effect(
+      "keeps no-op, zero-drift, and landing checks in agreement when an untracked archive or scratch exists",
+      () =>
+        Effect.gen(function* () {
+          initRepo();
+          const worktree = makeItemWorktree();
+          const head = git(worktree, "rev-parse", "HEAD");
+
+          // Scratch under .solla-cache/ stays ignored across all clean/no-op checks.
+          NodeFS.mkdirSync(NodePath.join(worktree, ".solla-cache", "task"), { recursive: true });
+          write(worktree, ".solla-cache/task/capture.tar", "scratch archive\n");
+          expect(
+            yield* isVibeNoOpAgainstTarget(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+            }),
+          ).toBe(head);
+          expect(
+            yield* isCleanZeroDriftReviewedWorktree(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+              reviewedCommit: head,
+            }),
+          ).toBe(true);
+
+          // An untracked archive outside .solla-cache/ is NOT treated as clean/no-op/zero-drift
+          // and blocks landing with its path instead of committing it.
+          write(worktree, "x.tar", "stray root archive\n");
+          expect(
+            yield* isVibeNoOpAgainstTarget(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+            }),
+          ).toBeNull();
+          expect(
+            yield* isCleanZeroDriftReviewedWorktree(runner, {
+              root: repo,
+              worktree,
+              targetBranch: "main",
+              reviewedCommit: head,
+            }),
+          ).toBe(false);
+
+          const prepared = yield* prepareVibeMergeInWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            title: "Prepare with x.tar",
+          });
+          expect(prepared.kind).toBe("blocked");
+          if (prepared.kind === "blocked") {
+            expect(prepared.detail).toContain("x.tar");
+          }
+
+          const landed = yield* landVibeItem(runner, {
+            root: repo,
+            worktree,
+            baseBranch: "main",
+            title: "Land with x.tar",
+          });
+          expect(landed.kind).toBe("blocked");
+          if (landed.kind === "blocked") {
+            expect(landed.detail).toContain("x.tar");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+        }),
+    );
+
+    it.effect(
+      "detects root-level and sibling untracked archives and reports repo-relative paths when invoked from a worktree subdirectory",
+      () =>
+        Effect.gen(function* () {
+          initRepoWithTrackedArchive();
+          NodeFS.mkdirSync(NodePath.join(repo, "packages", "web"), { recursive: true });
+          write(repo, "packages/web/index.ts", "export const ok = true;\n");
+          git(repo, "add", "--all");
+          git(repo, "commit", "--message", "add nested workspace subdir");
+
+          const worktree = makeItemWorktree();
+          const subdir = NodePath.join(worktree, "packages", "web");
+          const head = git(worktree, "rev-parse", "HEAD");
+
+          write(worktree, "x.tar", "root-level untracked archive\n");
+          NodeFS.mkdirSync(NodePath.join(worktree, "other"), { recursive: true });
+          write(worktree, "other/sibling.zip", "sibling untracked archive\n");
+          write(worktree, "packages/web/local.tgz", "subdir untracked archive\n");
+
+          // All three archives are reported with repo-relative paths from a subdirectory cwd.
+          expect(yield* findUntrackedVibeArchives(runner, subdir)).toEqual([
+            "other/sibling.zip",
+            "packages/web/local.tgz",
+            "x.tar",
+          ]);
+
+          // commitVibeWorktreeLeftovers invoked from subdir refuses and does not commit any archive.
+          const leftover = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir leftover commit",
+          });
+          expect(leftover).toEqual({
+            ok: false,
+            reason: "untracked-archive",
+            untrackedArchives: ["other/sibling.zip", "packages/web/local.tgz", "x.tar"],
+            detail: formatUntrackedVibeArchiveDetail([
+              "other/sibling.zip",
+              "packages/web/local.tgz",
+              "x.tar",
+            ]),
+          });
+          expect(git(worktree, "rev-parse", "HEAD")).toBe(head);
+
+          // commitAcknowledgedVibeCheckout invoked from subdir returns blocked (never changed or committed).
+          const snapshotWithArchives = yield* snapshotVibeCheckout(runner, subdir);
+          const acked = yield* commitAcknowledgedVibeCheckout(runner, {
+            worktree: subdir,
+            title: "Subdir acknowledged commit",
+            accepted: snapshotWithArchives,
+          });
+          expect(acked.kind).toBe("blocked");
+          if (acked.kind === "blocked") {
+            expect(acked.detail).toContain("x.tar");
+            expect(acked.detail).toContain("other/sibling.zip");
+            expect(acked.detail).toContain("packages/web/local.tgz");
+          }
+          expect(committedPaths(worktree)).not.toContain("x.tar");
+
+          // Fails closed with VibeGitError if rev-parse --show-toplevel fails.
+          const brokenTopLevel: VibeGitRunner = {
+            ...runner,
+            run: (cwd, args, options) =>
+              args[0] === "rev-parse" && args.includes("--show-toplevel")
+                ? Effect.succeed({ exitCode: 128, stdout: "", stderr: "not a git repository" })
+                : runner.run(cwd, args, options),
+          };
+          const failed = yield* findUntrackedVibeArchives(brokenTopLevel, subdir).pipe(
+            Effect.result,
+          );
+          expect(failed._tag).toBe("Failure");
+
+          // Removing the untracked archives lets an unstaged rename of a tracked root archive commit from subdir.
+          NodeFS.unlinkSync(NodePath.join(worktree, "x.tar"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "other/sibling.zip"));
+          NodeFS.unlinkSync(NodePath.join(worktree, "packages/web/local.tgz"));
+          NodeFS.renameSync(
+            NodePath.join(worktree, "apps/mobile/deps/pkg.tgz"),
+            NodePath.join(worktree, "apps/mobile/deps/pkg-v2.tgz"),
+          );
+          const renamed = yield* commitVibeWorktreeLeftovers(runner, {
+            worktree: subdir,
+            title: "Subdir tracked archive rename",
+          });
+          expect(renamed).toEqual({ ok: true, committed: true });
+          expect(committedPaths(worktree)).toContain("apps/mobile/deps/pkg-v2.tgz");
+          expect(committedPaths(worktree)).not.toContain("apps/mobile/deps/pkg.tgz");
+        }),
+    );
+  });
+
   it.effect("commits untracked files even when status.showUntrackedFiles is no", () =>
     Effect.gen(function* () {
       initRepo();
@@ -1056,40 +1538,78 @@ describe("cleanUpVibeItem", () => {
     }),
   );
 
-  it.effect("never offers automatic removal of an orphan, even with a merged Vibe branch", () =>
-    Effect.gen(function* () {
-      initRepo();
-      const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
-      const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
-      NodeFS.mkdirSync(repoBucket, { recursive: true });
+  it.effect(
+    "marks clean merged Vibe orphans and empty leftover dirs auto-removable while protecting dirty, unmerged, and active worktrees",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
+        const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
+        NodeFS.mkdirSync(repoBucket, { recursive: true });
 
-      const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
-      const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
-      const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
-      const activeWt = NodePath.join(repoBucket, "vibe-active-item");
+        const cleanOrphan = NodePath.join(repoBucket, "vibe-clean-orphan");
+        const emptyLeftover = NodePath.join(repoBucket, "vibe-empty-leftover");
+        const dirtyOrphan = NodePath.join(repoBucket, "vibe-dirty-orphan");
+        const unmergedOrphan = NodePath.join(repoBucket, "vibe-unmerged-orphan");
+        const activeWt = NodePath.join(repoBucket, "vibe-active-item");
 
-      git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
-      git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
-      write(dirtyOrphan, "wip.txt", "dirty\n");
-      git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
-      write(unmergedOrphan, "unmerged.txt", "unmerged\n");
-      git(unmergedOrphan, "add", "--all");
-      git(unmergedOrphan, "commit", "--message", "unmerged");
-      git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
+        git(repo, "worktree", "add", "-b", "vibe/clean-orphan", cleanOrphan, "main");
+        NodeFS.mkdirSync(emptyLeftover, { recursive: true });
+        git(repo, "worktree", "add", "-b", "vibe/dirty-orphan", dirtyOrphan, "main");
+        write(dirtyOrphan, "wip.txt", "dirty\n");
+        git(repo, "worktree", "add", "-b", "vibe/unmerged-orphan", unmergedOrphan, "main");
+        write(unmergedOrphan, "unmerged.txt", "unmerged\n");
+        git(unmergedOrphan, "add", "--all");
+        git(unmergedOrphan, "commit", "--message", "unmerged");
+        git(repo, "worktree", "add", "-b", "vibe/active-item", activeWt, "main");
 
-      const result = yield* inspectOrphanedVibeWorktrees(runner, {
-        root: repo,
-        worktreesDir: worktreesRoot,
-        baseBranch: "main",
-        trackedWorktreePaths: new Set([activeWt]),
-      });
-      expect(result).toHaveLength(3);
-      expect(result.every((entry) => !entry.removableCleanly)).toBe(true);
-      expect(NodeFS.existsSync(cleanOrphan)).toBe(true);
-      expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
-      expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
-      expect(NodeFS.existsSync(activeWt)).toBe(true);
-    }),
+        const result = yield* inspectOrphanedVibeWorktrees(runner, {
+          root: repo,
+          worktreesDir: worktreesRoot,
+          baseBranch: "main",
+          trackedWorktreePaths: new Set([activeWt]),
+        });
+        expect(result).toHaveLength(4);
+        expect(result.find((e) => e.worktreePath === cleanOrphan)?.removableCleanly).toBe(true);
+        expect(result.find((e) => e.worktreePath === emptyLeftover)?.removableCleanly).toBe(true);
+        expect(result.find((e) => e.worktreePath === dirtyOrphan)?.removableCleanly).toBe(false);
+        expect(result.find((e) => e.worktreePath === unmergedOrphan)?.removableCleanly).toBe(false);
+
+        const removedClean = yield* cleanUpOrphanedVibeWorktree(runner, {
+          root: repo,
+          worktree: cleanOrphan,
+          branch: "vibe/clean-orphan",
+          baseBranch: "main",
+          stillInactive: Effect.succeed(true),
+        });
+        expect(removedClean.worktreeRemoved).toBe(true);
+        expect(removedClean.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(cleanOrphan)).toBe(false);
+
+        const removedEmpty = yield* cleanUpOrphanedVibeWorktree(runner, {
+          root: repo,
+          worktree: emptyLeftover,
+          branch: null,
+          baseBranch: "main",
+        });
+        expect(removedEmpty.worktreeRemoved).toBe(true);
+        expect(NodeFS.existsSync(emptyLeftover)).toBe(false);
+
+        // Partial locked worktree from a failed/timed-out setup is unlocked and removed cleanly.
+        const lockedStub = NodePath.join(repoBucket, "vibe-locked-stub");
+        git(repo, "worktree", "add", "--lock", "-b", "vibe/locked-stub", lockedStub, "main");
+        yield* cleanUpPartialVibeWorktree(runner, {
+          root: repo,
+          branch: "vibe/locked-stub",
+          baseBranch: "main",
+        });
+        expect(NodeFS.existsSync(lockedStub)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/locked-stub")).toBe("");
+
+        expect(NodeFS.existsSync(dirtyOrphan)).toBe(true);
+        expect(NodeFS.existsSync(unmergedOrphan)).toBe(true);
+        expect(NodeFS.existsSync(activeWt)).toBe(true);
+      }),
   );
 
   it.effect("requires fresh confirmation when a target rewind leaves the same HEAD unmerged", () =>
@@ -2016,6 +2536,50 @@ describe("inspectVibeItemChanges", () => {
             targetBranch: "main",
           }),
         ).toBeNull();
+      }),
+  );
+
+  it.effect(
+    "finishes cleaning up an interrupted shipped worktree removal that only has unstaged deletions and reproducible caches",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        const branch = git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD");
+        const shippedCommit = git(repo, "rev-parse", "main");
+        // Simulate an interrupted `git worktree remove` mid-delete: tracked file deleted on disk
+        // and an ignored build cache folder left behind, with zero edits or untracked files.
+        NodeFS.appendFileSync(NodePath.join(repo, ".git/info/exclude"), "\nnode_modules/\n");
+        NodeFS.mkdirSync(NodePath.join(worktree, "node_modules/pkg"), { recursive: true });
+        write(worktree, "node_modules/pkg/index.js", "module.exports = 1;\n");
+        NodeFS.rmSync(NodePath.join(worktree, "app.txt"));
+
+        // If a real untracked file exists alongside the deletions, refuse automatic cleanup.
+        write(worktree, "unsaved.txt", "keep me\n");
+        const kept = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch,
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(kept.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(worktree)).toBe(true);
+        NodeFS.rmSync(NodePath.join(worktree, "unsaved.txt"));
+
+        // With only unstaged tracked deletions + reproducible caches on a shipped commit, finish removal.
+        const cleaned = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree,
+          branch,
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(cleaned.worktreeRemoved).toBe(true);
+        expect(cleaned.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(worktree)).toBe(false);
       }),
   );
 });
