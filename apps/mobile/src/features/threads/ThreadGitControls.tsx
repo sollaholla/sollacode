@@ -72,6 +72,9 @@ type ThreadGitHeaderActionItems = {
   readonly files: HeaderItem;
   readonly artifacts: HeaderItem;
   readonly git: HeaderItem;
+  readonly review: HeaderItem;
+  readonly more: HeaderItem;
+  readonly isRepo: boolean;
 };
 type QuickActionIcon =
   | "arrow.down.circle"
@@ -86,6 +89,7 @@ export type ThreadGitMenuProps = {
   readonly currentBranch: string | null;
   readonly gitStatus: VcsStatusResult | null;
   readonly gitOperationLabel: string | null;
+  readonly hideReviewAction?: boolean;
   readonly onOpenFilesInspector?: () => void;
   readonly onOpenGitInspector?: () => void;
   readonly onPull: () => Promise<void>;
@@ -103,6 +107,7 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly terminalSessions: ReadonlyArray<TerminalMenuSession>;
   readonly showActionControls?: boolean;
   readonly showDirectFileControl?: boolean;
+  readonly onFindInChat?: () => void;
   readonly onOpenTerminal: (terminalId?: string | null) => void;
   readonly onOpenNewTerminal: () => void;
   readonly onOpenArtifacts: () => void;
@@ -391,6 +396,90 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
         type: "menu",
         variant: "plain",
       },
+      review: {
+        accessibilityLabel: "Review changes",
+        disabled: !model.isRepo,
+        icon: { name: "text.bubble", type: "sfSymbol" },
+        identifier: "thread-right-review",
+        label: "Review",
+        onPress: model.openReview,
+        sharesBackground: true,
+        type: "button",
+        variant: "plain",
+      },
+      more: {
+        accessibilityLabel: "More thread tools",
+        icon: { name: "ellipsis", type: "sfSymbol" },
+        identifier: "thread-right-more",
+        label: "More",
+        menu: {
+          items: [
+            ...(props.onFindInChat
+              ? [
+                  {
+                    description: "Search messages in this chat",
+                    icon: { name: "magnifyingglass", type: "sfSymbol" as const },
+                    label: "Find in chat",
+                    onPress: props.onFindInChat,
+                    type: "action" as const,
+                  },
+                ]
+              : []),
+            ...(props.canOpenFiles
+              ? [
+                  {
+                    description: "Browse workspace files",
+                    icon: { name: "folder", type: "sfSymbol" as const },
+                    label: "Files",
+                    onPress: model.openFiles,
+                    type: "action" as const,
+                  },
+                ]
+              : []),
+            ...(props.canOpenTerminal
+              ? [
+                  {
+                    description:
+                      props.terminalSessions.length > 0
+                        ? `${props.terminalSessions.length} active`
+                        : "Open workspace shell",
+                    icon: { name: "terminal", type: "sfSymbol" as const },
+                    label: "Terminal",
+                    onPress: () =>
+                      props.onOpenTerminal(props.terminalSessions[0]?.terminalId ?? null),
+                    type: "action" as const,
+                  },
+                ]
+              : []),
+            ...props.projectScripts.map((script) => ({
+              description: script.command,
+              icon: { name: projectScriptMenuIcon(script.icon), type: "sfSymbol" as const },
+              label: projectScriptMenuLabel(script),
+              onPress: () => void props.onRunProjectScript(script),
+              type: "action" as const,
+            })),
+            {
+              description: "Open in-app browser",
+              icon: { name: "safari", type: "sfSymbol" as const },
+              label: "Browser",
+              onPress: props.onOpenBrowser,
+              type: "action" as const,
+            },
+            {
+              description: "View chat artifacts",
+              icon: { name: "shippingbox", type: "sfSymbol" as const },
+              label: "Artifacts",
+              onPress: props.onOpenArtifacts,
+              type: "action" as const,
+            },
+          ],
+          title: "Thread tools",
+        },
+        sharesBackground: true,
+        type: "menu",
+        variant: "plain",
+      },
+      isRepo: model.isRepo,
     }),
     [
       model.currentBranchLabel,
@@ -406,6 +495,7 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
       props.canOpenFiles,
       props.canOpenTerminal,
       props.gitStatus,
+      props.onFindInChat,
       props.onOpenNewTerminal,
       props.onOpenArtifacts,
       props.onOpenBrowser,
@@ -417,16 +507,19 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
   );
 }
 
+/**
+ * Compact phone header items keep the title readable by surfacing direct
+ * Review + Git controls and grouping secondary tools (Find, Files, Terminal,
+ * Scripts, Browser, Artifacts) inside a clearly labeled More menu.
+ */
 export function useThreadGitRightHeaderItems(props: ThreadGitControlsProps): HeaderItems {
   const actionItems = useThreadGitHeaderActionItems(props);
   return useMemo(
     () =>
       [
-        actionItems.browser,
+        ...(actionItems.isRepo ? [actionItems.review] : []),
         actionItems.git,
-        actionItems.artifacts,
-        actionItems.files,
-        actionItems.terminal,
+        actionItems.more,
       ] as HeaderItems,
     [actionItems],
   );
@@ -580,14 +673,16 @@ export function ThreadGitMenu(props: ThreadGitMenuProps) {
       >
         <NativeHeaderToolbar.Label>{model.quickAction.label}</NativeHeaderToolbar.Label>
       </NativeHeaderToolbar.MenuAction>
-      <NativeHeaderToolbar.MenuAction
-        icon="text.bubble"
-        disabled={!model.isRepo}
-        onPress={model.openReview}
-        subtitle="Turn diffs and worktree changes"
-      >
-        <NativeHeaderToolbar.Label>Review changes</NativeHeaderToolbar.Label>
-      </NativeHeaderToolbar.MenuAction>
+      {!props.hideReviewAction ? (
+        <NativeHeaderToolbar.MenuAction
+          icon="text.bubble"
+          disabled={!model.isRepo}
+          onPress={model.openReview}
+          subtitle="Turn diffs and worktree changes"
+        >
+          <NativeHeaderToolbar.Label>Review changes</NativeHeaderToolbar.Label>
+        </NativeHeaderToolbar.MenuAction>
+      ) : null}
       <NativeHeaderToolbar.MenuAction
         icon="ellipsis"
         onPress={model.openGitInspector}

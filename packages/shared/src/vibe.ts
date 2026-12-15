@@ -13,6 +13,14 @@ import {
   VIBE_MAX_TAGS_PER_ITEM,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_TAG_MAX_LENGTH,
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  isVibeIntakeThreadId,
+  isVibeReleaseThreadId,
+  isVibeReviewThreadId,
+  isVibeTagThreadId,
+  isVibeWorkerThreadId,
+  type ThreadId,
   type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
@@ -430,7 +438,10 @@ export function vibeReviewPasses(
 export type VibeReviewAcceptabilityItem = Pick<
   VibeItem,
   "reviewInvalidatedThroughRound" | "deployRecovery"
->;
+> & {
+  readonly status?: VibeItemStatus | undefined;
+  readonly mergePriority?: boolean | undefined;
+};
 
 export type VibeReviewAcceptabilityReview = Pick<
   VibeReview,
@@ -459,13 +470,17 @@ export function isVibeReviewInvalidatedForAccept(
 
 /**
  * True when a review round is a completed, graded review that can be accepted
- * as the item's snapshot (not running/paused/invalid, and not invalidated by a
- * subsequent merge conflict or deployment error).
+ * as the item's snapshot (not running/paused/invalid, not on a merging or
+ * merge-priority item, and not invalidated by a subsequent merge conflict,
+ * release rejection, or deployment error).
  */
 export function isVibeReviewAcceptable(
   item: VibeReviewAcceptabilityItem,
   review: VibeReviewAcceptabilityReview,
 ): boolean {
+  if (item.status === "merging" || item.mergePriority === true) {
+    return false;
+  }
   return (
     review.grades.length > 0 &&
     review.status !== "running" &&
@@ -618,7 +633,13 @@ export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" |
 
 export type VibeItemAcceptEligibilityInput = Pick<
   VibeItem,
-  "status" | "attention" | "deployRecovery" | "reviewRound" | "submittedSummary" | "worktreePath"
+  | "status"
+  | "attention"
+  | "deployRecovery"
+  | "reviewRound"
+  | "submittedSummary"
+  | "worktreePath"
+  | "mergePriority"
 >;
 
 /**
@@ -650,6 +671,9 @@ export function getVibeItemAcceptIneligibilityReason(
   }
   if (item.status === "ready-to-release") {
     return "This item is already staged in Release. Approve & Ship it from Release instead.";
+  }
+  if (item.mergePriority) {
+    return "This item is fixing a merge-priority blocker and cannot be accepted until it passes review and finishes merging.";
   }
   if (item.status === "queued") {
     return "Queued items have not started yet. Start the item first.";
@@ -1242,6 +1266,263 @@ export function normalizeVibeHumanTags(
     seen.add(key);
     result.push((allowedByLower.get(key) ?? trimmed) as VibeTag);
     if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+  }
+  return result;
+}
+
+export type VibeThreadRole =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "intake"
+  | "tag";
+
+export type VibeWorkflowChatRole = "builder" | "advisor" | "reviewer" | "release" | "deploy";
+
+export interface VibeThreadRoleInfo {
+  readonly role: VibeThreadRole;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+/** Identifies a Vibe workflow chat's role and plain-language labels from its thread ID prefix. */
+export function resolveVibeThreadRole(
+  threadId: string | null | undefined,
+): VibeThreadRoleInfo | null {
+  if (!threadId) return null;
+  if (isVibeWorkerThreadId(threadId)) {
+    return { role: "builder", label: "Builder chat", shortLabel: "Builder" };
+  }
+  if (isVibeAdvisorThreadId(threadId)) {
+    return { role: "advisor", label: "Advisor chat", shortLabel: "Advisor" };
+  }
+  if (isVibeReviewThreadId(threadId)) {
+    return { role: "reviewer", label: "Review chat", shortLabel: "Review" };
+  }
+  if (isVibeReleaseThreadId(threadId)) {
+    return { role: "release", label: "Release chat", shortLabel: "Release" };
+  }
+  if (isVibeDeployThreadId(threadId)) {
+    return { role: "deploy", label: "Deploy chat", shortLabel: "Deploy" };
+  }
+  if (isVibeIntakeThreadId(threadId)) {
+    return { role: "intake", label: "Auto-route chat", shortLabel: "Auto-route" };
+  }
+  if (isVibeTagThreadId(threadId)) {
+    return { role: "tag", label: "Auto-tag chat", shortLabel: "Auto-tag" };
+  }
+  return null;
+}
+
+export interface VibeWorkflowChatEntry {
+  readonly role: VibeWorkflowChatRole;
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly detail?: string | undefined;
+  readonly active: boolean;
+}
+
+export interface VibeItemWorkflowChats {
+  readonly chats: ReadonlyArray<VibeWorkflowChatEntry>;
+  readonly primaryChat: VibeWorkflowChatEntry | null;
+}
+
+type VibeWorkflowChatItemInput = Pick<
+  VibeItem,
+  "itemId" | "status" | "workerThreadId" | "advisorThreadId" | "releaseThreadId" | "attention"
+> & {
+  readonly deployRecovery?: VibeItem["deployRecovery"] | undefined;
+};
+
+type VibeWorkflowChatReviewInput = Pick<VibeReview, "round" | "reviewerThreadId" | "status">;
+
+type VibeWorkflowChatReleaseInput = Pick<
+  VibeReleaseHistoryEntry,
+  "releaseId" | "itemIds" | "deployThreadId" | "deployStatus" | "createdAt" | "shippedAt"
+>;
+
+/**
+ * Resolves all directly navigable workflow chats for a Vibe item (Builder, Advisor,
+ * latest Reviewer, Release/Merge, and Deploy when available) along with the primary
+ * chat matching the item's current stage.
+ */
+export function resolveVibeItemWorkflowChats(input: {
+  readonly item: VibeWorkflowChatItemInput;
+  readonly reviews?: ReadonlyArray<VibeWorkflowChatReviewInput> | undefined;
+  readonly recentReleases?: ReadonlyArray<VibeWorkflowChatReleaseInput> | undefined;
+}): VibeItemWorkflowChats {
+  const { item, reviews, recentReleases } = input;
+  const chats: VibeWorkflowChatEntry[] = [];
+  const seenThreadIds = new Set<string>();
+
+  const pushChat = (entry: VibeWorkflowChatEntry) => {
+    if (seenThreadIds.has(entry.threadId)) return;
+    seenThreadIds.add(entry.threadId);
+    chats.push(entry);
+  };
+
+  if (item.workerThreadId) {
+    pushChat({
+      role: "builder",
+      threadId: item.workerThreadId,
+      label: "Builder chat",
+      shortLabel: "Builder",
+      active: item.status === "working" && item.advisorThreadId == null,
+    });
+  }
+
+  if (item.advisorThreadId) {
+    pushChat({
+      role: "advisor",
+      threadId: item.advisorThreadId,
+      label: "Advisor chat",
+      shortLabel: "Advisor",
+      active: item.status === "working",
+    });
+  }
+
+  let latestReview: VibeWorkflowChatReviewInput | undefined;
+  if (reviews && reviews.length > 0) {
+    for (const candidate of reviews) {
+      if (latestReview === undefined || candidate.round >= latestReview.round) {
+        latestReview = candidate;
+      }
+    }
+  }
+  if (latestReview?.reviewerThreadId) {
+    pushChat({
+      role: "reviewer",
+      threadId: latestReview.reviewerThreadId,
+      label: "Review chat",
+      shortLabel: "Review",
+      detail: latestReview.round > 0 ? `R${latestReview.round}` : undefined,
+      active: item.status === "reviewing",
+    });
+  }
+
+  if (item.releaseThreadId) {
+    pushChat({
+      role: "release",
+      threadId: item.releaseThreadId,
+      label: "Release chat",
+      shortLabel: "Release",
+      active: item.status === "merging",
+    });
+  }
+
+  let matchedRelease: VibeWorkflowChatReleaseInput | undefined;
+  if (recentReleases && recentReleases.length > 0) {
+    for (const candidate of recentReleases) {
+      if (!candidate.deployThreadId || !candidate.itemIds.includes(item.itemId)) continue;
+      if (matchedRelease === undefined || compareVibeReleaseOrder(candidate, matchedRelease) > 0) {
+        matchedRelease = candidate;
+      }
+    }
+  }
+
+  const recoveryDeployThreadId =
+    item.deployRecovery && !item.deployRecovery.capacityHold
+      ? item.deployRecovery.deployThreadId
+      : null;
+  const deployThreadId = recoveryDeployThreadId ?? matchedRelease?.deployThreadId ?? null;
+  const deployActive = matchedRelease !== undefined && isActiveDeploy(matchedRelease);
+  const deployFailed = recoveryDeployThreadId !== null || matchedRelease?.deployStatus === "failed";
+
+  if (deployThreadId) {
+    pushChat({
+      role: "deploy",
+      threadId: deployThreadId,
+      label: "Deploy chat",
+      shortLabel: "Deploy",
+      active: deployActive,
+    });
+  }
+
+  const byRole = (role: VibeWorkflowChatRole) => chats.find((entry) => entry.role === role) ?? null;
+
+  let primaryChat: VibeWorkflowChatEntry | null = null;
+  switch (item.status) {
+    case "reviewing":
+      primaryChat = byRole("reviewer") ?? byRole("builder");
+      break;
+    case "working":
+      primaryChat = byRole("advisor") ?? byRole("builder");
+      break;
+    case "merging":
+    case "ready-to-release":
+      primaryChat = byRole("release") ?? byRole("reviewer") ?? byRole("builder");
+      break;
+    case "needs-you": {
+      const kind = item.attention?.kind;
+      const pauseSource = item.attention?.reviewerEditPause?.source;
+      if (
+        kind === "merge-blocked" ||
+        kind === "release-commit-blocked" ||
+        pauseSource === "release"
+      ) {
+        primaryChat = byRole("release") ?? byRole("builder");
+      } else if (pauseSource === "review") {
+        primaryChat = byRole("reviewer") ?? byRole("builder");
+      } else if (recoveryDeployThreadId) {
+        primaryChat = byRole("deploy") ?? byRole("builder");
+      } else if (latestReview?.status === "running" || latestReview?.status === "paused") {
+        primaryChat = byRole("reviewer") ?? byRole("builder");
+      } else {
+        primaryChat = byRole("builder") ?? byRole("reviewer") ?? byRole("release");
+      }
+      break;
+    }
+    case "done":
+      primaryChat =
+        (deployActive || deployFailed ? byRole("deploy") : null) ??
+        byRole("release") ??
+        byRole("reviewer") ??
+        byRole("builder") ??
+        byRole("deploy");
+      break;
+    default:
+      primaryChat = byRole("builder");
+      break;
+  }
+
+  return {
+    chats,
+    primaryChat: primaryChat ?? chats[0] ?? null,
+  };
+}
+
+/**
+ * Resolves unique Release Agent thread IDs linked to a release history entry's member items.
+ */
+export function resolveVibeReleaseItemChats(input: {
+  readonly itemIds: ReadonlyArray<VibeItemId>;
+  readonly itemsById: ReadonlyMap<
+    VibeItemId,
+    Pick<VibeItem, "itemId" | "title" | "releaseThreadId">
+  >;
+}): ReadonlyArray<{
+  readonly itemId: VibeItemId;
+  readonly itemTitle: string;
+  readonly releaseThreadId: ThreadId;
+}> {
+  const seen = new Set<string>();
+  const result: Array<{
+    readonly itemId: VibeItemId;
+    readonly itemTitle: string;
+    readonly releaseThreadId: ThreadId;
+  }> = [];
+  for (const itemId of input.itemIds) {
+    const item = input.itemsById.get(itemId);
+    if (!item?.releaseThreadId || seen.has(item.releaseThreadId)) continue;
+    seen.add(item.releaseThreadId);
+    result.push({
+      itemId: item.itemId,
+      itemTitle: item.title,
+      releaseThreadId: item.releaseThreadId,
+    });
   }
   return result;
 }

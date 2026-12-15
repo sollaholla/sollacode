@@ -85,6 +85,8 @@ import {
   type VibeItemDetailResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
+  type VibeItemSteerInput,
+  type VibeItemSteerResult,
   type VibeItemUpdateInput,
   type VibeKeptWorktreeDetail,
   type VibeNoteKind,
@@ -271,6 +273,8 @@ import {
 } from "./vibeStorage.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
+  appendQueuedSteeringNote,
+  extractQueuedSteeringSection,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeWorkerReleaseKickbackPrompt,
@@ -522,6 +526,7 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     options?: { readonly replaceItemId?: VibeItemId },
   ) => Effect.Effect<VibeItem, VibeError>;
+  readonly steerItem: (input: VibeItemSteerInput) => Effect.Effect<VibeItemSteerResult, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly durableJobs: (input: DurableJobInput) => Effect.Effect<DurableJobSnapshot, VibeError>;
   readonly workerDurableJobs: (
@@ -4382,10 +4387,14 @@ export const make = Effect.gen(function* () {
                     position,
                     attention: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
-                    resumeNote:
-                      item.status === "reviewing"
-                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    resumeNote: (() => {
+                      const base =
+                        item.status === "reviewing"
+                          ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                          : "Returned to the queue while in progress. Pick up right where you left off.";
+                      const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+                      return priorSteering ? `${base}\n\n${priorSteering}` : base;
+                    })(),
                     updatedAt: now,
                   }
                 : { ...item, position, updatedAt: now };
@@ -5508,7 +5517,7 @@ export const make = Effect.gen(function* () {
           /only verification findings|verification runner|attested CI/iu.test(
             item.attention.message,
           );
-        const resumeNote =
+        const baseResumeNote =
           item.attention.kind === "reviewer-edit-cancelled"
             ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
             : item.attention.kind === "review-not-submitted"
@@ -5518,6 +5527,8 @@ export const make = Effect.gen(function* () {
                 : isVerificationOnlyReviewCap
                   ? `The owner retried this item after a verification-only review stop (${item.attention.message}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
                   : `It stopped because: ${item.attention.message}`;
+        const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+        const resumeNote = priorSteering ? `${baseResumeNote}\n\n${priorSteering}` : baseResumeNote;
         const next: VibeItemRecord = {
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a
@@ -5683,10 +5694,14 @@ export const make = Effect.gen(function* () {
                     position: frontPosition,
                     attention: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
-                    resumeNote:
-                      replaceItem.status === "reviewing"
-                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    resumeNote: (() => {
+                      const base =
+                        replaceItem.status === "reviewing"
+                          ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                          : "Returned to the queue while in progress. Pick up right where you left off.";
+                      const priorSteering = extractQueuedSteeringSection(replaceItem.resumeNote);
+                      return priorSteering ? `${base}\n\n${priorSteering}` : base;
+                    })(),
                     updatedAt: now,
                   };
                   const started = startQueuedItem(item, now);
@@ -5728,6 +5743,161 @@ export const make = Effect.gen(function* () {
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
+
+  const VIBE_MAX_QUEUED_STEERING_RESUME_NOTE_LENGTH = 16_000;
+
+  const steerItem: VibeBoardsShape["steerItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        const message = input.message.trim();
+        if (message.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Enter a steering instruction before sending.",
+          });
+        }
+        if (item.status === "done") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Completed items cannot be steered.",
+          });
+        }
+        if (item.status === "ready-to-release") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Items staged in Release cannot be steered directly. Send the item back from Release to request changes.",
+          });
+        }
+        if (item.status === "merging") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Items currently merging cannot be steered.",
+          });
+        }
+        if (item.attention?.kind === "reviewer-edit-cancelled") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Cancelled items cannot be steered. Retry the item first.",
+          });
+        }
+        if (item.attention?.kind === "reviewer-edited") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Items awaiting a checkout decision cannot be steered until you resume or cancel.",
+          });
+        }
+        const now = yield* nowIso;
+        const shouldQueueOnItem =
+          item.status === "queued" ||
+          item.workerThreadId === null ||
+          (item.status === "working" && item.promptSeq === 0 && item.promptMessageId === null) ||
+          item.attention?.kind === "chat-deleted";
+
+        if (shouldQueueOnItem) {
+          const nextResumeNote = appendQueuedSteeringNote(item.resumeNote, message);
+          if (nextResumeNote.length > VIBE_MAX_QUEUED_STEERING_RESUME_NOTE_LENGTH) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Queued steering notes limit reached for this item.",
+            });
+          }
+          const next: VibeItemRecord = {
+            ...item,
+            resumeNote: nextResumeNote,
+            updatedAt: now,
+          };
+          yield* store
+            .saveItem(next)
+            .pipe(Effect.mapError(storeFailure("saving the steering note")));
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: `Queued steer: ${clip(message, VIBE_NOTE_MAX_LENGTH - 16)}`,
+          });
+          return {
+            item: toVibeItem(next),
+            delivery: "queued",
+            threadId: null,
+          } satisfies VibeItemSteerResult;
+        }
+
+        if (Option.isNone(engine)) {
+          return yield* new VibeOperationError({
+            operation: "steering the item",
+            detail: "Orchestration engine is unavailable on this host.",
+          });
+        }
+        const workerThreadId = item.workerThreadId;
+        if (workerThreadId === null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This item does not have a worker chat yet.",
+          });
+        }
+        const shell = yield* projections.getThreadShellById(workerThreadId).pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "reading the worker chat",
+                detail: error instanceof Error ? error.message : String(error),
+              }),
+          ),
+        );
+        if (Option.isNone(shell)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This item's worker chat is no longer available.",
+          });
+        }
+        if (shell.value.archivedAt !== null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This item's worker chat is archived. Unarchive it or retry the item first.",
+          });
+        }
+
+        const messageId = MessageId.make(
+          `vibe-steer:${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
+        );
+        yield* engine.value
+          .dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`vibe-steer:${messageId}`),
+            threadId: workerThreadId,
+            message: {
+              messageId,
+              role: "user",
+              text: message,
+              attachments: [],
+            },
+            runtimeMode: shell.value.runtimeMode,
+            interactionMode: shell.value.interactionMode,
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "steering the item",
+                  detail: error.message,
+                }),
+            ),
+            Effect.timeoutOrElse({
+              duration: Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS),
+              orElse: () =>
+                Effect.fail(
+                  new VibeOperationError({
+                    operation: "steering the item",
+                    detail: `Orchestration dispatch timed out after ${Math.round(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS / 1000)}s.`,
+                  }),
+                ),
+            }),
+          );
+        yield* addNote({
+          item,
+          kind: "system",
+          text: `Steered builder: ${clip(message, VIBE_NOTE_MAX_LENGTH - 20)}`,
+        });
+        return {
+          item: toVibeItem(item),
+          delivery: "thread",
+          threadId: workerThreadId,
+        } satisfies VibeItemSteerResult;
+      }),
+    ).pipe(Effect.tap((result) => changed(result.item.projectId)));
 
   const acceptItem: VibeBoardsShape["acceptItem"] = (input) =>
     withLock(
@@ -8242,7 +8412,6 @@ export const make = Effect.gen(function* () {
           blocker,
         });
 
-        const invalidatedByConflictOrBlocker = item.releaseConflictFiles.length > 0 || blocker;
         const kickedBack: VibeItemRecord = {
           ...item,
           ...CLEARED_REVIEW_FIELDS,
@@ -8250,9 +8419,7 @@ export const make = Effect.gen(function* () {
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
-          ...(invalidatedByConflictOrBlocker
-            ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item) }
-            : {}),
+          reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item),
           releaseApprovedAt: null,
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
@@ -9207,6 +9374,7 @@ export const make = Effect.gen(function* () {
     releaseLegacyScope,
     retryItem,
     startItem,
+    steerItem,
     acceptItem,
     attestCriterion,
     itemImages,

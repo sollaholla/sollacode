@@ -35,6 +35,8 @@ import {
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemStartInput,
+  VibeItemSteerInput,
+  VibeItemSteerResult,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
   VibeReleaseAcknowledgeDeployFailureInput,
@@ -152,6 +154,13 @@ export const WsVibeItemAttestRpc = Rpc.make(WS_METHODS.vibeItemAttest, {
 export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
   payload: VibeItemStartInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Sends a steering instruction directly to an item's worker thread, or saves it for when a queued item starts. */
+export const WsVibeItemSteerRpc = Rpc.make(WS_METHODS.vibeItemSteer, {
+  payload: VibeItemSteerInput,
+  success: VibeItemSteerResult,
   error: VibeRpcError,
 });
 

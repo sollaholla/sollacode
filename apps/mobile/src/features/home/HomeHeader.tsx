@@ -313,7 +313,7 @@ function IosHomeHeader(props: HomeHeaderProps) {
               ? () => [
                   withNativeGlassHeaderItem({
                     accessibilityLabel: "Open settings",
-                    icon: { name: "ellipsis", type: "sfSymbol" } as const,
+                    icon: { name: "gearshape", type: "sfSymbol" } as const,
                     identifier: "home-settings",
                     label: "",
                     onPress: props.onOpenSettings,

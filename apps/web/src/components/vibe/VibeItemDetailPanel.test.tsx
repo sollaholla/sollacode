@@ -42,6 +42,13 @@ const fixture = vi.hoisted(() => ({
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  steerItem: vi.fn(
+    async (_args?: unknown) =>
+      ({
+        _tag: "Success",
+        value: { delivery: "thread", threadId: "vibe-item:item-1" },
+      }) as unknown,
+  ),
   acceptItem: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
   ),
@@ -115,6 +122,7 @@ vi.mock("../../state/vibe", () => ({
     requeueItem: { _tag: "requeueItem" },
     durableJobs: { _tag: "durableJobs" },
     startItem: { _tag: "startItem" },
+    steerItem: { _tag: "steerItem" },
     acceptItem: { _tag: "acceptItem" },
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
@@ -138,9 +146,11 @@ vi.mock("../../state/use-atom-command", () => ({
                 ? fixture.moveItem
                 : command._tag === "startItem"
                   ? fixture.startItem
-                  : command._tag === "acceptItem"
-                    ? fixture.acceptItem
-                    : fixture.noopCommand,
+                  : command._tag === "steerItem"
+                    ? fixture.steerItem
+                    : command._tag === "acceptItem"
+                      ? fixture.acceptItem
+                      : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -252,6 +262,8 @@ async function renderPanel({
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
+  recentReleases,
+  mobileLayoutOverride,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
@@ -275,6 +287,8 @@ async function renderPanel({
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
+  readonly recentReleases?: ComponentProps<typeof VibeItemDetailPanel>["recentReleases"];
+  readonly mobileLayoutOverride?: boolean;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -310,6 +324,8 @@ async function renderPanel({
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
+            recentReleases={recentReleases}
+            mobileLayoutOverride={mobileLayoutOverride}
           />
         </TooltipProvider>,
       );
@@ -3195,6 +3211,128 @@ describe("VibeItemDetailPanel review cards", () => {
       await deployPanel.unmount();
     }
   });
+
+  it("hides top-level and per-review Accept buttons for merging and mergePriority items across statuses", async () => {
+    fixture.acceptItem.mockClear();
+    const gradedReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Almost there." }],
+      reviewedCommit: "2222222222222222222222222222222222222222",
+    });
+
+    const cases: ReadonlyArray<Partial<VibeItem>> = [
+      { status: "merging", mergePriority: false },
+      { status: "merging", mergePriority: true },
+      { status: "working", mergePriority: true },
+      { status: "reviewing", mergePriority: true },
+      { status: "waiting-resource", mergePriority: true },
+      {
+        status: "needs-you",
+        mergePriority: true,
+        attention: {
+          kind: "review-cap",
+          message: "Reached limit.",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      },
+      { status: "queued", mergePriority: true },
+    ];
+
+    for (const overrides of cases) {
+      const panel = await renderPanel({
+        item: makeItem({ reviewRound: 2, ...overrides }),
+        reviews: [gradedReview],
+      });
+      try {
+        const allButtons = Array.from(
+          panel.container.querySelectorAll<HTMLButtonElement>("button"),
+        );
+        expect(
+          allButtons.some(
+            (btn) =>
+              btn.textContent?.includes("Accept Round") ||
+              btn.textContent?.includes("Accept as Done") ||
+              btn.textContent?.trim() === "Accept",
+          ),
+        ).toBe(false);
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
+
+  it("closes open top-level and per-review Accept confirmations if the item transitions into merging or mergePriority", async () => {
+    fixture.acceptItem.mockClear();
+    const gradedReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Almost there." }],
+      reviewedCommit: "2222222222222222222222222222222222222222",
+    });
+
+    for (const nextTransition of [
+      { status: "merging" as const, mergePriority: false },
+      { status: "working" as const, mergePriority: true },
+    ]) {
+      const eligibleItem = makeItem({
+        status: "working",
+        reviewRound: 2,
+        mergePriority: false,
+      });
+      const panel = await renderPanel({
+        item: eligibleItem,
+        reviews: [gradedReview],
+      });
+      try {
+        // 1. Open top-level Accept confirmation, then transition item -> dialog closes.
+        const topAccept = Array.from(
+          panel.container.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((btn) => btn.textContent?.includes("Accept Round 2"));
+        expect(topAccept).toBeDefined();
+        await act(async () => {
+          topAccept!.click();
+        });
+        expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(
+          "Accept Round 2",
+        );
+
+        await panel.rerender({
+          item: { ...eligibleItem, ...nextTransition },
+          reviews: [gradedReview],
+        });
+        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+        // 2. Restore eligibility, open per-review Accept confirmation, then transition -> dialog closes.
+        await panel.rerender({
+          item: eligibleItem,
+          reviews: [gradedReview],
+        });
+        const reviewsSection = findReviewsSection(panel.container);
+        const reviewAccept = Array.from(
+          reviewsSection.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((btn) => btn.textContent?.trim() === "Accept");
+        expect(reviewAccept).toBeDefined();
+        await act(async () => {
+          reviewAccept!.click();
+        });
+        expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(
+          "Accept Round 2",
+        );
+
+        await panel.rerender({
+          item: { ...eligibleItem, ...nextTransition },
+          reviews: [gradedReview],
+        });
+        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+        expect(fixture.acceptItem).not.toHaveBeenCalled();
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
 });
 
 describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () => {
@@ -3265,10 +3403,16 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(actionButtons.map((el) => el.textContent?.trim())).toEqual([
         "Accept Round 3 (A-)",
         "Return to queue",
+        "Steer",
       ]);
-      const [acceptButton, returnButton] = actionButtons as [HTMLButtonElement, HTMLButtonElement];
+      const [acceptButton, returnButton, steerButton] = actionButtons as [
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+      ];
       expectUnifiedCompactButtonControl(acceptButton);
       expectUnifiedCompactButtonControl(returnButton);
+      expectUnifiedCompactButtonControl(steerButton);
 
       // Positive primary action uses subtle semantic emerald styling; secondary action uses calm neutral surface.
       expect(acceptButton.className).toContain("bg-emerald-500/10");
@@ -3280,6 +3424,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(chatLinks.map((el) => el.textContent?.trim())).toEqual([
         "Builder chat",
         "Advisor chat",
+        "Review chat R3",
       ]);
       for (const link of chatLinks) {
         expectUnifiedCompactButtonControl(link);
@@ -3665,6 +3810,135 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       });
     } finally {
       await unmount();
+    }
+  });
+
+  it("surfaces all workflow chats (Builder, Advisor, Review, Release, Deploy) at the top and collapses suggested tags on mobile", async () => {
+    const review = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      reviewerThreadId: "vibe-review:round-2" as ThreadId,
+      status: "passed",
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "done",
+        workerThreadId: "vibe-item:builder-1" as ThreadId,
+        advisorThreadId: "vibe-advisor:advisor-1" as ThreadId,
+        releaseThreadId: "vibe-release:release-1" as ThreadId,
+        reviewRound: 2,
+      }),
+      reviews: [review],
+      recentReleases: [
+        {
+          releaseId: "release-1" as never,
+          projectId: PROJECT_ID,
+          baseBranch: "main",
+          releaseVersion: "v1.2.0",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [ITEM_ID],
+          itemTitles: ["Test item"],
+          landedCommits: ["abcdef12"],
+          createdAt: "2026-12-10T10:00:00.000Z",
+          shippedAt: "2026-12-10T10:05:00.000Z",
+          deployStatus: "succeeded",
+          deployThreadId: "vibe-deploy:deploy-1" as ThreadId,
+          deploySummary: "Deployed cleanly.",
+          deployError: null,
+          deployStartedAt: "2026-12-10T10:06:00.000Z",
+          deployCompletedAt: "2026-12-10T10:08:00.000Z",
+          deployFailureAcknowledgedAt: null,
+        },
+      ],
+      mobileLayoutOverride: true,
+    });
+    try {
+      const dialog =
+        document.body.querySelector<HTMLElement>('[data-vibe-detail-panel=""]') ?? container;
+      const chatsGroup = dialog.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Agent chats"]',
+      );
+      expect(chatsGroup).not.toBeNull();
+      const chatLinks = Array.from(chatsGroup!.querySelectorAll<HTMLAnchorElement>("a"));
+      expect(chatLinks.map((link) => link.textContent?.trim())).toEqual([
+        "Builder chat",
+        "Advisor chat",
+        "Review chat R2",
+        "Release chat",
+        "Deploy chat",
+      ]);
+
+      // Suggested tags are collapsed behind progressive disclosure on mobile.
+      expect(dialog.querySelector('[role="group"][aria-label="Curated tags"]')).toBeNull();
+      const browseTagsBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("Browse suggested tags"),
+      );
+      expect(browseTagsBtn).toBeDefined();
+      await act(async () => browseTagsBtn!.click());
+      expect(dialog.querySelector('[role="group"][aria-label="Curated tags"]')).not.toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("steers an active item inline from the detail header and hides Steer on completed items", async () => {
+    fixture.steerItem.mockReset();
+    fixture.steerItem.mockResolvedValue({
+      _tag: "Success",
+      value: { delivery: "thread", threadId: "vibe-item:item-1" },
+    });
+
+    const activePanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        workerThreadId: "vibe-item:item-1" as ThreadId,
+      }),
+    });
+    try {
+      const steerTrigger = Array.from(
+        activePanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Steer");
+      expect(steerTrigger).toBeDefined();
+
+      await act(async () => steerTrigger!.click());
+      const textarea = activePanel.container.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(textarea).not.toBeNull();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          textarea,
+          "Verify dark mode contrast as well.",
+        );
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const sendBtn =
+        activePanel.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+      await act(async () => sendBtn.click());
+
+      expect(fixture.steerItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, message: "Verify dark mode contrast as well." },
+      });
+      const statusTexts = Array.from(
+        activePanel.container.querySelectorAll<HTMLElement>('[role="status"]'),
+      ).map((el) => el.textContent);
+      expect(statusTexts.some((text) => text?.includes("Steering sent to builder"))).toBe(true);
+    } finally {
+      await activePanel.unmount();
+    }
+
+    const donePanel = await renderPanel({
+      item: makeItem({ status: "done" }),
+    });
+    try {
+      const doneSteerTrigger = Array.from(
+        donePanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Steer");
+      expect(doneSteerTrigger).toBeUndefined();
+    } finally {
+      await donePanel.unmount();
     }
   });
 });

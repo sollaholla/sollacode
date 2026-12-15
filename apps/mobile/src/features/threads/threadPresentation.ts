@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveCanonicalThreadStatus } from "@t3tools/client-runtime/state/thread-status";
 import { isLatestTurnSettled } from "@t3tools/shared/orchestrationTiming";
+import { resolveVibeThreadRole, type VibeThreadRole } from "@t3tools/shared/vibe";
 
 import type { StatusTone } from "../../components/StatusPill";
 
@@ -101,4 +102,83 @@ export function resolveThreadStatus(
     default:
       return null;
   }
+}
+
+export interface VibeWorkflowBadgePresentation {
+  readonly role: VibeThreadRole;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly pillClassName: string;
+  readonly textClassName: string;
+}
+
+/**
+ * Resolves a compact, plain-language workflow badge for Vibe threads (Builder,
+ * Advisor, Review, Release, Deploy) so mobile lists and headers distinguish them
+ * from ordinary chats at a glance.
+ */
+export function resolveVibeWorkflowBadge(
+  threadId: string | null | undefined,
+): VibeWorkflowBadgePresentation | null {
+  const info = resolveVibeThreadRole(threadId);
+  if (!info) return null;
+  switch (info.role) {
+    case "builder":
+      return {
+        ...info,
+        pillClassName: "bg-sky-500/12 dark:bg-sky-500/18",
+        textClassName: "text-sky-700 dark:text-sky-300",
+      };
+    case "advisor":
+    case "reviewer":
+      return {
+        ...info,
+        pillClassName: "bg-violet-500/12 dark:bg-violet-500/18",
+        textClassName: "text-violet-700 dark:text-violet-300",
+      };
+    case "release":
+      return {
+        ...info,
+        pillClassName: "bg-emerald-500/12 dark:bg-emerald-500/18",
+        textClassName: "text-emerald-700 dark:text-emerald-300",
+      };
+    case "deploy":
+      return {
+        ...info,
+        pillClassName: "bg-sky-500/12 dark:bg-sky-500/18",
+        textClassName: "text-sky-700 dark:text-sky-300",
+      };
+    case "intake":
+    case "tag":
+      return {
+        ...info,
+        pillClassName: "bg-muted",
+        textClassName: "text-foreground-muted",
+      };
+  }
+}
+
+/** Formats the thread header subtitle, leading with the Vibe stage label when present. */
+export function formatThreadHeaderSubtitle(input: {
+  readonly threadId: string | null | undefined;
+  readonly projectTitle: string | null | undefined;
+  readonly environmentLabel: string | null | undefined;
+}): string {
+  const vibeBadge = resolveVibeWorkflowBadge(input.threadId);
+  return [
+    vibeBadge ? `Vibe · ${vibeBadge.shortLabel}` : null,
+    input.projectTitle ?? null,
+    input.environmentLabel ?? null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Keeps recency visible alongside active status in Thread List v2 rows. */
+export function formatThreadListV2StatusMeta(
+  statusLabel: string | null | undefined,
+  timeLabel: string,
+): string {
+  if (!statusLabel) return timeLabel;
+  return timeLabel ? `${statusLabel} · ${timeLabel}` : statusLabel;
 }

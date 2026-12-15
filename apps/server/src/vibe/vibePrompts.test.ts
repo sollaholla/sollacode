@@ -5,6 +5,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   VIBE_REVIEWER_PERSONA,
+  appendQueuedSteeringNote,
+  extractQueuedSteeringSection,
+  isPureQueuedSteeringNote,
+  vibeAdvisorStartPrompt,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeDeployAgentPrompt,
@@ -373,5 +377,39 @@ describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
     expect(prompt).toContain("[worker: vibe-item:item-1:abc]");
     expect(prompt).toContain("and 3 more open items");
     expect(prompt).toContain("route directly without calling `vibe_board` `get_board`");
+  });
+});
+
+describe("queued steering notes prompt helpers", () => {
+  it("appends multiple queued steering instructions without overwriting prior notes", () => {
+    const first = appendQueuedSteeringNote(null, "Keep controls compact");
+    expect(isPureQueuedSteeringNote(first)).toBe(true);
+    expect(first).toBe("Steering instructions from the owner:\n- Keep controls compact");
+
+    const second = appendQueuedSteeringNote(first, "Check dark mode\nTest Escape key");
+    expect(isPureQueuedSteeringNote(second)).toBe(true);
+    expect(second).toBe(
+      "Steering instructions from the owner:\n- Keep controls compact\n- Check dark mode\n  Test Escape key",
+    );
+
+    const combined = appendQueuedSteeringNote(
+      "Returned to the queue while in progress.",
+      "Focus on mobile width first",
+    );
+    expect(isPureQueuedSteeringNote(combined)).toBe(false);
+    expect(extractQueuedSteeringSection(combined)).toBe(
+      "Steering instructions from the owner:\n- Focus on mobile width first",
+    );
+  });
+
+  it("includes queued steering notes in worker and advisor start prompts", () => {
+    const note = appendQueuedSteeringNote(null, "Prefer inline form over modal");
+    const workerPrompt = vibeWorkerStartPrompt(sampleItem, null, note);
+    expect(workerPrompt).toContain("Steering instructions from the owner:");
+    expect(workerPrompt).toContain("- Prefer inline form over modal");
+
+    const advisorPrompt = vibeAdvisorStartPrompt(sampleItem, note);
+    expect(advisorPrompt).toContain("Steering instructions from the owner:");
+    expect(advisorPrompt).toContain("- Prefer inline form over modal");
   });
 });

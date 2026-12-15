@@ -4,10 +4,13 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
+  VIBE_STEER_MESSAGE_MAX_LENGTH,
   VibeBoard,
   VibeItemAttestInput,
   VibeItemMoveInput,
   VibeItemStartInput,
+  VibeItemSteerInput,
+  VibeItemSteerResult,
   VibeReleasePreviewResult,
   VibeReviewEvidence,
 } from "./vibe.ts";
@@ -201,5 +204,68 @@ describe("Vibe owner attestations", () => {
       },
     ])
       expect(() => decodeAttest(input)).toThrow();
+  });
+});
+
+describe("Vibe inline steering RPC contracts", () => {
+  const decodeSteerInput = Schema.decodeUnknownSync(VibeItemSteerInput);
+  const decodeSteerResult = Schema.decodeUnknownSync(VibeItemSteerResult);
+
+  it("trims non-empty steering messages and rejects blank or oversized input", () => {
+    const parsed = decodeSteerInput({
+      itemId: "item-1",
+      message: "  Focus on keyboard accessibility too.  ",
+    });
+    expect(parsed.itemId).toBe("item-1");
+    expect(parsed.message).toBe("Focus on keyboard accessibility too.");
+
+    for (const invalid of [
+      { itemId: "item-1", message: "" },
+      { itemId: "item-1", message: "   \n\t  " },
+      { itemId: "item-1", message: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1) },
+    ]) {
+      expect(() => decodeSteerInput(invalid)).toThrow();
+    }
+  });
+
+  it("decodes thread and queued delivery outcomes", () => {
+    const baseItem = {
+      itemId: "item-1",
+      projectId: "proj-acme",
+      title: "Add inline steer",
+      description: "",
+      status: "working",
+      position: 1,
+      workerThreadId: "vibe-item:item-1",
+      workspaceKind: "worktree",
+      branch: "vibe/test",
+      baseBranch: "main",
+      worktreePath: "/Users/me/wt",
+      reviewRound: 0,
+      reviewRoundLimit: 6,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      createdAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T10:00:00.000Z",
+      startedAt: "2026-12-14T10:01:00.000Z",
+      completedAt: null,
+    };
+
+    const delivered = decodeSteerResult({
+      item: baseItem,
+      delivery: "thread",
+      threadId: "vibe-item:item-1",
+    });
+    expect(delivered.delivery).toBe("thread");
+    expect(delivered.threadId).toBe("vibe-item:item-1");
+
+    const queued = decodeSteerResult({
+      item: { ...baseItem, status: "queued", workerThreadId: null, startedAt: null },
+      delivery: "queued",
+      threadId: null,
+    });
+    expect(queued.delivery).toBe("queued");
+    expect(queued.threadId).toBeNull();
   });
 });

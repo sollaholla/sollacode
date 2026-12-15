@@ -14,6 +14,7 @@ import {
   type VibeItemType,
   type VibeNote,
   type VibeReleaseApprovalMode,
+  type VibeReleaseHistoryEntry,
   type VibeReview,
   type VibeReviewerEditDiff,
   VibeReviewerEditStaleError,
@@ -24,6 +25,7 @@ import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   formatVibeResourceWaitLabel,
+  getVibeItemAcceptIneligibilityReason,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
   isVibeReviewAcceptable,
@@ -31,6 +33,7 @@ import {
   latestAcceptableVibeReview,
   lowestVibeGrade,
   resolveVibeAllowedTags,
+  resolveVibeItemWorkflowChats,
   vibeCheckLabel,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
@@ -51,10 +54,8 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
-  CompassIcon,
   ExternalLinkIcon,
   GitBranchIcon,
-  HammerIcon,
   ImageIcon,
   PaperclipIcon,
   PlayIcon,
@@ -118,7 +119,14 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import {
+  useVibeItemSteer,
+  VibeItemSteerPanel,
+  VibeItemSteerTrigger,
+  type VibeItemSteerOutcome,
+} from "./VibeItemSteerControl";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -748,6 +756,7 @@ export function VibeItemDetailPanel({
   onEnableAutoDequeue,
   notes: snapshotNotes,
   reviews: snapshotReviews,
+  recentReleases,
   tagStyles,
   allowedTags,
   autoTagRunning,
@@ -778,6 +787,7 @@ export function VibeItemDetailPanel({
   readonly onEnableAutoDequeue?: (() => void) | undefined;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
@@ -794,6 +804,7 @@ export function VibeItemDetailPanel({
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description);
   const [editingBrief, setEditingBrief] = useState(false);
+  const [showCuratedTags, setShowCuratedTags] = useState(false);
   const [saving, setSaving] = useState(false);
   type PauseDecisionTracker = {
     readonly itemId: VibeItem["itemId"];
@@ -960,6 +971,7 @@ export function VibeItemDetailPanel({
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
@@ -1175,16 +1187,18 @@ export function VibeItemDetailPanel({
     [item, reviews],
   );
 
+  const effectivePendingAcceptReview =
+    pendingAcceptReview !== null &&
+    canAcceptAsIs &&
+    (pendingAcceptReview === "latest" || isVibeReviewAcceptable(item, pendingAcceptReview))
+      ? pendingAcceptReview
+      : null;
+
   useEffect(() => {
-    if (pendingAcceptReview === null) return;
-    if (!canAcceptAsIs) {
-      setPendingAcceptReview(null);
-      return;
-    }
-    if (pendingAcceptReview !== "latest" && !isVibeReviewAcceptable(item, pendingAcceptReview)) {
+    if (pendingAcceptReview !== null && effectivePendingAcceptReview === null) {
       setPendingAcceptReview(null);
     }
-  }, [canAcceptAsIs, item, pendingAcceptReview]);
+  }, [effectivePendingAcceptReview, pendingAcceptReview]);
 
   async function handleStartNow(replaceItem?: Pick<VibeItem, "itemId" | "title">) {
     if (activationHold) return;
@@ -1220,6 +1234,12 @@ export function VibeItemDetailPanel({
   }
 
   async function handleConfirmAccept(target: VibeReview | "latest") {
+    const ineligibilityReason = getVibeItemAcceptIneligibilityReason(item);
+    if (ineligibilityReason !== null) {
+      setPendingAcceptReview(null);
+      setError(ineligibilityReason);
+      return;
+    }
     const review = target === "latest" ? latestAcceptableReview : target;
     if (review !== null && !isVibeReviewAcceptable(item, review)) {
       setPendingAcceptReview(null);
@@ -1650,8 +1670,37 @@ export function VibeItemDetailPanel({
     if (preview) openExpandedImage(preview);
   }
 
-  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue;
-  const hasChatLinks = Boolean(item.workerThreadId || item.advisorThreadId);
+  const workflowChats = useMemo(
+    () => resolveVibeItemWorkflowChats({ item, reviews, recentReleases }),
+    [item, recentReleases, reviews],
+  );
+  const handleSteerItem = useCallback(
+    async (message: string): Promise<VibeItemSteerOutcome> => {
+      const result = await steerItem({
+        environmentId,
+        input: { itemId: item.itemId, message },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send steering instruction.",
+        };
+      }
+      return {
+        ok: true,
+        delivery: result.value.delivery,
+      };
+    },
+    [environmentId, item.itemId, steerItem],
+  );
+  const steer = useVibeItemSteer({ item, onSteer: handleSteerItem });
+
+  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible;
+  const hasChatLinks = workflowChats.chats.length > 0;
   const hasGitMetadata = Boolean(item.branch || item.mergedCommit);
   const Surface = isMobile ? DialogContent : "aside";
   const content = (
@@ -2232,68 +2281,24 @@ export function VibeItemDetailPanel({
                           Return to queue
                         </Button>
                       ) : null}
+                      <VibeItemSteerTrigger
+                        item={item}
+                        steer={steer}
+                        variant="detail"
+                        disabled={saving}
+                      />
                     </div>
                   ) : null}
                   {hasChatLinks ? (
-                    <div
-                      role="group"
-                      aria-label="Agent chats"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {item.workerThreadId ? (
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          className={detailActionNeutralClass}
-                          render={
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, item.workerThreadId),
-                              )}
-                            />
-                          }
-                        >
-                          <HammerIcon
-                            className="size-3 text-sky-600 dark:text-sky-400"
-                            aria-hidden="true"
-                          />
-                          Builder chat
-                          <ExternalLinkIcon
-                            className="size-3 text-muted-foreground opacity-70"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      ) : null}
-                      {item.advisorThreadId ? (
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          className={detailActionNeutralClass}
-                          render={
-                            <Link
-                              to="/$environmentId/$threadId"
-                              params={buildThreadRouteParams(
-                                scopeThreadRef(environmentId, item.advisorThreadId),
-                              )}
-                            />
-                          }
-                        >
-                          <CompassIcon
-                            className="size-3 text-violet-600 dark:text-violet-400"
-                            aria-hidden="true"
-                          />
-                          Advisor chat
-                          <ExternalLinkIcon
-                            className="size-3 text-muted-foreground opacity-70"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      ) : null}
-                    </div>
+                    <VibeWorkflowChatStrip
+                      environmentId={environmentId}
+                      chats={workflowChats.chats}
+                      buttonClassName={detailActionNeutralClass}
+                    />
                   ) : null}
                 </div>
               ) : null}
+              <VibeItemSteerPanel item={item} steer={steer} variant="detail" />
               {hasGitMetadata ? (
                 <div
                   role="group"
@@ -2547,23 +2552,46 @@ export function VibeItemDetailPanel({
               ) : null}
             </div>
             {availableCuratedTags.length > 0 && itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
-              <div
-                role="group"
-                aria-label="Curated tags"
-                className="flex flex-wrap items-center gap-1"
-              >
-                {availableCuratedTags.map((tag) => (
+              <div className="flex flex-col items-start gap-1.5">
+                {isMobile ? (
                   <button
-                    key={tag}
                     type="button"
-                    aria-label={`Add tag ${tag}`}
-                    onClick={() => void handleAddTag(tag)}
-                    className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                    aria-expanded={showCuratedTags}
+                    onClick={() => setShowCuratedTags((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
-                    <span>{tag}</span>
+                    {showCuratedTags ? (
+                      <ChevronDownIcon className="size-3" aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon className="size-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {showCuratedTags
+                        ? "Hide suggested tags"
+                        : `Browse suggested tags (${availableCuratedTags.length})`}
+                    </span>
                   </button>
-                ))}
+                ) : null}
+                {!isMobile || showCuratedTags ? (
+                  <div
+                    role="group"
+                    aria-label="Curated tags"
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {availableCuratedTags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        aria-label={`Add tag ${tag}`}
+                        onClick={() => void handleAddTag(tag)}
+                        className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                      >
+                        <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                        <span>{tag}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -2706,11 +2734,11 @@ export function VibeItemDetailPanel({
                   />
                 ))}
               </div>
-            ) : (
+            ) : !isMobile ? (
               <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-3 text-center text-xs text-muted-foreground">
                 No attachments yet. Paste, drop, or add images for the agents.
               </p>
-            )}
+            ) : null}
           </section>
 
           {/* Agent Screenshots — bounded height (~4 visible at a time) with scroll-to-load */}
@@ -3040,13 +3068,16 @@ export function VibeItemDetailPanel({
       </Surface>
 
       <Dialog
-        open={pendingAcceptReview !== null}
+        open={effectivePendingAcceptReview !== null}
         onOpenChange={(open) => !open && setPendingAcceptReview(null)}
       >
         <DialogContent className="sm:max-w-md">
           {(() => {
+            if (effectivePendingAcceptReview === null) return null;
             const target =
-              pendingAcceptReview === "latest" ? latestAcceptableReview : pendingAcceptReview;
+              effectivePendingAcceptReview === "latest"
+                ? latestAcceptableReview
+                : effectivePendingAcceptReview;
             const lowest = target ? lowestVibeGrade(target.grades) : null;
             const outcome = describeVibeAcceptOutcome({
               item,
@@ -3111,9 +3142,10 @@ export function VibeItemDetailPanel({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={saving || acceptHeld}
+                    disabled={saving || acceptHeld || !canAcceptAsIs}
                     onClick={() =>
-                      pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
+                      effectivePendingAcceptReview !== null &&
+                      void handleConfirmAccept(effectivePendingAcceptReview)
                     }
                   >
                     <CheckCircle2Icon className="size-3.5" aria-hidden="true" />

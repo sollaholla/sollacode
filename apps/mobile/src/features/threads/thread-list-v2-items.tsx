@@ -22,6 +22,7 @@ import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useThreadPr } from "../../state/use-thread-pr";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { resolveThreadListV2Status, type ThreadListV2Status } from "./threadListV2";
+import { formatThreadListV2StatusMeta, resolveVibeWorkflowBadge } from "./threadPresentation";
 import { ThreadProvenanceIndicators } from "./thread-provenance-indicators";
 import { threadProvenanceAccessibilityLabel } from "./thread-provenance";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -288,10 +289,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const status = resolveThreadListV2Status(thread);
   const statusLabel = STATUS_LABEL_BY_STATUS[status];
+  const vibeBadge = resolveVibeWorkflowBadge(thread.id);
   const timeLabel = threadTimeLabel(thread);
+  const statusMetaText = formatThreadListV2StatusMeta(statusLabel?.label, timeLabel);
   const creatorLabel = useThreadCreatorLabel(thread);
   const threadAccessibilityLabel = [
     thread.title,
+    vibeBadge?.label,
     threadProvenanceAccessibilityLabel(thread, creatorLabel),
   ]
     .filter((part): part is string => Boolean(part))
@@ -406,7 +410,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             selected ? "text-white" : (statusLabel?.className ?? "text-foreground-tertiary"),
           )}
         >
-          {statusLabel?.label ?? timeLabel}
+          {statusMetaText}
         </Text>
       </View>
       <View className="mt-1 flex-row items-center gap-1.5">
@@ -419,6 +423,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         >
           {thread.title}
         </Text>
+        {vibeBadge ? (
+          <View
+            className={cn(
+              "shrink-0 rounded-full px-2 py-0.5",
+              selected ? "bg-white/20" : vibeBadge.pillClassName,
+            )}
+          >
+            <Text
+              className={cn(
+                "text-[11px] font-t3-semibold",
+                selected ? "text-white" : vibeBadge.textClassName,
+              )}
+            >
+              {vibeBadge.shortLabel}
+            </Text>
+          </View>
+        ) : null}
         <ThreadProvenanceIndicators thread={thread} selected={selected} />
       </View>
       {props.searchMatch ? (
@@ -435,13 +456,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           <Text
             className={cn(
               "flex-1 text-xs",
-              selected
-                ? "text-user-bubble-foreground-muted"
-                : "text-amber-800 dark:text-amber-300/80",
+              selected ? "text-user-bubble-foreground-muted" : "text-red-700 dark:text-red-300/90",
             )}
             numberOfLines={1}
           >
-            Paused
+            {thread.session.lastError}
           </Text>
         ) : thread.branch || props.environmentLabel ? (
           /* "branch · machine" share one truncating line. The machine sits
@@ -706,8 +725,9 @@ export const MobileSnoozedShelf = memo(function MobileSnoozedShelf(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Wake ${thread.title}`}
+                hitSlop={8}
                 onPress={() => props.onUnsnoozeThread(thread)}
-                className="min-h-11 shrink-0 items-center justify-center rounded-md border border-border px-3"
+                className="shrink-0 items-center justify-center rounded-md border border-border px-3 py-1.5"
                 style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
               >
                 <Text className="text-xs font-t3-medium text-foreground">Wake</Text>
