@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the checked-in PowerShell helper as a fixture.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
@@ -11,6 +13,7 @@ import {
   buildWindowsScpArgs,
   parseConfiguredWindowsSshTargets,
   parseTailscaleWindowsHosts,
+  resolveResourceMonitorPrebuild,
   resolveWindowsLocalCompression,
   resolveWindowsSshDestinations,
   resolveWindowsSshUsers,
@@ -289,5 +292,66 @@ describe("windows SSH desktop release", () => {
     const installer = NodeFS.readFileSync(installerUrl, "utf8");
     expect(installer).toContain("SollaElevationService.cs.sha256");
     expect(installer).toContain("return 'unchanged-running'");
+  });
+
+  it("reuses the workspace Windows resource-monitor prebuild for a pinned worktree only when sources match", () => {
+    const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "win-prebuild-pinned-"));
+    const workspaceRoot = NodePath.join(tempRoot, "workspace");
+    const pinnedRoot = NodePath.join(tempRoot, "pinned");
+    const writeSources = (root: string, mainRs: string, mtimeSeconds: number) => {
+      const files: ReadonlyArray<readonly [string, string]> = [
+        ["native/resource-monitor/Cargo.toml", '[package]\nname = "t3-resource-monitor"\n'],
+        ["native/resource-monitor/Cargo.lock", "# lock\n"],
+        ["native/resource-monitor/src/main.rs", mainRs],
+      ];
+      for (const [rel, content] of files) {
+        const full = NodePath.join(root, rel);
+        NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+        NodeFS.writeFileSync(full, content);
+        NodeFS.utimesSync(full, mtimeSeconds, mtimeSeconds);
+      }
+    };
+
+    try {
+      const olderTime = 1_767_225_600;
+      const prebuildTime = 1_767_312_000;
+      const freshCheckoutTime = 1_767_398_400;
+
+      writeSources(workspaceRoot, "fn main() {}\n", olderTime);
+      // Freshly checked-out pinned worktree has newer file mtimes but identical content.
+      writeSources(pinnedRoot, "fn main() {}\n", freshCheckoutTime);
+
+      const prebuildPath = NodePath.join(
+        workspaceRoot,
+        "native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(prebuildPath), { recursive: true });
+      NodeFS.writeFileSync(prebuildPath, "MZ-stub");
+      NodeFS.utimesSync(prebuildPath, prebuildTime, prebuildTime);
+
+      expect(resolveResourceMonitorPrebuild(pinnedRoot, workspaceRoot, "")).toBe(
+        NodePath.resolve(prebuildPath),
+      );
+
+      // Divergent resource-monitor sources between pinned commit and workspace fail closed.
+      writeSources(pinnedRoot, 'fn main() { println!("changed"); }\n', freshCheckoutTime);
+      expect(() => resolveResourceMonitorPrebuild(pinnedRoot, workspaceRoot, "")).toThrow(
+        /pinned commit's native\/resource-monitor sources differ/,
+      );
+
+      // Explicit override bypasses source comparison as documented.
+      expect(resolveResourceMonitorPrebuild(pinnedRoot, workspaceRoot, prebuildPath)).toBe(
+        NodePath.resolve(prebuildPath),
+      );
+
+      // Stale workspace prebuild (older than workspace sources) still fails closed.
+      writeSources(pinnedRoot, "fn main() {}\n", freshCheckoutTime);
+      writeSources(workspaceRoot, "fn main() {}\n", freshCheckoutTime);
+      expect(() => resolveResourceMonitorPrebuild(pinnedRoot, workspaceRoot, "")).toThrow(
+        /resource-monitor prebuild is older than/,
+      );
+    } finally {
+      NodeFS.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

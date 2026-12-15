@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
 
+import { hashPaths } from "./lib/desktop-build-cache.ts";
 import {
   parseWindowsPayloadManifest,
   WINDOWS_PAYLOAD_MANIFEST_MAX_BYTES,
@@ -41,6 +42,8 @@ export interface WindowsReleaseBuildContext {
   readonly buildEnvironment: NodeJS.ProcessEnv;
   readonly repoRoot: string;
   readonly version: string;
+  /** Primary workspace root that owns `release/` caches, outputs, and prebuilds when building from a pinned worktree. */
+  readonly workspaceRoot?: string;
 }
 
 const WINDOWS_ARCH = "x64";
@@ -411,22 +414,26 @@ function assertExistingFile(filePath: string, description: string): string {
   return resolved;
 }
 
-function resolveResourceMonitorPrebuild(repoRoot: string): string {
-  const configured = process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD?.trim();
-  if (configured) return assertExistingFile(configured, "The Windows resource-monitor prebuild");
-  const prebuild = assertExistingFile(
-    NodePath.join(
-      repoRoot,
-      "native",
-      "resource-monitor",
-      "target",
-      "x86_64-pc-windows-msvc",
-      "release",
-      "t3-resource-monitor.exe",
-    ),
-    "The Windows resource-monitor prebuild",
+const RESOURCE_MONITOR_SOURCE_PATHS = [
+  "native/resource-monitor/Cargo.toml",
+  "native/resource-monitor/Cargo.lock",
+  "native/resource-monitor/src",
+] as const;
+
+function resourceMonitorPrebuildPath(root: string): string {
+  return NodePath.join(
+    root,
+    "native",
+    "resource-monitor",
+    "target",
+    "x86_64-pc-windows-msvc",
+    "release",
+    "t3-resource-monitor.exe",
   );
-  const sourceDirectory = NodePath.join(repoRoot, "native", "resource-monitor");
+}
+
+function assertPrebuildNotOlderThanSources(prebuildPath: string, sourceRepoRoot: string): void {
+  const sourceDirectory = NodePath.join(sourceRepoRoot, "native", "resource-monitor");
   const sourceFiles = [
     NodePath.join(sourceDirectory, "Cargo.toml"),
     NodePath.join(sourceDirectory, "Cargo.lock"),
@@ -434,7 +441,7 @@ function resolveResourceMonitorPrebuild(repoRoot: string): string {
       .map((entry) => NodePath.join(sourceDirectory, "src", String(entry)))
       .filter((entry) => NodeFS.existsSync(entry) && NodeFS.statSync(entry).isFile()),
   ];
-  const prebuildModifiedAt = NodeFS.statSync(prebuild).mtimeMs;
+  const prebuildModifiedAt = NodeFS.statSync(prebuildPath).mtimeMs;
   const newerSource = sourceFiles.find(
     (sourceFile) => NodeFS.statSync(sourceFile).mtimeMs > prebuildModifiedAt,
   );
@@ -443,7 +450,35 @@ function resolveResourceMonitorPrebuild(repoRoot: string): string {
       `The Windows resource-monitor prebuild is older than ${newerSource}. Rebuild it on Windows or set T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD to a current x64 binary.`,
     );
   }
-  return prebuild;
+}
+
+export function resolveResourceMonitorPrebuild(
+  repoRoot: string,
+  workspaceRoot = repoRoot,
+  configuredPrebuild = process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD,
+): string {
+  const configured = configuredPrebuild?.trim();
+  if (configured) return assertExistingFile(configured, "The Windows resource-monitor prebuild");
+  const sameRoot = NodePath.resolve(repoRoot) === NodePath.resolve(workspaceRoot);
+  const localPrebuild = resourceMonitorPrebuildPath(repoRoot);
+  if (sameRoot || NodeFS.existsSync(localPrebuild)) {
+    const prebuild = assertExistingFile(localPrebuild, "The Windows resource-monitor prebuild");
+    assertPrebuildNotOlderThanSources(prebuild, repoRoot);
+    return prebuild;
+  }
+  const workspacePrebuild = assertExistingFile(
+    resourceMonitorPrebuildPath(workspaceRoot),
+    "The Windows resource-monitor prebuild",
+  );
+  const pinnedSourcesHash = hashPaths(RESOURCE_MONITOR_SOURCE_PATHS, repoRoot);
+  const workspaceSourcesHash = hashPaths(RESOURCE_MONITOR_SOURCE_PATHS, workspaceRoot);
+  if (pinnedSourcesHash !== workspaceSourcesHash) {
+    throw new Error(
+      `The pinned commit's native/resource-monitor sources differ from the workspace prebuild at ${workspacePrebuild}. Rebuild it on Windows or set T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD to a matching x64 binary.`,
+    );
+  }
+  assertPrebuildNotOlderThanSources(workspacePrebuild, workspaceRoot);
+  return workspacePrebuild;
 }
 
 function assertLinuxX64Binary(filePath: string): string {
@@ -538,7 +573,11 @@ async function resolveDockerRuntime(): Promise<DockerRuntime> {
   }
 }
 
-async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Promise<string> {
+async function buildWslNodePtyPrebuild(
+  repoRoot: string,
+  outputPath: string,
+  releaseDirectory = NodePath.join(repoRoot, "release"),
+): Promise<string> {
   const configured = process.env.T3CODE_DESKTOP_WSL_PREBUILD?.trim();
   if (configured) return assertLinuxX64Binary(configured);
 
@@ -555,8 +594,7 @@ async function buildWslNodePtyPrebuild(repoRoot: string, outputPath: string): Pr
     throw new Error("Could not resolve the installed node-pty version for the WSL prebuild.");
   }
   const cachePath = NodePath.join(
-    repoRoot,
-    "release",
+    releaseDirectory,
     ".native-cache",
     `node-pty-${nodePtyManifest.version}-linux-x64`,
     "pty.node",
@@ -726,7 +764,8 @@ export async function installWindowsReleaseOverSshIfAvailable(
   process.stdout.write(
     `Detected Windows SSH host ${probe.computerName}. Building and installing Windows before macOS...\n`,
   );
-  const releaseDirectory = NodePath.join(context.repoRoot, "release");
+  const workspaceRoot = context.workspaceRoot ?? context.repoRoot;
+  const releaseDirectory = NodePath.join(workspaceRoot, "release");
   NodeFS.mkdirSync(releaseDirectory, { recursive: true });
   const temporaryDirectory = NodeFS.mkdtempSync(
     NodePath.join(releaseDirectory, ".windows-release-"),
@@ -737,8 +776,14 @@ export async function installWindowsReleaseOverSshIfAvailable(
     const wslPrebuild = await buildWslNodePtyPrebuild(
       context.repoRoot,
       NodePath.join(temporaryDirectory, "pty.node"),
+      releaseDirectory,
     );
-    const resourceMonitorPrebuild = resolveResourceMonitorPrebuild(context.repoRoot);
+    const resourceMonitorPrebuild = resolveResourceMonitorPrebuild(
+      context.repoRoot,
+      workspaceRoot,
+      context.buildEnvironment.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD ??
+        process.env.T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD,
+    );
     // Its own folder: a Mac build can run at the same time (see
     // scripts/lib/desktop-build-lock.ts), and retention keeps the newest few.
     const outputDirectory = NodePath.join(releaseDirectory, "win");

@@ -46,6 +46,17 @@ const DEFAULT_MAC_APP_PATH = `/Applications/${PRODUCT_NAME}.app`;
 const DEFAULT_DESKTOP_HEALTH_URL = "http://127.0.0.1:3773/";
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 export const DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES = 5 * BYTES_PER_GIB;
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+const FULL_COMMIT_SHA_PATTERN = /^[0-9a-f]{40,64}$/;
+const INSTALLER_RELATIVE_PATH = "apps/desktop/resources/app-update/install-solla-code-update.sh";
+const PINNED_INSTALLER_FILENAME = ".pinned-install-solla-code-update.sh";
+const OPTIONAL_WORKTREE_ENV_FILES = [".env", ".env.local"] as const;
+const RELEASE_MANIFEST_PATHS = {
+  server: "apps/server/package.json",
+  desktop: "apps/desktop/package.json",
+  web: "apps/web/package.json",
+  contracts: "packages/contracts/package.json",
+} as const;
 
 function formatGiB(bytes: number): string {
   return `${(bytes / BYTES_PER_GIB).toFixed(2)} GiB`;
@@ -76,6 +87,331 @@ export function resolveForbidVersionDowngrade(configuredValue: string | undefine
   if (!value || value === "0" || value === "false") return false;
   if (value === "1" || value === "true") return true;
   throw new Error(`The configured version-downgrade guard is invalid: ${configuredValue ?? ""}`);
+}
+
+export function resolvePinnedDeployCommit(
+  configuredCommit: string | undefined,
+): string | undefined {
+  const value = configuredCommit?.trim();
+  if (!value) return undefined;
+  if (!COMMIT_SHA_PATTERN.test(value)) {
+    throw new Error(
+      `The configured pinned deploy commit (T3CODE_DEPLOY_COMMIT) is invalid: ${value} (expected a 7-64 character hexadecimal commit SHA, not a branch or moving ref).`,
+    );
+  }
+  return value.toLowerCase();
+}
+
+export function resolveRequiredAncestorCommits(
+  configuredCommits: string | undefined,
+): ReadonlyArray<string> {
+  const raw = configuredCommits?.trim();
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const commits: Array<string> = [];
+  for (const token of raw.split(/[\s,]+/)) {
+    const value = token.trim();
+    if (!value) continue;
+    if (!COMMIT_SHA_PATTERN.test(value)) {
+      throw new Error(
+        `The configured required ancestor commit (T3CODE_REQUIRED_ANCESTOR_COMMITS) is invalid: ${value} (expected a 7-64 character hexadecimal commit SHA).`,
+      );
+    }
+    const normalized = value.toLowerCase();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    commits.push(normalized);
+  }
+  return commits;
+}
+
+export function resolvePinnedWorktreeParentDir(
+  configuredParent: string | undefined,
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
+  platform: string = process.platform,
+  tmpdir: string = NodeOS.tmpdir(),
+): string {
+  const value = configuredParent?.trim();
+  if (value) return NodePath.resolve(value);
+  // Keep detached worktree paths short on macOS so Windows NSIS packaging stays
+  // well below MAX_PATH (260 chars) while remaining on the main APFS volume.
+  return platform === "darwin" ? "/tmp" : tmpdir;
+}
+
+export interface GitRunResult {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function defaultRunGitSync(repoRoot: string, args: ReadonlyArray<string>): GitRunResult {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+export function resolveCommitObjectId(input: {
+  readonly repoRoot: string;
+  readonly commit: string;
+  readonly runGit?: (repoRoot: string, args: ReadonlyArray<string>) => GitRunResult;
+}): string {
+  const normalized = resolvePinnedDeployCommit(input.commit);
+  if (!normalized) {
+    throw new Error("A pinned deploy commit SHA is required.");
+  }
+  const runGit = input.runGit ?? defaultRunGitSync;
+  const result = runGit(input.repoRoot, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `${normalized}^{commit}`,
+  ]);
+  const resolved = result.stdout.trim().toLowerCase();
+  if (
+    result.status !== 0 ||
+    !FULL_COMMIT_SHA_PATTERN.test(resolved) ||
+    !resolved.startsWith(normalized)
+  ) {
+    const detail = result.stderr.trim();
+    throw new Error(
+      `Could not resolve pinned deploy commit ${normalized} in ${input.repoRoot}${detail ? `: ${detail}` : "."}`,
+    );
+  }
+  return resolved;
+}
+
+export function assertCommitContainsAncestors(input: {
+  readonly repoRoot: string;
+  readonly targetCommit: string;
+  readonly requiredAncestors: ReadonlyArray<string>;
+  readonly runGit?: (repoRoot: string, args: ReadonlyArray<string>) => GitRunResult;
+}): void {
+  if (input.requiredAncestors.length === 0) return;
+  const runGit = input.runGit ?? defaultRunGitSync;
+  for (const ancestor of input.requiredAncestors) {
+    const resolvedAncestor = resolveCommitObjectId({
+      repoRoot: input.repoRoot,
+      commit: ancestor,
+      runGit,
+    });
+    const check = runGit(input.repoRoot, [
+      "merge-base",
+      "--is-ancestor",
+      resolvedAncestor,
+      input.targetCommit,
+    ]);
+    if (check.status !== 0) {
+      throw new Error(
+        `Deploy commit ${input.targetCommit} does not contain required landed commit ${resolvedAncestor}.`,
+      );
+    }
+  }
+}
+
+export function assertCommitHasInstaller(input: {
+  readonly repoRoot: string;
+  readonly commit: string;
+  readonly runGit?: (repoRoot: string, args: ReadonlyArray<string>) => GitRunResult;
+}): void {
+  const runGit = input.runGit ?? defaultRunGitSync;
+  const result = runGit(input.repoRoot, [
+    "cat-file",
+    "-e",
+    `${input.commit}:${INSTALLER_RELATIVE_PATH}`,
+  ]);
+  if (result.status !== 0) {
+    throw new Error(
+      `The guarded Solla Code installer is missing at ${INSTALLER_RELATIVE_PATH} in pinned commit ${input.commit}.`,
+    );
+  }
+}
+
+export function readReleaseManifestVersionsFromCommit(input: {
+  readonly repoRoot: string;
+  readonly commit: string;
+  readonly runGit?: (repoRoot: string, args: ReadonlyArray<string>) => GitRunResult;
+}): {
+  readonly serverVersion: string;
+  readonly desktopVersion: string;
+  readonly webVersion: string;
+  readonly contractsVersion: string;
+} {
+  const runGit = input.runGit ?? defaultRunGitSync;
+  const readCommitManifestVersion = (relativePath: string): string => {
+    const result = runGit(input.repoRoot, ["show", `${input.commit}:${relativePath}`]);
+    if (result.status !== 0) {
+      const detail = result.stderr.trim();
+      throw new Error(
+        `Could not read ${relativePath} from pinned commit ${input.commit}${detail ? `: ${detail}` : "."}`,
+      );
+    }
+    return readPackageVersionFromContent(result.stdout, `${input.commit}:${relativePath}`);
+  };
+  return {
+    serverVersion: readCommitManifestVersion(RELEASE_MANIFEST_PATHS.server),
+    desktopVersion: readCommitManifestVersion(RELEASE_MANIFEST_PATHS.desktop),
+    webVersion: readCommitManifestVersion(RELEASE_MANIFEST_PATHS.web),
+    contractsVersion: readCommitManifestVersion(RELEASE_MANIFEST_PATHS.contracts),
+  };
+}
+
+export function stagePinnedInstallerScript(input: {
+  readonly buildRoot: string;
+  readonly repoRoot: string;
+}): string {
+  const sourcePath = NodePath.join(input.buildRoot, INSTALLER_RELATIVE_PATH);
+  if (!NodeFS.existsSync(sourcePath)) {
+    throw new Error(`The guarded Solla Code installer is missing at ${sourcePath}.`);
+  }
+  const releaseDir = NodePath.join(input.repoRoot, "release");
+  NodeFS.mkdirSync(releaseDir, { recursive: true });
+  const destinationPath = NodePath.join(releaseDir, PINNED_INSTALLER_FILENAME);
+  // Write to a sibling temp file and rename atomically so an already-running
+  // detached installer process never sees a truncated script.
+  const tempPath = `${destinationPath}.${String(process.pid)}.tmp`;
+  try {
+    NodeFS.writeFileSync(tempPath, NodeFS.readFileSync(sourcePath));
+    NodeFS.chmodSync(tempPath, 0o755);
+    NodeFS.renameSync(tempPath, destinationPath);
+  } catch (error) {
+    NodeFS.rmSync(tempPath, { force: true });
+    throw error;
+  }
+  return destinationPath;
+}
+
+export interface PreparedPinnedWorktree {
+  readonly worktreeDir: string;
+  readonly containerDir: string;
+  readonly cleanup: () => void;
+}
+
+export async function preparePinnedReleaseWorktree(input: {
+  readonly repoRoot: string;
+  readonly commit: string;
+  readonly worktreeParentDir: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly requireCleanCheckout: boolean;
+  readonly installDependencies?: (options: {
+    readonly worktreeDir: string;
+    readonly repoRoot: string;
+    readonly env: NodeJS.ProcessEnv;
+  }) => Promise<void>;
+  readonly logStdout?: (message: string) => void;
+}): Promise<PreparedPinnedWorktree> {
+  const logStdout = input.logStdout ?? ((message: string) => process.stdout.write(message));
+  NodeFS.mkdirSync(input.worktreeParentDir, { recursive: true });
+  const containerDir = NodeFS.mkdtempSync(NodePath.join(input.worktreeParentDir, "solla-rel-"));
+  const worktreeDir = NodePath.join(containerDir, "w");
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      defaultRunGitSync(input.repoRoot, ["worktree", "remove", "--force", worktreeDir]);
+    } catch {
+      // Fall back to direct directory removal + prune below.
+    }
+    try {
+      NodeFS.rmSync(containerDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temporary container directory.
+    }
+    try {
+      defaultRunGitSync(input.repoRoot, ["worktree", "prune"]);
+    } catch {
+      // Ignore prune failures during teardown.
+    }
+  };
+
+  try {
+    const addResult = defaultRunGitSync(input.repoRoot, [
+      "worktree",
+      "add",
+      "--detach",
+      worktreeDir,
+      input.commit,
+    ]);
+    if (addResult.status !== 0) {
+      throw new Error(
+        `Failed to create detached release worktree for commit ${input.commit} at ${worktreeDir}: ${addResult.stderr.trim() || `git exited with code ${String(addResult.status)}`}`,
+      );
+    }
+
+    const headResult = defaultRunGitSync(worktreeDir, ["rev-parse", "HEAD"]);
+    const actualHead = headResult.stdout.trim().toLowerCase();
+    if (headResult.status !== 0 || actualHead !== input.commit.toLowerCase()) {
+      throw new Error(
+        `Detached release worktree HEAD mismatch: expected ${input.commit}, got ${actualHead || "unknown"}.`,
+      );
+    }
+
+    for (const relativeEnvFile of OPTIONAL_WORKTREE_ENV_FILES) {
+      const sourceEnv = NodePath.join(input.repoRoot, relativeEnvFile);
+      const targetEnv = NodePath.join(worktreeDir, relativeEnvFile);
+      if (!NodeFS.existsSync(sourceEnv) || NodeFS.existsSync(targetEnv)) continue;
+      // Only link ignored env files so the detached worktree stays strictly clean.
+      const ignoreCheck = defaultRunGitSync(worktreeDir, ["check-ignore", "-q", relativeEnvFile]);
+      if (ignoreCheck.status === 0) {
+        NodeFS.symlinkSync(sourceEnv, targetEnv);
+      }
+    }
+
+    if (input.requireCleanCheckout) {
+      assertCleanReleaseCheckout({ repoRoot: worktreeDir });
+    }
+
+    logStdout(
+      `Prepared clean detached release worktree at ${worktreeDir} for pinned commit ${input.commit.slice(0, 12)} (workspace checkout untouched).\n`,
+    );
+
+    const installDependencies =
+      input.installDependencies ??
+      (async ({
+        worktreeDir: targetWorktreeDir,
+        repoRoot: primaryRepoRoot,
+        env,
+      }: {
+        readonly worktreeDir: string;
+        readonly repoRoot: string;
+        readonly env: NodeJS.ProcessEnv;
+      }) => {
+        const localVpBin = NodePath.join(primaryRepoRoot, "node_modules", "vite-plus", "bin", "vp");
+        const useLocalVp = NodeFS.existsSync(localVpBin);
+        logStdout(
+          `Installing frozen workspace dependencies in pinned release worktree ${targetWorktreeDir}...\n`,
+        );
+        await runCommand(
+          useLocalVp ? process.execPath : "vp",
+          useLocalVp
+            ? [localVpBin, "install", "--frozen-lockfile", "--prefer-offline"]
+            : ["install", "--frozen-lockfile", "--prefer-offline"],
+          { cwd: targetWorktreeDir, env, stdio: "inherit" },
+        );
+      });
+
+    await installDependencies({
+      worktreeDir,
+      repoRoot: input.repoRoot,
+      env: input.env,
+    });
+
+    if (input.requireCleanCheckout) {
+      assertCleanReleaseCheckout({ repoRoot: worktreeDir });
+    }
+
+    return { worktreeDir, containerDir, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 export function assertCleanReleaseCheckout(input: {
@@ -984,21 +1320,25 @@ function spawnDetached(command: string, args: ReadonlyArray<string>, env: NodeJS
   });
 }
 
-function readPackageVersion(packagePath: string): string {
-  const parsed: unknown = JSON.parse(NodeFS.readFileSync(packagePath, "utf8"));
+function readPackageVersionFromContent(content: string, sourceLabel: string): string {
+  const parsed: unknown = JSON.parse(content);
   if (
     typeof parsed !== "object" ||
     parsed === null ||
     !("version" in parsed) ||
     typeof parsed.version !== "string"
   ) {
-    throw new Error(`Could not read the release version from ${packagePath}.`);
+    throw new Error(`Could not read the release version from ${sourceLabel}.`);
   }
   const version = parsed.version.trim();
   if (version.length === 0) {
-    throw new Error(`Could not read the release version from ${packagePath}.`);
+    throw new Error(`Could not read the release version from ${sourceLabel}.`);
   }
   return version;
+}
+
+function readPackageVersion(packagePath: string): string {
+  return readPackageVersionFromContent(NodeFS.readFileSync(packagePath, "utf8"), packagePath);
 }
 
 const RESTART_IMPACT_MAX_BYTES = 256 * 1024;
@@ -1069,16 +1409,29 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   }
 
   const repoRoot = process.cwd();
-  const installerPath = NodePath.join(
-    repoRoot,
-    "apps",
-    "desktop",
-    "resources",
-    "app-update",
-    "install-solla-code-update.sh",
+  const pinnedCommitInput = resolvePinnedDeployCommit(process.env.T3CODE_DEPLOY_COMMIT);
+  const requiredAncestors = resolveRequiredAncestorCommits(
+    process.env.T3CODE_REQUIRED_ANCESTOR_COMMITS,
   );
-  if (!NodeFS.existsSync(installerPath)) {
-    throw new Error(`The guarded Solla Code installer is missing at ${installerPath}.`);
+  const pinnedCommit = pinnedCommitInput
+    ? resolveCommitObjectId({ repoRoot, commit: pinnedCommitInput })
+    : undefined;
+  if (requiredAncestors.length > 0) {
+    assertCommitContainsAncestors({
+      repoRoot,
+      targetCommit: pinnedCommit ?? "HEAD",
+      requiredAncestors,
+    });
+  }
+
+  const requireCleanCheckout = resolveRequireCleanCheckout(
+    process.env.T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT,
+  );
+  const workspaceInstallerPath = NodePath.join(repoRoot, INSTALLER_RELATIVE_PATH);
+  if (pinnedCommit) {
+    assertCommitHasInstaller({ repoRoot, commit: pinnedCommit });
+  } else if (!NodeFS.existsSync(workspaceInstallerPath)) {
+    throw new Error(`The guarded Solla Code installer is missing at ${workspaceInstallerPath}.`);
   }
 
   const appPath = resolveDesktopAppPath(process.env.T3CODE_DESKTOP_APP_PATH);
@@ -1093,21 +1446,19 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   );
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   const architecture = resolveMacBuildArch(process.arch);
-  const version = readPackageVersion(NodePath.join(repoRoot, "apps", "server", "package.json"));
-  const desktopVersion = readPackageVersion(
-    NodePath.join(repoRoot, "apps", "desktop", "package.json"),
-  );
-  const webVersion = readPackageVersion(NodePath.join(repoRoot, "apps", "web", "package.json"));
-  const contractsVersion = readPackageVersion(
-    NodePath.join(repoRoot, "packages", "contracts", "package.json"),
-  );
-  assertMatchingPackageVersions({
-    serverVersion: version,
-    desktopVersion,
-    webVersion,
-    contractsVersion,
-  });
-  if (resolveRequireCleanCheckout(process.env.T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT)) {
+  const manifestVersions = pinnedCommit
+    ? readReleaseManifestVersionsFromCommit({ repoRoot, commit: pinnedCommit })
+    : {
+        serverVersion: readPackageVersion(NodePath.join(repoRoot, RELEASE_MANIFEST_PATHS.server)),
+        desktopVersion: readPackageVersion(NodePath.join(repoRoot, RELEASE_MANIFEST_PATHS.desktop)),
+        webVersion: readPackageVersion(NodePath.join(repoRoot, RELEASE_MANIFEST_PATHS.web)),
+        contractsVersion: readPackageVersion(
+          NodePath.join(repoRoot, RELEASE_MANIFEST_PATHS.contracts),
+        ),
+      };
+  const version = manifestVersions.serverVersion;
+  assertMatchingPackageVersions(manifestVersions);
+  if (!pinnedCommit && requireCleanCheckout) {
     assertCleanReleaseCheckout({ repoRoot });
   }
   assertExpectedReleaseVersion({
@@ -1126,11 +1477,8 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   });
   const logPath = NodePath.join(repoRoot, "release", "desktop-release-install.log");
 
-  const buildEnvironment = { ...process.env };
-  delete buildEnvironment.ELECTRON_RUN_AS_NODE;
-  buildEnvironment.PATH = [NodePath.join(repoRoot, "node_modules", ".bin"), process.env.PATH]
-    .filter((entry): entry is string => Boolean(entry))
-    .join(NodePath.delimiter);
+  const baseBuildEnvironment = { ...process.env };
+  delete baseBuildEnvironment.ELECTRON_RUN_AS_NODE;
 
   const readDesktopRuntime = () => {
     const processTable = NodeChildProcess.execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], {
@@ -1145,10 +1493,16 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   // Complete all read-only runtime validations before triggering any destructive disk cleanup.
   const initialRuntime = readDesktopRuntime();
 
+  const pinnedWorktreeParentDir = pinnedCommit
+    ? resolvePinnedWorktreeParentDir(process.env.T3CODE_DEPLOY_WORKTREE_PARENT)
+    : undefined;
   const settingsPath = resolveStorageSettingsPath(process.env.T3CODE_HOME);
   const diskHeadroomTargets: ReadonlyArray<DiskHeadroomTarget> = [
     { label: "repository", path: repoRoot },
     { label: "staging tmpdir", path: NodeOS.tmpdir() },
+    ...(pinnedWorktreeParentDir
+      ? [{ label: "pinned worktree parent", path: pinnedWorktreeParentDir }]
+      : []),
     { label: "install target", path: NodePath.dirname(appPath) },
   ];
   const reclaimReleaseSpace = (keepReleases?: number) =>
@@ -1156,7 +1510,12 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
       repoRoot,
       artifactPath,
       settingsPath,
-      env: buildEnvironment,
+      env: {
+        ...baseBuildEnvironment,
+        PATH: [NodePath.join(repoRoot, "node_modules", ".bin"), process.env.PATH]
+          .filter((entry): entry is string => Boolean(entry))
+          .join(NodePath.delimiter),
+      },
       ...(keepReleases !== undefined ? { keepReleases } : {}),
     });
   await assertSufficientReleaseDiskHeadroom({
@@ -1166,87 +1525,129 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
     reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
   });
 
-  const artifactBuildScript = NodePath.join(repoRoot, "scripts", "build-desktop-artifact.ts");
-  await runWindowsThenMacRelease({
-    windows: () =>
-      installWindowsReleaseOverSshIfAvailable({
-        artifactBuildScript,
-        buildEnvironment,
-        repoRoot,
-        version,
-      }),
-    onWindowsFailure: (error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(
-        `Windows release failed; continuing with a full macOS build before reporting the failure.\n${message}\n`,
-      );
-    },
-    mac: async (windowsBuilt) => {
-      await assertSufficientReleaseDiskHeadroom({
-        targets: diskHeadroomTargets,
-        minBytes: minDiskHeadroomBytes,
-        reclaimSpace: reclaimReleaseSpace,
-        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
-      });
-      const macOutputDir = NodePath.dirname(artifactPath);
-      if (releaseFormat === "app") {
-        pruneStaleLocalMacAppBundles({
-          outputDirectory: macOutputDir,
-          architecture,
-        });
-      }
-      const macBuildStartMs = performance.now();
-      process.stdout.write(
-        `Building Solla Code ${version} for macOS ${architecture} (${releaseFormat}) in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
-      );
-      await runCommand(
-        process.execPath,
-        buildMacArtifactArgs({
+  const preparedWorktree =
+    pinnedCommit && pinnedWorktreeParentDir
+      ? await preparePinnedReleaseWorktree({
+          repoRoot,
+          commit: pinnedCommit,
+          worktreeParentDir: pinnedWorktreeParentDir,
+          env: {
+            ...baseBuildEnvironment,
+            PATH: [NodePath.join(repoRoot, "node_modules", ".bin"), process.env.PATH]
+              .filter((entry): entry is string => Boolean(entry))
+              .join(NodePath.delimiter),
+          },
+          requireCleanCheckout,
+        })
+      : undefined;
+
+  try {
+    const buildRoot = preparedWorktree?.worktreeDir ?? repoRoot;
+    const installerPath = preparedWorktree
+      ? stagePinnedInstallerScript({ buildRoot, repoRoot })
+      : workspaceInstallerPath;
+    const buildEnvironment: NodeJS.ProcessEnv = {
+      ...baseBuildEnvironment,
+      PATH: [
+        NodePath.join(buildRoot, "node_modules", ".bin"),
+        NodePath.join(repoRoot, "node_modules", ".bin"),
+        process.env.PATH,
+      ]
+        .filter((entry): entry is string => Boolean(entry))
+        .join(NodePath.delimiter),
+      ...(preparedWorktree && !baseBuildEnvironment.T3CODE_DESKTOP_CACHE_DIR?.trim()
+        ? {
+            T3CODE_DESKTOP_CACHE_DIR: NodePath.join(repoRoot, ".solla-cache", "desktop-build"),
+          }
+        : {}),
+    };
+
+    const artifactBuildScript = NodePath.join(buildRoot, "scripts", "build-desktop-artifact.ts");
+    await runWindowsThenMacRelease({
+      windows: () =>
+        installWindowsReleaseOverSshIfAvailable({
           artifactBuildScript,
-          architecture,
-          format: releaseFormat,
-          outputDirectory: macOutputDir,
-          skipBuild: windowsBuilt,
+          buildEnvironment,
+          repoRoot: buildRoot,
+          workspaceRoot: repoRoot,
+          version,
         }),
-        { cwd: repoRoot, env: buildEnvironment, stdio: "inherit" },
-      );
-      if (!NodeFS.existsSync(artifactPath)) {
-        throw new Error(`The release build completed without producing ${artifactPath}.`);
-      }
-      const macBuildSeconds = ((performance.now() - macBuildStartMs) / 1000).toFixed(2);
+      onWindowsFailure: (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(
+          `Windows release failed; continuing with a full macOS build before reporting the failure.\n${message}\n`,
+        );
+      },
+      mac: async (windowsBuilt) => {
+        await assertSufficientReleaseDiskHeadroom({
+          targets: diskHeadroomTargets,
+          minBytes: minDiskHeadroomBytes,
+          reclaimSpace: reclaimReleaseSpace,
+          reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        });
+        const macOutputDir = NodePath.dirname(artifactPath);
+        if (releaseFormat === "app") {
+          pruneStaleLocalMacAppBundles({
+            outputDirectory: macOutputDir,
+            architecture,
+          });
+        }
+        const macBuildStartMs = performance.now();
+        const pinnedSuffix = pinnedCommit ? ` from pinned commit ${pinnedCommit.slice(0, 12)}` : "";
+        process.stdout.write(
+          `Building Solla Code ${version} for macOS ${architecture} (${releaseFormat})${pinnedSuffix} in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
+        );
+        await runCommand(
+          process.execPath,
+          buildMacArtifactArgs({
+            artifactBuildScript,
+            architecture,
+            format: releaseFormat,
+            outputDirectory: macOutputDir,
+            skipBuild: windowsBuilt,
+          }),
+          { cwd: buildRoot, env: buildEnvironment, stdio: "inherit" },
+        );
+        if (!NodeFS.existsSync(artifactPath)) {
+          throw new Error(`The release build completed without producing ${artifactPath}.`);
+        }
+        const macBuildSeconds = ((performance.now() - macBuildStartMs) / 1000).toFixed(2);
 
-      const preflightStartMs = performance.now();
-      process.stdout.write("Verifying the release bundle before installation...\n");
-      await runCommand(
-        "/bin/zsh",
-        [installerPath, "--mode", "preflight", "--artifact", artifactPath, "--target", appPath],
-        { cwd: repoRoot, env: buildEnvironment, stdio: "inherit" },
-      );
-      const preflightSeconds = ((performance.now() - preflightStartMs) / 1000).toFixed(2);
-      process.stdout.write(
-        `macOS local release timings: package=${macBuildSeconds}s, preflight=${preflightSeconds}s.\n`,
-      );
+        const preflightStartMs = performance.now();
+        process.stdout.write("Verifying the release bundle before installation...\n");
+        await runCommand(
+          "/bin/zsh",
+          [installerPath, "--mode", "preflight", "--artifact", artifactPath, "--target", appPath],
+          { cwd: buildRoot, env: buildEnvironment, stdio: "inherit" },
+        );
+        const preflightSeconds = ((performance.now() - preflightStartMs) / 1000).toFixed(2);
+        process.stdout.write(
+          `macOS local release timings: package=${macBuildSeconds}s, preflight=${preflightSeconds}s.\n`,
+        );
 
-      const { backendPid, desktopPid } = readDesktopRuntime();
-      const context: DesktopReleaseContext = {
-        appPath,
-        artifactPath,
-        backendPid,
-        desktopPid,
-        healthUrl,
-        installerPath,
-        logPath,
-      };
+        const { backendPid, desktopPid } = readDesktopRuntime();
+        const context: DesktopReleaseContext = {
+          appPath,
+          artifactPath,
+          backendPid,
+          desktopPid,
+          healthUrl,
+          installerPath,
+          logPath,
+        };
 
-      // The deploy summary lists the Vibe work on this Mac that the restart ends.
-      process.stdout.write(`${readRestartImpactReport(NodePath.dirname(settingsPath))}\n`);
-      await spawnDetached("/bin/zsh", buildInstallerArgs(context), buildEnvironment);
-      process.stdout.write(
-        `Release install scheduled. Solla Code will close, install ${NodePath.basename(artifactPath)}, and relaunch with --auto-resume.`,
-      );
-      process.stdout.write(`\nInstaller log: ${logPath}\n`);
-    },
-  });
+        // The deploy summary lists the Vibe work on this Mac that the restart ends.
+        process.stdout.write(`${readRestartImpactReport(NodePath.dirname(settingsPath))}\n`);
+        await spawnDetached("/bin/zsh", buildInstallerArgs(context), buildEnvironment);
+        process.stdout.write(
+          `Release install scheduled. Solla Code will close, install ${NodePath.basename(artifactPath)}, and relaunch with --auto-resume.`,
+        );
+        process.stdout.write(`\nInstaller log: ${logPath}\n`);
+      },
+    });
+  } finally {
+    preparedWorktree?.cleanup();
+  }
 }
 
 const isMain =

@@ -351,6 +351,28 @@ describe("vibeDeployAgentPrompt", () => {
     expect(prompt).toContain("Run test suite");
     expect(prompt).not.toMatch(/restarts?\s+Solla|Solla\s+restarts?/i);
   });
+
+  it("guides pinned-commit deploys to use a commit-pinning option or clean detached worktree when HEAD advances", () => {
+    const sha = "a".repeat(40);
+    const prompt = vibeDeployAgentPrompt({
+      projectTitle: "Acme",
+      workspaceRoot: "/Users/me/acme",
+      releaseId: "rel-127",
+      releaseVersion: null,
+      targetBranch: "main",
+      itemTitles: ["Ship pinned build"],
+      landedCommits: [sha],
+      deployedCommit: sha,
+      workflowFiles: [".agents/workflows/local-install.md"],
+      customPrompt: null,
+    });
+
+    expect(prompt).toContain(`Deploy only the pinned commit ${sha}.`);
+    expect(prompt).toContain("Never substitute a moving branch tip or a different HEAD.");
+    expect(prompt).toContain(
+      `use the workflow's commit-pinning option or a clean detached worktree at ${sha} while preserving /Users/me/acme untouched`,
+    );
+  });
 });
 
 describe("vibeRestartPendingPrompt", () => {

@@ -593,7 +593,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     input.deployedCommit
-      ? `- Deploy only the pinned commit ${input.deployedCommit}. Verify the exact build and deployment source SHA and that it includes all landed commits before proceeding. Never substitute a moving branch tip or a different HEAD. Preserve local changes. Report failure if the workflow cannot deploy that exact commit.`
+      ? `- Deploy only the pinned commit ${input.deployedCommit}. Verify the exact build and deployment source SHA and that it includes all landed commits before proceeding. Never substitute a moving branch tip or a different HEAD. If the target branch has moved ahead or the workspace has local changes, use the workflow's commit-pinning option or a clean detached worktree at ${input.deployedCommit} while preserving ${input.workspaceRoot} untouched. Report failure only if the workflow cannot deploy that exact commit.`
       : input.targetBranch
         ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
         : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,

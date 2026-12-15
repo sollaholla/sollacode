@@ -122,7 +122,15 @@ always verifies internal version alignment across `apps/server/package.json`,
 `apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`.
 Automated deploys can also enable these opt-in preflight guards:
 
-- `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees.
+- `T3CODE_DEPLOY_COMMIT=<commit-sha>`: builds and installs that exact immutable Git commit from a
+  short-path temporary detached worktree while leaving the current workspace branch, `HEAD`, and
+  uncommitted local changes untouched (reusing the workspace's `release/` outputs, `.solla-cache`,
+  and matching native prebuilds, and removing the temporary worktree automatically). Rejects moving
+  branch/ref names.
+- `T3CODE_REQUIRED_ANCESTOR_COMMITS=<sha1,sha2>`: verifies every listed commit SHA is an ancestor
+  of `T3CODE_DEPLOY_COMMIT` (or `HEAD` when unpinned) before building.
+- `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees (or verifies the isolated
+  detached worktree is clean when `T3CODE_DEPLOY_COMMIT` is set).
 - `T3CODE_FORBID_VERSION_DOWNGRADE=1`: refuses installing a checkout whose semver is older than
   the local macOS `/Applications/Solla Code.app`. Same-version reinstalls remain allowed, while
   missing, unreadable, or invalid `Info.plist` or `package.json` versions fail closed. This guard

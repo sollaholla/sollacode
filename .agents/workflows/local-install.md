@@ -26,23 +26,43 @@ Installing Solla Code locally restarts the running `/Applications/Solla Code.app
 
 Run from the repository root (`workspaceRoot`):
 
-1. **Verify branch, clean working tree, version alignment, and landed commits:**
-   ```bash
-   git rev-parse --abbrev-ref HEAD
-   git rev-parse HEAD
-   git status --porcelain
-   node -p "JSON.stringify({ server: require('./apps/server/package.json').version, desktop: require('./apps/desktop/package.json').version, web: require('./apps/web/package.json').version, contracts: require('./packages/contracts/package.json').version })"
-   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist' 2>/dev/null || true
-   ```
-   - Confirm `HEAD` matches the release's target branch and contains every landed commit listed in the release context (`git merge-base --is-ancestor <sha> HEAD`).
-   - If Vibe fast-forwarded the target branch via `git update-ref` while a different branch is checked out:
-     - Switch with `git checkout <targetBranch>` **only** if `git status --porcelain` is completely clean.
-   - **Dirty checkout / version drift guard:** Never discard, stash, or overwrite uncommitted working-tree changes, and never silently build a dirty deploy checkout as if it were the clean release commit.
-     - If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files, any version mismatch, and the remediation (commit or move uncommitted work out of the deploy checkout, or point `deployWorkspacePath` at a dedicated clean checkout).
-     - Even on a clean working tree, enforce all three version checks below. If any check fails, stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions or diagnostic:
-       - **Internal manifest alignment (always required):** All four release manifests (`apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`) must report the same non-empty version.
-       - **Vibe release-history label vs. explicit package version:** Vibe release-history labels (the `Release version:` line in the release context, whether assigned by the read-only Release Agent or supplied via `ship_release`) are recorded without modifying `package.json`; package manifests are only bumped by release-version commits or CI release workflows. Do **not** fail preflight merely because the Vibe release-history label differs from the clean checkout's `package.json` version. Only require `package.json` to match an expected version when the custom deploy instructions explicitly pin a package version or when the landed commit(s) bumped `package.json` to that version.
-       - **Installed-app downgrade guard (local macOS, always required):** Compare the checkout's `package.json` version against the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. Re-installing the **same** semver from a newer clean commit on `<targetBranch>` is normal for Vibe releases, but fail closed if `/Applications/Solla Code.app` is already running a strictly **newer** semver than the checkout (which would silently downgrade or mask a newer local build), if `Info.plist` is missing, unreadable, or lacks `CFBundleShortVersionString` (printing empty output), or if either `package.json` or `Info.plist` contains an invalid semver. (This guard checks only the local macOS `/Applications/Solla Code.app` bundle, not remote Windows SSH peers.)
+1. **Choose pinned-commit mode vs. branch-tip mode:**
+   - **Pinned-commit mode (when the release prompt says `Deploy only the pinned commit <pinned-sha>`):**
+     - Do **not** require `workspaceRoot` `HEAD` to equal `<pinned-sha>` or `<targetBranch>`, and do **not** fail because `<targetBranch>` moved ahead while this deploy was queued, paused, or draining or because `workspaceRoot` has local uncommitted changes. `scripts/build-install-desktop-release.ts` with `T3CODE_DEPLOY_COMMIT=<pinned-sha>` builds from a clean, isolated temporary detached worktree pinned to `<pinned-sha>` while leaving `workspaceRoot` untouched.
+     - Verify the pinned commit, every landed commit listed in the release context, manifest versions at `<pinned-sha>`, and the installed macOS app version without modifying `workspaceRoot`:
+       ```bash
+       git rev-parse --verify --quiet "<pinned-sha>^{commit}"
+       git merge-base --is-ancestor "<landed-sha>" "<pinned-sha>" # repeat for each landed commit
+       node -e '
+         const cp = require("node:child_process");
+         const sha = process.argv[1];
+         const read = (p) => JSON.parse(cp.execFileSync("git", ["show", `${sha}:${p}`], { encoding: "utf8" })).version;
+         console.log(JSON.stringify({
+           server: read("apps/server/package.json"),
+           desktop: read("apps/desktop/package.json"),
+           web: read("apps/web/package.json"),
+           contracts: read("packages/contracts/package.json"),
+         }));
+       ' "<pinned-sha>"
+       /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist' 2>/dev/null || true
+       ```
+     - Enforce all three version checks below against `<pinned-sha>`'s manifests (not `workspaceRoot`'s moving `HEAD`).
+   - **Branch-tip / unpinned mode (when no pinned commit is specified):**
+     ```bash
+     git rev-parse --abbrev-ref HEAD
+     git rev-parse HEAD
+     git status --porcelain
+     node -p "JSON.stringify({ server: require('./apps/server/package.json').version, desktop: require('./apps/desktop/package.json').version, web: require('./apps/web/package.json').version, contracts: require('./packages/contracts/package.json').version })"
+     /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist' 2>/dev/null || true
+     ```
+     - Confirm `HEAD` matches the release's target branch and contains every landed commit listed in the release context (`git merge-base --is-ancestor <sha> HEAD`).
+     - If Vibe fast-forwarded the target branch via `git update-ref` while a different branch is checked out:
+       - Switch with `git checkout <targetBranch>` **only** if `git status --porcelain` is completely clean.
+     - **Dirty checkout guard:** Never discard, stash, or overwrite uncommitted working-tree changes, and never silently build a dirty deploy checkout as if it were the clean release commit. If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files, any version mismatch, and the remediation (commit or move uncommitted work out of the deploy checkout, or point `deployWorkspacePath` at a dedicated clean checkout).
+   - **Version alignment & downgrade guards (always required in both modes):** If any check fails, stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions or diagnostic:
+     - **Internal manifest alignment (always required):** All four release manifests (`apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`) in the target deploy commit/checkout must report the same non-empty version.
+     - **Vibe release-history label vs. explicit package version:** Vibe release-history labels (the `Release version:` line in the release context, whether assigned by the read-only Release Agent or supplied via `ship_release`) are recorded without modifying `package.json`; package manifests are only bumped by release-version commits or CI release workflows. Do **not** fail preflight merely because the Vibe release-history label differs from the deploy commit's `package.json` version. Only require `package.json` to match an expected version when the custom deploy instructions explicitly pin a package version or when the landed commit(s) bumped `package.json` to that version.
+     - **Installed-app downgrade guard (local macOS, always required):** Compare the deploy commit/checkout's `package.json` version against the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. Re-installing the **same** semver from a newer clean commit on `<targetBranch>` is normal for Vibe releases, but fail closed if `/Applications/Solla Code.app` is already running a strictly **newer** semver than the target commit (which would silently downgrade or mask a newer local build), if `Info.plist` is missing, unreadable, or lacks `CFBundleShortVersionString` (printing empty output), or if either `package.json` or `Info.plist` contains an invalid semver. (This guard checks only the local macOS `/Applications/Solla Code.app` bundle, not remote Windows SSH peers.)
 2. **Check disk headroom:**
    ```bash
    df -h . "${TMPDIR:-/tmp}" /Applications
@@ -61,17 +81,32 @@ Run from the repository root (`workspaceRoot`):
 
 From the repository root, run the checked-in desktop release installer:
 
-```bash
-env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 T3CODE_FORBID_VERSION_DOWNGRADE=1 node scripts/build-install-desktop-release.ts
-```
+- **Pinned-commit mode** (always use this when the release prompt specifies `Deploy only the pinned commit <pinned-sha>`):
+
+  ```bash
+  env -u ELECTRON_RUN_AS_NODE \
+    T3CODE_DEPLOY_COMMIT=<pinned-sha> \
+    T3CODE_REQUIRED_ANCESTOR_COMMITS=<comma-separated-landed-shas> \
+    T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 \
+    T3CODE_FORBID_VERSION_DOWNGRADE=1 \
+    node scripts/build-install-desktop-release.ts
+  ```
+
+  (Omit `T3CODE_REQUIRED_ANCESTOR_COMMITS` if the release context lists no landed commits.)
+  When `T3CODE_DEPLOY_COMMIT` is set, the script verifies the commit SHA, every required landed ancestor commit, manifest versions, and the downgrade guard before creating a short-path temporary detached worktree at `<pinned-sha>`, installing frozen dependencies (`--prefer-offline`), building Windows and macOS strictly from that pinned commit while keeping `workspaceRoot` untouched and reusing `release/` and `.solla-cache/desktop-build`, staging the pinned commit's installer script under `release/`, scheduling the guarded install, and removing the temporary worktree automatically.
+
+- **Branch-tip / unpinned mode** (when no pinned commit is specified):
+  ```bash
+  env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 T3CODE_FORBID_VERSION_DOWNGRADE=1 node scripts/build-install-desktop-release.ts
+  ```
 
 Only pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (an optional leading `v` is accepted, e.g. `T3CODE_EXPECTED_RELEASE_VERSION=v1.2.3` or `1.2.3`) when the custom deploy instructions explicitly require a specific package version or the landed commit(s) bumped `package.json` to that version. Do **not** pass a Vibe release-history badge as `T3CODE_EXPECTED_RELEASE_VERSION` when `package.json` was not bumped. The script always enforces internal alignment across all four release manifests (`apps/server`, `apps/desktop`, `apps/web`, `packages/contracts`), and `T3CODE_FORBID_VERSION_DOWNGRADE=1` guards the local macOS `/Applications/Solla Code.app` bundle against downgrades (it does not check remote Windows SSH peers; set `T3CODE_WINDOWS_SSH_TARGET=off` to restrict the deploy to macOS).
 
 Notes on what this script does:
 
 - **Optional Windows peer:** Discovers an online Windows SSH peer over Tailscale (or `T3CODE_WINDOWS_SSH_TARGET`), builds and installs the Windows x64 NSIS package over SSH, verifies health, and reuses the compiled build outputs for macOS. If no Windows peer is reachable, it skips Windows cleanly and proceeds with macOS. To force a macOS-only install, set `T3CODE_WINDOWS_SSH_TARGET=off` in the Deploy Agent's custom deploy prompt.
-- **macOS build & preflight:** Builds `release/mac/Solla-Code-<version>-<arch>.zip` and runs `apps/desktop/resources/app-update/install-solla-code-update.sh --mode preflight` to verify the bundle and code signature before touching `/Applications/Solla Code.app`.
-- **Guarded swap & relaunch:** Spawns the detached installer (`install-solla-code-update.sh --mode install`), which extracts and verifies the zip, closes the running Solla Code process, swaps `/Applications/Solla Code.app`, relaunches with `--auto-resume`, verifies the backend health URL, and rolls back automatically if health checks fail.
+- **macOS build & preflight:** Builds `release/mac/Solla-Code-<version>-<arch>.app` (or `.zip` when `T3CODE_LOCAL_RELEASE_FORMAT=zip`) and runs `apps/desktop/resources/app-update/install-solla-code-update.sh --mode preflight` to verify the bundle and code signature before touching `/Applications/Solla Code.app`.
+- **Guarded swap & relaunch:** Spawns the detached installer (`install-solla-code-update.sh --mode install`), which stages and verifies the bundle, closes the running Solla Code process, swaps `/Applications/Solla Code.app`, relaunches with `--auto-resume`, verifies the backend health URL, and rolls back automatically if health checks fail.
 
 Error handling:
 
@@ -100,7 +135,7 @@ After Vibe resumes this thread in the newly launched Solla Code:
    ```bash
    tail -n 25 release/desktop-release-install.log
    ```
-2. Verify the installed app bundle version matches the checkout's `package.json` version (note that this may differ from a Vibe release-history label when no landed commit bumped `package.json`):
+2. Verify the installed app bundle version matches the deployed commit's `package.json` version (for pinned-commit deploys, read `git show <pinned-sha>:apps/server/package.json` rather than `workspaceRoot`'s `HEAD`, which may have advanced; note also that `package.json` may differ from a Vibe release-history label when no landed commit bumped `package.json`):
    ```bash
    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist'
    ```

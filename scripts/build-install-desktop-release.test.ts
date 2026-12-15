@@ -13,6 +13,8 @@ import {
   LOW_DISK_KEEP_RELEASES_TIERS,
   ReleaseReclaimError,
   assertCleanReleaseCheckout,
+  assertCommitContainsAncestors,
+  assertCommitHasInstaller,
   assertExpectedReleaseVersion,
   assertMatchingPackageVersions,
   assertNotDowngradingInstalledApp,
@@ -21,11 +23,14 @@ import {
   buildInstallerArgs,
   buildMacArtifactArgs,
   formatRestartImpactReport,
+  preparePinnedReleaseWorktree,
   pruneStaleLocalMacAppBundles,
+  readReleaseManifestVersionsFromCommit,
   readRestartImpactReport,
   parseProcessTable,
   parseStorageMaintenanceOutput,
   reclaimReleaseArtifacts,
+  resolveCommitObjectId,
   resolveConfiguredDesktopPid,
   resolveDesktopAppPath,
   resolveDesktopBackendPid,
@@ -35,9 +40,13 @@ import {
   resolveLocalMacReleaseFormat,
   resolveMacBuildArch,
   resolveMinDiskHeadroomBytes,
+  resolvePinnedDeployCommit,
+  resolvePinnedWorktreeParentDir,
   resolveReleaseArtifactPath,
   resolveRequireCleanCheckout,
+  resolveRequiredAncestorCommits,
   resolveStorageSettingsPath,
+  stagePinnedInstallerScript,
   type DesktopReleaseContext,
 } from "./build-install-desktop-release.ts";
 
@@ -1501,6 +1510,195 @@ describe("build-install-desktop-release", () => {
       expect(NodeFS.existsSync(zipArchive)).toBe(true);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates pinned deploy commit SHAs, required ancestors, and worktree parent defaults", () => {
+    expect(resolvePinnedDeployCommit(undefined)).toBeUndefined();
+    expect(resolvePinnedDeployCommit("   ")).toBeUndefined();
+    expect(resolvePinnedDeployCommit("  AbCdEf1234567890  ")).toBe("abcdef1234567890");
+    for (const invalid of ["main", "HEAD", "refs/heads/main", "abc123", "zzzzzzz", "deadbeef;rm"]) {
+      expect(() => resolvePinnedDeployCommit(invalid)).toThrow(/pinned deploy commit.*invalid/i);
+    }
+
+    expect(resolveRequiredAncestorCommits(undefined)).toEqual([]);
+    expect(resolveRequiredAncestorCommits("   ")).toEqual([]);
+    expect(resolveRequiredAncestorCommits("AbCdEf1, 0123456789abcdef\nabcdef1")).toEqual([
+      "abcdef1",
+      "0123456789abcdef",
+    ]);
+    expect(() => resolveRequiredAncestorCommits("abcdef1, main")).toThrow(
+      /required ancestor commit.*invalid/i,
+    );
+
+    expect(resolvePinnedWorktreeParentDir(undefined, "darwin", "/var/folders/x/T")).toBe("/tmp");
+    expect(resolvePinnedWorktreeParentDir(undefined, "linux", "/tmp/custom")).toBe("/tmp/custom");
+    expect(resolvePinnedWorktreeParentDir("/custom/wt-parent", "darwin", "/var/tmp")).toBe(
+      NodePath.resolve("/custom/wt-parent"),
+    );
+  });
+
+  it("prepares and cleans up a detached worktree for a pinned commit even when main has advanced and workspace is dirty", async () => {
+    const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-pinned-deploy-"));
+    const repoRoot = NodePath.join(tempRoot, "repo");
+    const worktreeParentDir = NodePath.join(tempRoot, "wt");
+    const runGit = (cwd: string, args: ReadonlyArray<string>) => {
+      const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+      expect(result.status, `${args.join(" ")}: ${result.stderr}`).toBe(0);
+      return result.stdout.trim();
+    };
+    const writeManifests = (version: string) => {
+      for (const rel of [
+        "apps/server/package.json",
+        "apps/desktop/package.json",
+        "apps/web/package.json",
+        "packages/contracts/package.json",
+      ]) {
+        const full = NodePath.join(repoRoot, rel);
+        NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+        NodeFS.writeFileSync(full, `${JSON.stringify({ name: rel, version }, null, 2)}\n`);
+      }
+    };
+
+    try {
+      NodeFS.mkdirSync(repoRoot, { recursive: true });
+      runGit(repoRoot, ["init", "-b", "main"]);
+      runGit(repoRoot, ["config", "user.name", "Test User"]);
+      runGit(repoRoot, ["config", "user.email", "test@example.com"]);
+      NodeFS.writeFileSync(NodePath.join(repoRoot, ".gitignore"), ".env\n.env.local\nrelease/\n");
+      writeManifests("0.1.100");
+      const installerFile = NodePath.join(
+        repoRoot,
+        "apps/desktop/resources/app-update/install-solla-code-update.sh",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(installerFile), { recursive: true });
+      NodeFS.writeFileSync(installerFile, "#!/bin/zsh\necho pinned-v1\n");
+      runGit(repoRoot, ["add", "."]);
+      runGit(repoRoot, ["commit", "-m", "release 0.1.100"]);
+      const commit1 = runGit(repoRoot, ["rev-parse", "HEAD"]);
+
+      // Advance main to a newer commit and leave dirty local edits + ignored .env in workspaceRoot.
+      writeManifests("0.1.101");
+      NodeFS.writeFileSync(installerFile, "#!/bin/zsh\necho newer-v2\n");
+      runGit(repoRoot, ["add", "."]);
+      runGit(repoRoot, ["commit", "-m", "release 0.1.101"]);
+      const commit2 = runGit(repoRoot, ["rev-parse", "HEAD"]);
+
+      NodeFS.writeFileSync(NodePath.join(repoRoot, "LOCAL_UNCOMMITTED.txt"), "keep me\n");
+      NodeFS.writeFileSync(
+        NodePath.join(repoRoot, ".env"),
+        "T3CODE_RELAY_URL=https://relay.example\n",
+      );
+
+      // Read-only preflight resolves commit 1, checks ancestors, installer, and manifests without touching workspaceRoot.
+      expect(resolveCommitObjectId({ repoRoot, commit: commit1.slice(0, 12) })).toBe(commit1);
+      expect(() => resolveCommitObjectId({ repoRoot, commit: "deadbeefdeadbeef" })).toThrow(
+        /Could not resolve pinned deploy commit/,
+      );
+
+      expect(() =>
+        assertCommitContainsAncestors({
+          repoRoot,
+          targetCommit: commit1,
+          requiredAncestors: [commit1],
+        }),
+      ).not.toThrow();
+      expect(() =>
+        assertCommitContainsAncestors({
+          repoRoot,
+          targetCommit: commit2,
+          requiredAncestors: [commit1],
+        }),
+      ).not.toThrow();
+      expect(() =>
+        assertCommitContainsAncestors({
+          repoRoot,
+          targetCommit: commit1,
+          requiredAncestors: [commit2],
+        }),
+      ).toThrow(/does not contain required landed commit/);
+
+      expect(() => assertCommitHasInstaller({ repoRoot, commit: commit1 })).not.toThrow();
+      expect(readReleaseManifestVersionsFromCommit({ repoRoot, commit: commit1 })).toEqual({
+        serverVersion: "0.1.100",
+        desktopVersion: "0.1.100",
+        webVersion: "0.1.100",
+        contractsVersion: "0.1.100",
+      });
+
+      // Prepare detached worktree at commit1 despite workspaceRoot being on commit2 with dirty files.
+      let installedWorktreeDir: string | undefined;
+      const prepared = await preparePinnedReleaseWorktree({
+        repoRoot,
+        commit: commit1,
+        worktreeParentDir,
+        env: { ...process.env },
+        requireCleanCheckout: true,
+        installDependencies: async ({ worktreeDir }) => {
+          installedWorktreeDir = worktreeDir;
+        },
+        logStdout: () => {},
+      });
+
+      let stagedInstallerPath: string;
+      try {
+        expect(installedWorktreeDir).toBe(prepared.worktreeDir);
+        expect(runGit(prepared.worktreeDir, ["rev-parse", "HEAD"])).toBe(commit1);
+        expect(runGit(prepared.worktreeDir, ["status", "--porcelain"])).toBe("");
+        expect(
+          JSON.parse(
+            NodeFS.readFileSync(
+              NodePath.join(prepared.worktreeDir, "apps/server/package.json"),
+              "utf8",
+            ),
+          ).version,
+        ).toBe("0.1.100");
+        // Ignored .env was linked into the detached worktree.
+        expect(NodeFS.readFileSync(NodePath.join(prepared.worktreeDir, ".env"), "utf8")).toContain(
+          "T3CODE_RELAY_URL=https://relay.example",
+        );
+        // Workspace HEAD, branch, and uncommitted file are untouched.
+        expect(runGit(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe("main");
+        expect(runGit(repoRoot, ["rev-parse", "HEAD"])).toBe(commit2);
+        expect(NodeFS.readFileSync(NodePath.join(repoRoot, "LOCAL_UNCOMMITTED.txt"), "utf8")).toBe(
+          "keep me\n",
+        );
+
+        // Stage commit1's installer script into repoRoot/release so it survives worktree teardown.
+        stagedInstallerPath = stagePinnedInstallerScript({
+          buildRoot: prepared.worktreeDir,
+          repoRoot,
+        });
+        expect(NodeFS.readFileSync(stagedInstallerPath, "utf8")).toContain("pinned-v1");
+        expect(NodeFS.statSync(stagedInstallerPath).mode & 0o111).not.toBe(0);
+      } finally {
+        prepared.cleanup();
+      }
+
+      // Detached worktree is removed and git worktree metadata is pruned, while staged installer remains.
+      expect(NodeFS.existsSync(prepared.containerDir)).toBe(false);
+      expect(NodeFS.existsSync(stagedInstallerPath)).toBe(true);
+      expect(runGit(repoRoot, ["worktree", "list", "--porcelain"])).not.toContain(
+        prepared.worktreeDir,
+      );
+
+      // Failed dependency installation cleans up the temporary worktree automatically.
+      await expect(
+        preparePinnedReleaseWorktree({
+          repoRoot,
+          commit: commit1,
+          worktreeParentDir,
+          env: { ...process.env },
+          requireCleanCheckout: true,
+          installDependencies: async () => {
+            throw new Error("simulated install failure");
+          },
+          logStdout: () => {},
+        }),
+      ).rejects.toThrow("simulated install failure");
+      expect(NodeFS.readdirSync(worktreeParentDir)).toEqual([]);
+    } finally {
+      NodeFS.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 });
