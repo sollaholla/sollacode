@@ -3985,6 +3985,39 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       await panel.unmount();
     }
   });
+
+  it("renders unrecognized future item statuses cleanly with raw status metadata and read-only action gating", async () => {
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "waiting-deploy",
+      }),
+    });
+    try {
+      const badge = panel.container.querySelector<HTMLElement>(
+        '[data-vibe-status="waiting-deploy"]',
+      );
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toBe("Waiting deploy");
+      expect(badge?.title).toContain("waiting-deploy");
+
+      const notice = panel.container.querySelector<HTMLElement>(
+        '[data-testid="vibe-detail-unknown-status"]',
+      );
+      expect(notice).not.toBeNull();
+      expect(notice?.textContent).toContain("waiting-deploy");
+      expect(notice?.textContent).toContain("Update this app");
+
+      const buttons = [...panel.container.querySelectorAll("button")].map(
+        (button) => button.textContent?.trim() ?? "",
+      );
+      expect(buttons).not.toContain("Return to queue");
+      expect(buttons).not.toContain("Delete");
+      expect(buttons).not.toContain("Steer");
+      expect(buttons.some((label) => label.includes("Accept as Done"))).toBe(false);
+    } finally {
+      await panel.unmount();
+    }
+  });
 });
 
 describe("stripMarkdownPreview", () => {

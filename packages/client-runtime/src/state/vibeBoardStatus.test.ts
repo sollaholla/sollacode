@@ -44,6 +44,9 @@ describe("countActiveVibeAgentsFromItems", () => {
       countActiveVibeAgentsFromItems([
         { status: "queued" },
         { status: "working" },
+        { status: "waiting-resource" },
+        { status: "waiting-merge" },
+        { status: "waiting-deploy" },
         { status: "reviewing" },
         { status: "ready-to-release" },
         { status: "merging" },
@@ -57,6 +60,9 @@ describe("countActiveVibeAgentsFromItems", () => {
     expect(
       countActiveVibeAgentsFromItems([
         { status: "queued" },
+        { status: "waiting-resource" },
+        { status: "waiting-merge" },
+        { status: "waiting-deploy" },
         { status: "ready-to-release" },
         { status: "done" },
         { status: "needs-you" },

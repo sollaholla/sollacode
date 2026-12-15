@@ -6,6 +6,7 @@ import {
   VIBE_HOST_RESOURCE_NAME_MAX_LENGTH,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
+  VIBE_KNOWN_ITEM_STATUSES,
   VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_HOST_RESOURCES,
@@ -33,6 +34,7 @@ import {
   type VibeItemMergeWait,
   type VibeItemResourceWait,
   type VibeItemStatus,
+  type VibeKnownItemStatus,
   type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
   type VibeReview,
@@ -592,6 +594,9 @@ export function isVibeReviewAcceptable(
   item: VibeReviewAcceptabilityItem,
   review: VibeReviewAcceptabilityReview,
 ): boolean {
+  if (item.status !== undefined && !isKnownVibeItemStatus(item.status)) {
+    return false;
+  }
   if (item.status === "merging" || item.mergePriority === true) {
     return false;
   }
@@ -623,7 +628,46 @@ export function latestAcceptableVibeReview<T extends VibeReviewAcceptabilityRevi
   return latest;
 }
 
-/** Board column an item shows in. Passed/merging items sit in `done`; `needs-you` has its own. */
+const VIBE_KNOWN_ITEM_STATUS_SET: ReadonlySet<string> = new Set<string>(VIBE_KNOWN_ITEM_STATUSES);
+
+/** True when `status` is one of the item statuses natively recognized by this build. */
+export function isKnownVibeItemStatus(status: string): status is VibeKnownItemStatus {
+  return VIBE_KNOWN_ITEM_STATUS_SET.has(status);
+}
+
+/** Human-readable fallback label for any known or unrecognized future item status. */
+export function formatVibeItemStatusLabel(status: VibeItemStatus): string {
+  switch (status) {
+    case "queued":
+      return "Queued";
+    case "working":
+      return "In progress";
+    case "waiting-resource":
+      return "Waiting on host resource";
+    case "waiting-merge":
+      return "Waiting on merge";
+    case "reviewing":
+      return "In review";
+    case "ready-to-release":
+      return "Ready to release";
+    case "merging":
+      return "Merging";
+    case "done":
+      return "Done";
+    case "needs-you":
+      return "Needs you";
+    default: {
+      const words = status
+        .replace(/[-_:/]+/gu, " ")
+        .replace(/\s+/gu, " ")
+        .trim();
+      if (words.length === 0) return "Unknown status";
+      return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+    }
+  }
+}
+
+/** Board column an item shows in. Passed/merging items sit in `done`; `needs-you` has its own; unrecognized future statuses fall back to `in-progress`. */
 export type VibeColumn = "queue" | "in-progress" | "in-review" | "done" | "needs-you";
 
 export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
@@ -642,6 +686,8 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
       return "done";
     case "needs-you":
       return "needs-you";
+    default:
+      return "in-progress";
   }
 }
 
@@ -787,6 +833,9 @@ export type VibeItemAcceptEligibilityInput = Pick<
 export function getVibeItemAcceptIneligibilityReason(
   item: VibeItemAcceptEligibilityInput,
 ): string | null {
+  if (!isKnownVibeItemStatus(item.status)) {
+    return `This item has status "${item.status}", which this version of Solla Code does not recognize yet. Update Solla Code to manage it.`;
+  }
   if (vibeItemAwaitsReviewerEditDecision(item)) {
     return "Choose Resume anyway or Cancel on the paused item first.";
   }

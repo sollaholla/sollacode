@@ -119,12 +119,15 @@ describe("VibeItemSteerControl", () => {
 
   it("classifies item eligibility and queued vs live-thread delivery accurately", () => {
     expect(canSteerVibeItem(makeItem({ status: "working" }))).toBe(true);
+    expect(canSteerVibeItem(makeItem({ status: "waiting-resource" }))).toBe(true);
+    expect(canSteerVibeItem(makeItem({ status: "waiting-merge" }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "queued", workerThreadId: null }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "reviewing" }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "needs-you" }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "done" }))).toBe(false);
     expect(canSteerVibeItem(makeItem({ status: "ready-to-release" }))).toBe(false);
     expect(canSteerVibeItem(makeItem({ status: "merging" }))).toBe(false);
+    expect(canSteerVibeItem(makeItem({ status: "waiting-deploy" }))).toBe(false);
     expect(
       canSteerVibeItem(
         makeItem({

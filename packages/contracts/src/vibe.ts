@@ -303,15 +303,10 @@ export const VibeDeployWorkflowFile = TrimmedNonEmptyString.check(
 );
 export type VibeDeployWorkflowFile = typeof VibeDeployWorkflowFile.Type;
 
-/**
- * Where an item stands.
- *
- * `ready-to-release` holds a passed worktree item staged for user release approval
- * (without occupying an agent slot). `merging` is the step while the item's branch
- * lands on its base branch; `needs-you` holds anything the loop cannot settle on its
- * own, with the reason in `attention`.
- */
-export const VibeItemStatus = Schema.Literals([
+export const VIBE_ITEM_STATUS_MAX_LENGTH = 128;
+
+/** Item statuses natively understood by this build. */
+export const VIBE_KNOWN_ITEM_STATUSES = [
   "queued",
   "working",
   "waiting-resource",
@@ -321,8 +316,34 @@ export const VibeItemStatus = Schema.Literals([
   "merging",
   "done",
   "needs-you",
+] as const;
+
+export const VibeKnownItemStatus = Schema.Literals(VIBE_KNOWN_ITEM_STATUSES);
+export type VibeKnownItemStatus = typeof VibeKnownItemStatus.Type;
+
+export type VibeItemStatus = VibeKnownItemStatus | (string & {});
+
+const VibeFutureItemStatus = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_ITEM_STATUS_MAX_LENGTH),
+  Schema.isPattern(/^[^\p{Cc}]+$/u),
+);
+
+/**
+ * Where an item stands.
+ *
+ * `ready-to-release` holds a passed worktree item staged for user release approval
+ * (without occupying an agent slot). `merging` is the step while the item's branch
+ * lands on its base branch; `needs-you` holds anything the loop cannot settle on its
+ * own, with the reason in `attention`.
+ *
+ * Forward-compatible on the wire: accepts every status in `VIBE_KNOWN_ITEM_STATUSES`
+ * as well as any printable non-empty future status string emitted by a newer host
+ * so version-skewed clients can still decode and render the board.
+ */
+export const VibeItemStatus: Schema.Codec<VibeItemStatus, string> = Schema.Union([
+  VibeKnownItemStatus,
+  VibeFutureItemStatus,
 ]);
-export type VibeItemStatus = typeof VibeItemStatus.Type;
 
 export const VibeAttentionKind = Schema.Literals([
   /** Creating the item's worktree or chat failed. */

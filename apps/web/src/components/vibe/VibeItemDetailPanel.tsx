@@ -24,9 +24,11 @@ import {
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
+  isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
   isVibeReviewAcceptable,
@@ -255,6 +257,11 @@ function statusMeta(
             label: "Needs you",
             className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
           };
+    default:
+      return {
+        label: formatVibeItemStatusLabel(item.status),
+        className: "bg-muted text-foreground/80",
+      };
   }
 }
 
@@ -1160,8 +1167,10 @@ export function VibeItemDetailPanel({
     recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
       ? item.description.slice(recoveryReason.length + 2)
       : item.description;
-  const canEditAttachments = item.status !== "done";
-  const canDelete = !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
+  const hasKnownStatus = isKnownVibeItemStatus(item.status);
+  const canEditAttachments = hasKnownStatus && item.status !== "done";
+  const canDelete =
+    hasKnownStatus && !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
   const latestAcceptableReview = useMemo(
     () => latestAcceptableVibeReview(item, reviews),
     [item, reviews],
@@ -1772,12 +1781,18 @@ export function VibeItemDetailPanel({
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
+                data-vibe-status={item.status}
+                title={
+                  !hasKnownStatus
+                    ? `Status "${item.status}" is not recognized by this version of Solla Code — update Solla Code for full support`
+                    : undefined
+                }
                 className={cn(
-                  "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                  "inline-flex max-w-full items-center rounded-full px-2 py-0.5 text-[10px] leading-normal font-semibold",
                   badge.className,
                 )}
               >
-                {badge.label}
+                <span className="truncate">{badge.label}</span>
               </span>
               {item.reviewRound > 0 ? (
                 <span className="text-[11px] tabular-nums text-muted-foreground">
@@ -1822,6 +1837,20 @@ export function VibeItemDetailPanel({
                 expandLabel="Show full error"
                 className="leading-snug"
               />
+            </div>
+          ) : null}
+
+          {!hasKnownStatus ? (
+            <div
+              data-testid="vibe-detail-unknown-status"
+              className="rounded-xl border border-border/80 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground"
+            >
+              This item has status{" "}
+              <code className="wrap-anywhere rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+                {item.status}
+              </code>
+              , which is not recognized by this version of Solla Code. Update this app to manage
+              items in this state.
             </div>
           ) : null}
 

@@ -3,16 +3,23 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   VIBE_DEFAULT_RELEASE_APPROVAL,
+  VIBE_ITEM_STATUS_MAX_LENGTH,
+  VIBE_KNOWN_ITEM_STATUSES,
   VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
   VIBE_STEER_MESSAGE_MAX_LENGTH,
   VibeBoard,
+  VibeBoardSnapshot,
+  VibeBoardStreamItem,
   VibeItemAttestInput,
   VibeItemMoveInput,
   VibeItemStartInput,
+  VibeItemStatus,
   VibeItemSteerInput,
   VibeItemSteerResult,
+  VibeKnownItemStatus,
   VibeReleasePreviewResult,
   VibeReviewEvidence,
+  VibeSchedulerStall,
 } from "./vibe.ts";
 
 const decodeVibeBoard = Schema.decodeUnknownSync(VibeBoard);
@@ -267,5 +274,165 @@ describe("Vibe inline steering RPC contracts", () => {
     });
     expect(queued.delivery).toBe("queued");
     expect(queued.threadId).toBeNull();
+  });
+});
+
+describe("Vibe forward-compatible item status decoding", () => {
+  const decodeStatus = Schema.decodeUnknownSync(VibeItemStatus);
+  const encodeStatus = Schema.encodeSync(VibeItemStatus);
+  const decodeKnownStatus = Schema.decodeUnknownSync(VibeKnownItemStatus);
+  const decodeStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
+  const decodeSnapshot = Schema.decodeUnknownSync(VibeBoardSnapshot);
+  const decodeStall = Schema.decodeUnknownSync(VibeSchedulerStall);
+
+  it("decodes every known status including waiting-merge and preserves unknown future statuses on the wire", () => {
+    for (const status of VIBE_KNOWN_ITEM_STATUSES) {
+      expect(decodeStatus(status)).toBe(status);
+      expect(decodeKnownStatus(status)).toBe(status);
+    }
+    expect(VIBE_KNOWN_ITEM_STATUSES).toContain("waiting-merge");
+
+    expect(decodeStatus("waiting-deploy")).toBe("waiting-deploy");
+    expect(decodeStatus("  staging_approval  ")).toBe("staging_approval");
+    expect(encodeStatus("waiting-deploy")).toBe("waiting-deploy");
+    expect(() => decodeKnownStatus("waiting-deploy")).toThrow();
+  });
+
+  it("rejects empty, whitespace, non-string, control-character, and oversized statuses", () => {
+    for (const invalid of [
+      "",
+      "   ",
+      null,
+      123,
+      "bad\nstatus",
+      "bad\tstatus",
+      "x".repeat(VIBE_ITEM_STATUS_MAX_LENGTH + 1),
+    ]) {
+      expect(() => decodeStatus(invalid)).toThrow();
+    }
+  });
+
+  it("decodes a full VibeBoardStreamItem snapshot containing items with unknown future statuses and extra fields", () => {
+    const rawStreamItem = {
+      kind: "snapshot",
+      snapshot: {
+        board: {
+          projectId: "proj-acme",
+          status: "running",
+          maxConcurrentAgents: 2,
+          targetGrade: "A",
+          maxReviewRounds: 6,
+          modelSelection: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+        items: [
+          {
+            itemId: "item-known",
+            projectId: "proj-acme",
+            title: "Known waiting-merge item",
+            description: "",
+            status: "waiting-merge",
+            position: 1,
+            workerThreadId: "vibe-item:item-known",
+            workspaceKind: "worktree",
+            branch: "vibe/known",
+            baseBranch: "main",
+            worktreePath: "/Users/me/wt-known",
+            reviewRound: 0,
+            reviewRoundLimit: 6,
+            submittedSummary: null,
+            attention: null,
+            mergedCommit: null,
+            createdAt: "2026-12-14T10:00:00.000Z",
+            updatedAt: "2026-12-14T10:00:00.000Z",
+            startedAt: "2026-12-14T10:01:00.000Z",
+            completedAt: null,
+          },
+          {
+            itemId: "item-future",
+            projectId: "proj-acme",
+            title: "Item from newer host",
+            description: "Uses a future status not yet known to this client.",
+            status: "waiting-deploy",
+            futureWaitMetadata: { step: "canary" },
+            position: 2,
+            workerThreadId: "vibe-item:item-future",
+            workspaceKind: "worktree",
+            branch: "vibe/future",
+            baseBranch: "main",
+            worktreePath: "/Users/me/wt-future",
+            reviewRound: 1,
+            reviewRoundLimit: 6,
+            submittedSummary: null,
+            attention: null,
+            mergedCommit: null,
+            createdAt: "2026-12-14T10:05:00.000Z",
+            updatedAt: "2026-12-14T10:06:00.000Z",
+            startedAt: "2026-12-14T10:05:30.000Z",
+            completedAt: null,
+          },
+        ],
+        schedulerStall: {
+          since: "2026-12-14T10:07:00.000Z",
+          phase: "item",
+          itemId: "item-future",
+          itemStatus: "waiting-deploy",
+        },
+        notes: [],
+        reviews: [],
+        usesWorktrees: true,
+      },
+    };
+
+    const decodedStream = decodeStreamItem(rawStreamItem);
+    expect(decodedStream.snapshot.items).toHaveLength(2);
+    expect(decodedStream.snapshot.items[0]?.status).toBe("waiting-merge");
+    expect(decodedStream.snapshot.items[1]?.status).toBe("waiting-deploy");
+    expect(decodedStream.snapshot.schedulerStall?.itemStatus).toBe("waiting-deploy");
+
+    const decodedSnap = decodeSnapshot(rawStreamItem.snapshot);
+    expect(decodedSnap.items[1]?.status).toBe("waiting-deploy");
+    expect(decodeStall(rawStreamItem.snapshot.schedulerStall).itemStatus).toBe("waiting-deploy");
+  });
+
+  it("decodes VibeReleasePreviewResult with an unrecognized future item status", () => {
+    const preview = decodeVibeReleasePreviewResult({
+      projectId: "proj-acme",
+      usesWorktrees: true,
+      baseBranch: "main",
+      stagedItems: [
+        {
+          itemId: "item-future-preview",
+          title: "Future staged item",
+          status: "waiting-approval",
+          itemType: null,
+          priority: null,
+          tags: [],
+          branch: "vibe/future",
+          baseBranch: "main",
+          lowestGrade: "A",
+          reviewSummary: null,
+          releaseApprovedAt: null,
+          commits: [],
+          files: [],
+          totalAdditions: 0,
+          totalDeletions: 0,
+          diff: "",
+          diffTruncated: false,
+          mergeStatus: "clean",
+          conflictFiles: [],
+          error: null,
+        },
+      ],
+      shippingItems: [],
+      overlappingFiles: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    });
+
+    expect(preview.stagedItems[0]?.status).toBe("waiting-approval");
   });
 });

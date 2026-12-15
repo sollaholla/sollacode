@@ -22,6 +22,7 @@ import {
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
+  formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeQueuedBehindBlocker,
@@ -29,6 +30,7 @@ import {
   getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
+  isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
@@ -1332,5 +1334,54 @@ describe("waiting-merge status and labels", () => {
         resolution: "cleared",
       }),
     ).toBe("Merge wait cleared · next slot");
+  });
+});
+
+describe("unknown future VibeItemStatus fallbacks", () => {
+  it("recognizes known statuses and treats future statuses as unknown", () => {
+    expect(isKnownVibeItemStatus("waiting-merge")).toBe(true);
+    expect(isKnownVibeItemStatus("working")).toBe(true);
+    expect(isKnownVibeItemStatus("waiting-deploy")).toBe(false);
+    expect(isKnownVibeItemStatus("staging_approval")).toBe(false);
+  });
+
+  it("maps unknown future statuses to In progress without reserving an agent slot", () => {
+    expect(vibeColumnForStatus("waiting-deploy")).toBe("in-progress");
+    expect(vibeItemHoldsAgentSlot("waiting-deploy")).toBe(false);
+    expect(vibeItemReservesAgentCapacity({ status: "waiting-deploy", attention: null })).toBe(
+      false,
+    );
+  });
+
+  it("formats readable fallback labels for known and unknown statuses", () => {
+    expect(formatVibeItemStatusLabel("waiting-merge")).toBe("Waiting on merge");
+    expect(formatVibeItemStatusLabel("waiting-deploy")).toBe("Waiting deploy");
+    expect(formatVibeItemStatusLabel("staging_approval")).toBe("Staging approval");
+    expect(formatVibeItemStatusLabel("v2:canary-check")).toBe("V2 canary check");
+    expect(formatVibeItemStatusLabel("---")).toBe("Unknown status");
+  });
+
+  it("blocks direct Accept and review-round acceptance for unrecognized future statuses", () => {
+    const unknownItem = {
+      status: "waiting-deploy",
+      attention: null,
+      deployRecovery: undefined,
+      reviewRound: 1,
+      submittedSummary: "Done",
+      worktreePath: "/Users/me/wt",
+      mergePriority: false,
+      reviewInvalidatedThroughRound: null,
+    };
+    expect(canAcceptVibeItem(unknownItem)).toBe(false);
+    expect(getVibeItemAcceptIneligibilityReason(unknownItem)).toContain('"waiting-deploy"');
+    expect(
+      isVibeReviewAcceptable(unknownItem, {
+        round: 1,
+        status: "failed",
+        grades: graded("A-"),
+        createdAt: "2026-12-14T10:00:00.000Z",
+        completedAt: "2026-12-14T10:05:00.000Z",
+      }),
+    ).toBe(false);
   });
 });

@@ -74,6 +74,7 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeItemStatusLabel,
   formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeReleaseDeployLabel,
@@ -81,6 +82,7 @@ import {
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
+  isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   latestAcceptableVibeReview,
@@ -1152,6 +1154,15 @@ function VibeItemCard({
           >
             <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{formatVibeMergeWaitLabel(item.mergeWait)}</span>
+          </span>
+        ) : !isKnownVibeItemStatus(item.status) ? (
+          <span
+            data-testid={`vibe-item-unknown-status-${item.itemId}`}
+            data-vibe-status={item.status}
+            title={`Status "${item.status}" is not recognized by this version of Solla Code — update Solla Code for full support`}
+            className="inline-flex min-w-0 max-w-full items-center rounded-full border border-border/80 bg-muted/80 px-2 py-0.5 text-[10px] leading-normal font-medium text-foreground/80"
+          >
+            <span className="truncate">{formatVibeItemStatusLabel(item.status)}</span>
           </span>
         ) : item.mergePriority && item.status !== "done" ? (
           <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
@@ -5960,8 +5971,10 @@ export function VibeBoardPage({
                         Could not load Vibe board
                       </p>
                       <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
-                        {boardLoadError}. If this project is hosted on another computer, make sure
-                        Solla Code on that machine is updated and connected.
+                        {boardLoadError}
+                        {/[.!?]$/.test(boardLoadError.trim()) ? "" : "."} Either this app or the
+                        host running this project may need an update. Make sure both are updated and
+                        connected.
                       </p>
                     </div>
                     <Button
@@ -6373,6 +6386,7 @@ export function VibeBoardPage({
                     }
                   >
                     {columns.inProgress.map((item) => {
+                      const hasKnownStatus = isKnownVibeItemStatus(item.status);
                       const acceptEligible = canAcceptBoardItem(item);
                       const canClearWait =
                         item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
@@ -6396,14 +6410,18 @@ export function VibeBoardPage({
                             canClearWait ? () => void handleClearMergeWait(item) : undefined
                           }
                           clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
-                          onStop={() => void handleStopActiveItem(item)}
+                          onStop={
+                            hasKnownStatus ? () => void handleStopActiveItem(item) : undefined
+                          }
                           stopDisabled={pendingItemIds.has(item.itemId)}
                           stopTooltip={
                             autoDequeue
                               ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
                               : "Stop and return to queue"
                           }
-                          onSteer={(message) => handleSteerItem(item, message)}
+                          onSteer={
+                            hasKnownStatus ? (message) => handleSteerItem(item, message) : undefined
+                          }
                           mobileActions={[
                             ...(canClearWait
                               ? [
@@ -6416,13 +6434,17 @@ export function VibeBoardPage({
                                   },
                                 ]
                               : []),
-                            {
-                              id: "return-queue",
-                              label: "Stop & return to queue",
-                              icon: <Undo2Icon className="size-4" />,
-                              disabled: pendingItemIds.has(item.itemId),
-                              onSelect: () => void handleStopActiveItem(item),
-                            },
+                            ...(hasKnownStatus
+                              ? [
+                                  {
+                                    id: "return-queue",
+                                    label: "Stop & return to queue",
+                                    icon: <Undo2Icon className="size-4" />,
+                                    disabled: pendingItemIds.has(item.itemId),
+                                    onSelect: () => void handleStopActiveItem(item),
+                                  },
+                                ]
+                              : []),
                             ...(acceptEligible
                               ? [
                                   {

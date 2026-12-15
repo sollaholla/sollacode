@@ -6,6 +6,7 @@ import {
   VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
+  VibeBoardStreamItem,
   type EnvironmentId,
   type HostVitals,
   type ModelSelection,
@@ -28,6 +29,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -38,6 +40,8 @@ import {
   phoneInset,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
+
+const decodeVibeBoardStreamItem = Schema.decodeUnknownSync(VibeBoardStreamItem);
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
@@ -919,13 +923,19 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("refreshes the board subscription after a failed load", async () => {
+  it("refreshes the board subscription after a failed load and shows balanced update guidance", async () => {
     fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
     const container = document.createElement("div");
     const board = renderBoard(container);
     try {
       await board.render();
       expect(container.textContent).toContain("Could not load Vibe board");
+      expect(container.textContent).toContain(
+        "Connection lost. Either this app or the host running this project may need an update. Make sure both are updated and connected.",
+      );
+      expect(container.textContent).not.toContain(
+        "make sure Solla Code on that machine is updated",
+      );
       const retry = [...container.querySelectorAll("button")].find(
         (button) => button.textContent === "Retry",
       );
@@ -9593,4 +9603,142 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("decodes and renders a board snapshot with an unrecognized future item status in In progress without crashing", async () => {
+    const decoded = decodeVibeBoardStreamItem({
+      kind: "snapshot",
+      snapshot: {
+        ...makeSnapshot({
+          items: [makeItem("item-queued-1", "queued")],
+        }),
+        items: [
+          makeItem("item-queued-1", "queued"),
+          {
+            ...makeItem("item-future-1", "working"),
+            title: "Canary rollout check",
+            status: "waiting-deploy",
+          },
+        ],
+      },
+    });
+    fixture.boardResult = AsyncResult.success(decoded.snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      expect(container.textContent).not.toContain("Could not load Vibe board");
+      expect(container.textContent).toContain("Canary rollout check");
+
+      const badge = container.querySelector<HTMLElement>(
+        '[data-testid="vibe-item-unknown-status-item-future-1"]',
+      );
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toBe("Waiting deploy");
+      expect(badge?.dataset.vibeStatus).toBe("waiting-deploy");
+      expect(badge?.title).toContain("waiting-deploy");
+
+      // Placed in the In progress column and excludes unsafe Stop/Steer controls
+      const inProgressHeading = [...container.querySelectorAll("span")].find(
+        (span) => span.textContent?.trim() === "In progress",
+      );
+      expect(inProgressHeading).toBeDefined();
+      const inProgressColumn = inProgressHeading?.closest("div.flex.flex-col");
+      expect(inProgressColumn).not.toBeNull();
+      expect(inProgressColumn?.textContent).toContain("Canary rollout check");
+      expect(container.querySelector('[aria-label="Steer Canary rollout check"]')).toBeNull();
+      expect(container.querySelector('[aria-label*="Stop Canary rollout check"]')).toBeNull();
+
+      // Opening the card opens the item details dialog for the unrecognized-status item
+      const cardButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.includes("Canary rollout check"),
+      );
+      expect(cardButton).toBeDefined();
+      await act(async () => cardButton?.click());
+      const detailDialog = container.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Item details"]',
+      );
+      expect(detailDialog).not.toBeNull();
+      expect(detailDialog?.textContent).toContain("Canary rollout check");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps unknown-status fallback badges compact and load error copy within bounds across desktop/mobile and light/dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const decoded = decodeVibeBoardStreamItem({
+        kind: "snapshot",
+        snapshot: {
+          ...makeSnapshot({ items: [] }),
+          items: [
+            {
+              ...makeItem("item-future-geo", "working"),
+              title: "Canary rollout verification",
+              status: "waiting-external-compliance-verification",
+            },
+          ],
+        },
+      });
+      fixture.boardResult = AsyncResult.success(decoded.snapshot);
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop width
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopBadge = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-item-unknown-status-item-future-geo"]',
+          )!;
+          expect(desktopBadge).not.toBeNull();
+          const desktopBadgeRect = desktopBadge.getBoundingClientRect();
+          const desktopCardRect = desktopBadge.closest("button")!.getBoundingClientRect();
+          expect(desktopBadgeRect.height).toBeGreaterThanOrEqual(14);
+          expect(desktopBadgeRect.height).toBeLessThanOrEqual(24);
+          expect(desktopBadgeRect.right).toBeLessThanOrEqual(desktopCardRect.right + 1);
+
+          // Narrow mobile width
+          await act(async () => page.viewport(375, 760));
+          await render();
+          await act(async () => page.getByRole("tab", { name: /^In progress/ }).click());
+          const mobileBadge = container.querySelector<HTMLElement>(
+            '[data-testid="vibe-item-unknown-status-item-future-geo"]',
+          )!;
+          expect(mobileBadge).not.toBeNull();
+          const mobileBadgeRect = mobileBadge.getBoundingClientRect();
+          const mobileCardRect = mobileBadge.closest("button")!.getBoundingClientRect();
+          expect(mobileBadgeRect.height).toBeGreaterThanOrEqual(14);
+          expect(mobileBadgeRect.height).toBeLessThanOrEqual(24);
+          expect(mobileBadgeRect.right).toBeLessThanOrEqual(mobileCardRect.right + 1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+        }
+
+        // Verify load error copy fits cleanly without overflow on narrow mobile
+        fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
+        await act(async () => page.viewport(375, 760));
+        await render();
+        expect(container.textContent).toContain("Could not load Vibe board");
+        expect(container.textContent).toContain(
+          "Either this app or the host running this project may need an update.",
+        );
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });
