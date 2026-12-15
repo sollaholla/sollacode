@@ -8039,6 +8039,9 @@ export const make = Effect.gen(function* () {
 
   const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(
     function* () {
+      // Archive idle orphaned per-item chats first so they stop pinning deleted
+      // or orphaned worktrees before worktree retirement runs.
+      yield* boards.archiveOrphanedItemThreads().pipe(Effect.ignoreCause({ log: false }));
       yield* boards.retireDoneWorktrees().pipe(Effect.ignoreCause({ log: false }));
 
       // Auto-archive settled Vibe helper chats after 24h and finished item/deploy

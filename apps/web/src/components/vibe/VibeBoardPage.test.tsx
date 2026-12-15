@@ -5670,6 +5670,141 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("lets the user inspect and discard an orphaned worktree with Git index flags instead of showing a dead end", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const payload = args as
+        | {
+            readonly input?: {
+              readonly dryRun?: boolean;
+              readonly forceRemovePaths?: string[];
+              readonly discardTokens?: string[];
+            };
+          }
+        | undefined;
+      if (payload?.input?.forceRemovePaths?.length) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 1,
+            removedBranches: 1,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+            usage: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          freeBytes: 80 * 1024 ** 3,
+          usage: [
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              title: null,
+              bytes: 5 * 1024 ** 3,
+              state: "review" as const,
+            },
+          ],
+          keptDetails: [
+            {
+              itemId: null,
+              deletedItemId: "deleted-flagged",
+              deletedCheckoutId: "chk-flagged",
+              keepWorktree: false,
+              discardable: true,
+              discardToken: "token-flagged-1234",
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              branch: "vibe/flagged-orphan-1234abcd",
+              mergedCommit: null,
+              reason: "remove-failed" as const,
+              detail:
+                "Git index flags (assume-unchanged on 1 file) hide working-tree edits from automatic cleanup.",
+              removableCleanly: false,
+              dirtyFiles: ["Assume-unchanged · app.txt"],
+              dirtyFileCount: 1,
+            },
+          ],
+        },
+      };
+    });
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("1 flagged file");
+      expect(dialog!.textContent).toContain("assume-unchanged on 1 file");
+      expect(dialog!.textContent).toContain("Assume-unchanged · app.txt");
+      expect(dialog!.textContent).toContain("Review");
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+
+      expect(dialog!.textContent).toContain(
+        "Git index flags, submodules, or unfinished Git metadata may hide local changes",
+      );
+
+      const confirmBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Confirm discard",
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          discardTokens: ["token-flagged-1234"],
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest.runIf(inBrowser).each([false, true])(
     "keeps mobile board controls grouped with long titles and active badges (host vitals and terminal: %s)",
     async (withVitals) => {

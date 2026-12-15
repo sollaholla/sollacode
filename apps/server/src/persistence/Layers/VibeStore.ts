@@ -15,6 +15,7 @@ import {
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeAttentionKind,
   VibeBoardStatus,
@@ -2951,6 +2952,82 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => rows.map((row) => row.threadId)),
           Effect.mapError(mapStoreError("VibeStore.listArchiveEligibleVibeThreads")),
+        ),
+      listItemThreads: (itemId, projectId) =>
+        sql<{ readonly threadId: ThreadId }>`
+        SELECT t.thread_id AS "threadId"
+        FROM projection_threads AS t
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND t.project_id = ${projectId}
+          AND (
+            instr(t.thread_id || ':', ${VIBE_WORKER_THREAD_ID_PREFIX} || ${itemId} || ':') = 1
+            OR instr(t.thread_id || ':', ${VIBE_REVIEW_THREAD_ID_PREFIX} || ${itemId} || ':') = 1
+            OR instr(t.thread_id || ':', ${VIBE_ADVISOR_THREAD_ID_PREFIX} || ${itemId} || ':') = 1
+            OR (
+              ${itemId} != ${projectId}
+              AND instr(t.thread_id, ${VIBE_RELEASE_THREAD_ID_PREFIX} || ${itemId} || ':') = 1
+            )
+          )
+        ORDER BY t.is_side_chat ASC, t.thread_id ASC
+      `.pipe(
+          Effect.map((rows) => rows.map((row) => row.threadId)),
+          Effect.mapError(mapStoreError("VibeStore.listItemThreads")),
+        ),
+      listOrphanedVibeItemThreads: ({ projectId, limit }) =>
+        sql<{ readonly threadId: ThreadId }>`
+        WITH candidates AS (
+          SELECT
+            t.thread_id AS thread_id,
+            t.project_id AS project_id,
+            t.is_side_chat AS is_side_chat,
+            substr(t.thread_id, instr(t.thread_id, ':') + 1) AS rest
+          FROM projection_threads AS t
+          LEFT JOIN projection_thread_sessions AS s ON s.thread_id = t.thread_id
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            ${projectId === undefined ? sql`` : sql`AND t.project_id = ${projectId}`}
+            AND (s.status IS NULL OR s.status NOT IN ('starting', 'running'))
+            AND s.active_turn_id IS NULL
+            AND (
+              t.thread_id LIKE 'vibe-item:%'
+              OR t.thread_id LIKE 'vibe-review:%'
+              OR t.thread_id LIKE 'vibe-advisor:%'
+              OR (
+                t.thread_id LIKE 'vibe-release:%:%'
+                AND instr(t.thread_id, 'vibe-release:' || t.project_id || ':') != 1
+              )
+            )
+        ), extracted AS (
+          SELECT
+            thread_id,
+            is_side_chat,
+            CASE WHEN instr(rest, ':') > 0 THEN substr(rest, 1, instr(rest, ':') - 1) ELSE rest END AS owner_id
+          FROM candidates
+        )
+        SELECT e.thread_id AS "threadId"
+        FROM extracted AS e
+        WHERE e.owner_id != ''
+          AND NOT (
+            e.thread_id LIKE 'vibe-release:%'
+            AND EXISTS (SELECT 1 FROM vibe_boards b WHERE b.project_id = e.owner_id)
+          )
+          AND NOT EXISTS (SELECT 1 FROM vibe_items i WHERE i.item_id = e.owner_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_items i
+            WHERE i.worker_thread_id = e.thread_id
+               OR i.advisor_thread_id = e.thread_id
+               OR i.release_thread_id = e.thread_id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_reviews r
+            WHERE r.reviewer_thread_id = e.thread_id
+          )
+        ORDER BY e.is_side_chat ASC, e.thread_id ASC
+        LIMIT ${limit}
+      `.pipe(
+          Effect.map((rows) => rows.map((row) => row.threadId)),
+          Effect.mapError(mapStoreError("VibeStore.listOrphanedVibeItemThreads")),
         ),
       getRelease: (releaseId) =>
         getReleaseRow({ releaseId }).pipe(

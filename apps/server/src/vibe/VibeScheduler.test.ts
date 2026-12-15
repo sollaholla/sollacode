@@ -13323,6 +13323,386 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
+  it.effect(
+    "reclaims deleted sparse/flagged/conflicted orphaned worktrees cleanly and archives orphaned item, advisor, reviewer, and per-item release chats without touching shared release chats",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-orphan-cleanup-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      git(repo, "config", "--local", "extensions.worktreeConfig", "true");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "assets.bin"), "x".repeat(2048));
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const previousPolicy = process.env.T3CODE_VIBE_STORAGE;
+      const previousMinDisk = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduler = yield* VibeScheduler;
+        const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucketDir, { recursive: true });
+        const mainCommit = git(repo, "rev-parse", "main");
+        const ts = "2026-12-10T11:00:00.000Z";
+
+        const registerThread = (input: {
+          readonly threadId: ThreadId;
+          readonly title: string;
+          readonly worktreePath?: string | null;
+          readonly isSideChat?: boolean;
+          readonly sideChatParentThreadId?: ThreadId | null;
+          readonly archivedAt?: string | null;
+        }) =>
+          Effect.gen(function* () {
+            world.shells.set(input.threadId, {
+              id: input.threadId,
+              projectId,
+              title: input.title,
+              modelSelection: { provider: "codex", model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: input.worktreePath ?? null,
+              latestTurn: null,
+              createdAt: ts,
+              updatedAt: ts,
+              archivedAt: input.archivedAt ?? null,
+              session: null,
+              isSideChat: input.isSideChat === true,
+              sideChatParentThreadId: input.sideChatParentThreadId ?? null,
+              messageCount: 0,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              pendingWork: null,
+            } as never);
+            yield* sql`
+              INSERT INTO projection_threads (
+                thread_id, project_id, title, worktree_path, created_at, updated_at,
+                archived_at, is_side_chat, side_chat_parent_thread_id
+              ) VALUES (
+                ${input.threadId}, ${projectId}, ${input.title}, ${input.worktreePath ?? null},
+                ${ts}, ${ts}, ${input.archivedAt ?? null}, ${input.isSideChat ? 1 : 0},
+                ${input.sideChatParentThreadId ?? null}
+              )
+            `;
+          });
+
+        // 1. Deleting an item with rotated worker, side-chat advisor/reviewer, and past per-item
+        // release threads archives ALL of them while preserving the shared project release thread.
+        const sharedRelease = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
+        const sharedReleaseEpoch = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}:e1`);
+        yield* registerThread({ threadId: sharedRelease, title: "Shared Release" });
+        yield* registerThread({ threadId: sharedReleaseEpoch, title: "Shared Release e1" });
+
+        const deletedItem = yield* boards.createItem({
+          projectId,
+          title: "Item with side chats",
+          description: "Test complete chat cleanup on delete",
+        });
+        const deletedWt = NodePath.join(bucketDir, "vibe-chat-cleanup");
+        git(repo, "worktree", "add", "-b", "vibe/chat-cleanup", deletedWt, "main");
+        const rotatedWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${deletedItem.itemId}:r1`,
+        );
+        const currentWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${deletedItem.itemId}:r2`,
+        );
+        const pastAdvisor = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${deletedItem.itemId}:round-1:abc`,
+        );
+        const reviewThread = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${deletedItem.itemId}:1:def`,
+        );
+        const perItemRelease = ThreadId.make(
+          `${VIBE_RELEASE_THREAD_ID_PREFIX}${deletedItem.itemId}:audit1`,
+        );
+        // Simulate an already-archived current worker whose advisor/reviewer side chats
+        // would previously be skipped by `archiveDeletedItemThreads`.
+        yield* registerThread({
+          threadId: rotatedWorker,
+          title: "Rotated worker",
+          worktreePath: deletedWt,
+        });
+        yield* registerThread({
+          threadId: currentWorker,
+          title: "Current worker",
+          worktreePath: deletedWt,
+          archivedAt: ts,
+        });
+        yield* registerThread({
+          threadId: pastAdvisor,
+          title: "Past advisor side chat",
+          worktreePath: deletedWt,
+          isSideChat: true,
+          sideChatParentThreadId: currentWorker,
+        });
+        yield* registerThread({
+          threadId: reviewThread,
+          title: "Reviewer side chat",
+          worktreePath: deletedWt,
+          isSideChat: true,
+          sideChatParentThreadId: currentWorker,
+        });
+        yield* registerThread({
+          threadId: perItemRelease,
+          title: "Per-item release audit",
+          worktreePath: deletedWt,
+        });
+
+        const storedDeleted = Option.getOrThrow(yield* store.getItem(deletedItem.itemId));
+        yield* store.saveItem({
+          ...storedDeleted,
+          status: "done",
+          workerThreadId: currentWorker,
+          advisorThreadId: null,
+          releaseThreadId: null,
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/chat-cleanup",
+          baseBranch: "main",
+          worktreePath: deletedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+
+        yield* boards.deleteItem(deletedItem.itemId);
+
+        for (const id of [rotatedWorker, pastAdvisor, reviewThread, perItemRelease]) {
+          assert.isNotNull(world.shells.get(id)?.archivedAt, `Expected ${id} to be archived`);
+        }
+        assert.isNull(world.shells.get(sharedRelease)?.archivedAt);
+        assert.isNull(world.shells.get(sharedReleaseEpoch)?.archivedAt);
+        assert.isFalse(NodeFS.existsSync(deletedWt));
+
+        // 2. Pre-existing unsettled orphaned Vibe chats pinning a deleted worktree are archived
+        // by runStorageMaintenance BEFORE worktree retirement, unpinning and reclaiming the worktree.
+        const pinnedItem = yield* boards.createItem({
+          projectId,
+          title: "Orphan pinned by unsettled chat",
+          description: "Unpinned on maintenance",
+        });
+        const pinnedWt = NodePath.join(bucketDir, "vibe-orphan-pinned");
+        git(repo, "worktree", "add", "-b", "vibe/orphan-pinned", pinnedWt, "main");
+        const storedPinned = Option.getOrThrow(yield* store.getItem(pinnedItem.itemId));
+        yield* store.saveItem({
+          ...storedPinned,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/orphan-pinned",
+          baseBranch: "main",
+          worktreePath: pinnedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        // Add a local file so deleteItem keeps the checkout in vibe_deleted_worktrees first.
+        NodeFS.writeFileSync(NodePath.join(pinnedWt, "temp.txt"), "keep");
+        yield* boards.deleteItem(pinnedItem.itemId);
+        NodeFS.unlinkSync(NodePath.join(pinnedWt, "temp.txt"));
+        // Insert an unsettled orphaned worker + side-chat advisor pointing at pinnedWt.
+        const staleOrphanWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${pinnedItem.itemId}:late`,
+        );
+        const staleOrphanAdvisor = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${pinnedItem.itemId}:late:1`,
+        );
+        yield* registerThread({
+          threadId: staleOrphanWorker,
+          title: "Stale orphan worker",
+          worktreePath: pinnedWt,
+        });
+        yield* registerThread({
+          threadId: staleOrphanAdvisor,
+          title: "Stale orphan advisor",
+          worktreePath: pinnedWt,
+          isSideChat: true,
+          sideChatParentThreadId: staleOrphanWorker,
+        });
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(pinnedWt));
+
+        yield* scheduler.runStorageMaintenance;
+        assert.isNotNull(world.shells.get(staleOrphanWorker)?.archivedAt);
+        assert.isNotNull(world.shells.get(staleOrphanAdvisor)?.archivedAt);
+        assert.isFalse(NodeFS.existsSync(pinnedWt));
+        assert.isNull(world.shells.get(sharedRelease)?.archivedAt);
+
+        // 3. Deleted sparsely-retained worktree restores its Vibe sparse journal and auto-cleans.
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "0";
+        process.env.T3CODE_VIBE_STORAGE = yield* encodeUnknownJson({
+          [projectId]: {
+            reserveBytes: 1,
+            sparse: { repository: repo, thresholdBytes: 1, drop: ["assets.bin"] },
+          },
+        }).pipe(Effect.orDie);
+        const sparseItem = yield* boards.createItem({
+          projectId,
+          title: "Sparse retained item",
+          description: "Retained sparse then deleted",
+        });
+        const sparseWt = NodePath.join(bucketDir, "vibe-sparse-orphan");
+        git(repo, "worktree", "add", "-b", "vibe/sparse-orphan", sparseWt, "main");
+        NodeFS.writeFileSync(NodePath.join(sparseWt, "keep.local"), "temporary dirty file");
+        const storedSparse = Option.getOrThrow(yield* store.getItem(sparseItem.itemId));
+        const sparseDone = {
+          ...storedSparse,
+          status: "done" as const,
+          workspaceKind: "worktree" as const,
+          repositoryRoot: repo,
+          branch: "vibe/sparse-orphan",
+          baseBranch: "main",
+          worktreePath: sparseWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        };
+        yield* store.saveItem(sparseDone);
+        const retainNotes = yield* boards.retireDoneWorktrees({
+          done: sparseDone,
+          autoDeployQueued: false,
+        });
+        assert.include(retainNotes.join(" "), "Retained sparse");
+        // Remove the temporary local file so only the Vibe sparse flags remain, then delete the item.
+        NodeFS.unlinkSync(NodePath.join(sparseWt, "keep.local"));
+        yield* boards.deleteItem(sparseItem.itemId);
+        assert.isFalse(NodeFS.existsSync(sparseWt));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+
+        // 4. Deleted worktree with manual assume-unchanged flags stays protected from auto-clean
+        // but surfaces in Storage & archive as discardable (state: "review") and discards cleanly.
+        const flaggedItem = yield* boards.createItem({
+          projectId,
+          title: "Flagged index orphan",
+          description: "Has assume-unchanged flag",
+        });
+        const flaggedWt = NodePath.join(bucketDir, "vibe-flagged-orphan");
+        git(repo, "worktree", "add", "-b", "vibe/flagged-orphan", flaggedWt, "main");
+        git(flaggedWt, "update-index", "--assume-unchanged", "base.txt");
+        NodeFS.writeFileSync(NodePath.join(flaggedWt, "base.txt"), "hidden edit\n");
+        const storedFlagged = Option.getOrThrow(yield* store.getItem(flaggedItem.itemId));
+        yield* store.saveItem({
+          ...storedFlagged,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/flagged-orphan",
+          baseBranch: "main",
+          worktreePath: flaggedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        yield* boards.deleteItem(flaggedItem.itemId);
+        assert.isTrue(NodeFS.existsSync(flaggedWt));
+
+        const dryFlagged = yield* boards.cleanupStorage({
+          projectId,
+          dryRun: true,
+          measureUsage: true,
+        });
+        const flaggedDetail = dryFlagged.keptDetails?.find(
+          (entry) => entry.deletedItemId === flaggedItem.itemId,
+        );
+        assert.isDefined(flaggedDetail);
+        assert.isFalse(flaggedDetail?.removableCleanly);
+        assert.isTrue(flaggedDetail?.discardable);
+        assert.isDefined(flaggedDetail?.discardToken);
+        assert.include(flaggedDetail?.detail ?? "", "assume-unchanged");
+        assert.include(flaggedDetail?.dirtyFiles ?? [], "Assume-unchanged · base.txt");
+        const flaggedUsage = dryFlagged.usage?.find((row) => row.worktreePath === flaggedWt);
+        assert.strictEqual(flaggedUsage?.state, "review");
+
+        // Auto-clean must leave it untouched.
+        const autoFlagged = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(autoFlagged.removedWorktrees, 0);
+        assert.isTrue(NodeFS.existsSync(flaggedWt));
+
+        // Confirmed discard reclaims it cleanly.
+        const discardedFlagged = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [flaggedWt],
+          discardTokens: [flaggedDetail!.discardToken!],
+        });
+        assert.strictEqual(discardedFlagged.removedWorktrees, 1);
+        assert.isFalse(NodeFS.existsSync(flaggedWt));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+
+        // 5. clearDone removes leftover disposable review worktrees alongside the item.
+        const reviewCleanupItem = yield* boards.createItem({
+          projectId,
+          title: "Done with leftover review wt",
+          description: "ClearDone review cleanup",
+        });
+        const itemWt = NodePath.join(bucketDir, "vibe-clear-review");
+        const reviewWt = NodePath.join(
+          bucketDir,
+          `vibe-review-${reviewCleanupItem.itemId
+            .toLowerCase()
+            .replace(/[^a-z0-9]/gu, "")
+            .slice(0, 8)}`,
+        );
+        git(repo, "worktree", "add", "-b", "vibe/clear-review", itemWt, "main");
+        git(repo, "worktree", "add", "--detach", reviewWt, "main");
+        const storedReviewCleanup = Option.getOrThrow(
+          yield* store.getItem(reviewCleanupItem.itemId),
+        );
+        yield* store.saveItem({
+          ...storedReviewCleanup,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/clear-review",
+          baseBranch: "main",
+          worktreePath: itemWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        yield* boards.clearDone({ projectId });
+        assert.isFalse(NodeFS.existsSync(itemWt));
+        assert.isFalse(NodeFS.existsSync(reviewWt));
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previousPolicy === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previousPolicy;
+            if (previousMinDisk === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+            else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = previousMinDisk;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+      );
+    },
+  );
+
   describe("owner questions", () => {
     const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
     /** Opens a question card in a chat, as the projection records one. */

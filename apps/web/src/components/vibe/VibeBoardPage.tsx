@@ -6625,6 +6625,9 @@ export function VibeBoardPage({
               const files = entry.ignoredFileCount
                 ? "local files, including ignored files and directories"
                 : "local files";
+              if (entry.reason === "remove-failed") {
+                return "Discard this worktree? Git index flags, submodules, or unfinished Git metadata may hide local changes that will be lost. This cannot be undone.";
+              }
               if (entry.reason === "unmerged-commits") {
                 return entry.dirtyFileCount
                   ? `Discard this worktree? You will lose its unmerged commits and ${files}. This cannot be undone.`
