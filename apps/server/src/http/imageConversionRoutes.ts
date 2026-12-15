@@ -170,6 +170,18 @@ export const imageConversionRouteLayer = Layer.unwrap(
           });
         }
 
+        // Verify actual HEIC/HEIF ISO BMFF container magic bytes before
+        // queuing conversion or invoking native OS parsers (`sips`).
+        if (!isHeicImageBytes(bytes)) {
+          return HttpServerResponse.text(`Image '${name}' could not be read or decoded.`, {
+            status: 422,
+            headers: {
+              "Cache-Control": "no-store",
+              "X-Content-Type-Options": "nosniff",
+            },
+          });
+        }
+
         const resolvedMimeType = isHeicImageMimeType(contentType)
           ? contentType
           : name.toLowerCase().endsWith(".heif")

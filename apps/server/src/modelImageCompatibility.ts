@@ -25,6 +25,10 @@ const HEIC_IMAGE_MIME_TYPES = new Set([
   "image/heic-sequence",
   "image/heif",
   "image/heif-sequence",
+  "image/x-heic",
+  "image/x-heic-sequence",
+  "image/x-heif",
+  "image/x-heif-sequence",
 ]);
 
 const HEIC_ISO_BMFF_BRANDS = new Set([
@@ -79,9 +83,9 @@ function downscale(src, sw, sh, maxDimension) {
       }
       const n = (y1 - y0) * (x1 - x0);
       const o = (y * dw + x) * 4;
-      out[o] = r / n;
-      out[o + 1] = g / n;
-      out[o + 2] = b / n;
+      out[o] = Math.round(r / n);
+      out[o + 1] = Math.round(g / n);
+      out[o + 2] = Math.round(b / n);
     }
   }
   return { data: out, width: dw, height: dh };
@@ -280,6 +284,7 @@ async function convertHeicWithSips(input: {
   readonly platform?: NodeJS.Platform | undefined;
 }): Promise<Uint8Array | null> {
   if (input.platform !== undefined && input.platform !== "darwin") return null;
+  if (!isHeicImageBytes(input.bytes)) return null;
   if (!(await isSipsAvailable())) return null;
   const tempDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-heic-"));
   try {
@@ -434,6 +439,15 @@ export async function prepareModelCompatibleImage(input: {
 
   if (input.bytes.byteLength === 0) {
     throw new ModelImageConversionError(`Failed to convert empty HEIC attachment '${input.name}'.`);
+  }
+
+  // Enforce ISO BMFF HEIC/HEIF container magic bytes before invoking native
+  // macOS ImageIO (`sips`) or libheif so non-HEIC files (e.g. PDF/TIFF/PSD)
+  // claiming `image/heic` are rejected consistently across platforms.
+  if (!isHeicImageBytes(input.bytes)) {
+    throw new ModelImageConversionError(
+      `HEIC attachment '${input.name}' does not have a valid HEIC/HEIF header.`,
+    );
   }
 
   try {

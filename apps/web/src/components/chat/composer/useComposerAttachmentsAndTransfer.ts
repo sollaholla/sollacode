@@ -530,9 +530,11 @@ export function useComposerAttachmentsAndTransfer(
           if (result.reason === "aborted") return;
           const displayName = file.name || "image";
           const detail =
-            result.reason === "too-large"
-              ? "could not be compressed below 2 MiB"
-              : "could not be read or decoded";
+            result.reason === "input-too-large"
+              ? "exceeds the 25 MiB limit"
+              : result.reason === "too-large"
+                ? "could not be compressed below 2 MiB"
+                : "could not be read or decoded";
           const failureMessage = `Image '${displayName}' ${detail}.`;
           toastManager.add({
             type: "error",

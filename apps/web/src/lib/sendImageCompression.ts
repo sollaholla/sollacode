@@ -51,7 +51,7 @@ export interface PreparedSendImage {
 
 export type PrepareSendImageResult =
   | { readonly ok: true; readonly image: PreparedSendImage }
-  | { readonly ok: false; readonly reason: "too-large" | "unreadable" };
+  | { readonly ok: false; readonly reason: "input-too-large" | "too-large" | "unreadable" };
 
 export interface PrepareImageForSendOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -190,7 +190,12 @@ export async function prepareImageForSend(
     if (!converted.ok) {
       return {
         ok: false,
-        reason: converted.reason === "too-large" ? "too-large" : "unreadable",
+        reason:
+          converted.reason === "input-too-large"
+            ? "input-too-large"
+            : converted.reason === "too-large"
+              ? "too-large"
+              : "unreadable",
       };
     }
     const next = await prepareImageForSend(converted.file, maxBytes, options);
@@ -355,9 +360,11 @@ export async function prepareImageAttachmentsForSend(
     const result = await prepareImageForSend(image.file, SEND_IMAGE_MAX_BYTES, options);
     if (!result.ok) {
       const detail =
-        result.reason === "too-large"
-          ? "could not be compressed below 2 MiB"
-          : "could not be read or decoded";
+        result.reason === "input-too-large"
+          ? "exceeds the 25 MiB limit"
+          : result.reason === "too-large"
+            ? "could not be compressed below 2 MiB"
+            : "could not be read or decoded";
       throw new SendImagePreparationError(`Image '${image.name}' ${detail}. It was not sent.`);
     }
     prepared.push(result.image);

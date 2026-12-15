@@ -129,6 +129,37 @@ describe("convertHeicImageFile", () => {
     expect(result.file.size).toBe(jpegBytes.byteLength);
   });
 
+  it("normalizes image/x-heic and image/x-heif to canonical Content-Type before POSTing", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => {
+        throw new Error("cannot decode");
+      }),
+    );
+    const seenContentTypes: string[] = [];
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string> | undefined;
+      seenContentTypes.push(headers?.["Content-Type"] ?? "");
+      return new Response(makeJpegBytes(), {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      });
+    });
+
+    const xHeic = await convertHeicImageFile(
+      new File([new Uint8Array(16).fill(1)], "photo.heic", { type: "image/x-heic" }),
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    const xHeif = await convertHeicImageFile(
+      new File([new Uint8Array(16).fill(1)], "photo.heif", { type: "image/x-heif-sequence" }),
+      { fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+
+    expect(xHeic.ok).toBe(true);
+    expect(xHeif.ok).toBe(true);
+    expect(seenContentTypes).toEqual(["image/heic", "image/heif"]);
+  });
+
   it("surfaces unreadable on 422 corrupt HEIC, empty files, or non-JPEG responses", async () => {
     vi.stubGlobal(
       "createImageBitmap",
@@ -179,18 +210,29 @@ describe("convertHeicImageFile", () => {
     const fetchImpl = vi.fn();
     expect(
       await convertHeicImageFile(oversized, { fetchImpl: fetchImpl as unknown as typeof fetch }),
-    ).toEqual({ ok: false, reason: "too-large" });
+    ).toEqual({ ok: false, reason: "input-too-large" });
     expect(fetchImpl).not.toHaveBeenCalled();
 
-    const http413 = await convertHeicImageFile(
+    const http413InputLimit = await convertHeicImageFile(
       new File([new Uint8Array([1, 2, 3])], "huge.heic", { type: "image/heic" }),
       {
         fetchImpl: vi.fn(
-          async () => new Response("Too large", { status: 413 }),
+          async () => new Response("Image exceeds the 25 MiB conversion limit.", { status: 413 }),
         ) as unknown as typeof fetch,
       },
     );
-    expect(http413).toEqual({ ok: false, reason: "too-large" });
+    expect(http413InputLimit).toEqual({ ok: false, reason: "input-too-large" });
+
+    const http413OutputLimit = await convertHeicImageFile(
+      new File([new Uint8Array([1, 2, 3])], "huge.heic", { type: "image/heic" }),
+      {
+        fetchImpl: vi.fn(
+          async () =>
+            new Response("Image 'huge.heic' could not be compressed below 2 MiB.", { status: 413 }),
+        ) as unknown as typeof fetch,
+      },
+    );
+    expect(http413OutputLimit).toEqual({ ok: false, reason: "too-large" });
 
     const controller = new AbortController();
     controller.abort();

@@ -85,6 +85,23 @@ describe("imageConversionRouteLayer", () => {
       expect(heifResponse.status).toBe(200);
       const heifOutput = new Uint8Array(await heifResponse.arrayBuffer());
       expect(Array.from(heifOutput.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+
+      // Vendor-prefixed image/x-heic and image/x-heif MIME types also succeed.
+      for (const mimeType of ["image/x-heic", "image/x-heif"]) {
+        const xResponse = await app.handler(
+          new Request(`http://studio.test${IMAGE_CONVERT_ROUTE_PATH}?name=legacy.heic`, {
+            method: "POST",
+            headers: {
+              "content-type": mimeType,
+              authorization: "Bearer test",
+            },
+            body: heicBytes,
+          }),
+        );
+        expect(xResponse.status, mimeType).toBe(200);
+        const xOutput = new Uint8Array(await xResponse.arrayBuffer());
+        expect(Array.from(xOutput.slice(0, 3))).toEqual([0xff, 0xd8, 0xff]);
+      }
     } finally {
       await app.dispose();
     }
@@ -108,6 +125,25 @@ describe("imageConversionRouteLayer", () => {
       );
       expect(corrupt.status).toBe(422);
       expect(await corrupt.text()).toContain("broken.heic");
+
+      // A PDF document disguised as image/heic must be rejected before native sips/PDFKit runs.
+      const minimalPdf = Buffer.from(
+        "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n190\n%%EOF\n",
+        "utf8",
+      );
+      const disguisedPdf = await app.handler(
+        new Request(`http://studio.test${IMAGE_CONVERT_ROUTE_PATH}?name=disguised.heic`, {
+          method: "POST",
+          headers: {
+            "content-type": "image/heic",
+            authorization: "Bearer test",
+          },
+          body: minimalPdf,
+        }),
+      );
+      expect(disguisedPdf.status).toBe(422);
+      expect(disguisedPdf.headers.get("cache-control")).toBe("no-store");
+      expect(disguisedPdf.headers.get("x-content-type-options")).toBe("nosniff");
 
       const empty = await app.handler(
         new Request(`http://studio.test${IMAGE_CONVERT_ROUTE_PATH}?name=empty.heic`, {

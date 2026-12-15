@@ -458,5 +458,16 @@ describe("HEIC/HEIF attachments", () => {
         "Image 'corrupt.heic' could not be read or decoded. It was not sent.",
       ),
     );
+
+    await expect(
+      prepareImageAttachmentsForSend(
+        [{ name: "massive.heic", file: makeFile(4_096, "image/heic", "massive.heic") }],
+        { convertHeic: async () => ({ ok: false, reason: "input-too-large" }) },
+      ),
+    ).rejects.toEqual(
+      new SendImagePreparationError(
+        "Image 'massive.heic' exceeds the 25 MiB limit. It was not sent.",
+      ),
+    );
   });
 });

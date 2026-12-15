@@ -335,9 +335,11 @@ export async function readImageFilesToUploads(
       const converted = await convert(rawFile);
       if (!converted.ok) {
         rejectedReason =
-          converted.reason === "too-large"
-            ? "Each image must be smaller than 2 MB."
-            : `Image '${rawFile.name.trim() || "image"}' could not be read or decoded.`;
+          converted.reason === "input-too-large"
+            ? "Each image must be smaller than 25 MiB."
+            : converted.reason === "too-large"
+              ? "Each image must be smaller than 2 MB."
+              : `Image '${rawFile.name.trim() || "image"}' could not be read or decoded.`;
         continue;
       }
       file = converted.file;

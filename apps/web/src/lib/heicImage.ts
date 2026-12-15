@@ -16,7 +16,10 @@ const HEIC_NATIVE_JPEG_QUALITY = 0.85;
 
 export type HeicConversionResult =
   | { readonly ok: true; readonly file: File }
-  | { readonly ok: false; readonly reason: "too-large" | "unreadable" | "aborted" };
+  | {
+      readonly ok: false;
+      readonly reason: "input-too-large" | "too-large" | "unreadable" | "aborted";
+    };
 
 export interface ConvertHeicImageOptions {
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -229,7 +232,7 @@ export async function convertHeicImageFile(
     return { ok: false, reason: "unreadable" };
   }
   if (file.size > IMAGE_CONVERT_MAX_INPUT_BYTES) {
-    return { ok: false, reason: "too-large" };
+    return { ok: false, reason: "input-too-large" };
   }
 
   const maxDimension = options?.maxDimension ?? HEIC_DEFAULT_MAX_DIMENSION;
@@ -266,8 +269,11 @@ export async function convertHeicImageFile(
       : { ok: false, reason: "unreadable" };
   }
 
-  const contentType = isHeicImageMimeType(file.type)
-    ? file.type.trim().toLowerCase()
+  const normalizedType = file.type.trim().toLowerCase();
+  const contentType = isHeicImageMimeType(normalizedType)
+    ? normalizedType.includes("heif")
+      ? "image/heif"
+      : "image/heic"
     : file.name.trim().toLowerCase().endsWith(".heif")
       ? "image/heif"
       : "image/heic";
@@ -305,7 +311,11 @@ export async function convertHeicImageFile(
   }
 
   if (response.status === 413) {
-    return { ok: false, reason: "too-large" };
+    const bodyText = await response.text().catch(() => "");
+    return {
+      ok: false,
+      reason: bodyText.includes("25 MiB") ? "input-too-large" : "too-large",
+    };
   }
   if (!response.ok) {
     return { ok: false, reason: "unreadable" };
