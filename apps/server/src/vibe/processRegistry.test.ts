@@ -846,6 +846,7 @@ it("strips stale launch credentials from an untracked chat", () => {
     SOLLA_JOB: "stale",
     SOLLA_JOB_FILE: "runner",
     SOLLA_JOB_ARGS: "unused",
+    SOLLA_KEEP: "stale",
   };
   ownedCommand({ command: "runner", args: [], shell: false }, env);
   assert.deepEqual(env, { SOLLA_THREAD_ID: "ordinary" });

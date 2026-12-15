@@ -4,8 +4,10 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeUtil from "node:util";
 import { spawnClaudeProcessGroup } from "../provider/claudeProcessGroup.ts";
 import { darwinBoot, verifyDarwinRoot, type JobOwner } from "./posixJobs.ts";
 import {
@@ -16,6 +18,7 @@ import {
   windowsJobHost,
   darwinJobHost,
 } from "./processHost.ts";
+import { powershell } from "./windowsJobs.ts";
 
 // The launcher exits before inspection. Only its detached child keeps stdout
 // open, so EOF is an exit receipt. The watchdog also bounds failed-test cleanup.
@@ -247,7 +250,7 @@ if (darwinJobHost) {
   });
 }
 
-if (windowsJobHost)
+if (windowsJobHost) {
   NodeTest.test(
     "a Windows wrapper held before assignment cannot launch after revocation",
     {
@@ -312,3 +315,183 @@ if (windowsJobHost)
       }
     },
   );
+
+  NodeTest.test(
+    "a Windows wrapper revoked at assigned terminates its suspended child before execution",
+    {
+      timeout: 45000,
+    },
+    async (t) => {
+      const owner: JobOwner = {
+        thread_id: "vibe-item:assigned-barrier",
+        token: NodeCrypto.randomBytes(16).toString("hex"),
+      };
+      const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
+      const assigned = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<boolean>();
+      await bindProcessSession(owner.thread_id, owner.token, async (phase, pid, birth) => {
+        if (phase === "pending") {
+          owner.launcher = pid + ":" + birth;
+          return true;
+        }
+        if (phase === "assigned") {
+          assigned.resolve();
+          return resume.promise;
+        }
+        return false;
+      });
+      const command = ownedCommand(
+        {
+          command: process.execPath,
+          args: ["-e", "console.log('unexpected provider start')"],
+          shell: false,
+        },
+        env,
+      );
+      const wrapper = NodeChildProcess.spawn(command.command, command.args, {
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      let output = false;
+      wrapper.stdout.on("data", () => {
+        output = true;
+      });
+      const ended = new Promise<number | null>((resolve, reject) => {
+        wrapper.once("error", reject);
+        wrapper.once("close", resolve);
+      });
+      try {
+        await Promise.race([
+          assigned.promise,
+          ended.then(() => {
+            throw Error("Exited before assigned barrier");
+          }),
+        ]);
+        const live = (await processHost.inspect([owner])).get(owner.token) ?? [];
+        // Both the pending wrapper and the suspended assigned child are observable.
+        NodeAssert.ok(live.some((p) => p.pid === wrapper.pid));
+        NodeAssert.ok(live.some((p) => p.pid !== wrapper.pid));
+        forgetProcessSession(owner.thread_id, owner.token);
+        resume.resolve(true);
+        NodeAssert.notEqual(await ended, 0);
+        NodeAssert.equal(output, false);
+        owner.launcher = null;
+        NodeAssert.equal((await processHost.inspect([owner])).size, 0);
+        t.diagnostic(
+          "Suspended child observed in job at assigned barrier. Revocation terminated it before resume.",
+        );
+      } finally {
+        forgetProcessSession(owner.thread_id, owner.token);
+        resume.resolve(false);
+        if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill();
+      }
+    },
+  );
+
+  NodeTest.test(
+    "releases the Windows job keeper after detached descendants exit naturally",
+    {
+      timeout: 45000,
+    },
+    async (t) => {
+      const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-keeper-"));
+      const trigger = NodePath.join(dir, "done");
+      const owner: JobOwner = {
+        thread_id: "vibe-item:keeper-release",
+        token: NodeCrypto.randomBytes(16).toString("hex"),
+      };
+      const waitScript = `
+        const fs = require("node:fs");
+        const trigger = ${JSON.stringify(trigger)};
+        const watcher = fs.watch(${JSON.stringify(dir)}, () => {
+          if (fs.existsSync(trigger)) { watcher.close(); process.exit(0); }
+        });
+        process.stdout.write(String(process.pid));
+        if (fs.existsSync(trigger)) { watcher.close(); process.exit(0); }
+        setTimeout(() => process.exit(2), 60000);
+      `;
+      const spawnDetached = `
+        const { spawn } = require("node:child_process");
+        const child = spawn(process.execPath, ["-e", ${JSON.stringify(waitScript)}],
+          { detached: true, windowsHide: true, stdio: ["ignore", process.stdout, "inherit"] });
+        child.unref();
+      `;
+      await bindProcessSession(owner.thread_id, owner.token, async (phase, pid, birth) => {
+        if (phase === "pending") owner.launcher = pid + ":" + birth;
+        if (phase === "assigned") {
+          if (owner.launcher !== pid + ":" + birth) return false;
+          owner.launcher = null;
+        }
+        return true;
+      });
+      const env = { ...process.env, SOLLA_THREAD_ID: owner.thread_id };
+      const command = ownedCommand(
+        { command: process.execPath, args: ["-e", spawnDetached], shell: false },
+        env,
+      );
+      let childPid = 0;
+      try {
+        const parent = NodeChildProcess.spawn(command.command, command.args, {
+          env,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "inherit"],
+        });
+        const ended = new Promise<void>((resolve, reject) => {
+          parent.stdout.once("end", resolve);
+          parent.stdout.once("error", reject);
+        });
+        const [exit, pid] = await Promise.all([
+          new Promise<number | null>((resolve, reject) => {
+            parent.once("exit", resolve);
+            parent.once("error", reject);
+          }),
+          new Promise<number>((resolve, reject) => {
+            parent.stdout.once("data", (data: Buffer) => resolve(Number(data.toString().trim())));
+            parent.stdout.once("end", () => reject(Error("Missing detached child")));
+          }),
+        ]);
+        NodeAssert.equal(exit, 0);
+        childPid = pid;
+        forgetProcessSession(owner.thread_id, owner.token);
+
+        const before = (await processHost.inspect([owner])).get(owner.token) ?? [];
+        NodeAssert.deepEqual(
+          before.map((p) => p.pid),
+          [childPid],
+        );
+
+        await NodeFSP.writeFile(trigger, "");
+        await ended;
+
+        // Wait boundedly in one PowerShell call for the detached keeper to close
+        // Local\SollaVibeKeep-<token> and exit after the last job member exits.
+        const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
+          powershell,
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `$ProgressPreference='SilentlyContinue'; $state='open'; for ($i=0; $i -lt 100; $i++) { $e=$null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\\SollaVibeKeep-${owner.token}', [ref]$e)) { $e.Dispose(); Start-Sleep -Milliseconds 50 } else { $state='gone'; break } }; $state`,
+          ],
+          { windowsHide: true, timeout: 15000, encoding: "utf8" },
+        );
+        NodeAssert.equal(stdout.trim(), "gone");
+        NodeAssert.equal((await processHost.inspect([owner])).size, 0);
+        t.diagnostic(
+          "Keeper released job marker and exited after detached child exited naturally.",
+        );
+      } finally {
+        forgetProcessSession(owner.thread_id, owner.token);
+        if (childPid > 1) {
+          try {
+            process.kill(childPid);
+          } catch {
+            // Already exited.
+          }
+        }
+        await NodeFSP.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      }
+    },
+  );
+}
