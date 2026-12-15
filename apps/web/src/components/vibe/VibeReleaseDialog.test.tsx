@@ -704,10 +704,11 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(document.body.textContent).toContain("Timeout reaching staging");
       expect(document.body.textContent).toContain("Smoke check failed");
       expect(document.body.textContent).toContain("Deploy started");
-      // What the restart ended is shown beside the running deploy.
+      // Running Vibe work at deploy start is shown beside the running deploy without claiming it restarts Solla.
       expect(document.body.textContent).toContain(
-        "Started after the 30-min wait ran out with 1 running Vibe job. They end if this deploy restarts Solla.",
+        "Started after the 30-min wait ran out with 1 Vibe job still running.",
       );
+      expect(document.body.textContent).not.toContain("restarts Solla");
       expect(
         document.body.querySelector("[aria-label='Running Vibe work']")?.textContent,
       ).toContain("Builder · Release build · background task Unity batch build");
@@ -771,7 +772,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(wait.value).toBe("0");
       expect(wait.max).toBe("120");
       expect(wait.getAttribute("aria-describedby")).toBeTruthy();
-      expect(tabPanel?.textContent).toContain("Off: deploys install at once.");
+      expect(tabPanel?.textContent).toContain("Off: deploys start at once.");
       await act(async () => {
         wait.value = "30";
         wait.form!.requestSubmit();
@@ -2510,7 +2511,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         );
         const drain = () => document.querySelector<HTMLElement>("[aria-label='Running Vibe work']");
         expect(document.body.textContent).toContain(
-          "Waiting for 2 running Vibe jobs before installing (up to 30 min)",
+          "Waiting for 2 running Vibe jobs before deploying (up to 30 min)",
         );
         expect(drain()?.textContent).toContain("detached process Unity.exe (48213)");
         const deploySettingsToggle = Array.from(
@@ -2523,9 +2524,11 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         }
         const wait = document.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
         expect(wait.value).toBe("30");
-        expect(
-          document.getElementById(wait.getAttribute("aria-describedby")!)?.textContent,
-        ).toContain("wait up to 30 min");
+        const waitHelp = document.getElementById(
+          wait.getAttribute("aria-describedby")!,
+        )?.textContent;
+        expect(waitHelp).toContain("Before a deploy starts, wait up to 30 min");
+        expect(waitHelp).not.toContain("restarts Solla");
         if (inBrowser) {
           const { page } = await import("vite-plus/test/browser");
           for (const dark of [false, true]) {
@@ -2556,6 +2559,102 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           }
           document.documentElement.classList.remove("dark");
         }
+      } finally {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    },
+  );
+
+  defineTest(
+    "describes off-mode running Vibe jobs without claiming a deploy restarts Solla",
+    async () => {
+      const startedWithTwo: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "started-off-two" as VibeReleaseId,
+        releaseVersion: "v2.2.0",
+        deployStatus: "running",
+        deployError: null,
+        deploySummary: null,
+        deployDrain: {
+          state: "off",
+          minutes: 0,
+          startedAt: "2026-12-14T03:00:00.000Z",
+          until: null,
+          notifiedThreadIds: [],
+          entries: [
+            {
+              threadId: "vibe-review:rev-1" as ThreadId,
+              role: "Reviewer",
+              projectId: PROJECT_ID,
+              itemId: "item-1" as VibeItemId,
+              itemTitle: "Prepare release checklist",
+              kind: "background-task",
+              label: "Run browser smoke check",
+              startedAt: "2026-12-14T02:50:00.000Z",
+            },
+            {
+              threadId: "vibe-item:build-2" as ThreadId,
+              role: "Builder",
+              projectId: PROJECT_ID,
+              itemId: "item-2" as VibeItemId,
+              itemTitle: "Fix edge rendering artifacts",
+              kind: "background-task",
+              label: "Run regression suite",
+              startedAt: "2026-12-14T02:51:00.000Z",
+            },
+          ],
+        },
+      };
+      fixture.previewResult = AsyncResult.success({
+        ...makePreview(""),
+        recentReleases: [startedWithTwo],
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      try {
+        await act(async () =>
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+                deployQueuePolicy="newest"
+                preInstallDrainMinutes={0}
+                deployPrompt="Run deploy verification."
+                recentReleases={[startedWithTwo]}
+                activeDeployTotal={1}
+              />
+            </TooltipProvider>,
+          ),
+        );
+        expect(document.body.textContent).toContain(
+          "2 Vibe jobs were running when this deploy started.",
+        );
+        expect(document.body.textContent).not.toContain("restarts Solla");
+        const deploySettingsToggle = Array.from(
+          document.querySelectorAll<HTMLButtonElement>(
+            '[data-slot="deploy-settings"] > button[aria-expanded]',
+          ),
+        )[0];
+        if (deploySettingsToggle?.getAttribute("aria-expanded") === "false") {
+          await act(async () => deploySettingsToggle.click());
+        }
+        const wait = document.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
+        const waitHelp = document.getElementById(
+          wait.getAttribute("aria-describedby")!,
+        )?.textContent;
+        expect(waitHelp).toContain("Off: deploys start at once.");
+        expect(waitHelp).not.toContain("restarts Solla");
       } finally {
         await act(async () => {
           root.unmount();

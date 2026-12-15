@@ -7059,7 +7059,7 @@ export const make = Effect.gen(function* () {
   const restartImpactNow = (nowMs: number) =>
     liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
 
-  /** Tells each chat in `entries` that a restart is pending. Best effort, never retried. */
+  /** Tells each chat in `entries` that a deploy is pending or starting. Best effort, never retried. */
   const notifyRestartPending = Effect.fn("VibeScheduler.notifyRestartPending")(function* (
     threadIds: ReadonlyArray<ThreadId>,
     entries: ReadonlyArray<VibeRestartImpactEntry>,
@@ -7110,9 +7110,10 @@ export const make = Effect.gen(function* () {
    */
   /**
    * A deploy that would start now still waits while another project on this
-   * host is draining, since its restart would end that work too. Only up to
-   * that drain's own bound, and only while something is running. The other
-   * project's gate tells the chats; this one only shows the wait.
+   * host is draining, since overlapping deploys on the host could disrupt that
+   * work too. Only up to that drain's own bound, and only while something is
+   * running. The other project's gate tells the chats; this one only shows the
+   * wait.
    */
   const waitForOtherDrain = Effect.fn("VibeScheduler.waitForOtherDrain")(function* (
     release: VibeReleaseRecord,
@@ -7254,7 +7255,8 @@ export const make = Effect.gen(function* () {
 
   /**
    * After a deploy started at the drain bound: notes on each affected item
-   * name what the restart ends, and each chat learns to rerun it afterwards.
+   * name what was still running, and each chat is notified that the deploy is
+   * starting.
    */
   const markDrainInterrupted = Effect.fn("VibeScheduler.markDrainInterrupted")(function* (
     release: VibeReleaseRecord,
@@ -7272,7 +7274,7 @@ export const make = Effect.gen(function* () {
       yield* note(
         item,
         clip(
-          `The deploy of ${label} restarts Solla after the ${drain.minutes}-minute pre-install drain ran out. Still running, so ended by the restart: ${lines.join("; ")}. Resume: rerun these after the restart.`,
+          `The deploy of ${label} started after the ${drain.minutes}-minute pre-install drain ran out. Still running when the deploy started: ${lines.join("; ")}. If the deploy interrupted them, check their results and rerun what is missing.`,
           VIBE_NOTE_MAX_LENGTH,
         ),
       );
@@ -7295,13 +7297,13 @@ export const make = Effect.gen(function* () {
     );
     switch (drain.state) {
       case "off":
-        return "off; installed without waiting.";
+        return "off; started without waiting.";
       case "cleared":
-        return `on (${drain.minutes} min); nothing left running, installing now.`;
+        return `on (${drain.minutes} min); nothing left running, starting now.`;
       case "bound":
-        return `on (${drain.minutes} min); waited ${waited} min, the bound ran out, so the work below ends with the restart.`;
+        return `on (${drain.minutes} min); waited ${waited} min, the bound ran out with the work below still running.`;
       case "unavailable":
-        return "could not read running Vibe work; installed without waiting.";
+        return "could not read running Vibe work; started without waiting.";
       case "waiting":
         return null;
     }

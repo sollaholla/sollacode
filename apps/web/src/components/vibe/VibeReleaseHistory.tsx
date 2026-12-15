@@ -664,14 +664,14 @@ const drainHeadline = (drain: VibeDeployDrain) => {
   const jobs = `${count} running Vibe ${count === 1 ? "job" : "jobs"}`;
   switch (drain.state) {
     case "waiting":
-      return `Waiting for ${jobs} before installing (up to ${drain.minutes} min)`;
+      return `Waiting for ${jobs} before deploying (up to ${drain.minutes} min)`;
     case "cleared":
       return "Started after running Vibe work finished";
     case "bound":
-      return `Started after the ${drain.minutes}-min wait ran out with ${jobs}. They end if this deploy restarts Solla`;
+      return `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running`;
     case "off":
       return count > 0
-        ? `${count === 1 ? "1 Vibe job was" : `${count} Vibe jobs were`} running when this deploy started. They end if it restarts Solla`
+        ? `${count === 1 ? "1 Vibe job was" : `${count} Vibe jobs were`} running when this deploy started`
         : "No Vibe work was running when this deploy started";
     case "unavailable":
       return "Started without waiting: running Vibe work could not be read";
@@ -689,7 +689,7 @@ function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number
   });
 }
 
-/** What the pre-install drain waited on, or what the restart ended. */
+/** What the pre-install drain waited on, or what was running when the deploy started. */
 function DeployDrainDetails({
   drain,
   onOpenThread,
