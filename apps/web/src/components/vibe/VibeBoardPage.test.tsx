@@ -5738,6 +5738,141 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("lets the user inspect and discard an orphaned worktree with Git index flags instead of showing a dead end", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const payload = args as
+        | {
+            readonly input?: {
+              readonly dryRun?: boolean;
+              readonly forceRemovePaths?: string[];
+              readonly discardTokens?: string[];
+            };
+          }
+        | undefined;
+      if (payload?.input?.forceRemovePaths?.length) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 1,
+            removedBranches: 1,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+            usage: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          freeBytes: 80 * 1024 ** 3,
+          usage: [
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              title: null,
+              bytes: 5 * 1024 ** 3,
+              state: "review" as const,
+            },
+          ],
+          keptDetails: [
+            {
+              itemId: null,
+              deletedItemId: "deleted-flagged",
+              deletedCheckoutId: "chk-flagged",
+              keepWorktree: false,
+              discardable: true,
+              discardToken: "token-flagged-1234",
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              branch: "vibe/flagged-orphan-1234abcd",
+              mergedCommit: null,
+              reason: "remove-failed" as const,
+              detail:
+                "Git index flags (assume-unchanged on 1 file) hide working-tree edits from automatic cleanup.",
+              removableCleanly: false,
+              dirtyFiles: ["Assume-unchanged · app.txt"],
+              dirtyFileCount: 1,
+            },
+          ],
+        },
+      };
+    });
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("1 flagged file");
+      expect(dialog!.textContent).toContain("assume-unchanged on 1 file");
+      expect(dialog!.textContent).toContain("Assume-unchanged · app.txt");
+      expect(dialog!.textContent).toContain("Review");
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+
+      expect(dialog!.textContent).toContain(
+        "Git index flags, submodules, or unfinished Git metadata may hide local changes",
+      );
+
+      const confirmBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Confirm discard",
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          discardTokens: ["token-flagged-1234"],
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest.runIf(inBrowser).each([false, true])(
     "keeps mobile board controls grouped with long titles and active badges (host vitals and terminal: %s)",
     async (withVitals) => {
@@ -8756,6 +8891,186 @@ describe("VibeBoardPage", () => {
         (el) => el.textContent,
       );
       expect(statuses.some((text) => text?.includes("Steering note saved for start"))).toBe(true);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("blocks drag-to-Done, mobile Accept actions, and closes open Done-drop confirmation for merging and mergePriority items", async () => {
+    fixture.noopCommand.mockClear();
+
+    const priorityWorking: VibeItem = {
+      ...makeItem("item-priority-working", "working"),
+      title: "Priority working blocker",
+      mergePriority: true,
+    };
+    const priorityReviewing: VibeItem = {
+      ...makeItem("item-priority-reviewing", "reviewing"),
+      title: "Priority reviewing blocker",
+      mergePriority: true,
+    };
+    const priorityNeedsYou: VibeItem = {
+      ...makeItem("item-priority-needs-you", "needs-you"),
+      title: "Priority needs-you blocker",
+      mergePriority: true,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging ticket",
+      mergePriority: false,
+    };
+    const eligibleNeedsYou: VibeItem = {
+      ...makeItem("item-eligible-needs-you", "needs-you"),
+      title: "Eligible needs-you ticket",
+      mergePriority: false,
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const reviewForEligible: VibeReview = {
+      reviewId: "review-eligible-2" as VibeReview["reviewId"],
+      itemId: eligibleNeedsYou.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:eligible:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "Code", grade: "B+", findings: "Close." }],
+      summary: "Minor polish left.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        items: [
+          priorityWorking,
+          priorityReviewing,
+          priorityNeedsYou,
+          mergingItem,
+          eligibleNeedsYou,
+        ],
+        reviews: [reviewForEligible],
+      }),
+      usesWorktrees: true,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Active mergePriority items can only drag to Queue (not Done).
+      const workingHandle = container.querySelector(
+        'button[aria-label="Drag Priority working blocker to Queue"]',
+      );
+      expect(workingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority working blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      const reviewingHandle = container.querySelector(
+        'button[aria-label="Drag Priority reviewing blocker to Queue"]',
+      );
+      expect(reviewingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority reviewing blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      // Needs-you mergePriority item has no drag-to-Done handle and no mobile Accept action menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Priority needs-you blocker"]'),
+      ).toBeNull();
+
+      // Merging item has no drag handle or move/accept menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Currently merging ticket to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Currently merging ticket"]'),
+      ).toBeNull();
+
+      // Mobile actions menu on priorityWorking omits "Accept as Done…".
+      const priorityWorkingMenuBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Priority working blocker"]',
+      );
+      expect(priorityWorkingMenuBtn).not.toBeNull();
+      await act(async () => priorityWorkingMenuBtn!.click());
+      const menuLabels = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent ?? "");
+      expect(menuLabels.some((label) => label.includes("Stop & return to queue"))).toBe(true);
+      expect(menuLabels.some((label) => label.includes("Accept as Done"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+
+      // Open the Accept confirmation dialog for the eligible item, then transition it into
+      // mergePriority=true (and later status="merging") -> confirmation closes automatically.
+      for (const transition of [
+        { mergePriority: true },
+        { status: "merging" as const, mergePriority: false },
+      ]) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [eligibleNeedsYou],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        const eligibleMenuBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder or move Eligible needs-you ticket"]',
+        );
+        expect(eligibleMenuBtn).not.toBeNull();
+        await act(async () => eligibleMenuBtn!.click());
+        const acceptMenuItem = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes("Accept as Done"));
+        expect(acceptMenuItem).toBeDefined();
+        await act(async () => acceptMenuItem!.click());
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(true);
+
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...eligibleNeedsYou, ...transition }],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(false);
+      }
+
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
     } finally {
       await unmount();
       container.remove();

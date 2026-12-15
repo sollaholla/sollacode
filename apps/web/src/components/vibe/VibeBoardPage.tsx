@@ -77,6 +77,7 @@ import {
   formatVibePriorityBlockerRefusal,
   formatVibeReleaseDeployLabel,
   formatVibeResourceWaitLabel,
+  getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
   isVibeItemAcceptHeld,
@@ -2611,6 +2612,19 @@ export function VibeBoardPage({
     (item: VibeItem) => canAcceptVibeItem(item) && !isVibeItemAcceptHeld(item, acceptHoldMessage),
     [acceptHoldMessage],
   );
+  const pendingDoneDropTarget = useMemo(() => {
+    if (pendingDoneDropItem === null) return null;
+    const live = snapshot?.items.find((entry) => entry.itemId === pendingDoneDropItem.itemId);
+    if (snapshot && !live) return null;
+    const resolved = live ?? pendingDoneDropItem;
+    return canAcceptVibeItem(resolved) ? resolved : null;
+  }, [pendingDoneDropItem, snapshot]);
+
+  useEffect(() => {
+    if (pendingDoneDropItem !== null && pendingDoneDropTarget === null) {
+      setPendingDoneDropItem(null);
+    }
+  }, [pendingDoneDropItem, pendingDoneDropTarget]);
 
   const draggingItem = useMemo(
     () =>
@@ -6991,6 +7005,9 @@ export function VibeBoardPage({
               const files = entry.ignoredFileCount
                 ? "local files, including ignored files and directories"
                 : "local files";
+              if (entry.reason === "remove-failed") {
+                return "Discard this worktree? Git index flags, submodules, or unfinished Git metadata may hide local changes that will be lost. This cannot be undone.";
+              }
               if (entry.reason === "unmerged-commits") {
                 return entry.dirtyFileCount
                   ? `Discard this worktree? You will lose its unmerged commits and ${files}. This cannot be undone.`
@@ -7432,15 +7449,12 @@ export function VibeBoardPage({
       ) : null}
 
       <Dialog
-        open={pendingDoneDropItem !== null}
+        open={pendingDoneDropTarget !== null}
         onOpenChange={(open) => !open && setPendingDoneDropItem(null)}
       >
         <DialogContent className="sm:max-w-md">
           {(() => {
-            const targetItem = pendingDoneDropItem
-              ? (snapshot?.items.find((entry) => entry.itemId === pendingDoneDropItem.itemId) ??
-                pendingDoneDropItem)
-              : null;
+            const targetItem = pendingDoneDropTarget;
             if (!targetItem) return null;
             const graded = latestAcceptableVibeReview(
               targetItem,
@@ -7518,8 +7532,18 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={acceptingDoneDrop || dropAcceptHeld}
+                    disabled={acceptingDoneDrop || dropAcceptHeld || !canAcceptVibeItem(targetItem)}
                     onClick={async () => {
+                      const ineligibilityReason = getVibeItemAcceptIneligibilityReason(targetItem);
+                      if (ineligibilityReason !== null) {
+                        setPendingDoneDropItem(null);
+                        toastManager.add({
+                          type: "error",
+                          title: "Could not accept item",
+                          description: ineligibilityReason,
+                        });
+                        return;
+                      }
                       setAcceptingDoneDrop(true);
                       try {
                         const result = await acceptItem({

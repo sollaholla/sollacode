@@ -25,6 +25,7 @@ import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
   formatVibeResourceWaitLabel,
+  getVibeItemAcceptIneligibilityReason,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
   isVibeReviewAcceptable,
@@ -1186,16 +1187,18 @@ export function VibeItemDetailPanel({
     [item, reviews],
   );
 
+  const effectivePendingAcceptReview =
+    pendingAcceptReview !== null &&
+    canAcceptAsIs &&
+    (pendingAcceptReview === "latest" || isVibeReviewAcceptable(item, pendingAcceptReview))
+      ? pendingAcceptReview
+      : null;
+
   useEffect(() => {
-    if (pendingAcceptReview === null) return;
-    if (!canAcceptAsIs) {
-      setPendingAcceptReview(null);
-      return;
-    }
-    if (pendingAcceptReview !== "latest" && !isVibeReviewAcceptable(item, pendingAcceptReview)) {
+    if (pendingAcceptReview !== null && effectivePendingAcceptReview === null) {
       setPendingAcceptReview(null);
     }
-  }, [canAcceptAsIs, item, pendingAcceptReview]);
+  }, [effectivePendingAcceptReview, pendingAcceptReview]);
 
   async function handleStartNow(replaceItem?: Pick<VibeItem, "itemId" | "title">) {
     if (activationHold) return;
@@ -1231,6 +1234,12 @@ export function VibeItemDetailPanel({
   }
 
   async function handleConfirmAccept(target: VibeReview | "latest") {
+    const ineligibilityReason = getVibeItemAcceptIneligibilityReason(item);
+    if (ineligibilityReason !== null) {
+      setPendingAcceptReview(null);
+      setError(ineligibilityReason);
+      return;
+    }
     const review = target === "latest" ? latestAcceptableReview : target;
     if (review !== null && !isVibeReviewAcceptable(item, review)) {
       setPendingAcceptReview(null);
@@ -3059,13 +3068,16 @@ export function VibeItemDetailPanel({
       </Surface>
 
       <Dialog
-        open={pendingAcceptReview !== null}
+        open={effectivePendingAcceptReview !== null}
         onOpenChange={(open) => !open && setPendingAcceptReview(null)}
       >
         <DialogContent className="sm:max-w-md">
           {(() => {
+            if (effectivePendingAcceptReview === null) return null;
             const target =
-              pendingAcceptReview === "latest" ? latestAcceptableReview : pendingAcceptReview;
+              effectivePendingAcceptReview === "latest"
+                ? latestAcceptableReview
+                : effectivePendingAcceptReview;
             const lowest = target ? lowestVibeGrade(target.grades) : null;
             const outcome = describeVibeAcceptOutcome({
               item,
@@ -3130,9 +3142,10 @@ export function VibeItemDetailPanel({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={saving || acceptHeld}
+                    disabled={saving || acceptHeld || !canAcceptAsIs}
                     onClick={() =>
-                      pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
+                      effectivePendingAcceptReview !== null &&
+                      void handleConfirmAccept(effectivePendingAcceptReview)
                     }
                   >
                     <CheckCircle2Icon className="size-3.5" aria-hidden="true" />

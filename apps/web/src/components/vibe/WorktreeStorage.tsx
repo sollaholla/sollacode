@@ -212,6 +212,12 @@ export function WorktreeRow({
   const remaining =
     Math.max(detail?.dirtyFileCount ?? 0, detail?.dirtyFiles?.length ?? 0) - sample.length;
   const ignoredOnly = detail?.ignoredFileCount && detail.ignoredFileCount === detail.dirtyFileCount;
+  const flaggedOnly =
+    detail?.reason === "remove-failed" &&
+    !!detail.dirtyFiles?.length &&
+    detail.dirtyFiles.every(
+      (file) => file.startsWith("Assume-unchanged · ") || file.startsWith("Skip-worktree · "),
+    );
   return (
     <details
       role="group"
@@ -245,7 +251,8 @@ export function WorktreeRow({
             ) : null}
             {detail?.dirtyFileCount ? (
               <span>
-                {detail.dirtyFileCount.toLocaleString()} {ignoredOnly ? "ignored" : "local"}{" "}
+                {detail.dirtyFileCount.toLocaleString()}{" "}
+                {ignoredOnly ? "ignored" : flaggedOnly ? "flagged" : "local"}{" "}
                 {detail.dirtyFileCount === 1 ? "file" : "files"}
               </span>
             ) : null}

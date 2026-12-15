@@ -551,7 +551,10 @@ export function vibeReviewPasses(
 export type VibeReviewAcceptabilityItem = Pick<
   VibeItem,
   "reviewInvalidatedThroughRound" | "deployRecovery"
->;
+> & {
+  readonly status?: VibeItemStatus | undefined;
+  readonly mergePriority?: boolean | undefined;
+};
 
 export type VibeReviewAcceptabilityReview = Pick<
   VibeReview,
@@ -580,13 +583,17 @@ export function isVibeReviewInvalidatedForAccept(
 
 /**
  * True when a review round is a completed, graded review that can be accepted
- * as the item's snapshot (not running/paused/invalid, and not invalidated by a
- * subsequent merge conflict or deployment error).
+ * as the item's snapshot (not running/paused/invalid, not on a merging or
+ * merge-priority item, and not invalidated by a subsequent merge conflict,
+ * release rejection, or deployment error).
  */
 export function isVibeReviewAcceptable(
   item: VibeReviewAcceptabilityItem,
   review: VibeReviewAcceptabilityReview,
 ): boolean {
+  if (item.status === "merging" || item.mergePriority === true) {
+    return false;
+  }
   return (
     review.grades.length > 0 &&
     review.status !== "running" &&
@@ -739,7 +746,13 @@ export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" |
 
 export type VibeItemAcceptEligibilityInput = Pick<
   VibeItem,
-  "status" | "attention" | "deployRecovery" | "reviewRound" | "submittedSummary" | "worktreePath"
+  | "status"
+  | "attention"
+  | "deployRecovery"
+  | "reviewRound"
+  | "submittedSummary"
+  | "worktreePath"
+  | "mergePriority"
 >;
 
 /**
@@ -771,6 +784,9 @@ export function getVibeItemAcceptIneligibilityReason(
   }
   if (item.status === "ready-to-release") {
     return "This item is already staged in Release. Approve & Ship it from Release instead.";
+  }
+  if (item.mergePriority) {
+    return "This item is fixing a merge-priority blocker and cannot be accepted until it passes review and finishes merging.";
   }
   if (item.status === "queued") {
     return "Queued items have not started yet. Start the item first.";
