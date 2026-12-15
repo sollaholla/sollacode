@@ -205,6 +205,7 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
               checkpointStatus: null,
               checkpointFiles: [],
             });
+            yield* refreshPendingUserInputSummary(event.payload.threadId);
           }
           return;
         }
@@ -272,6 +273,7 @@ export function makeTurnAndSessionProjectors(ctx: ProjectionPipelineContext) {
               checkpointStatus: null,
               checkpointFiles: [],
             });
+            yield* refreshPendingUserInputSummary(event.payload.threadId);
           }
           return;
         }

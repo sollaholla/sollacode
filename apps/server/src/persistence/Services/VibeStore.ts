@@ -40,6 +40,7 @@ import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import type { OpenUserInputRequest } from "../../agentMode/openUserInputRequests.ts";
 import type { ProjectionRepositoryError } from "../Errors.ts";
 
 /**
@@ -727,15 +728,28 @@ export interface VibeStoreShape {
     threadId: ThreadId,
     itemId: VibeItemId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
-  /** Follow only Agent continuations rooted at this builder turn. */
+  /**
+   * Follow Agent continuations, owner-question responses, and inline steers
+   * rooted at this builder turn.
+   */
   readonly getBuilderContinuation: (input: {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;
     readonly since: string;
+    readonly itemId?: VibeItemId;
   }) => Effect.Effect<
     Option.Option<{ readonly turnId: TurnId; readonly state: string }>,
     ProjectionRepositoryError
   >;
+  /** Open `user-input.requested` cards for one Vibe thread, oldest first. */
+  readonly listOpenUserInputRequests: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<OpenUserInputRequest>, ProjectionRepositoryError>;
+  /** Whether a direct human reply (not an automated Vibe/agent-loop prompt) arrived strictly after `since`. */
+  readonly hasHumanReplyAfter: (input: {
+    readonly threadId: ThreadId;
+    readonly since: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
   /** The newest finished assistant message in the thread at or after `since`. */
   readonly latestAssistantMessage: (input: {
     readonly turnId?: TurnId;

@@ -226,6 +226,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import { isChatReplySupersedeableUserInputRequestId } from "../agentMode/openUserInputRequests.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
@@ -6684,29 +6685,47 @@ export const make = Effect.gen(function* () {
             detail: "Orchestration engine is unavailable on this host.",
           });
         }
-        const workerThreadId = item.workerThreadId;
-        if (workerThreadId === null) {
+        const isOwnerQuestion =
+          item.status === "needs-you" && item.attention?.kind === "owner-question";
+        let parkedReview: VibeReviewRecord | null = null;
+        let targetThreadId = item.workerThreadId;
+        let roleLabel: "builder" | "advisor" | "reviewer" = "builder";
+        if (isOwnerQuestion && item.activeReviewId !== null) {
+          const activeReview = yield* store
+            .getReview(VibeReviewId.make(item.activeReviewId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+          if (Option.isSome(activeReview) && isOwnerQuestionReview(item, activeReview.value)) {
+            parkedReview = activeReview.value;
+            targetThreadId = activeReview.value.reviewerThreadId;
+            roleLabel = "reviewer";
+          }
+        } else if (isOwnerQuestion && item.advisorThreadId !== null) {
+          targetThreadId = item.advisorThreadId;
+          roleLabel = "advisor";
+        }
+        if (targetThreadId === null) {
           return yield* new VibeInvalidRequestError({
             detail: "This item does not have a worker chat yet.",
           });
         }
-        const shell = yield* projections.getThreadShellById(workerThreadId).pipe(
+        const chatErrorRole = roleLabel === "builder" ? "worker" : roleLabel;
+        const shell = yield* projections.getThreadShellById(targetThreadId).pipe(
           Effect.mapError(
             (error) =>
               new VibeOperationError({
-                operation: "reading the worker chat",
+                operation: `reading the ${chatErrorRole} chat`,
                 detail: error instanceof Error ? error.message : String(error),
               }),
           ),
         );
         if (Option.isNone(shell)) {
           return yield* new VibeInvalidRequestError({
-            detail: "This item's worker chat is no longer available.",
+            detail: `This item's ${chatErrorRole} chat is no longer available.`,
           });
         }
         if (shell.value.archivedAt !== null) {
           return yield* new VibeInvalidRequestError({
-            detail: "This item's worker chat is archived. Unarchive it or retry the item first.",
+            detail: `This item's ${chatErrorRole} chat is archived. Unarchive it or retry the item first.`,
           });
         }
 
@@ -6717,7 +6736,7 @@ export const make = Effect.gen(function* () {
           .dispatch({
             type: "thread.turn.start",
             commandId: CommandId.make(`vibe-steer:${messageId}`),
-            threadId: workerThreadId,
+            threadId: targetThreadId,
             message: {
               messageId,
               role: "user",
@@ -6747,18 +6766,57 @@ export const make = Effect.gen(function* () {
                 ),
             }),
           );
+        let nextItem = item;
+        if (isOwnerQuestion) {
+          const openRequests = yield* store
+            .listOpenUserInputRequests(targetThreadId)
+            .pipe(Effect.orElseSucceed(() => []));
+          const canClearOwnerQuestion = openRequests.every((entry) =>
+            isChatReplySupersedeableUserInputRequestId(entry.requestId),
+          );
+          if (canClearOwnerQuestion) {
+            const gate = yield* activationGate(item.projectId);
+            if (!gate.pendingInterrupts) {
+              if (parkedReview !== null) {
+                const reopened = yield* store
+                  .withTransaction(reopenOwnerQuestionReview(store, item, parkedReview, now))
+                  .pipe(Effect.mapError(storeFailure("reopening the review")));
+                if (reopened !== null) {
+                  nextItem = reopened.item;
+                }
+              } else {
+                const resumed: VibeItemRecord = {
+                  ...item,
+                  status: "working",
+                  attention: null,
+                  updatedAt: now,
+                };
+                yield* store
+                  .saveItem(resumed)
+                  .pipe(Effect.mapError(storeFailure("resuming the item after steering")));
+                nextItem = resumed;
+              }
+            }
+          }
+        }
         yield* addNote({
-          item,
+          item: nextItem,
           kind: "system",
-          text: `Steered builder: ${clip(message, VIBE_NOTE_MAX_LENGTH - 20)}`,
+          text: `Steered ${roleLabel}: ${clip(message, VIBE_NOTE_MAX_LENGTH - 20)}`,
         });
         return {
-          item: toVibeItem(item),
+          item: toVibeItem(nextItem),
           delivery: "thread",
-          threadId: workerThreadId,
+          threadId: targetThreadId,
         } satisfies VibeItemSteerResult;
       }),
-    ).pipe(Effect.tap((result) => changed(result.item.projectId)));
+    ).pipe(
+      Effect.tap((result) =>
+        result.delivery === "thread"
+          ? finishChange(result.item.projectId)
+          : changed(result.item.projectId),
+      ),
+    );
 
   const acceptItem: VibeBoardsShape["acceptItem"] = (input) =>
     withLock(
@@ -9143,16 +9201,34 @@ export const make = Effect.gen(function* () {
             });
           }
         }
-        // The hand-in is kept, but while the asking chat's card is open the
-        // item stays in Needs you: no review round starts on a pending question.
+        // The hand-in is kept, but while the asking chat's card is open and
+        // unanswered the item stays in Needs you: no review round starts on a
+        // pending question.
+        const askingThreadId = item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId;
         const stillAsking =
           isAnsweredOwnerQuestion &&
-          (yield* projections
-            .getThreadShellById(item.value.advisorThreadId ?? item.value.workerThreadId ?? threadId)
-            .pipe(
-              Effect.map((shell) => Option.isSome(shell) && shell.value.hasPendingUserInput),
-              Effect.orElseSucceed(() => true),
-            ));
+          (yield* Effect.gen(function* () {
+            const askingShell = yield* projections
+              .getThreadShellById(askingThreadId)
+              .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+            if (Option.isNone(askingShell) || !askingShell.value.hasPendingUserInput) {
+              return false;
+            }
+            const open = yield* store
+              .listOpenUserInputRequests(askingThreadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (open === null) return true;
+            if (open.length === 0) return false;
+            if (
+              !open.every((entry) => isChatReplySupersedeableUserInputRequestId(entry.requestId))
+            ) {
+              return true;
+            }
+            const latestCreatedAt = open[open.length - 1]!.createdAt;
+            return !(yield* store
+              .hasHumanReplyAfter({ threadId: askingThreadId, since: latestCreatedAt })
+              .pipe(Effect.orElseSucceed(() => false)));
+          }));
         const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item.value,

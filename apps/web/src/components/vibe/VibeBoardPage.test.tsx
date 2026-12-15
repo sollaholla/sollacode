@@ -11188,4 +11188,71 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("clears the Needs you column and stale Builder question banner once answered via Steer", async () => {
+    const pausedItem: VibeItem = {
+      ...makeItem("builder-q-item", "needs-you"),
+      title: "Fix build-and-launch timing",
+      workerThreadId: "vibe-item:builder-q-item" as ThreadId,
+      attention: {
+        kind: "owner-question",
+        message: 'The Builder asked: "Keep the existing timeout?" Answer it in the Builder chat.',
+        at: "2026-12-10T10:05:00.000Z",
+      },
+    };
+    const resumedItem: VibeItem = {
+      ...pausedItem,
+      status: "working",
+      attention: null,
+      updatedAt: "2026-12-10T10:06:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [pausedItem] }));
+    fixture.steerItem.mockImplementationOnce(async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [resumedItem] }));
+      return {
+        _tag: "Success" as const,
+        value: {
+          delivery: "thread" as const,
+          threadId: pausedItem.workerThreadId,
+          item: resumedItem,
+        },
+      };
+    });
+
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      expect(container.textContent).toContain("Needs you");
+      expect(container.textContent).toContain('The Builder asked: "Keep the existing timeout?"');
+
+      const steerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Fix build-and-launch timing"]',
+      )!;
+      await act(async () => steerBtn.click());
+      const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(textarea, "Yes, keep the existing timeout.");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const form = textarea.closest("form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await render();
+
+      expect(fixture.steerItem).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain(
+        'The Builder asked: "Keep the existing timeout?"',
+      );
+      expect(container.textContent).toContain("Fix build-and-launch timing");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

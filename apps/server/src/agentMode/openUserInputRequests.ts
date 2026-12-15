@@ -4,6 +4,9 @@
  * "Waiting on you" lists it. Bounded: only chats the projection flags as
  * waiting are scanned, and only their newest question activity.
  */
+import { isActionApprovalRequestId } from "@t3tools/shared/actionApproval";
+import { isContactChangeRequestId } from "@t3tools/shared/contactChangeRequest";
+import { isCredentialRequestId } from "@t3tools/shared/credentialRequest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -88,4 +91,17 @@ export function userInputRequestText(payload: Record<string, unknown>): string |
     return typeof text === "string" && text.trim() ? [text.trim().replace(/\s+/gu, " ")] : [];
   });
   return lines.length > 0 ? lines.join("\n") : null;
+}
+
+/**
+ * Whether a `user-input.requested` card represents an ordinary question that a
+ * direct human chat reply or inline Vibe steer supersedes (as opposed to an
+ * external action approval, credential sign-in prompt, or contact change).
+ */
+export function isChatReplySupersedeableUserInputRequestId(requestId: string): boolean {
+  return (
+    !isActionApprovalRequestId(requestId) &&
+    !isCredentialRequestId(requestId) &&
+    !isContactChangeRequestId(requestId)
+  );
 }
