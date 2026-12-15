@@ -197,7 +197,12 @@ describe("VibeItemSteerControl", () => {
       )!;
       expect(trigger).not.toBeNull();
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
-      // Compact control styling must never inflate visible chrome to 44px.
+      // Compact control styling must stay on the unified 11px/24px scale and never bloat to 44px or leak sm:text-sm.
+      expect(trigger.className).toContain("h-6");
+      expect(trigger.className).toContain("text-[11px]");
+      expect(trigger.className).toContain("sm:text-[11px]");
+      expect(trigger.className).toContain("leading-none");
+      expect(trigger.className).not.toMatch(/\bsm:text-sm\b/);
       expect(trigger.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
 
       await act(async () => {
@@ -243,6 +248,8 @@ describe("VibeItemSteerControl", () => {
       const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
       const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
       expect(submitBtn.disabled).toBe(true);
+      expect(submitBtn.className).toContain("sm:text-[11px]");
+      expect(submitBtn.className).not.toMatch(/\bsm:text-sm\b/);
 
       // Whitespace-only input must remain blocked on click and Enter.
       await act(async () => {

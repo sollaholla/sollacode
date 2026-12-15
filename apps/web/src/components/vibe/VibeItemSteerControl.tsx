@@ -21,6 +21,10 @@ import { flushSync } from "react-dom";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
+} from "./vibeCardControls";
 
 export type VibeItemSteerOutcome =
   | { readonly ok: true; readonly delivery: VibeItemSteerDelivery }
@@ -291,13 +295,15 @@ export function VibeItemSteerTrigger({
       className={cn(
         isCard
           ? cn(
-              "h-6 shrink-0 gap-1 px-2 text-[11px]",
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "shrink-0",
               steer.open
                 ? "border-sky-500/50 bg-sky-500/15 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200"
                 : "border-border/80 bg-background/80 text-muted-foreground hover:border-sky-500/45 hover:bg-sky-500/10 hover:text-sky-800 dark:hover:text-sky-300",
             )
           : cn(
-              "gap-1.5 px-2.5 text-xs sm:text-xs transition-[color,background-color,border-color,box-shadow]",
+              VIBE_DETAIL_ACTION_CONTROL_CLASS,
+              "transition-[color,background-color,border-color,box-shadow]",
               steer.open
                 ? "border-sky-600/25 bg-sky-500/10 text-sky-700 [:hover,[data-pressed]]:border-sky-600/40 [:hover,[data-pressed]]:bg-sky-500/18 dark:border-sky-400/30 dark:bg-sky-400/12 dark:text-sky-300"
                 : "border-border/80 bg-secondary text-foreground [:hover,[data-pressed]]:border-border [:hover,[data-pressed]]:bg-accent [:active,[data-pressed]]:bg-accent/80 dark:border-border/65 dark:[:hover,[data-pressed]]:border-border",
@@ -444,7 +450,7 @@ export function VibeItemSteerPanel({
             size="xs"
             variant="ghost"
             disabled={steer.sending}
-            className="h-6 px-2 text-[11px]"
+            className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
             onClick={(event) => {
               event.stopPropagation();
               steer.close({ restoreFocus: true });
@@ -457,7 +463,7 @@ export function VibeItemSteerPanel({
             size="xs"
             variant="default"
             disabled={steer.sending || trimmedEmpty}
-            className="h-6 gap-1 px-2 text-[11px]"
+            className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
           >
             <SendHorizontalIcon className="size-2.5" aria-hidden="true" />
             {steer.sending ? (steer.willQueue ? "Saving…" : "Sending…") : "Send"}

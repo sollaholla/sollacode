@@ -218,16 +218,23 @@ async function checkPhone(width, height) {
     const release = page.getByText("Passed review and ready to ship.", { exact: true });
     await checkBounds(release);
     NodeAssert.equal(await release.evaluate((el) => getComputedStyle(el).webkitLineClamp), "none");
+    const statusLight = header.getByTestId("vibe-board-status-light");
+    const boardMenuToggle = header.getByTestId("vibe-board-mobile-menu-toggle");
+    await checkBounds(statusLight, { maxHeight: 38 });
+    await checkBounds(boardMenuToggle, { maxHeight: 38 });
+    await boardMenuToggle.tap();
+    const boardMenu = page.locator("#vibe-board-mobile-menu");
     for (const name of [
       /^Release.*Deploy failed/,
       /^Filter/,
       /^Models and board settings$/,
-      /^Auto-apply tags/,
+      /^Auto-tag untagged items$/,
       /^Resume Vibe board$/,
-      /^New$/,
+      /^New item$/,
     ]) {
-      await checkBounds(header.getByRole("button", { name }), { maxHeight: 38 });
+      await checkBounds(boardMenu.getByRole("button", { name }), { maxHeight: 38 });
     }
+    await page.keyboard.press("Escape");
 
     const inspect = page.getByRole("button", { name: "Inspect item", exact: true });
     await checkNoticeReason(page, attentionReason);
@@ -396,7 +403,8 @@ async function checkPhone(width, height) {
     }
     await close.tap();
 
-    const models = header.getByRole("button", { name: "Models and board settings" });
+    await boardMenuToggle.tap();
+    const models = boardMenu.getByRole("button", { name: "Models and board settings" });
     await models.tap();
     const settings = page.locator("#vibe-board-model-settings");
     const chatMode = settings.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
@@ -443,9 +451,10 @@ async function checkPhone(width, height) {
       await page.screenshot({ path: NodePath.join(evidence, "models-dirty-390.png") });
     }
     await revert.tap();
-    await models.tap();
+    await settings.getByRole("button", { name: "Collapse models and board settings" }).tap();
 
-    await header.getByRole("button", { name: "New", exact: true }).tap();
+    await boardMenuToggle.tap();
+    await boardMenu.getByRole("button", { name: "New item", exact: true }).tap();
     const request = page.getByRole("dialog", { name: "New Vibe request", exact: true });
     await checkBounds(
       request.getByRole("button", { name: "Provider account and switch-user controls" }),
@@ -471,7 +480,8 @@ async function checkPhone(width, height) {
     }
     await request.getByRole("button", { name: "Close", exact: true }).tap();
 
-    await header.getByRole("button", { name: /^Filter/ }).tap();
+    await boardMenuToggle.tap();
+    await boardMenu.getByRole("button", { name: /^Filter/ }).tap();
     const sheet = page.getByRole("dialog", { name: "Filter & edit tags", exact: true });
     const editor = page.getByRole("dialog", { name: "Edit tag", exact: true });
     const pencil = (tag) =>

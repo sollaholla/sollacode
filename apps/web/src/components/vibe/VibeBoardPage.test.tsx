@@ -919,25 +919,41 @@ describe("VibeBoardPage", () => {
     },
   );
 
-  it("opens Release from desktop and mobile controls on a folder board and exposes the Deploy model", async () => {
+  it("opens Release from desktop header and mobile board menu on a folder board and exposes the Deploy model", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
     const container = document.createElement("div");
     document.body.append(container);
     const { render, unmount } = renderBoard(container);
     try {
       await render();
-      const buttons = [...container.querySelectorAll("button")].filter(
+      const header = container.querySelector("header")!;
+      const desktopRelease = [...header.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Release",
       );
-      expect(buttons).toHaveLength(2);
-      expect(buttons[0]?.closest(".md\\:hidden")).toBeTruthy();
-      expect(buttons[1]?.className).toContain("max-md:hidden");
-      for (const button of buttons) {
-        await act(async () => button.click());
-        const dialog = container.querySelector('[role="dialog"][aria-label="Release & Deploy"]');
-        expect(dialog).toBeTruthy();
-        await act(async () => dialog?.querySelector("button")?.click());
-      }
+      expect(desktopRelease).toBeDefined();
+      await act(async () => desktopRelease!.click());
+      const desktopDialog = container.querySelector(
+        '[role="dialog"][aria-label="Release & Deploy"]',
+      );
+      expect(desktopDialog).toBeTruthy();
+      await act(async () => desktopDialog?.querySelector("button")?.click());
+
+      // Mobile three-dots menu exposes Release cleanly inside the top-right popover.
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
+      )!;
+      await act(async () => mobileMenuToggle.click());
+      const mobileRelease = document.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-release-button"]',
+      );
+      expect(mobileRelease).not.toBeNull();
+      await act(async () => mobileRelease!.click());
+      const mobileDialog = container.querySelector(
+        '[role="dialog"][aria-label="Release & Deploy"]',
+      );
+      expect(mobileDialog).toBeTruthy();
+      await act(async () => mobileDialog?.querySelector("button")?.click());
+
       expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
       const modelsToggle = container.querySelector<HTMLButtonElement>(
         '[data-testid="vibe-board-models-toggle"]',
@@ -1066,35 +1082,55 @@ describe("VibeBoardPage", () => {
       const header = container.querySelector("header")!;
       const heading = header.querySelector("h1")!;
       const status = header.querySelector('[data-testid="vibe-board-status-badge"]')!;
+      const statusLight = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-status-light"]',
+      )!;
       expect(heading.textContent).toBe("Acme App");
       expect(heading.parentElement?.contains(status)).toBe(false);
       expect(header.querySelectorAll("h1")).toHaveLength(1);
       expect(header.querySelectorAll('[data-testid="vibe-board-status-badge"]')).toHaveLength(1);
+      expect(statusLight).not.toBeNull();
+
+      // Tapping the mobile status light opens a status details popover with telemetry and contextual deploy alert.
+      await act(async () => statusLight.click());
+      const statusPopover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(statusPopover).not.toBeNull();
+      expect(statusPopover.textContent).toContain("Idle");
+      expect(statusPopover.textContent).toContain("Deploy failed");
+      expect(statusPopover.textContent).toContain("View deploy failure");
+      // Status light popover does not duplicate Pause/Resume controls from the three-dots menu.
+      expect(statusPopover.querySelector('button[aria-label="Pause Vibe board"]')).toBeNull();
+      await act(async () => statusLight.click());
 
       const findButton = (label: string, root: ParentNode = header) =>
         Array.from(root.querySelectorAll("button")).find(
           (button) => button.textContent?.trim() === label,
         )!;
-      const models = header.querySelector<HTMLButtonElement>(
-        '[aria-label="Models and board settings"]',
+      const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-mobile-menu-toggle"]',
       )!;
-      const moreTools = header.querySelector<HTMLButtonElement>(
-        '[data-testid="vibe-board-mobile-tools-toggle"]',
-      )!;
-      expect(models.getAttribute("aria-expanded")).toBe("false");
-      expect(moreTools.getAttribute("aria-expanded")).toBe("false");
-      expect(container.querySelector("#vibe-board-mobile-tools")).toBeNull();
+      expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.querySelector("#vibe-board-mobile-menu")).toBeNull();
 
-      // Secondary controls (Filter, Auto-tag, Project controls, Host vitals) live in the More drawer on mobile.
-      await act(async () => moreTools.click());
-      expect(moreTools.getAttribute("aria-expanded")).toBe("true");
-      const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-      expect(toolsTray).not.toBeNull();
+      // Consolidated mobile three-dots menu exposes primary actions, Filter, Auto-tag, Settings, and Host status without duplicates.
+      await act(async () => mobileMenuToggle.click());
+      expect(mobileMenuToggle.getAttribute("aria-expanded")).toBe("true");
+      const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(mobileMenu).not.toBeNull();
       expect(
-        toolsTray.querySelector('button[aria-label="Auto-tag untagged items"]'),
+        mobileMenu.querySelector('button[aria-label="Auto-tag untagged items"]'),
       ).not.toBeNull();
+      expect(
+        mobileMenu.querySelectorAll('button[role="switch"][aria-label="Toggle automatic dequeue"]'),
+      ).toHaveLength(1);
 
-      await act(async () => findButton("Filter", toolsTray).click());
+      await act(async () =>
+        mobileMenu
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
+          .click(),
+      );
       const sheet = document.querySelector('[data-slot="dialog-popup"]')!;
       const tag = Array.from(sheet.querySelectorAll("button")).find(
         (button) => button.textContent?.trim() === "responsive1",
@@ -1107,14 +1143,34 @@ describe("VibeBoardPage", () => {
           .click(),
       );
 
+      await act(async () => mobileMenuToggle.click());
+      const openMobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(
+        openMobileMenu.querySelector('[data-testid="vibe-board-mobile-filter-button"]')
+          ?.textContent,
+      ).toMatch(/Filter\s*1/);
+      const models = openMobileMenu.querySelector<HTMLButtonElement>(
+        '[aria-label="Models and board settings"]',
+      )!;
+      expect(models.getAttribute("aria-expanded")).toBe("false");
       await act(async () => models.click());
-      expect(models.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+      // Auto-dequeue, agents, and target grade are not duplicated inside the models drawer.
+      expect(
+        container.querySelector('#vibe-board-model-settings button[role="switch"]'),
+      ).toBeNull();
       const reset = container.querySelector<HTMLButtonElement>(
         '[aria-label="Reset Builder to project default model"]',
       )!;
       await act(async () => reset.click());
-      expect(models.textContent).toMatch(/Settings\s*1/);
-      expect(moreTools.textContent).toMatch(/More\s*1/);
+      await act(async () => mobileMenuToggle.click());
+      const menuWithDirty = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      expect(
+        menuWithDirty.querySelector('[aria-label="Models and board settings"]')?.textContent,
+      ).toMatch(/Models & settings\s*1/);
+      expect(
+        header.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
+      ).not.toBeNull();
       const columns = container.querySelector('[aria-label="Board columns"]')!;
       expect(columns.textContent).toContain("Needs you");
       expect(columns.classList.contains("flex-nowrap")).toBe(true);
@@ -1123,10 +1179,13 @@ describe("VibeBoardPage", () => {
       await act(async () => findButton("ReleaseDeploy failed").click());
       expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
       const releaseAlertButtons = () =>
-        [...container.querySelectorAll("button")].filter((button) =>
-          button.textContent?.includes("Deploy failed"),
+        [...document.querySelectorAll("button")].filter(
+          (button) =>
+            button.textContent?.includes("Deploy failed") &&
+            button.textContent?.includes("Release"),
         );
-      expect(releaseAlertButtons()).toHaveLength(2);
+      // Desktop header Release button shows Deploy failed (and mobile menu when open).
+      expect(releaseAlertButtons().length).toBeGreaterThanOrEqual(1);
 
       const acknowledge = (entry: VibeReleaseHistoryEntry) => ({
         ...entry,
@@ -1137,7 +1196,7 @@ describe("VibeBoardPage", () => {
         recentReleases: [acknowledge(firstFailure), secondFailure],
       });
       await render();
-      expect(releaseAlertButtons()).toHaveLength(2);
+      expect(releaseAlertButtons().length).toBeGreaterThanOrEqual(1);
 
       fixture.boardResult = AsyncResult.success({
         ...failedSnapshot,
@@ -1182,7 +1241,7 @@ describe("VibeBoardPage", () => {
       const releaseButtonsDuringDeploy = [...header.querySelectorAll("button")].filter((button) =>
         button.textContent?.includes("Release"),
       );
-      expect(releaseButtonsDuringDeploy).toHaveLength(2);
+      expect(releaseButtonsDuringDeploy).toHaveLength(1);
       for (const button of releaseButtonsDuringDeploy) {
         expect(button.textContent).not.toContain("Deploying");
       }
@@ -1193,6 +1252,20 @@ describe("VibeBoardPage", () => {
       });
       expect(container.querySelector('[role="dialog"][aria-label="Release & Deploy"]')).toBeNull();
       await act(async () => deployingBadge!.click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Release & Deploy"] button')
+          ?.click();
+      });
+      // Mobile status light also opens Release & Deploy on the Deploy tab via its contextual popover action.
+      await act(async () => statusLight.click());
+      const deployPopover = document.querySelector<HTMLElement>(
+        '[data-testid="vibe-board-status-popover"]',
+      )!;
+      expect(deployPopover.textContent).toContain("Deploying");
+      const openDeploymentsBtn = findButton("Open deployments", deployPopover);
+      await act(async () => openDeploymentsBtn.click());
       expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
     } finally {
       await unmount();
@@ -1434,11 +1507,15 @@ describe("VibeBoardPage", () => {
       await render();
       await act(async () =>
         container
-          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
           .click(),
       );
-      const mobileToolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-      await act(async () => buttonWithText(mobileToolsTray, "Filter").click());
+      const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+      await act(async () =>
+        mobileMenu
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
+          .click(),
+      );
       const sheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
       const toggle = buttonWithText(sheet, `${tag}1`);
       // Inline tag edit buttons are hidden on touch filter pills until Edit styles is toggled.
@@ -1892,6 +1969,7 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
+      await act(async () => page.getByTestId("vibe-board-mobile-menu-toggle").click());
       await act(async () =>
         page.getByRole("button", { name: "Models and board settings" }).click(),
       );
@@ -3230,12 +3308,12 @@ describe("VibeBoardPage", () => {
       expect(badge?.getAttribute("aria-label")).toBe(
         "Deploying — 1 release deployment queued or running, 1 active agent running",
       );
-      // Deploying label is shown once in the header; Release buttons do not repeat "Deploying".
+      // Deploying label is shown once in the header; desktop Release button does not repeat "Deploying".
       expect(header.textContent?.match(/Deploying/g)).toHaveLength(1);
       const releaseButtons = [...header.querySelectorAll("button")].filter((button) =>
         button.textContent?.includes("Release"),
       );
-      expect(releaseButtons).toHaveLength(2);
+      expect(releaseButtons).toHaveLength(1);
       for (const button of releaseButtons) {
         expect(button.textContent).not.toContain("Deploying");
       }
@@ -4144,11 +4222,8 @@ describe("VibeBoardPage", () => {
 
       // Desktop board header Release button shows Auto-merge (not bare Auto) when auto-merge is active.
       const desktopReleaseButton = [
-        ...container.querySelectorAll<HTMLButtonElement>("button"),
-      ].find(
-        (button) =>
-          button.className.includes("max-md:hidden") && button.textContent?.includes("Release"),
-      );
+        ...container.querySelectorAll<HTMLButtonElement>("header button"),
+      ].find((button) => button.textContent?.includes("Release"));
       expect(desktopReleaseButton?.textContent).toContain("Auto-merge");
 
       const toggle = container.querySelector<HTMLButtonElement>(
@@ -4205,7 +4280,7 @@ describe("VibeBoardPage", () => {
         ...container.querySelectorAll<HTMLButtonElement>(
           'button[role="switch"][aria-label="Toggle automatic dequeue"]',
         ),
-      ].find((button) => button.closest("#vibe-board-mobile-tools") === null);
+      ].find((button) => button.closest("#vibe-board-mobile-menu") === null);
 
     try {
       await render();
@@ -4258,43 +4333,35 @@ describe("VibeBoardPage", () => {
         input: { projectId: PROJECT_ID, autoDequeue: false },
       });
 
-      // Open mobile More tools drawer and Models settings drawer in Auto state.
+      // Open mobile three-dots menu and Models settings drawer in Auto state.
+      // Auto-dequeue lives once inside the mobile menu (never duplicated in the models drawer).
       await act(async () => {
         container
-          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')
           ?.click();
         container
           .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
           ?.click();
       });
 
-      const mobileToolsAutoToggle = container.querySelector<HTMLButtonElement>(
-        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      const mobileMenuAutoSwitch = document.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
       );
-      expect(mobileToolsAutoToggle).not.toBeNull();
-      expect(mobileToolsAutoToggle?.getAttribute("aria-checked")).toBe("true");
-      expect(mobileToolsAutoToggle?.textContent).toBe("Auto-dequeue");
-      expect(mobileToolsAutoToggle?.className).toContain("border-emerald-500/35");
-      expect(mobileToolsAutoToggle?.className).toContain("bg-emerald-500/12");
-      expect(mobileToolsAutoToggle?.className).not.toContain("amber-");
-      expect(mobileToolsAutoToggle?.className).not.toContain("min-h-11");
-      const mobileToolsAutoIcon = mobileToolsAutoToggle?.querySelector("svg");
-      expect(mobileToolsAutoIcon?.getAttribute("aria-hidden")).toBe("true");
-      expect(mobileToolsAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
-
-      const mobileDrawerAutoSwitch = container.querySelector<HTMLButtonElement>(
-        '#vibe-board-model-settings button[role="switch"]',
-      );
-      expect(mobileDrawerAutoSwitch?.getAttribute("aria-checked")).toBe("true");
-      const mobileDrawerAutoPill =
-        mobileDrawerAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
-      expect(mobileDrawerAutoPill?.textContent).toBe("Auto-dequeue");
-      expect(mobileDrawerAutoPill?.className).toContain("h-5");
-      expect(mobileDrawerAutoPill?.className).toContain("gap-1");
-      expect(mobileDrawerAutoPill?.className).toContain("border-emerald-500/35");
-      expect(mobileDrawerAutoPill?.className).toContain("bg-emerald-500/12");
-      expect(mobileDrawerAutoPill?.className).not.toContain("amber-");
-      expect(mobileDrawerAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+      expect(mobileMenuAutoSwitch).not.toBeNull();
+      expect(mobileMenuAutoSwitch?.getAttribute("aria-checked")).toBe("true");
+      expect(mobileMenuAutoSwitch?.className).not.toContain("min-h-11");
+      const mobileMenuAutoPill =
+        mobileMenuAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileMenuAutoPill?.textContent).toBe("Auto-dequeue");
+      expect(mobileMenuAutoPill?.className).toContain("h-5");
+      expect(mobileMenuAutoPill?.className).toContain("gap-1");
+      expect(mobileMenuAutoPill?.className).toContain("border-emerald-500/35");
+      expect(mobileMenuAutoPill?.className).toContain("bg-emerald-500/12");
+      expect(mobileMenuAutoPill?.className).not.toContain("amber-");
+      expect(mobileMenuAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+      expect(
+        container.querySelector('#vibe-board-model-settings button[role="switch"]'),
+      ).toBeNull();
 
       // Manual state: Queue Manual dequeue and Done Manual deploy match Manual release neutral chrome & PlayIcon.
       fixture.updateBoard.mockClear();
@@ -4350,33 +4417,27 @@ describe("VibeBoardPage", () => {
         input: { projectId: PROJECT_ID, autoDequeue: true },
       });
 
-      const mobileToolsManualToggle = container.querySelector<HTMLButtonElement>(
-        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
-      );
-      expect(mobileToolsManualToggle?.getAttribute("aria-checked")).toBe("false");
-      expect(mobileToolsManualToggle?.textContent).toBe("Manual dequeue");
-      expect(mobileToolsManualToggle?.className).toContain("border-border/80");
-      expect(mobileToolsManualToggle?.className).toContain("bg-background/70");
-      expect(mobileToolsManualToggle?.className).toContain("text-muted-foreground");
-      expect(mobileToolsManualToggle?.className).not.toContain("amber-");
-      expect(mobileToolsManualToggle?.querySelector("svg")?.innerHTML).toBe(
-        doneManualIcon?.innerHTML,
-      );
+      await act(async () => {
+        const menuToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        );
+        if (menuToggle?.getAttribute("aria-expanded") !== "true") {
+          menuToggle?.click();
+        }
+      });
 
-      const mobileDrawerManualSwitch = container.querySelector<HTMLButtonElement>(
-        '#vibe-board-model-settings button[role="switch"]',
+      const mobileMenuManualSwitch = document.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
       );
-      expect(mobileDrawerManualSwitch?.getAttribute("aria-checked")).toBe("false");
-      const mobileDrawerManualPill =
-        mobileDrawerManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
-      expect(mobileDrawerManualPill?.textContent).toBe("Manual dequeue");
-      expect(mobileDrawerManualPill?.className).toContain("border-border/80");
-      expect(mobileDrawerManualPill?.className).toContain("bg-background/70");
-      expect(mobileDrawerManualPill?.className).toContain("text-muted-foreground");
-      expect(mobileDrawerManualPill?.className).not.toContain("amber-");
-      expect(mobileDrawerManualPill?.querySelector("svg")?.innerHTML).toBe(
-        doneManualIcon?.innerHTML,
-      );
+      expect(mobileMenuManualSwitch?.getAttribute("aria-checked")).toBe("false");
+      const mobileMenuManualPill =
+        mobileMenuManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileMenuManualPill?.textContent).toBe("Manual dequeue");
+      expect(mobileMenuManualPill?.className).toContain("border-border/80");
+      expect(mobileMenuManualPill?.className).toContain("bg-background/70");
+      expect(mobileMenuManualPill?.className).toContain("text-muted-foreground");
+      expect(mobileMenuManualPill?.className).not.toContain("amber-");
+      expect(mobileMenuManualPill?.querySelector("svg")?.innerHTML).toBe(doneManualIcon?.innerHTML);
     } finally {
       await unmount();
       container.remove();
@@ -6425,26 +6486,29 @@ describe("VibeBoardPage", () => {
       };
 
       try {
-        // 1. Narrow phone (375px) with combined long states: Running + Deploy failed + Settings + More (with active Filter 1 + Auto-tag + project tools).
+        // 1. Narrow phone (375px) with combined long states: single-row header with tappable status light + top-right three-dots menu.
         await page.viewport(375, 812);
         await render();
 
         const header = container.querySelector<HTMLElement>("header")!;
-        const openFilterFromMore = async () => {
-          const more = header.querySelector<HTMLButtonElement>(
-            '[data-testid="vibe-board-mobile-tools-toggle"]',
+        const openMobileMenu = async () => {
+          const toggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
           )!;
-          if (more.getAttribute("aria-expanded") !== "true") {
-            await act(async () => more.click());
+          if (toggle.getAttribute("aria-expanded") !== "true") {
+            await act(async () => toggle.click());
           }
-          const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
+          return document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+        };
+        const openFilterFromMenu = async () => {
+          const menu = await openMobileMenu();
           await act(async () => {
-            visibleButtons(toolsTray)
-              .find((b) => b.textContent?.includes("Filter"))!
+            menu
+              .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-filter-button"]')!
               .click();
           });
         };
-        await openFilterFromMore();
+        await openFilterFromMenu();
         const filterSheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
         await act(async () => {
           Array.from(filterSheet.querySelectorAll<HTMLButtonElement>("button"))
@@ -6462,26 +6526,15 @@ describe("VibeBoardPage", () => {
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 
         const heading = header.querySelector<HTMLElement>("h1")!;
-        const status = header.querySelector<HTMLElement>(
-          '[data-testid="vibe-board-status-badge"]',
+        const statusLight = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
         )!;
-        const mobileButtons = visibleButtons(header);
-        const pauseBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+        const menuBtn = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
         )!;
-        const newBtn = mobileButtons.find((b) => b.textContent?.trim() === "New")!;
-        const releaseBtn = mobileButtons.find((b) => b.textContent?.includes("Deploy failed"))!;
-        const modelsBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "Models and board settings",
-        )!;
-        const moreBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "More board controls",
-        )!;
-
-        // Accessible text stays intact and controls use plain scannable labels.
-        expect(releaseBtn.textContent?.trim()).toBe("ReleaseDeploy failed");
-        expect(modelsBtn.textContent?.trim()).toBe("Settings");
-        expect(moreBtn.textContent?.trim()).toBe("More1");
+        const statusDot = statusLight.querySelector<HTMLElement>("span")!;
+        // Status indicator light uses static visual feedback with no continuously repainting animations.
+        expect(getComputedStyle(statusDot).animationName).toBe("none");
 
         if (withVitals) {
           fixture.boardResult = AsyncResult.success({
@@ -6496,11 +6549,15 @@ describe("VibeBoardPage", () => {
             recentReleases: [failedRelease],
           });
           await render();
-          const resumeBtn = header.querySelector<HTMLButtonElement>(
-            'button[aria-label="Resume Vibe board"]',
-          )!;
-          await act(async () => modelsBtn.click());
-          expect(modelsBtn.getAttribute("aria-expanded")).toBe("true");
+
+          // Open mobile menu -> Models & settings -> modify Builder -> close drawer via Hide button.
+          const menu1 = await openMobileMenu();
+          await act(async () =>
+            menu1
+              .querySelector<HTMLButtonElement>('[aria-label="Models and board settings"]')!
+              .click(),
+          );
+          expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
           await act(async () =>
             container
               .querySelector<HTMLButtonElement>(
@@ -6508,36 +6565,50 @@ describe("VibeBoardPage", () => {
               )!
               .click(),
           );
-          await act(async () => modelsBtn.click());
-          expect(modelsBtn.getAttribute("aria-expanded")).toBe("false");
-          expect(modelsBtn.getAttribute("aria-controls")).toBe("vibe-board-model-settings");
-          expect(modelsBtn.lastElementChild?.textContent).toBe("1");
-          // Open More drawer to inspect progressive disclosure controls (Auto-tag, Project actions, Terminal, Git, Host vitals).
-          await act(async () => moreBtn.click());
-          expect(moreBtn.getAttribute("aria-expanded")).toBe("true");
-          const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-          expect(toolsTray.innerText).toContain("100%");
-          expect(toolsTray.innerText).toContain("8.8 GB");
-          const autoTagBtn = toolsTray.querySelector<HTMLButtonElement>(
+          await act(async () =>
+            container
+              .querySelector<HTMLButtonElement>(
+                '[aria-label="Collapse models and board settings"]',
+              )!
+              .click(),
+          );
+          expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+
+          // Reopen consolidated mobile menu and verify all grouped controls (Resume, Release, Auto-tag, Settings badge, Project tools, Host vitals).
+          const menu2 = await openMobileMenu();
+          expect(menu2.innerText).toContain("100%");
+          expect(menu2.innerText).toContain("8.8 GB");
+          expect(
+            menu2.querySelector('[aria-label="Models and board settings"]')?.textContent,
+          ).toMatch(/Models & settings\s*1/);
+          const autoTagBtn = menu2.querySelector<HTMLButtonElement>(
             'button[aria-label="Auto-tag untagged items"]',
           )!;
           expect(autoTagBtn.innerText).toContain("Auto-tag");
-          expect(
-            toolsTray.querySelector('button[aria-label="Show project terminal"]'),
-          ).not.toBeNull();
-          expect(toolsTray.querySelector('button[aria-label="Actions"]')).not.toBeNull();
-          expect(toolsTray.querySelector('button[aria-label="Git actions"]')).not.toBeNull();
+          expect(menu2.querySelector('button[aria-label="Show project terminal"]')).not.toBeNull();
+          expect(menu2.querySelector('button[aria-label="Actions"]')).not.toBeNull();
+          expect(menu2.querySelector('button[aria-label="Git actions"]')).not.toBeNull();
+          const resumeBtn = menu2.querySelector<HTMLButtonElement>(
+            'button[aria-label="Resume Vibe board"]',
+          )!;
+          await act(async () => resumeBtn.click());
+          expect(fixture.updateBoard).toHaveBeenCalledWith({
+            environmentId: ENV_ID,
+            input: { projectId: PROJECT_ID, status: "running" },
+          });
+          await act(async () => autoTagBtn.click());
+          expect(fixture.autoTag).toHaveBeenCalledTimes(1);
+          await act(async () => menuBtn.click());
 
           for (const width of [320, 360, 375, 390, 402, 430, 680, 767]) {
             await page.viewport(width, 812);
             await render();
             expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
             expect(heading.offsetWidth).toBeGreaterThan(24);
-            if (width <= 430) expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
-            expect(header.offsetHeight).toBeLessThanOrEqual(92);
+            if (width <= 375) expect(heading.scrollWidth).toBeGreaterThan(heading.clientWidth);
+            expect(header.offsetHeight).toBeLessThanOrEqual(48);
             expect(heading.title).toBe("Acme Monorepo Workspace With Long Name");
-            expect(distinctRowCenters([heading, resumeBtn, newBtn])).toHaveLength(1);
-            expect(distinctRowCenters([status, releaseBtn, modelsBtn, moreBtn])).toHaveLength(1);
+            expect(distinctRowCenters([heading, statusLight, menuBtn])).toHaveLength(1);
             for (const button of visibleButtons(header)) {
               const rect = button.getBoundingClientRect();
               expect(rect.height, button.getAttribute("aria-label") ?? button.innerText).toBe(28);
@@ -6549,13 +6620,6 @@ describe("VibeBoardPage", () => {
               ).toBe(button);
             }
           }
-          await act(async () => resumeBtn.click());
-          expect(fixture.updateBoard).toHaveBeenCalledWith({
-            environmentId: ENV_ID,
-            input: { projectId: PROJECT_ID, status: "running" },
-          });
-          await act(async () => autoTagBtn.click());
-          expect(fixture.autoTag).toHaveBeenCalledTimes(1);
 
           // While the board reloads, vitals must leave room for navigation and project actions.
           fixture.boardResult = AsyncResult.initial();
@@ -6567,35 +6631,19 @@ describe("VibeBoardPage", () => {
           return;
         }
 
-        // Every mobile header control stays compact (<= 30px tall, never bloated to 44px) and inside header bounds.
-        for (const el of [pauseBtn, newBtn, releaseBtn, modelsBtn, moreBtn, status]) {
+        // Every mobile header control stays compact (28px, never bloated to 44px), single-row, and inside header bounds.
+        for (const el of [statusLight, menuBtn]) {
           const rect = el.getBoundingClientRect();
           expect(rect.height).toBeLessThanOrEqual(30);
           expect(rect.height).toBeGreaterThanOrEqual(24);
           expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
           expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
         }
-
-        // Row 1 pairs identity with primary Pause + New controls on one line; long title truncates cleanly.
-        const row1Rows = distinctRowCenters([heading, pauseBtn, newBtn]);
-        expect(row1Rows).toHaveLength(1);
+        expect(distinctRowCenters([heading, statusLight, menuBtn])).toHaveLength(1);
         expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+        expect(headerRect.height).toBeLessThanOrEqual(48);
 
-        // Row 2 stays a clean single row with Status on the left and Release, Settings, More on the right.
-        const row2Controls = [status, releaseBtn, modelsBtn, moreBtn];
-        const row2Rows = distinctRowCenters(row2Controls);
-        expect(row2Rows).toHaveLength(1);
-        for (const el of row2Controls) {
-          expect(
-            Math.abs(el.getBoundingClientRect().height - status.getBoundingClientRect().height),
-          ).toBeLessThanOrEqual(1);
-        }
-
-        // Total header stays strictly 2 rows and compact vertically (<= 92px).
-        expect(distinctRowCenters([heading, pauseBtn, newBtn, ...row2Controls])).toHaveLength(2);
-        expect(headerRect.height).toBeLessThanOrEqual(92);
-
-        // 2. Narrow phone (375px) in active Deploying state: single "Deploying" pill on left, compact actions with visible "Release" label.
+        // 2. Narrow phone (375px) in active Deploying state: compact sky status light on single row; tapping opens status popover with Open deployments.
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
           activeDeployCount: 1,
@@ -6604,31 +6652,21 @@ describe("VibeBoardPage", () => {
         await render();
         const header375Deploy = container.querySelector<HTMLElement>("header")!;
         expect(header375Deploy.scrollWidth).toBeLessThanOrEqual(header375Deploy.clientWidth);
-        expect(header375Deploy.textContent?.match(/Deploying/g)).toHaveLength(1);
-        const buttons375Deploy = visibleButtons(header375Deploy);
-        const status375Deploy = header375Deploy.querySelector<HTMLButtonElement>(
-          'button[data-testid="vibe-board-status-badge"]',
+        expect(header375Deploy.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+        const statusLight375 = header375Deploy.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
         )!;
-        expect(status375Deploy.textContent?.trim()).toBe("Deploying");
-        const release375Deploy = buttons375Deploy.find((b) => b.textContent?.trim() === "Release")!;
-        expect(
-          release375Deploy.querySelector("span")!.getBoundingClientRect().width,
-        ).toBeGreaterThan(20);
-        const models375Deploy = buttons375Deploy.find(
-          (b) => b.getAttribute("aria-label") === "Models and board settings",
+        expect(statusLight375.getAttribute("data-status-kind")).toBe("deploying");
+        await act(async () => statusLight375.click());
+        const statusPopover375 = document.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-popover"]',
         )!;
-        const more375Deploy = buttons375Deploy.find(
-          (b) => b.getAttribute("aria-label") === "More board controls",
-        )!;
-        const row2Deploy375 = [status375Deploy, release375Deploy, models375Deploy, more375Deploy];
-        expect(distinctRowCenters(row2Deploy375)).toHaveLength(1);
-        for (const el of row2Deploy375) {
-          const rect = el.getBoundingClientRect();
-          expect(rect.height).toBeLessThanOrEqual(30);
-          expect(rect.height).toBeGreaterThanOrEqual(24);
-        }
-        // Clicking the Deploying status pill opens Release & Deploy on the Deploy tab.
-        await act(async () => status375Deploy.click());
+        expect(statusPopover375).not.toBeNull();
+        expect(statusPopover375.textContent).toContain("Deploying");
+        const openDeployments375 = Array.from(
+          statusPopover375.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((b) => b.textContent?.includes("Open deployments"))!;
+        await act(async () => openDeployments375.click());
         expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
         await act(async () => {
           container
@@ -6641,7 +6679,7 @@ describe("VibeBoardPage", () => {
           container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
         ).toBeNull();
 
-        // 3. Standard phone (390px) in Paused state with Resume + Deploy failed + Settings + More.
+        // 3. Standard phone (390px) in Paused state + Deploy failed stays single-row (<= 48px) with amber status light and indicator dot.
         await page.viewport(390, 844);
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
@@ -6652,71 +6690,47 @@ describe("VibeBoardPage", () => {
         await render();
         const header390 = container.querySelector<HTMLElement>("header")!;
         expect(header390.scrollWidth).toBeLessThanOrEqual(header390.clientWidth);
-        const buttons390 = visibleButtons(header390);
-        const resumeBtn = buttons390.find(
-          (b) => b.getAttribute("aria-label") === "Resume Vibe board",
-        )!;
-        const row2Controls390 = [
-          header390.querySelector<HTMLElement>('[data-testid="vibe-board-status-badge"]')!,
-          buttons390.find((b) => b.textContent?.includes("Deploy failed"))!,
-          buttons390.find((b) => b.getAttribute("aria-label") === "Models and board settings")!,
-          buttons390.find((b) => b.getAttribute("aria-label") === "More board controls")!,
-        ];
-        expect(distinctRowCenters([heading, resumeBtn, newBtn, ...row2Controls390])).toHaveLength(
-          2,
-        );
-        expect(header390.getBoundingClientRect().height).toBeLessThanOrEqual(92);
+        expect(header390.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+        expect(
+          header390
+            .querySelector('[data-testid="vibe-board-status-light"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+        expect(
+          header390.querySelector('[data-testid="vibe-board-mobile-menu-indicator"]'),
+        ).not.toBeNull();
 
-        // 4. Large phone (430px) with active Deploying state: single Deploying badge, visible Release, Settings, and More.
-        await page.viewport(430, 932);
+        // 4. Large phone (430px) & very narrow phone (320px) stay single-row without horizontal overflow.
         fixture.boardResult = AsyncResult.success({
           ...snapshotWithAMinus,
           activeDeployCount: 1,
           recentReleases: [],
         });
-        await render();
-
-        const header430 = container.querySelector<HTMLElement>("header")!;
-        expect(header430.scrollWidth).toBeLessThanOrEqual(header430.clientWidth);
-        expect(header430.textContent?.match(/Deploying/g)).toHaveLength(1);
-        const buttons430 = visibleButtons(header430);
-        const release430 = buttons430.find((b) => b.textContent?.trim() === "Release")!;
-        const releaseLabel430 = release430.querySelector("span")!;
-        expect(releaseLabel430.getBoundingClientRect().width).toBeGreaterThan(20);
-        const models430 = buttons430.find(
-          (b) => b.getAttribute("aria-label") === "Models and board settings",
-        )!;
-        const more430 = buttons430.find(
-          (b) => b.getAttribute("aria-label") === "More board controls",
-        )!;
-        const status430 = header430.querySelector<HTMLElement>(
-          '[data-testid="vibe-board-status-badge"]',
-        )!;
-        expect(status430.textContent?.trim()).toBe("Deploying");
-        expect(distinctRowCenters([status430, release430, models430, more430])).toHaveLength(1);
-        expect(header430.getBoundingClientRect().height).toBeLessThanOrEqual(92);
-
-        // 5. Very narrow phone (320px) stays clean without horizontal overflow or oversized controls.
-        await page.viewport(320, 568);
-        await render();
-        const header320 = container.querySelector<HTMLElement>("header")!;
-        expect(header320.scrollWidth).toBeLessThanOrEqual(header320.clientWidth);
-        expect(header320.textContent?.match(/Deploying/g)).toHaveLength(1);
-        const buttons320 = visibleButtons(header320);
-        const row2Controls320 = [
-          header320.querySelector<HTMLElement>('[data-testid="vibe-board-status-badge"]')!,
-          buttons320.find((b) => b.textContent?.trim() === "Release")!,
-          buttons320.find((b) => b.getAttribute("aria-label") === "Models and board settings")!,
-          buttons320.find((b) => b.getAttribute("aria-label") === "More board controls")!,
-        ];
-        for (const el of row2Controls320) {
-          const rect = el.getBoundingClientRect();
-          expect(rect.height).toBeLessThanOrEqual(30);
-          expect(rect.height).toBeGreaterThanOrEqual(24);
-          expect(rect.right).toBeLessThanOrEqual(header320.getBoundingClientRect().right + 0.5);
+        for (const [vw, vh] of [
+          [430, 932],
+          [320, 568],
+        ] as const) {
+          await page.viewport(vw, vh);
+          await render();
+          const h = container.querySelector<HTMLElement>("header")!;
+          expect(h.scrollWidth).toBeLessThanOrEqual(h.clientWidth);
+          expect(h.getBoundingClientRect().height).toBeLessThanOrEqual(48);
+          const light = h.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          const toggle = h.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          expect(distinctRowCenters([h.querySelector("h1")!, light, toggle])).toHaveLength(1);
+          for (const el of [light, toggle]) {
+            const rect = el.getBoundingClientRect();
+            expect(rect.height).toBeLessThanOrEqual(30);
+            expect(rect.height).toBeGreaterThanOrEqual(24);
+            expect(rect.right).toBeLessThanOrEqual(h.getBoundingClientRect().right + 0.5);
+          }
         }
 
-        // 6. Desktop (1280px with normal project title): single-row layout with single Deploying badge next to title and Release without duplicate Deploying text on right.
+        // 5. Desktop (1280px with normal project title): preserved single-row layout with single Deploying badge next to title and Release without duplicate Deploying text on right.
         fixture.projects = [
           {
             environmentId: ENV_ID,
@@ -6729,29 +6743,44 @@ describe("VibeBoardPage", () => {
         await page.viewport(1280, 800);
         await render();
         await vi.waitFor(() => {
-          const desktopButtons = visibleButtons(header430);
+          const desktopHeader = container.querySelector<HTMLElement>("header")!;
+          const desktopStatus = desktopHeader.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-badge"]',
+          )!;
+          const desktopButtons = visibleButtons(desktopHeader);
           const desktopNew = desktopButtons.find((b) => b.textContent?.trim() === "New item");
           const desktopPause = desktopButtons.find(
             (b) => b.getAttribute("aria-label") === "Pause Vibe board",
           );
-          const desktopRelease = desktopButtons.find((b) => b.textContent?.includes("Release"));
+          const desktopRelease = desktopHeader.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
+          );
           const desktopAutoTag = desktopButtons.find(
             (b) => b.getAttribute("aria-label") === "Auto-tag untagged items",
           );
+          expect(
+            desktopHeader.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
           expect(desktopNew).toBeDefined();
           expect(desktopPause).toBeDefined();
-          expect(desktopRelease).toBeDefined();
+          expect(desktopRelease).not.toBeNull();
           expect(desktopAutoTag).toBeDefined();
           expect(desktopAutoTag!.innerText).toContain("Auto-tag");
           expect(desktopAutoTag!.getBoundingClientRect().width).toBeGreaterThan(56);
           expect(desktopAutoTag!.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
           expect(desktopRelease!.textContent).not.toContain("Deploying");
-          expect(header430.textContent?.match(/Deploying/g)).toHaveLength(1);
+          expect(desktopHeader.textContent?.match(/Deploying/g)).toHaveLength(1);
           expect(
-            distinctRowCenters([heading, status430, desktopAutoTag!, desktopPause!, desktopNew!]),
+            distinctRowCenters([
+              heading,
+              desktopStatus,
+              desktopAutoTag!,
+              desktopPause!,
+              desktopNew!,
+            ]),
           ).toHaveLength(1);
           const headingRect = heading.getBoundingClientRect();
-          const statusRect = status430.getBoundingClientRect();
+          const statusRect = desktopStatus.getBoundingClientRect();
           expect(
             Math.abs(
               statusRect.top + statusRect.height / 2 - (headingRect.top + headingRect.height / 2),
@@ -7440,14 +7469,18 @@ describe("VibeBoardPage", () => {
         assertStackGeometry(desktopSettings);
         await act(async () => desktopModelsToggle.click());
 
-        // Narrow mobile viewport: collapsed and expanded model settings drawer.
+        // Narrow mobile viewport: collapsed single-row header and expanded model settings drawer via three-dots menu.
         await page.viewport(375, 812);
         await render();
         const header = container.querySelector("header")!;
         assertStackGeometry(header);
 
-        const mobileModelsToggle = header.querySelector<HTMLButtonElement>(
-          'button[aria-label="Models and board settings"]',
+        const mobileMenuToggle = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        await act(async () => mobileMenuToggle.click());
+        const mobileModelsToggle = document.querySelector<HTMLButtonElement>(
+          '#vibe-board-mobile-menu button[aria-label="Models and board settings"]',
         )!;
         await act(async () => mobileModelsToggle.click());
         const mobileSettings = container.querySelector("#vibe-board-model-settings")!;
@@ -7932,57 +7965,40 @@ describe("VibeBoardPage", () => {
           await render();
           const header = container.querySelector<HTMLElement>("header")!;
           const heading = header.querySelector("h1")!;
-          const status = header.querySelector<HTMLElement>(
-            '[data-testid="vibe-board-status-badge"]',
+          const statusLight = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          const menuToggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
           )!;
           const buttons = [...header.querySelectorAll("button")].filter(
             (button) => button.offsetWidth,
           );
           const byLabel = (label: string, list = buttons) =>
             list.find((button) => button.getAttribute("aria-label") === label)!;
-          const byText = (label: string, list = buttons) =>
-            list.find((button) => button.innerText.trim() === label)!;
-          const primary = [byLabel("Pause Vibe board"), byText("New")];
-          const secondary = [
-            status,
-            byText("Release"),
-            byLabel("Models and board settings"),
-            byLabel("More board controls"),
-          ];
 
           expect(heading.previousElementSibling!.getBoundingClientRect().width).toBe(16);
-          expect(secondary.map((el) => el.innerText.trim())).toEqual([
-            "Running",
-            "Release",
-            "Settings",
-            "More",
-          ]);
           expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
-          expect(header.offsetHeight).toBeLessThanOrEqual(92);
-          expect(distinctRowCenters([heading, ...primary, ...secondary])).toHaveLength(2);
-          for (const row of [primary, secondary]) {
-            expect(distinctRowCenters(row)).toHaveLength(1);
-            for (const el of row) {
-              const rect = el.getBoundingClientRect();
-              expect(rect.height).toBe(28);
-              if (el instanceof HTMLButtonElement) {
-                for (const x of [rect.left + 1, rect.right - 1]) {
-                  expect(
-                    document.elementFromPoint(x, rect.top + rect.height / 2)?.closest("button"),
-                  ).toBe(el);
-                }
-              }
+          expect(header.offsetHeight).toBeLessThanOrEqual(48);
+          expect(distinctRowCenters([heading, statusLight, menuToggle])).toHaveLength(1);
+          for (const el of [statusLight, menuToggle]) {
+            const rect = el.getBoundingClientRect();
+            expect(rect.height).toBe(28);
+            for (const x of [rect.left + 1, rect.right - 1]) {
+              expect(
+                document.elementFromPoint(x, rect.top + rect.height / 2)?.closest("button"),
+              ).toBe(el);
             }
           }
           if (width === 402) {
-            // Secondary project controls (Actions, Git actions, Host vitals) open cleanly via More disclosure.
-            await act(async () => byLabel("More board controls").click());
-            const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-            const trayButtons = [...toolsTray.querySelectorAll("button")].filter(
+            // Consolidated mobile three-dots menu opens cleanly and exposes nested project/Git menus, Release, New item, and Pause.
+            await act(async () => menuToggle.click());
+            const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            const menuButtons = [...mobileMenu.querySelectorAll("button")].filter(
               (button) => button.offsetWidth,
             );
             for (const label of ["Actions", "Git actions"]) {
-              const trigger = byLabel(label, trayButtons);
+              const trigger = byLabel(label, menuButtons);
               await act(async () => userEvent.click(trigger));
               await vi.waitFor(() =>
                 expect(document.querySelector('[role="menu"]'), label).not.toBeNull(),
@@ -7990,18 +8006,35 @@ describe("VibeBoardPage", () => {
               await act(async () => userEvent.keyboard("{Escape}"));
               await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
             }
-            await act(async () => byLabel("More board controls").click());
-            await act(async () => byText("Release").click());
+            await act(async () =>
+              mobileMenu
+                .querySelector<HTMLButtonElement>(
+                  '[data-testid="vibe-board-mobile-release-button"]',
+                )!
+                .click(),
+            );
             const close = container.querySelector<HTMLButtonElement>(
               '[aria-label="Release & Deploy"] button',
             )!;
             await act(async () => close.click());
             expect(container.querySelector('[aria-label="Release & Deploy"]')).toBeNull();
-            await act(async () => byText("New").click());
+            await act(async () => menuToggle.click());
+            const menuForNew = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            await act(async () =>
+              [...menuForNew.querySelectorAll("button")]
+                .find((button) => button.innerText.trim() === "New item")!
+                .click(),
+            );
             expect(document.querySelector("#vibe-auto-prompt")).not.toBeNull();
             await act(async () => userEvent.keyboard("{Escape}"));
             await vi.waitFor(() => expect(document.querySelector("#vibe-auto-prompt")).toBeNull());
-            await act(async () => byLabel("Pause Vibe board").click());
+            await act(async () => menuToggle.click());
+            const menuForPause = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+            await act(async () =>
+              menuForPause
+                .querySelector<HTMLButtonElement>('button[aria-label="Pause Vibe board"]')!
+                .click(),
+            );
             expect(fixture.updateBoard).toHaveBeenCalledWith({
               environmentId: ENV_ID,
               input: { projectId: PROJECT_ID, status: "paused" },
@@ -8063,11 +8096,11 @@ describe("VibeBoardPage", () => {
         const mobileBoundaryHeader = container.querySelector<HTMLElement>("header")!;
         await act(async () =>
           mobileBoundaryHeader
-            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
             .click(),
         );
-        const mobileBoundaryControls = container.querySelector<HTMLElement>(
-          '#vibe-board-mobile-tools [data-slot="vibe-board-project-controls"]',
+        const mobileBoundaryControls = document.querySelector<HTMLElement>(
+          '#vibe-board-mobile-menu [data-slot="vibe-board-project-controls"]',
         );
         expect(mobileBoundaryControls).not.toBeNull();
         expect(mobileBoundaryControls!.getBoundingClientRect().width).toBeGreaterThan(20);
@@ -8191,7 +8224,7 @@ describe("VibeBoardPage", () => {
       document.body.append(container);
       const { render, unmount } = renderBoard(container);
       try {
-        // 1. Mobile (375px and 430px) + tablet sm:max-md (680px): HostVitalsChip lives inside the collapsible More tools drawer (no header clutter), compact height (<= 30px), font-size parity with battery, no overflow.
+        // 1. Mobile (375px and 430px) + tablet sm:max-md (680px): single-row header (<= 48px), HostVitalsChip lives inside the mobile three-dots menu, compact height (<= 30px), font-size parity with battery, no overflow.
         for (const [width, height] of [
           [375, 812],
           [430, 932],
@@ -8206,29 +8239,30 @@ describe("VibeBoardPage", () => {
           expect(
             header.getBoundingClientRect().height,
             `header height at ${width}px`,
-          ).toBeLessThanOrEqual(92);
-          const moreToggle = header.querySelector<HTMLButtonElement>(
-            '[data-testid="vibe-board-mobile-tools-toggle"]',
+          ).toBeLessThanOrEqual(48);
+          const menuToggle = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
           )!;
-          if (moreToggle.getAttribute("aria-expanded") !== "true") {
-            await act(async () => moreToggle.click());
+          if (menuToggle.getAttribute("aria-expanded") !== "true") {
+            await act(async () => menuToggle.click());
           }
-          const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-          const chips = toolsTray.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
+          const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+          const chips = mobileMenu.querySelectorAll<HTMLElement>('[data-slot="host-vitals-chip"]');
           expect(chips, `chip count at ${width}px`).toHaveLength(1);
           const btn = chips[0]!.querySelector<HTMLButtonElement>("button")!;
           const batterySpan = chips[0]!.querySelector<HTMLSpanElement>("span")!;
           const btnRect = btn.getBoundingClientRect();
-          const trayRect = toolsTray.getBoundingClientRect();
+          const menuRect = mobileMenu.getBoundingClientRect();
           expect(btnRect.height, `chip height at ${width}px`).toBeLessThanOrEqual(30);
           expect(btnRect.height, `chip min height at ${width}px`).toBeGreaterThanOrEqual(24);
           expect(btnRect.right, `chip right bound at ${width}px`).toBeLessThanOrEqual(
-            trayRect.right + 0.5,
+            menuRect.right + 0.5,
           );
           // Battery and storage pills stay typographically matched (11px below md, including 640-767px).
           expect(getComputedStyle(btn).fontSize, `font size parity at ${width}px`).toBe(
             getComputedStyle(batterySpan).fontSize,
           );
+          await act(async () => menuToggle.click());
         }
 
         // Open the cleanup popover on desktop (768px) and verify it stays open when resizing to sidebar-open desktop (1280px).
@@ -8637,16 +8671,17 @@ describe("VibeBoardPage", () => {
         'button[aria-label="Auto-tag untagged items"]',
       )!;
       const gitInfoChip = header.querySelector<HTMLElement>('[data-slot="vibe-git-info-chip"]')!;
-      const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+      const releaseBtn = header.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-desktop-release-button"]',
       )!;
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
       const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) =>
-          b.className.includes("max-md:hidden") &&
-          b.getAttribute("aria-label") === "Pause Vibe board",
+        (b) => b.getAttribute("aria-label") === "Pause Vibe board",
       )!;
       const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-        (b) => b.className.includes("max-md:hidden") && b.textContent?.trim() === "New item",
+        (b) => b.textContent?.trim() === "New item",
       )!;
 
       for (const select of [agentsSelect, gradeSelect]) {
@@ -8781,16 +8816,17 @@ describe("VibeBoardPage", () => {
           const autoTagBtn = header.querySelector<HTMLButtonElement>(
             'button[aria-label="Auto-tag untagged items"]',
           )!;
-          const releaseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-            (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+          const releaseBtn = header.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-desktop-release-button"]',
           )!;
+          expect(
+            header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+          ).toHaveLength(1);
           const pauseBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-            (b) =>
-              b.className.includes("max-md:hidden") &&
-              b.getAttribute("aria-label") === "Pause Vibe board",
+            (b) => b.getAttribute("aria-label") === "Pause Vibe board",
           )!;
           const newItemBtn = [...header.querySelectorAll<HTMLButtonElement>("button")].find(
-            (b) => b.className.includes("max-md:hidden") && b.textContent?.trim() === "New item",
+            (b) => b.textContent?.trim() === "New item",
           )!;
 
           const allDesktopControls = [
@@ -8911,18 +8947,15 @@ describe("VibeBoardPage", () => {
             fixture.boardResult = AsyncResult.success(stateSnapshot);
             await render();
             const currentHeader = container.querySelector<HTMLElement>("header")!;
-            const currentRelease = [
-              ...currentHeader.querySelectorAll<HTMLButtonElement>("button"),
-            ].find(
-              (b) => b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
+            const currentRelease = currentHeader.querySelector<HTMLButtonElement>(
+              '[data-testid="vibe-board-desktop-release-button"]',
             )!;
             const currentPauseOrResume = [
               ...currentHeader.querySelectorAll<HTMLButtonElement>("button"),
             ].find(
               (b) =>
-                b.className.includes("max-md:hidden") &&
-                (b.getAttribute("aria-label") === "Pause Vibe board" ||
-                  b.getAttribute("aria-label") === "Resume Vibe board"),
+                b.getAttribute("aria-label") === "Pause Vibe board" ||
+                b.getAttribute("aria-label") === "Resume Vibe board",
             )!;
             expect(
               Math.abs(currentRelease.getBoundingClientRect().height - 28),
@@ -8975,72 +9008,53 @@ describe("VibeBoardPage", () => {
           expect(narrowDesktopAutoTag.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
         }
 
-        // Mobile viewport (375x812): compact controls stay proportional (no 44px visible chrome inflation)
-        // and mobile settings drawer controls share unified 36px height and border color.
+        // Mobile viewport (375x812): single-row header controls stay proportional (28px, never 44px)
+        // and consolidated mobile three-dots menu controls share unified height and border color.
         await page.viewport(375, 812);
         await render();
 
         const mobileHeader = container.querySelector<HTMLElement>("header")!;
-        const mobilePauseBtn = [...mobileHeader.querySelectorAll<HTMLButtonElement>("button")].find(
-          (b) =>
-            !b.className.includes("max-md:hidden") &&
-            b.getAttribute("aria-label") === "Pause Vibe board",
+        const mobileStatusLight = mobileHeader.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
         )!;
-        const mobileNewBtn = [...mobileHeader.querySelectorAll<HTMLButtonElement>("button")].find(
-          (b) => !b.className.includes("max-md:hidden") && b.textContent?.trim() === "New",
+        const mobileMenuBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
         )!;
-        const mobileReleaseBtn = [
-          ...mobileHeader.querySelectorAll<HTMLButtonElement>("button"),
-        ].find(
-          (b) => !b.className.includes("max-md:hidden") && b.textContent?.includes("Release"),
-        )!;
-        const mobileModelsBtn = mobileHeader.querySelector<HTMLButtonElement>(
-          'button[aria-label="Models and board settings"]',
-        )!;
-        const mobileMoreBtn = mobileHeader.querySelector<HTMLButtonElement>(
-          'button[aria-label="More board controls"]',
-        )!;
-        for (const control of [
-          mobilePauseBtn,
-          mobileNewBtn,
-          mobileReleaseBtn,
-          mobileModelsBtn,
-          mobileMoreBtn,
-        ]) {
+        for (const control of [mobileStatusLight, mobileMenuBtn]) {
           expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
         }
 
-        // Open More drawer and confirm project controls + Auto-tag stay compact (28px, never inflated to 44px).
-        await act(async () => mobileMoreBtn.click());
-        const toolsTray = container.querySelector<HTMLElement>("#vibe-board-mobile-tools")!;
-        const mobileActionsBtn = toolsTray.querySelector<HTMLButtonElement>(
+        // Open mobile three-dots menu and confirm board settings + project controls stay compact (28px, never inflated to 44px).
+        await act(async () => mobileMenuBtn.click());
+        const mobileMenu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+        const mobileActionsBtn = mobileMenu.querySelector<HTMLButtonElement>(
           'button[aria-label="Actions"]',
         )!;
-        const mobileGitBtn = toolsTray.querySelector<HTMLButtonElement>(
+        const mobileGitBtn = mobileMenu.querySelector<HTMLButtonElement>(
           'button[aria-label="Git actions"]',
         )!;
-        const mobileAutoTagBtn = toolsTray.querySelector<HTMLButtonElement>(
-          'button[aria-label="Auto-tag untagged items"]',
-        )!;
-        for (const control of [mobileActionsBtn, mobileGitBtn, mobileAutoTagBtn]) {
-          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
-        }
-
-        // Open mobile settings drawer and confirm selects + switch share height and border color.
-        await act(async () => mobileModelsBtn.click());
-        const drawer = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
-        const mobileAgentsSelect = drawer.querySelector<HTMLElement>(
+        const mobileAgentsSelect = mobileMenu.querySelector<HTMLElement>(
           '[aria-label="Concurrent agents"]',
         )!;
-        const mobileGradeSelect = drawer.querySelector<HTMLElement>('[aria-label="Target grade"]')!;
-        const mobileAutoDequeueSwitch = drawer.querySelector<HTMLElement>('button[role="switch"]')!;
+        const mobileGradeSelect = mobileMenu.querySelector<HTMLElement>(
+          '[aria-label="Target grade"]',
+        )!;
+        const mobileAutoDequeueSwitch = mobileMenu.querySelector<HTMLElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        )!;
         const { userEvent } = await import("vite-plus/test/browser");
         await userEvent.unhover(mobileAutoDequeueSwitch);
-        const drawerBorderColor = getComputedStyle(mobileAgentsSelect).borderTopColor;
-        for (const control of [mobileAgentsSelect, mobileGradeSelect, mobileAutoDequeueSwitch]) {
-          expect(Math.abs(control.getBoundingClientRect().height - 36)).toBeLessThanOrEqual(0.5);
+        const menuBorderColor = getComputedStyle(mobileAgentsSelect).borderTopColor;
+        for (const control of [
+          mobileActionsBtn,
+          mobileGitBtn,
+          mobileAgentsSelect,
+          mobileGradeSelect,
+          mobileAutoDequeueSwitch,
+        ]) {
+          expect(Math.abs(control.getBoundingClientRect().height - 28)).toBeLessThanOrEqual(0.5);
           expect(getComputedStyle(control).borderTopWidth).toBe("1px");
-          expect(getComputedStyle(control).borderTopColor).toBe(drawerBorderColor);
+          expect(getComputedStyle(control).borderTopColor).toBe(menuBorderColor);
         }
       } finally {
         document.documentElement.classList.remove("no-transitions");
@@ -9148,10 +9162,10 @@ describe("VibeBoardPage", () => {
         document.documentElement.classList.add("dark");
         await act(async () =>
           container
-            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')!
             .click(),
         );
-        expect(container.querySelector("#vibe-board-mobile-tools")).not.toBeNull();
+        expect(document.querySelector("#vibe-board-mobile-menu")).not.toBeNull();
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
 
         await page.viewport(1280, 800);
@@ -10320,7 +10334,7 @@ describe("VibeBoardPage", () => {
             });
           }
 
-          // Narrow mobile viewports: verify Queue & Done tab headers, More tools drawer toggle & settings drawer pill stay compact and non-overlapping.
+          // Narrow mobile viewports: verify Queue & Done tab headers plus consolidated three-dots menu Auto-dequeue switch & pill stay compact and non-overlapping (no duplicate in models drawer).
           fixture.boardResult = AsyncResult.success(
             makeSnapshot({
               usesWorktrees: true,
@@ -10360,39 +10374,30 @@ describe("VibeBoardPage", () => {
             expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
           }
 
-          if (!container.querySelector("#vibe-board-mobile-tools")) {
+          const mobileMenuToggle = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          if (mobileMenuToggle.getAttribute("aria-expanded") !== "true") {
             await act(async () => {
-              container
-                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
-                .click();
-            });
-          }
-          if (!container.querySelector("#vibe-board-model-settings")) {
-            await act(async () => {
-              container
-                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
-                .click();
+              mobileMenuToggle.click();
             });
           }
 
-          const mobileToolsToggle = container.querySelector<HTMLButtonElement>(
-            '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+          const mobileMenuAutoSwitch = document.querySelector<HTMLButtonElement>(
+            '#vibe-board-mobile-menu button[role="switch"][aria-label="Toggle automatic dequeue"]',
           )!;
           expect(
-            Math.abs(mobileToolsToggle.getBoundingClientRect().height - 28),
+            Math.abs(mobileMenuAutoSwitch.getBoundingClientRect().height - 28),
           ).toBeLessThanOrEqual(0.5);
-          const mobileToolsIcon = mobileToolsToggle.querySelector("svg")!;
-          expect(getComputedStyle(mobileToolsIcon).color).toBe(
-            getComputedStyle(mobileToolsToggle).color,
-          );
-
-          const mobileDrawerPill = container.querySelector<HTMLSpanElement>(
-            '#vibe-board-model-settings button[role="switch"] span.rounded-full',
-          )!;
+          const mobileMenuAutoPill =
+            mobileMenuAutoSwitch.querySelector<HTMLSpanElement>("span.rounded-full")!;
           expect(
-            Math.abs(mobileDrawerPill.getBoundingClientRect().height - 20),
+            Math.abs(mobileMenuAutoPill.getBoundingClientRect().height - 20),
           ).toBeLessThanOrEqual(0.5);
           expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
+          await act(async () => {
+            mobileMenuToggle.click();
+          });
         }
       } finally {
         document.documentElement.classList.remove("no-transitions");
@@ -10450,8 +10455,17 @@ describe("VibeBoardPage", () => {
         title: "Verify narrow Kanban footer wrapping",
         workerThreadId: "vibe-item:footer-reviewing" as ThreadId,
         advisorThreadId: "vibe-advisor:footer-reviewing" as ThreadId,
-        reviewRound: 2,
+        reviewRound: 3,
         branch: "vibe/verify-narrow-kanban-footer-4004",
+        attachments: [
+          {
+            type: "image",
+            id: "att-review-1",
+            name: "footer.png",
+            mimeType: "image/png",
+            sizeBytes: 980,
+          },
+        ],
       };
       const needsYouItem: VibeItem = {
         ...makeItem("footer-needs-you", "needs-you"),
@@ -10580,6 +10594,13 @@ describe("VibeBoardPage", () => {
         for (let i = 0; i < items.length; i += 1) {
           const current = items[i]!;
           const rect = current.el.getBoundingClientRect();
+          const style = getComputedStyle(current.el);
+          const fontSize = Number.parseFloat(style.fontSize);
+          const lineHeight = Number.parseFloat(style.lineHeight);
+          const fontWeight = Number.parseInt(style.fontWeight, 10);
+          const isInteractive = current.el.matches("a, button");
+          const isMonoPill = !isInteractive && current.el.classList.contains("font-mono");
+
           expect(
             rect.left,
             `${contextLabel} ${itemId}: "${current.label}" inside card left`,
@@ -10593,16 +10614,32 @@ describe("VibeBoardPage", () => {
             `${contextLabel} ${itemId}: "${current.label}" inside card bottom`,
           ).toBeLessThanOrEqual(cardRect.bottom + 0.5);
 
-          if (current.el.matches("a, button")) {
-            expect(
-              rect.height,
-              `${contextLabel} ${itemId}: "${current.label}" stays compact (not 44px bloated)`,
-            ).toBeLessThanOrEqual(26);
-            expect(
-              rect.height,
-              `${contextLabel} ${itemId}: "${current.label}" stays legible`,
-            ).toBeGreaterThanOrEqual(20);
+          // Every footer pill/chip/button shares the unified 24px compact row height.
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height (not 44px bloated or undersized)`,
+          ).toBeGreaterThanOrEqual(23);
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height`,
+          ).toBeLessThanOrEqual(25);
 
+          // Standardized compact typography scale (never leaks Button's 14px sm:text-sm).
+          const expectedFontSize = isMonoPill ? 10.5 : 11;
+          expect(
+            Math.abs(fontSize - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" font-size ${style.fontSize} matches ${expectedFontSize}px`,
+          ).toBeLessThanOrEqual(0.1);
+          expect(
+            Math.abs(lineHeight - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" line-height ${style.lineHeight} matches leading-none`,
+          ).toBeLessThanOrEqual(0.25);
+          expect(
+            fontWeight,
+            `${contextLabel} ${itemId}: "${current.label}" follows interactive(500) vs metadata(400) weight hierarchy`,
+          ).toBe(isInteractive ? 500 : 400);
+
+          if (isInteractive) {
             // Verify every SVG icon inside the link/button fits inside its box.
             for (const icon of current.el.querySelectorAll<SVGElement>("svg")) {
               const iconRect = icon.getBoundingClientRect();
@@ -10648,6 +10685,18 @@ describe("VibeBoardPage", () => {
               Math.max(gapX, gapY),
               `${contextLabel} ${itemId}: "${current.label}" crowds "${other.label}"`,
             ).toBeGreaterThanOrEqual(3);
+
+            // Siblings on the same wrapped row share exact top/bottom vertical alignment.
+            if (Math.abs(rect.top - otherRect.top) < 12) {
+              expect(
+                Math.abs(rect.top - otherRect.top),
+                `${contextLabel} ${itemId}: "${current.label}" top-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+              expect(
+                Math.abs(rect.bottom - otherRect.bottom),
+                `${contextLabel} ${itemId}: "${current.label}" bottom-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+            }
           }
         }
       };
@@ -10675,21 +10724,25 @@ describe("VibeBoardPage", () => {
             }
           }
 
-          // At wide desktop width (1600px), a compact footer stays on a single row.
+          // At wide desktop width (1600px across 5 lanes), a compact footer wraps to at most 2 cleanly aligned rows.
           const compactFooter = container
             .querySelector<HTMLButtonElement>(`#vibe-item-card-${workingCompactItem.itemId}`)!
             .closest<HTMLElement>("div.group")!
             .querySelector<HTMLElement>('[data-slot="vibe-card-footer"]')!;
-          const compactChatRect = compactFooter
-            .querySelector<HTMLAnchorElement>("a")!
-            .getBoundingClientRect();
           const compactSteerRect = compactFooter
             .querySelector<HTMLButtonElement>('button[aria-label^="Steer "]')!
             .getBoundingClientRect();
+          const compactStopRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Stop "]')!
+            .getBoundingClientRect();
           expect(
-            Math.abs(compactChatRect.top - compactSteerRect.top),
-            `${theme} desktop 1600px compact footer stays single-row`,
-          ).toBeLessThanOrEqual(2);
+            Math.abs(compactSteerRect.top - compactStopRect.top),
+            `${theme} desktop 1600px compact footer actions share one aligned row`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            compactFooter.getBoundingClientRect().height,
+            `${theme} desktop 1600px compact footer stays within 2 compact rows`,
+          ).toBeLessThanOrEqual(70);
 
           // Narrow mobile widths across every lane tab
           const mobileLaneMap = [
@@ -10893,21 +10946,243 @@ describe("VibeBoardPage", () => {
           expect(mobileStrip.scrollWidth).toBeLessThanOrEqual(mobileStrip.clientWidth + 1);
           expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
 
-          // Open More tools drawer on mobile -> Steer button stays compact (<= 30px tall)
-          const moreBtn = container.querySelector<HTMLButtonElement>(
-            '[data-testid="vibe-board-mobile-tools-toggle"]',
+          // Open consolidated three-dots menu on mobile -> Steer row stays compact (<= 34px tall)
+          const menuBtn = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
           )!;
-          if (moreBtn.getAttribute("aria-expanded") !== "true") {
-            await act(async () => moreBtn.click());
+          if (menuBtn.getAttribute("aria-expanded") !== "true") {
+            await act(async () => menuBtn.click());
           }
-          const mobileSteerBtn = container.querySelector<HTMLButtonElement>(
+          const mobileSteerBtn = document.querySelector<HTMLButtonElement>(
             '[data-testid="vibe-board-mobile-steer-button"]',
           )!;
           expect(mobileSteerBtn).not.toBeNull();
-          expect(mobileSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(30);
+          expect(mobileSteerBtn.getBoundingClientRect().height).toBeLessThanOrEqual(34);
+          await act(async () => menuBtn.click());
         }
       } finally {
         document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("renders status light popover across Idle, Running, Pausing, Paused, and Deploying states without duplicating controls across mobile menu, settings drawer, and desktop bars", async () => {
+    const workingItem = makeItem("work-status", "working");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      const states = [
+        {
+          snapshot: makeSnapshot({ status: "running", items: [] }),
+          kind: "idle",
+          draining: null,
+          label: "Idle",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "running", items: [workingItem] }),
+          kind: "running",
+          draining: null,
+          label: "Running",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "paused", items: [workingItem] }),
+          kind: "paused",
+          draining: "true",
+          label: "Pausing",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: makeSnapshot({ status: "paused", items: [] }),
+          kind: "paused",
+          draining: null,
+          label: "Paused",
+          hasDeployAction: false,
+        },
+        {
+          snapshot: { ...makeSnapshot({ status: "running", items: [] }), activeDeployCount: 1 },
+          kind: "deploying",
+          draining: null,
+          label: "Deploying",
+          hasDeployAction: true,
+        },
+      ] as const;
+
+      for (const entry of states) {
+        fixture.boardResult = AsyncResult.success(entry.snapshot);
+        await render();
+        const light = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-status-light"]',
+        )!;
+        expect(light.getAttribute("data-status-kind")).toBe(entry.kind);
+        expect(light.getAttribute("data-draining")).toBe(entry.draining);
+
+        await act(async () => light.click());
+        const popover = document.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-popover"]',
+        )!;
+        expect(popover).not.toBeNull();
+        expect(popover.textContent).toContain(entry.label);
+        expect(popover.textContent).toContain("Target A");
+        expect(popover.textContent).toContain("Queue: Auto");
+        // No duplicate Pause/Resume controls inside the status popover.
+        expect(popover.querySelector('button[aria-label="Pause Vibe board"]')).toBeNull();
+        expect(popover.querySelector('button[aria-label="Resume Vibe board"]')).toBeNull();
+        expect(popover.textContent?.includes("Open deployments")).toBe(entry.hasDeployAction);
+        await act(async () => light.click());
+      }
+
+      // Desktop header preserves Concurrent agents, Target grade, and unique Release testid; models drawer never duplicates mobile switches/selects.
+      const header = container.querySelector<HTMLElement>("header")!;
+      const summaryBar = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-bar"]',
+      )!;
+      expect(header.querySelectorAll('[aria-label="Concurrent agents"]')).toHaveLength(1);
+      expect(header.querySelectorAll('[aria-label="Target grade"]')).toHaveLength(1);
+      expect(
+        header.querySelectorAll('[data-testid="vibe-board-desktop-release-button"]'),
+      ).toHaveLength(1);
+      expect(
+        header
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-menu-toggle"]')
+          ?.getAttribute("aria-label"),
+      ).toContain("deploying");
+
+      await act(async () =>
+        summaryBar
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+          .click(),
+      );
+      const settingsDrawer = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
+      expect(settingsDrawer.querySelector('[aria-label="Concurrent agents"]')).toBeNull();
+      expect(settingsDrawer.querySelector('[aria-label="Target grade"]')).toBeNull();
+      expect(settingsDrawer.querySelector('button[role="switch"]')).toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps mobile status popover and nested three-dots menu host vitals interactive within viewport bounds and closes mobile popovers cleanly on resize to desktop",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ status: "running", usesWorktrees: true, items: [] }),
+        activeDeployCount: 1,
+      });
+      fixture.boardTerminals = [
+        {
+          target: {
+            environmentId: ENV_ID,
+            threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+            terminalId: "term-1",
+          },
+          state: { hasRunningSubprocess: true },
+        },
+      ];
+      fixture.primaryEnvironmentId = ENV_ID;
+      fixture.hostVitalsByEnv.set(ENV_ID, {
+        readAt: DateTime.makeUnsafe(0),
+        battery: null,
+        storage: { freeBytes: 24_000_000_000, totalBytes: 500_000_000_000 },
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      try {
+        for (const isDark of [false, true]) {
+          await page.viewport(375, 812);
+          document.documentElement.classList.toggle("dark", isDark);
+          await render();
+
+          // Status light popover stays strictly inside the 375px viewport and returns focus to status light after closing Release dialog.
+          const light = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-status-light"]',
+          )!;
+          await act(async () => light.click());
+          const statusPopover = document.querySelector<HTMLElement>(
+            '[data-testid="vibe-board-status-popover"]',
+          )!;
+          const statusRect = statusPopover.getBoundingClientRect();
+          expect(statusRect.left).toBeGreaterThanOrEqual(0);
+          expect(statusRect.right).toBeLessThanOrEqual(375.5);
+          const openDeploymentsBtn = Array.from(
+            statusPopover.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((button) => button.textContent?.includes("Open deployments"))!;
+          await act(async () => openDeploymentsBtn.click());
+          const releaseCloseBtn = container.querySelector<HTMLButtonElement>(
+            '[role="dialog"][aria-label="Release & Deploy"] button',
+          )!;
+          await act(async () => releaseCloseBtn.click());
+          expect(document.activeElement).toBe(light);
+
+          // Resizing from mobile to desktop while the status popover is open closes it so it is never orphaned over the desktop header.
+          await act(async () => light.click());
+          expect(
+            document.querySelector('[data-testid="vibe-board-status-popover"]'),
+          ).not.toBeNull();
+          await page.viewport(1280, 800);
+          await render();
+          expect(document.querySelector('[data-testid="vibe-board-status-popover"]')).toBeNull();
+
+          // Back to 375px: nested StorageCleanupPopover inside three-dots menu opens cleanly and remains mounted.
+          await page.viewport(375, 812);
+          await render();
+          const menuToggle = container.querySelector<HTMLButtonElement>(
+            '[data-testid="vibe-board-mobile-menu-toggle"]',
+          )!;
+          expect(menuToggle.getAttribute("aria-label")).toContain("deploying");
+          await act(async () => menuToggle.click());
+          const menu = document.querySelector<HTMLElement>("#vibe-board-mobile-menu")!;
+          const menuRect = menu.getBoundingClientRect();
+          expect(menuRect.left).toBeGreaterThanOrEqual(0);
+          expect(menuRect.right).toBeLessThanOrEqual(375.5);
+
+          const storageTrigger = menu.querySelector<HTMLButtonElement>(
+            '[data-slot="host-vitals-chip"] button',
+          )!;
+          await act(async () => storageTrigger.click());
+          expect(document.body.textContent).toContain("Free up storage space");
+          await act(async () => storageTrigger.click());
+
+          // Toggling the project terminal from inside the mobile menu closes the menu cleanly.
+          const terminalToggle = menu.querySelector<HTMLButtonElement>(
+            'button[aria-label="Show project terminal"]',
+          )!;
+          await act(async () => terminalToggle.click());
+          expect(menuToggle.getAttribute("aria-expanded")).toBe("false");
+          const drawerHideBtn = container.querySelector<HTMLButtonElement>(
+            '[data-slot="vibe-board-terminal-drawer"] button[aria-label="Hide project terminal"]',
+          )!;
+          await act(async () => drawerHideBtn.click());
+
+          // Opening Models & settings from the three-dots menu and clicking Hide restores focus to the menu button.
+          await act(async () => menuToggle.click());
+          const modelsBtn = menu.querySelector<HTMLButtonElement>(
+            'button[aria-label="Models and board settings"]',
+          )!;
+          await act(async () => modelsBtn.click());
+          expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+          const hideBtn = container.querySelector<HTMLButtonElement>(
+            'button[aria-label="Collapse models and board settings"]',
+          )!;
+          await act(async () => hideBtn.click());
+          expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+          expect(document.activeElement).toBe(menuToggle);
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
         await unmount();
         container.remove();
       }

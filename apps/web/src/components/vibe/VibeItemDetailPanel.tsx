@@ -149,6 +149,10 @@ import {
   resolvePriorityPresentation,
   vibeCustomTagClassName,
 } from "./vibeTags";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
+} from "./vibeCardControls";
 
 const ownerAttestedAtFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -466,8 +470,10 @@ function VibeScreenshotTile({
   );
 }
 
-const detailActionButtonBaseClass =
-  "gap-1.5 px-2.5 text-xs sm:text-xs transition-[color,background-color,border-color,box-shadow]";
+const detailActionButtonBaseClass = cn(
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
+  "transition-[color,background-color,border-color,box-shadow]",
+);
 const detailActionPrimarySkyClass = cn(
   detailActionButtonBaseClass,
   "border-sky-600/25 bg-sky-500/10 text-sky-700 [:hover,[data-pressed]]:border-sky-600/40 [:hover,[data-pressed]]:bg-sky-500/18 [:active,[data-pressed]]:bg-sky-500/22 dark:border-sky-400/30 dark:bg-sky-400/12 dark:text-sky-300 dark:[:hover,[data-pressed]]:border-sky-400/45 dark:[:hover,[data-pressed]]:bg-sky-400/20 dark:[:active,[data-pressed]]:bg-sky-400/25",
@@ -604,7 +610,7 @@ function VibeReviewCard({
                   disabled={Boolean(acceptDisabledReason)}
                   className={cn(
                     detailActionPrimaryEmeraldClass,
-                    "h-6 px-2 text-[11px] sm:text-[11px]",
+                    VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
                   )}
                   onClick={() => onAcceptReview(review)}
                 >
@@ -2471,7 +2477,7 @@ export function VibeItemDetailPanel({
                   className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5"
                 >
                   {item.branch ? (
-                    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded bg-muted/60 px-2 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                    <span className="inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-muted/60 px-2 font-mono text-[11px] leading-none text-muted-foreground">
                       <GitBranchIcon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                       <span className="min-w-0 truncate" title={item.branch}>
                         {item.branch}
@@ -2479,7 +2485,7 @@ export function VibeItemDetailPanel({
                     </span>
                   ) : null}
                   {item.mergedCommit ? (
-                    <span className="inline-flex max-w-full items-center truncate rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] leading-4 font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex h-6 max-w-full items-center truncate rounded-md bg-emerald-500/10 px-2 font-mono text-[11px] leading-none font-medium text-emerald-700 dark:text-emerald-300">
                       Merged {item.mergedCommit.slice(0, 7)}
                     </span>
                   ) : null}
@@ -2608,7 +2614,10 @@ export function VibeItemDetailPanel({
                         aria-label={
                           autoTagRunning ? "Auto-tag is already running" : "Auto-tag item"
                         }
-                        className="h-6 gap-1 px-1.5 text-[11px] text-primary hover:bg-primary/10 hover:text-primary sm:h-6 [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100"
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "px-1.5 text-primary hover:bg-primary/10 hover:text-primary [&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
+                        )}
                         onClick={async () => {
                           if (autoTagRunning) return;
                           setAutoTagging(true);
