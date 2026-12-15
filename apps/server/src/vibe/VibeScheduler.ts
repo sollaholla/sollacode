@@ -186,6 +186,7 @@ import {
 } from "./vibeGit.ts";
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
+  isPureQueuedSteeringNote,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
@@ -1776,7 +1777,12 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const brief = itemBrief(item, board, context);
-      if (item.promptSeq === 0 && item.resumeNote === null) return vibeWorkerStartPrompt(brief);
+      if (
+        item.promptSeq === 0 &&
+        (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote))
+      ) {
+        return vibeWorkerStartPrompt(brief, null, item.resumeNote);
+      }
       const latest = yield* store
         .latestReview(item.itemId)
         .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
@@ -2651,7 +2657,7 @@ export const make = Effect.gen(function* () {
           });
         }
       }
-      return vibeAdvisorStartPrompt(brief);
+      return vibeAdvisorStartPrompt(brief, item.resumeNote);
     });
 
   const finishAdvisor = (input: {
@@ -2695,7 +2701,7 @@ export const make = Effect.gen(function* () {
                 advisorGuidance: guidance,
               });
       } else {
-        promptText = vibeWorkerStartPrompt(brief, guidance);
+        promptText = vibeWorkerStartPrompt(brief, guidance, item.resumeNote);
       }
 
       const saved = yield* patchItem(item, (latest, now) =>
@@ -3477,7 +3483,7 @@ export const make = Effect.gen(function* () {
       if (item.promptMessageId === null) {
         if (
           item.promptSeq === 0 &&
-          item.resumeNote === null &&
+          (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote)) &&
           item.promptText === null &&
           board.advisorModelSelection !== null
         ) {

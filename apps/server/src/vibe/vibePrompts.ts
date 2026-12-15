@@ -100,6 +100,48 @@ const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.description.trim().length > 0 ? item.description.trim() : "(No further description.)",
 ];
 
+export const VIBE_QUEUED_STEERING_HEADER = "Steering instructions from the owner:";
+
+const indentSteeringBullet = (message: string): string =>
+  message
+    .trim()
+    .split(/\r?\n/u)
+    .map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`))
+    .join("\n");
+
+/** True when `resumeNote` contains only owner steering instructions queued before work started. */
+export function isPureQueuedSteeringNote(note: string | null | undefined): boolean {
+  return Boolean(note && note.trimStart().startsWith(VIBE_QUEUED_STEERING_HEADER));
+}
+
+/** Extracts any queued owner steering section from a `resumeNote`, or `null` if none is present. */
+export function extractQueuedSteeringSection(note: string | null | undefined): string | null {
+  if (!note) return null;
+  const index = note.indexOf(VIBE_QUEUED_STEERING_HEADER);
+  if (index < 0) return null;
+  const section = note.slice(index).trim();
+  return section.length > 0 ? section : null;
+}
+
+/** Appends an owner steering instruction onto an item's `resumeNote` without overwriting prior notes. */
+export function appendQueuedSteeringNote(
+  existing: string | null | undefined,
+  message: string,
+): string {
+  const bullet = indentSteeringBullet(message);
+  const trimmed = existing?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return `${VIBE_QUEUED_STEERING_HEADER}\n${bullet}`;
+  }
+  if (trimmed.includes(VIBE_QUEUED_STEERING_HEADER)) {
+    return `${trimmed}\n${bullet}`;
+  }
+  return `${trimmed}\n\n${VIBE_QUEUED_STEERING_HEADER}\n${bullet}`;
+}
+
+const steeringNotesBlock = (note: string | null | undefined): ReadonlyArray<string> =>
+  note && note.trim().length > 0 ? [note.trim(), ""] : [];
+
 const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArray<string> =>
   guidance && guidance.trim().length > 0 ? ["Advisor guidance:", guidance.trim(), ""] : [];
 
@@ -107,12 +149,14 @@ const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArra
 export function vibeWorkerStartPrompt(
   item: VibeItemBrief,
   advisorGuidance?: string | null,
+  steeringNote?: string | null,
 ): string {
   return [
     "You are working one item from this project's Vibe board.",
     "",
     ...itemBlock(item),
     "",
+    ...steeringNotesBlock(steeringNote),
     ...workspaceLines(item.workspace),
     "",
     ...advisorGuidanceBlock(advisorGuidance),
@@ -225,12 +269,13 @@ export function vibeWorkerResumePrompt(input: {
 }
 
 /** Asks the advisor for an upfront plan before the builder begins work. */
-export function vibeAdvisorStartPrompt(item: VibeItemBrief): string {
+export function vibeAdvisorStartPrompt(item: VibeItemBrief, steeringNote?: string | null): string {
   return [
     "You are the Advisor for an item on this project's Vibe board. A Builder agent is about to start implementing it.",
     "",
     ...itemBlock(item),
     "",
+    ...steeringNotesBlock(steeringNote),
     `Inspect the codebase in ${item.workspace.directory}${item.workspace.kind === "worktree" ? ` (branch \`${item.workspace.branch}\`)` : ""} and give the Builder a concise, concrete implementation plan.`,
     `Target review grade: ${item.targetGrade} or better across every discipline the work touches.`,
     "",

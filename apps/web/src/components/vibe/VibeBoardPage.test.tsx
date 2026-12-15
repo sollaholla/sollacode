@@ -122,6 +122,23 @@ const fixture = vi.hoisted(() => ({
   setWorktreeRetention: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  steerItem: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<
+      | {
+          _tag: "Success";
+          value: {
+            readonly delivery: "thread" | "queued";
+            readonly threadId: ThreadId | null;
+          };
+        }
+      | { _tag: "Failure"; cause?: unknown }
+    > => ({
+      _tag: "Success" as const,
+      value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
+    }),
+  ),
   moveItem: vi.fn(
     async (
       args?: unknown,
@@ -431,6 +448,7 @@ vi.mock("../../state/vibe", () => ({
     shipRelease: { _tag: "shipRelease" },
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
+    steerItem: { _tag: "steerItem" },
     moveItem: { _tag: "moveItem" },
     clearInterruptHold: { _tag: "clearInterruptHold" },
     clearDone: { _tag: "clearDone" },
@@ -450,6 +468,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "setWorktreeRetention") return fixture.setWorktreeRetention;
     if (cmd?._tag === "createItem") return fixture.createItem;
     if (cmd?._tag === "startItem") return fixture.startItem;
+    if (cmd?._tag === "steerItem") return fixture.steerItem;
     if (cmd?._tag === "moveItem") return fixture.moveItem;
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
     if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
@@ -663,6 +682,11 @@ describe("VibeBoardPage", () => {
     fixture.refreshBoard.mockClear();
     fixture.startItem.mockReset();
     fixture.startItem.mockResolvedValue({ _tag: "Success" as const });
+    fixture.steerItem.mockReset();
+    fixture.steerItem.mockResolvedValue({
+      _tag: "Success" as const,
+      value: { delivery: "thread", threadId: "vibe-item:item-1" as ThreadId },
+    });
     fixture.moveItem.mockReset();
     fixture.moveItem.mockImplementation(async (args?: unknown) => {
       const itemId =
@@ -7840,4 +7864,111 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("shows inline Steer on queued and active ticket cards without opening detail panel and hides it on done cards", async () => {
+    const queuedItem: VibeItem = {
+      ...makeItem("item-queued", "queued"),
+      title: "Queued ticket",
+      workerThreadId: null,
+    };
+    const workingItem: VibeItem = {
+      ...makeItem("item-working", "working"),
+      title: "Working ticket",
+      workerThreadId: "vibe-item:item-working" as ThreadId,
+    };
+    const doneItem: VibeItem = {
+      ...makeItem("item-done", "done"),
+      title: "Done ticket",
+      completedAt: "2026-12-14T11:00:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [queuedItem, workingItem, doneItem],
+      }),
+    );
+    fixture.steerItem
+      .mockResolvedValueOnce({
+        _tag: "Success" as const,
+        value: { delivery: "thread", threadId: workingItem.workerThreadId },
+      })
+      .mockResolvedValueOnce({
+        _tag: "Success" as const,
+        value: { delivery: "queued", threadId: null },
+      });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      // Completed items must not show a Steer button.
+      expect(
+        container.querySelector<HTMLButtonElement>('button[aria-label="Steer Done ticket"]'),
+      ).toBeNull();
+
+      // Steer an active working card inline without selecting/opening the detail panel.
+      const workingSteerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Working ticket"]',
+      )!;
+      expect(workingSteerBtn).not.toBeNull();
+      await act(async () => workingSteerBtn.click());
+
+      expect(container.querySelector("[data-vibe-detail-panel]")).toBeNull();
+      const workingInput = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Steering instruction for Working ticket"]',
+      )!;
+      expect(workingInput).not.toBeNull();
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          workingInput,
+          "Add unit tests for Escape handling.",
+        );
+        workingInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        workingInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+
+      expect(fixture.steerItem).toHaveBeenNthCalledWith(1, {
+        environmentId: ENV_ID,
+        input: { itemId: workingItem.itemId, message: "Add unit tests for Escape handling." },
+      });
+      expect(container.querySelector("[data-vibe-detail-panel]")).toBeNull();
+
+      // Steer a queued card inline and verify queued confirmation.
+      const queuedSteerBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Steer Queued ticket"]',
+      )!;
+      expect(queuedSteerBtn).not.toBeNull();
+      await act(async () => queuedSteerBtn.click());
+
+      const queuedInput = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Steering instruction for Queued ticket"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+          queuedInput,
+          "Keep mobile spacing tight.",
+        );
+        queuedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        queuedInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+
+      expect(fixture.steerItem).toHaveBeenNthCalledWith(2, {
+        environmentId: ENV_ID,
+        input: { itemId: queuedItem.itemId, message: "Keep mobile spacing tight." },
+      });
+      const statuses = Array.from(container.querySelectorAll<HTMLElement>('[role="status"]')).map(
+        (el) => el.textContent,
+      );
+      expect(statuses.some((text) => text?.includes("Steering note saved for start"))).toBe(true);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

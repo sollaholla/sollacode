@@ -34,6 +34,7 @@ export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
 export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
 export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;
 export const VIBE_NOTE_MAX_LENGTH = 2_000;
+export const VIBE_STEER_MESSAGE_MAX_LENGTH = 8_000;
 export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
 export const VIBE_MAX_TAGS_PER_ITEM = 12;
 export const VIBE_TAG_MAX_LENGTH = 32;
@@ -1219,6 +1220,23 @@ export const VibeItemStartInput = Schema.Struct({
   replaceItemId: Schema.optional(VibeItemId),
 });
 export type VibeItemStartInput = typeof VibeItemStartInput.Type;
+
+/** Sends an inline steering instruction to an existing Vibe ticket item from the board. */
+export const VibeItemSteerInput = Schema.Struct({
+  itemId: VibeItemId,
+  message: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+});
+export type VibeItemSteerInput = typeof VibeItemSteerInput.Type;
+
+export const VibeItemSteerDelivery = Schema.Literals(["thread", "queued"]);
+export type VibeItemSteerDelivery = typeof VibeItemSteerDelivery.Type;
+
+export const VibeItemSteerResult = Schema.Struct({
+  item: VibeItem,
+  delivery: VibeItemSteerDelivery,
+  threadId: Schema.NullOr(ThreadId),
+});
+export type VibeItemSteerResult = typeof VibeItemSteerResult.Type;
 
 export const VibeItemImagesInput = Schema.Struct({
   itemId: VibeItemId,

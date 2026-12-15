@@ -119,6 +119,12 @@ import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import {
+  useVibeItemSteer,
+  VibeItemSteerPanel,
+  VibeItemSteerTrigger,
+  type VibeItemSteerOutcome,
+} from "./VibeItemSteerControl";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -960,6 +966,7 @@ export function VibeItemDetailPanel({
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
@@ -1650,7 +1657,32 @@ export function VibeItemDetailPanel({
     if (preview) openExpandedImage(preview);
   }
 
-  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue;
+  const handleSteerItem = useCallback(
+    async (message: string): Promise<VibeItemSteerOutcome> => {
+      const result = await steerItem({
+        environmentId,
+        input: { itemId: item.itemId, message },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send steering instruction.",
+        };
+      }
+      return {
+        ok: true,
+        delivery: result.value.delivery,
+      };
+    },
+    [environmentId, item.itemId, steerItem],
+  );
+  const steer = useVibeItemSteer({ item, onSteer: handleSteerItem });
+
+  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible;
   const hasChatLinks = Boolean(item.workerThreadId || item.advisorThreadId);
   const hasGitMetadata = Boolean(item.branch || item.mergedCommit);
   const Surface = isMobile ? DialogContent : "aside";
@@ -2232,6 +2264,12 @@ export function VibeItemDetailPanel({
                           Return to queue
                         </Button>
                       ) : null}
+                      <VibeItemSteerTrigger
+                        item={item}
+                        steer={steer}
+                        variant="detail"
+                        disabled={saving}
+                      />
                     </div>
                   ) : null}
                   {hasChatLinks ? (
@@ -2294,6 +2332,7 @@ export function VibeItemDetailPanel({
                   ) : null}
                 </div>
               ) : null}
+              <VibeItemSteerPanel item={item} steer={steer} variant="detail" />
               {hasGitMetadata ? (
                 <div
                   role="group"

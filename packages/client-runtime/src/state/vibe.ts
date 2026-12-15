@@ -136,6 +136,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemStart,
       scheduler: mutationScheduler,
     }),
+    steerItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-steer",
+      tag: WS_METHODS.vibeItemSteer,
+      scheduler: mutationScheduler,
+    }),
     autoIntake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:auto-intake",
       tag: WS_METHODS.vibeAutoIntake,

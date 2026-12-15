@@ -17085,3 +17085,259 @@ describe("owner-attested criteria", () => {
     },
   );
 });
+
+describe("inline item steering (steerItem)", () => {
+  it.effect("delivers steering directly to an active worker thread as a user message", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world, "Build inline steer");
+      assert.ok(item.workerThreadId);
+
+      const beforeTurns = turnStarts(world).length;
+      const steered = yield* boards.steerItem({
+        itemId: item.itemId,
+        message: "Keep the Steer button compact and aligned with Start/Stop.",
+      });
+      assert.strictEqual(steered.delivery, "thread");
+      assert.strictEqual(steered.threadId, item.workerThreadId);
+
+      const allTurns = turnStarts(world);
+      assert.strictEqual(allTurns.length, beforeTurns + 1);
+      const steerTurn = allTurns.at(-1)!;
+      assert.strictEqual(steerTurn.threadId, item.workerThreadId);
+      assert.strictEqual(steerTurn.message.role, "user");
+      assert.isUndefined(steerTurn.message.inputOrigin);
+      assert.strictEqual(
+        steerTurn.message.text,
+        "Keep the Steer button compact and aligned with Start/Stop.",
+      );
+      assert.isFalse(steerTurn.message.messageId.startsWith("vibe:"));
+
+      const detail = yield* boards.itemDetail(item.itemId);
+      assert.isTrue(
+        detail.notes.some((note) =>
+          note.text.includes("Steered builder: Keep the Steer button compact"),
+        ),
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("delivers steering to the worker thread when an item is in review or needs-you", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world, "Verify review steer");
+      assert.ok(item.workerThreadId);
+      const store = yield* VibeStore;
+
+      // Move to reviewing with the worker thread still attached.
+      const reviewingRecord = Option.getOrThrow(yield* store.getItem(item.itemId));
+      yield* store.saveItem({
+        ...reviewingRecord,
+        status: "reviewing",
+      });
+      const reviewingResult = yield* boards.steerItem({
+        itemId: item.itemId,
+        message: "Also add an Escape-key test.",
+      });
+      assert.strictEqual(reviewingResult.delivery, "thread");
+      assert.strictEqual(reviewingResult.threadId, item.workerThreadId);
+      assert.strictEqual(lastTurnStart(world).threadId, item.workerThreadId);
+      assert.strictEqual(lastTurnStart(world).message.text, "Also add an Escape-key test.");
+
+      // Move to needs-you (e.g. stopped) with the worker thread attached.
+      yield* store.saveItem({
+        ...reviewingRecord,
+        status: "needs-you",
+        attention: {
+          kind: "stopped",
+          message: "Someone stopped the agent in its chat.",
+          at: "2026-12-14T10:00:00.000Z",
+        },
+      });
+      const needsYouResult = yield* boards.steerItem({
+        itemId: item.itemId,
+        message: "Continue from where you paused.",
+      });
+      assert.strictEqual(needsYouResult.delivery, "thread");
+      assert.strictEqual(needsYouResult.threadId, item.workerThreadId);
+      assert.strictEqual(lastTurnStart(world).message.text, "Continue from where you paused.");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "persists steering notes on queued items without a worker thread and delivers them on start",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoDequeue: false });
+        const queued = yield* boards.createItem({
+          projectId,
+          title: "Queued ticket",
+          description: "Implement feature cleanly.",
+        });
+        assert.strictEqual(queued.status, "queued");
+        assert.isNull(queued.workerThreadId);
+
+        const firstSteer = yield* boards.steerItem({
+          itemId: queued.itemId,
+          message: "Use dark-mode friendly colors.",
+        });
+        assert.strictEqual(firstSteer.delivery, "queued");
+        assert.isNull(firstSteer.threadId);
+        assert.strictEqual(turnStarts(world).length, 0);
+
+        const secondSteer = yield* boards.steerItem({
+          itemId: queued.itemId,
+          message: "Include mobile viewport checks.",
+        });
+        assert.strictEqual(secondSteer.delivery, "queued");
+        assert.isNull(secondSteer.threadId);
+
+        const detail = yield* boards.itemDetail(queued.itemId);
+        assert.isTrue(
+          detail.notes.some((note) =>
+            note.text.includes("Queued steer: Use dark-mode friendly colors."),
+          ),
+        );
+        assert.isTrue(
+          detail.notes.some((note) =>
+            note.text.includes("Queued steer: Include mobile viewport checks."),
+          ),
+        );
+
+        // Start the queued item and verify the builder's initial prompt contains both steering notes.
+        yield* boards.startItem(queued.itemId);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const firstPrompt = lastTurnStart(world);
+        assert.include(
+          firstPrompt.message.text,
+          "You are working one item from this project's Vibe board.",
+        );
+        assert.include(firstPrompt.message.text, "Steering instructions from the owner:");
+        assert.include(firstPrompt.message.text, "- Use dark-mode friendly colors.");
+        assert.include(firstPrompt.message.text, "- Include mobile viewport checks.");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "preserves queued steering notes for Advisor and Builder when Advisor is enabled",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          advisorModelSelection: { provider: "codex", model: "gpt-5.3-codex" },
+        });
+        const queued = yield* boards.createItem({
+          projectId,
+          title: "Queued with advisor",
+          description: "Add inline steer.",
+        });
+        yield* boards.steerItem({
+          itemId: queued.itemId,
+          message: "Keep the component small and well-tested.",
+        });
+
+        yield* boards.startItem(queued.itemId);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const advisorTurn = turnStarts(world).find((cmd) =>
+          cmd.threadId.startsWith("vibe-advisor:"),
+        );
+        assert.ok(advisorTurn, "expected advisor to still run for a freshly steered queued item");
+        assert.include(advisorTurn.message.text, "Steering instructions from the owner:");
+        assert.include(advisorTurn.message.text, "- Keep the component small and well-tested.");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "queues steering on paused items returned to queue instead of bypassing queue concurrency",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Paused item");
+        assert.ok(item.workerThreadId);
+        yield* boards.moveItem({
+          itemId: item.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+        const turnsBefore = turnStarts(world).length;
+
+        const steered = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Prioritize error states when resuming.",
+        });
+        assert.strictEqual(steered.delivery, "queued");
+        assert.isNull(steered.threadId);
+        assert.strictEqual(turnStarts(world).length, turnsBefore);
+
+        yield* boards.startItem(item.itemId);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const resumePrompt = lastTurnStart(world);
+        assert.include(resumePrompt.message.text, "Steering instructions from the owner:");
+        assert.include(resumePrompt.message.text, "- Prioritize error states when resuming.");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("rejects steering completed, cancelled, or missing-thread items cleanly", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world, "Finished ticket");
+      assert.ok(item.workerThreadId);
+
+      // Missing worker thread when active -> clear error, no silent drop.
+      world.shells.delete(item.workerThreadId);
+      const missingErr = yield* Effect.flip(
+        boards.steerItem({ itemId: item.itemId, message: "Hello?" }),
+      );
+      assert.include(missingErr.message, "worker chat is no longer available");
+
+      // Completed item -> rejected.
+      const record = Option.getOrThrow(yield* store.getItem(item.itemId));
+      yield* store.saveItem({
+        ...record,
+        status: "done",
+        completedAt: "2026-12-14T11:00:00.000Z",
+      });
+      const doneErr = yield* Effect.flip(
+        boards.steerItem({ itemId: item.itemId, message: "Too late" }),
+      );
+      assert.include(doneErr.message, "Completed items cannot be steered");
+
+      // Cancelled item -> rejected.
+      yield* store.saveItem({
+        ...record,
+        status: "needs-you",
+        attention: {
+          kind: "reviewer-edit-cancelled",
+          message: "Attempt cancelled.",
+          at: "2026-12-14T11:05:00.000Z",
+        },
+      });
+      const cancelledErr = yield* Effect.flip(
+        boards.steerItem({ itemId: item.itemId, message: "Retry me" }),
+      );
+      assert.include(cancelledErr.message, "Cancelled items cannot be steered");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+});

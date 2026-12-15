@@ -228,6 +228,13 @@ import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import {
+  useVibeItemSteer,
+  VibeItemSteerPanel,
+  VibeItemSteerTrigger,
+  type VibeItemSteerHandler,
+  type VibeItemSteerOutcome,
+} from "./VibeItemSteerControl";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
@@ -1042,6 +1049,7 @@ function VibeItemCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onSteer,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
@@ -1063,12 +1071,14 @@ function VibeItemCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
   readonly mergeHoldTooltip?: string | null | undefined;
   readonly isOverlay?: boolean | undefined;
 }) {
+  const steer = useVibeItemSteer({ item, onSteer: isOverlay ? undefined : onSteer });
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
     latestReview &&
@@ -1084,7 +1094,7 @@ function VibeItemCard({
   const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
-  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop);
+  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop || steer.eligible);
 
   const cardBody = (
     <>
@@ -1348,85 +1358,89 @@ function VibeItemCard({
               </span>
             ) : null}
           </div>
-          {hasSwapMenu ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    aria-label={`Start ${item.title}`}
-                    disabled={startDisabled}
-                    title={startTooltip}
-                    className="ml-auto h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                    onClick={(event) => event.stopPropagation()}
-                  />
-                }
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
+            {hasSwapMenu ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      aria-label={`Start ${item.title}`}
+                      disabled={startDisabled}
+                      title={startTooltip}
+                      className="h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                      onClick={(event) => event.stopPropagation()}
+                    />
+                  }
+                >
+                  <PlayIcon className="size-2.5" aria-hidden="true" />
+                  Start
+                  <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
+                </MenuTrigger>
+                <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
+                  <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                    {swapCapacityLabel
+                      ? `Slots full (${swapCapacityLabel}) — pause & swap:`
+                      : "Slots full — pause & swap:"}
+                  </div>
+                  <MenuSeparator />
+                  {swapOptions?.map((active) => (
+                    <MenuItem
+                      key={active.itemId}
+                      disabled={startDisabled}
+                      onClick={() => onSwapStart?.(active)}
+                    >
+                      <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="min-w-0 flex-1 truncate">{active.title}</span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {active.status === "reviewing" ? "Review" : "Working"}
+                      </span>
+                    </MenuItem>
+                  ))}
+                </MenuPopup>
+              </Menu>
+            ) : onStart ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label={`Start ${item.title}`}
+                disabled={startDisabled}
+                title={startTooltip}
+                className="h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onStart();
+                }}
               >
                 <PlayIcon className="size-2.5" aria-hidden="true" />
                 Start
-                <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
-              </MenuTrigger>
-              <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
-                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                  {swapCapacityLabel
-                    ? `Slots full (${swapCapacityLabel}) — pause & swap:`
-                    : "Slots full — pause & swap:"}
-                </div>
-                <MenuSeparator />
-                {swapOptions?.map((active) => (
-                  <MenuItem
-                    key={active.itemId}
-                    disabled={startDisabled}
-                    onClick={() => onSwapStart?.(active)}
-                  >
-                    <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                    <span className="min-w-0 flex-1 truncate">{active.title}</span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {active.status === "reviewing" ? "Review" : "Working"}
-                    </span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-          ) : onStart ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              aria-label={`Start ${item.title}`}
-              disabled={startDisabled}
-              title={startTooltip}
-              className="ml-auto h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-              onClick={(event) => {
-                event.stopPropagation();
-                onStart();
-              }}
-            >
-              <PlayIcon className="size-2.5" aria-hidden="true" />
-              Start
-            </Button>
-          ) : onStop ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              aria-label={`Stop ${item.title}`}
-              disabled={stopDisabled}
-              title={stopTooltip}
-              className="ml-auto h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
-              onClick={(event) => {
-                event.stopPropagation();
-                onStop();
-              }}
-            >
-              <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
-              Stop
-            </Button>
-          ) : null}
+              </Button>
+            ) : onStop ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label={`Stop ${item.title}`}
+                disabled={stopDisabled}
+                title={stopTooltip}
+                className="h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onStop();
+                }}
+              >
+                <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
+                Stop
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
+      {!isOverlay ? <VibeItemSteerPanel item={item} steer={steer} variant="card" /> : null}
     </div>
   );
 }
@@ -1444,6 +1458,7 @@ function SortableQueuedCard({
   swapOptions,
   swapCapacityLabel,
   onSwapStart,
+  onSteer,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -1458,6 +1473,7 @@ function SortableQueuedCard({
   readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
   readonly swapCapacityLabel?: string | undefined;
   readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -1491,6 +1507,7 @@ function SortableQueuedCard({
         swapOptions={swapOptions}
         swapCapacityLabel={swapCapacityLabel}
         onSwapStart={onSwapStart}
+        onSteer={onSteer}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
@@ -1520,6 +1537,7 @@ function DraggableActiveCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onSteer,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -1532,6 +1550,7 @@ function DraggableActiveCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const isActiveStatus =
@@ -1564,6 +1583,7 @@ function DraggableActiveCard({
         onStop={onStop}
         stopDisabled={stopDisabled}
         stopTooltip={stopTooltip}
+        onSteer={onSteer}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={dragHandleLabel}
         mobileActions={mobileActions}
@@ -1783,6 +1803,7 @@ export function VibeBoardPage({
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
   });
@@ -3736,6 +3757,29 @@ export function VibeBoardPage({
       markItemPending(item.itemId, false);
     }
   };
+  const handleSteerItem = useCallback(
+    async (item: VibeItem, message: string): Promise<VibeItemSteerOutcome> => {
+      const result = await steerItem({
+        environmentId,
+        input: { itemId: item.itemId, message },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not send steering instruction.",
+        };
+      }
+      return {
+        ok: true,
+        delivery: result.value.delivery,
+      };
+    },
+    [environmentId, steerItem],
+  );
   const projectRefs = useMemo(
     () => [scopeProjectRef(environmentId, projectId)],
     [environmentId, projectId],
@@ -5753,6 +5797,7 @@ export function VibeBoardPage({
                                 ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
                                 : undefined
                             }
+                            onSteer={(message) => handleSteerItem(item, message)}
                             mobileActions={queuedMobileActions}
                           />
                         );
@@ -5837,6 +5882,7 @@ export function VibeBoardPage({
                               selected={selectedItemId === item.itemId}
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              onSteer={(message) => handleSteerItem(item, message)}
                               mobileActions={
                                 acceptEligible
                                   ? [
@@ -5915,6 +5961,7 @@ export function VibeBoardPage({
                               ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
                               : "Stop and return to queue"
                           }
+                          onSteer={(message) => handleSteerItem(item, message)}
                           mobileActions={[
                             {
                               id: "return-queue",
@@ -5994,6 +6041,7 @@ export function VibeBoardPage({
                                 ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
                                 : "Stop review and return to queue"
                             }
+                            onSteer={(message) => handleSteerItem(item, message)}
                             mobileActions={[
                               {
                                 id: "return-queue",
@@ -6144,6 +6192,7 @@ export function VibeBoardPage({
                           item.status === "merging" && heldByBlocker(item) ? namedHoldMessage : null
                         }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                        onSteer={(message) => handleSteerItem(item, message)}
                       />
                     ))}
                     {columns.done.length === 0 ? (
