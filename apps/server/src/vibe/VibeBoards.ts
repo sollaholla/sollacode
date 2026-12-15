@@ -6729,6 +6729,16 @@ export const make = Effect.gen(function* () {
           });
         }
 
+        // Inspect open requests BEFORE dispatching thread.turn.start so a
+        // newly projected turn row cannot hide an unresolved sensitive card.
+        const canClearOwnerQuestion = isOwnerQuestion
+          ? (yield* store
+              .listOpenUserInputRequests(targetThreadId)
+              .pipe(Effect.orElseSucceed(() => null)))?.every((entry) =>
+              isChatReplySupersedeableUserInputRequestId(entry.requestId),
+            ) === true
+          : false;
+
         const messageId = MessageId.make(
           `vibe-steer:${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
         );
@@ -6767,35 +6777,27 @@ export const make = Effect.gen(function* () {
             }),
           );
         let nextItem = item;
-        if (isOwnerQuestion) {
-          const openRequests = yield* store
-            .listOpenUserInputRequests(targetThreadId)
-            .pipe(Effect.orElseSucceed(() => []));
-          const canClearOwnerQuestion = openRequests.every((entry) =>
-            isChatReplySupersedeableUserInputRequestId(entry.requestId),
-          );
-          if (canClearOwnerQuestion) {
-            const gate = yield* activationGate(item.projectId);
-            if (!gate.pendingInterrupts) {
-              if (parkedReview !== null) {
-                const reopened = yield* store
-                  .withTransaction(reopenOwnerQuestionReview(store, item, parkedReview, now))
-                  .pipe(Effect.mapError(storeFailure("reopening the review")));
-                if (reopened !== null) {
-                  nextItem = reopened.item;
-                }
-              } else {
-                const resumed: VibeItemRecord = {
-                  ...item,
-                  status: "working",
-                  attention: null,
-                  updatedAt: now,
-                };
-                yield* store
-                  .saveItem(resumed)
-                  .pipe(Effect.mapError(storeFailure("resuming the item after steering")));
-                nextItem = resumed;
+        if (isOwnerQuestion && canClearOwnerQuestion) {
+          const gate = yield* activationGate(item.projectId);
+          if (!gate.pendingInterrupts) {
+            if (parkedReview !== null) {
+              const reopened = yield* store
+                .withTransaction(reopenOwnerQuestionReview(store, item, parkedReview, now))
+                .pipe(Effect.mapError(storeFailure("reopening the review")));
+              if (reopened !== null) {
+                nextItem = reopened.item;
               }
+            } else {
+              const resumed: VibeItemRecord = {
+                ...item,
+                status: "working",
+                attention: null,
+                updatedAt: now,
+              };
+              yield* store
+                .saveItem(resumed)
+                .pipe(Effect.mapError(storeFailure("resuming the item after steering")));
+              nextItem = resumed;
             }
           }
         }

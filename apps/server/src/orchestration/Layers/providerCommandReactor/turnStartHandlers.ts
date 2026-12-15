@@ -247,13 +247,55 @@ export function makeTurnStartHandlers(
     const steerTargetsLiveSession = !replacesSession;
 
     // Native provider question cards (e.g. ask_question / AskUserQuestion) hold
-    // an active callback in the adapter. Route a direct chat reply or inline
-    // steer into that callback when live, or resolve stale cards so the reply
-    // starts a fresh turn without leaving hasPendingUserInput stuck true.
+    // an active callback in the adapter. Claim the turn-delivery obligation
+    // before routing the reply into that callback (matching live steering) so
+    // a slow adapter cannot double-deliver the same message, and revert it to
+    // pending if the callback is stale and fallback turn delivery is needed.
     const openProviderQuestions = openChatReplyQuestions.filter(
       (request) => request.kind === "provider-question",
     );
     if (openProviderQuestions.length > 0) {
+      const canSwallowDelivery =
+        liveProviderSession !== undefined &&
+        !replacesSession &&
+        (message.attachments?.length ?? 0) === 0;
+      const answerObligationKey = {
+        threadId: event.payload.threadId,
+        sourceTurnId: activeTurnWorkSourceId(event.payload.messageId),
+        kind: "active-turn-recovery",
+      } as const;
+      let claimedObligation: { readonly obligationId: string; readonly attempt: number } | null =
+        null;
+      if (canSwallowDelivery) {
+        const parked = yield* threadWorkObligations.getByKey(answerObligationKey);
+        if (
+          Option.isSome(parked) &&
+          (parked.value.state === "pending" ||
+            parked.value.state === "claimed" ||
+            parked.value.state === "executing" ||
+            parked.value.state === "sleeping")
+        ) {
+          const claimed = yield* threadWorkObligations
+            .transition({
+              obligationId: parked.value.obligationId,
+              expectedState: parked.value.state,
+              expectedAttempt: parked.value.attempt,
+              state: "completed",
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+              updatedAt: yield* nowIso,
+            })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (claimed) {
+            claimedObligation = {
+              obligationId: parked.value.obligationId,
+              attempt: parked.value.attempt,
+            };
+          }
+        }
+      }
       let answeredLiveProviderQuestion = false;
       for (const request of openProviderQuestions) {
         if (liveProviderSession !== undefined && !replacesSession) {
@@ -276,28 +318,14 @@ export function makeTurnStartHandlers(
         }
         yield* resolveQuestionCardInChat(request);
       }
-      if (
-        answeredLiveProviderQuestion &&
-        !replacesSession &&
-        (message.attachments?.length ?? 0) === 0
-      ) {
-        const answerObligation = yield* threadWorkObligations.getByKey({
-          threadId: event.payload.threadId,
-          sourceTurnId: activeTurnWorkSourceId(event.payload.messageId),
-          kind: "active-turn-recovery",
-        });
-        if (
-          Option.isSome(answerObligation) &&
-          (answerObligation.value.state === "pending" ||
-            answerObligation.value.state === "claimed" ||
-            answerObligation.value.state === "executing" ||
-            answerObligation.value.state === "sleeping")
-        ) {
+      if (answeredLiveProviderQuestion && canSwallowDelivery) {
+        if (claimedObligation !== null) {
           yield* threadWorkObligations
             .transition({
-              obligationId: answerObligation.value.obligationId,
-              expectedState: answerObligation.value.state,
-              expectedAttempt: answerObligation.value.attempt,
+              obligationId: claimedObligation.obligationId,
+              expectedState: "completed",
+              expectedAttempt: claimedObligation.attempt,
+              expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
               state: "completed",
               nextAttemptAt: null,
               claimedAt: null,
@@ -308,6 +336,22 @@ export function makeTurnStartHandlers(
             .pipe(Effect.ignoreCause({ log: true }));
         }
         return;
+      }
+      if (claimedObligation !== null) {
+        yield* threadWorkObligations
+          .transition({
+            obligationId: claimedObligation.obligationId,
+            expectedState: "completed",
+            expectedAttempt: claimedObligation.attempt,
+            expectedBlockedReason: ACTIVE_TURN_STEER_DELIVERY_UNCONFIRMED_REASON,
+            state: "pending",
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            updatedAt: yield* nowIso,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
       }
     }
 

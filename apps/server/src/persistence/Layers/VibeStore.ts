@@ -1883,12 +1883,24 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       Result: Schema.Struct({ turnId: TurnId, state: Schema.String }),
       execute: ({ threadId, turnId, since, itemId }) => sql`
       WITH RECURSIVE
-      resolved_question AS (
-        SELECT MIN(created_at) AS first_resolved_at
-        FROM projection_thread_activities
-        WHERE thread_id = ${threadId}
-          AND kind = 'user-input.resolved'
-          AND created_at >= ${since}
+      question_window AS (
+        SELECT COALESCE(
+          (
+            SELECT MIN(created_at)
+            FROM projection_thread_activities
+            WHERE thread_id = ${threadId}
+              AND kind = 'user-input.requested'
+              AND created_at >= ${since}
+          ),
+          ${since}
+        ) AS first_question_at
+        WHERE EXISTS (
+          SELECT 1
+          FROM projection_thread_activities AS resolved
+          WHERE resolved.thread_id = ${threadId}
+            AND resolved.kind = 'user-input.resolved'
+            AND resolved.created_at >= ${since}
+        )
       ),
       candidates AS MATERIALIZED (
         SELECT row_id, turn_id, pending_message_id, state, requested_at
@@ -1904,8 +1916,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             OR pending_message_id LIKE 'action-approval-response:%'
             OR (${itemId === undefined ? sql`0` : sql`pending_message_id LIKE ${`vibe-steer:${itemId}:%`}`})
             OR (
-              (SELECT first_resolved_at FROM resolved_question) IS NOT NULL
-              AND requested_at >= (SELECT first_resolved_at FROM resolved_question)
+              (SELECT first_question_at FROM question_window) IS NOT NULL
+              AND requested_at >= (SELECT first_question_at FROM question_window)
               AND EXISTS (
                 SELECT 1 FROM projection_thread_messages AS msg
                 WHERE msg.thread_id = ${threadId}

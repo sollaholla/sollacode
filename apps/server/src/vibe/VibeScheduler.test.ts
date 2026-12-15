@@ -14728,14 +14728,17 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           );
           assert.ok(resolvedCmd, "expected stale question card to be resolved");
 
-          // Builder runs and finishes the follow-up turn with AGENT_STOP.
-          yield* answerOwner(world, threadId, "user-question:chat-reply-1");
+          // Builder runs and finishes the follow-up turn with requested_at strictly BEFORE
+          // user-input.resolved is stamped (realistic wall-clock ordering when reconciliation
+          // or provider callbacks resolve milliseconds after the user message arrived).
           yield* settleTurn(world, {
             threadId,
             messageId: replyMessageId,
             state: "completed",
             reply: "Implemented option A and verified.\n\nAGENT_STOP",
           });
+          yield* TestClock.adjust(Duration.millis(50));
+          yield* answerOwner(world, threadId, "user-question:chat-reply-1");
           yield* drainSettled;
           yield* scheduler.drain;
           const reviewing = yield* getItem(item.itemId);
@@ -14930,6 +14933,23 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         });
         assert.strictEqual(credSteered.item.status, "needs-you");
         assert.strictEqual(credSteered.item.attention?.kind, "owner-question");
+
+        // Even once ProjectionPipeline projects both a pending turn start and a concrete
+        // steer turn row into projection_turns, the unresolved credential card stays open
+        // and reconcileNeedsYou must NOT clear Needs you.
+        const steerNow = DateTime.formatIso(yield* DateTime.now);
+        const steerMsgId = lastTurnStart(world).message.messageId;
+        yield* sql`
+          INSERT INTO projection_turns
+            (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+          VALUES
+            (${credItem.workerThreadId!}, NULL, ${steerMsgId}, 'pending', ${steerNow}, '[]'),
+            (${credItem.workerThreadId!}, 'turn-cred-steer', ${steerMsgId}, 'running', ${steerNow}, '[]')
+        `;
+        yield* scheduler.drain;
+        const stillBlocked = yield* getItem(credItem.itemId);
+        assert.strictEqual(stillBlocked.status, "needs-you");
+        assert.strictEqual(stillBlocked.attention?.kind, "owner-question");
       }).pipe(Effect.provide(makeLayer(world)));
     });
   });
