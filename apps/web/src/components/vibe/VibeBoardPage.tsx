@@ -2337,7 +2337,12 @@ export function VibeBoardPage({
   const [mobileManualMetaExpanded, setMobileManualMetaExpanded] = useState(false);
   const [createDragOver, setCreateDragOver] = useState(false);
   const createDragDepthRef = useRef(0);
-  const [attachmentFeedback, setAttachmentFeedback] = useState<VibeAttachmentFeedback | null>(null);
+  const [attachmentFeedback, setAttachmentFeedback] = useState<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
+  const attachmentFeedbackRef = useRef<
+    (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null
+  >(null);
   const [attachmentStatusMessage, setAttachmentStatusMessage] = useState("");
   const attachmentFeedbackTimerRef = useRef<number | null>(null);
   const attachmentFeedbackSeqRef = useRef(0);
@@ -2347,6 +2352,13 @@ export function VibeBoardPage({
       attachmentFeedbackTimerRef.current = null;
     }
   }, []);
+  const setAttachmentFeedbackState = useCallback(
+    (next: (VibeAttachmentFeedback & { readonly verb: "Pasted" | "Attached" }) | null) => {
+      attachmentFeedbackRef.current = next;
+      setAttachmentFeedback(next);
+    },
+    [],
+  );
   useEffect(() => clearAttachmentFeedbackTimer, [clearAttachmentFeedbackTimer]);
   useEffect(() => {
     if (!createOpen) {
@@ -2356,10 +2368,10 @@ export function VibeBoardPage({
       setCreateDragOver(false);
       createDragDepthRef.current = 0;
       clearAttachmentFeedbackTimer();
-      setAttachmentFeedback(null);
+      setAttachmentFeedbackState(null);
       setAttachmentStatusMessage("");
     }
-  }, [createOpen, clearAttachmentFeedbackTimer]);
+  }, [createOpen, clearAttachmentFeedbackTimer, setAttachmentFeedbackState]);
   const projectKeep = snapshot?.board.keepWorktreeDefault;
   const canChooseRetention = snapshot?.usesWorktrees && projectKeep !== undefined;
   const keepInput =
@@ -3221,6 +3233,7 @@ export function VibeBoardPage({
   }
 
   function announceAttachmentFeedback(
+    verb: "Pasted" | "Attached",
     message: string,
     statusMessage: string,
     addedIds: ReadonlyArray<string>,
@@ -3228,11 +3241,13 @@ export function VibeBoardPage({
     clearAttachmentFeedbackTimer();
     attachmentFeedbackSeqRef.current += 1;
     const feedbackId = attachmentFeedbackSeqRef.current;
-    setAttachmentFeedback({ id: feedbackId, message, addedIds });
+    setAttachmentFeedbackState({ id: feedbackId, verb, message, addedIds });
     setAttachmentStatusMessage(statusMessage);
     attachmentFeedbackTimerRef.current = window.setTimeout(() => {
       attachmentFeedbackTimerRef.current = null;
-      setAttachmentFeedback((current) => (current?.id === feedbackId ? null : current));
+      if (attachmentFeedbackRef.current?.id === feedbackId) {
+        setAttachmentFeedbackState(null);
+      }
     }, 3500);
   }
 
@@ -3241,7 +3256,7 @@ export function VibeBoardPage({
     newAttachmentsRef.current = [];
     setNewAttachments([]);
     clearAttachmentFeedbackTimer();
-    setAttachmentFeedback(null);
+    setAttachmentFeedbackState(null);
     setAttachmentStatusMessage("");
   }
 
@@ -3250,15 +3265,27 @@ export function VibeBoardPage({
     const next = newAttachmentsRef.current.filter((entry) => entry.id !== id);
     newAttachmentsRef.current = next;
     setNewAttachments(next);
-    setAttachmentFeedback((current) => {
-      if (!current) return null;
-      const remainingAddedIds = current.addedIds.filter((addedId) => addedId !== id);
-      if (remainingAddedIds.length === 0) {
+    const currentFeedback = attachmentFeedbackRef.current;
+    if (currentFeedback && currentFeedback.addedIds.includes(id)) {
+      const remainingEntries = currentFeedback.addedIds
+        .filter((addedId) => addedId !== id)
+        .map((addedId) => next.find((entry) => entry.id === addedId))
+        .filter((entry): entry is VibeDraftAttachment => entry !== undefined);
+      if (remainingEntries.length === 0) {
         clearAttachmentFeedbackTimer();
-        return null;
+        setAttachmentFeedbackState(null);
+      } else {
+        const updatedMessage =
+          remainingEntries.length === 1
+            ? `${currentFeedback.verb} ${remainingEntries[0]!.upload.name}`
+            : `${currentFeedback.verb} ${remainingEntries.length} images`;
+        setAttachmentFeedbackState({
+          ...currentFeedback,
+          message: updatedMessage,
+          addedIds: remainingEntries.map((entry) => entry.id),
+        });
       }
-      return { ...current, addedIds: remainingAddedIds };
-    });
+    }
     if (removed) {
       setAttachmentStatusMessage(
         `Removed ${removed.upload.name} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
@@ -3311,6 +3338,7 @@ export function VibeBoardPage({
           ? `${verb} ${acceptedUploads[0]!.name}`
           : `${verb} ${acceptedUploads.length} images`;
       announceAttachmentFeedback(
+        verb,
         summary,
         `${summary} (${next.length} of ${VIBE_MAX_ITEM_ATTACHMENTS} attached)`,
         staged.map((entry) => entry.id),

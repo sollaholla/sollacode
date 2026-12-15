@@ -2,7 +2,6 @@ import type { UploadChatImageAttachment } from "@t3tools/contracts";
 import { CheckIcon, PaperclipIcon, XIcon } from "lucide-react";
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -94,17 +93,24 @@ export function VibeRequestComposer({
     const textarea = internalTextareaRef.current;
     if (!textarea || supportsFieldSizingContent()) return;
     textarea.style.height = "auto";
-    textarea.style.height = `${textarea.scrollHeight}px`;
+    if (textarea.scrollHeight > 0) {
+      textarea.style.height = `${textarea.scrollHeight}px`;
+    }
   }, [value]);
 
-  // Keep newly added attachments immediately visible in overflowing horizontal strips
-  // and gently bring the composer into view without stealing focus from the active field.
-  useEffect(() => {
+  // Keep newly added attachments immediately visible in overflowing horizontal or vertical
+  // strips and gently bring the composer into view without stealing focus from the active field.
+  useLayoutEffect(() => {
     if (!attachmentFeedback || attachmentFeedback.id === lastFeedbackIdRef.current) return;
     lastFeedbackIdRef.current = attachmentFeedback.id;
     const strip = stripRef.current;
-    if (strip && strip.scrollWidth > strip.clientWidth) {
-      strip.scrollLeft = strip.scrollWidth;
+    if (strip) {
+      if (strip.scrollWidth > strip.clientWidth) {
+        strip.scrollLeft = strip.scrollWidth;
+      }
+      if (strip.scrollHeight > strip.clientHeight) {
+        strip.scrollTop = strip.scrollHeight;
+      }
     }
     if (typeof composerRef.current?.scrollIntoView === "function") {
       composerRef.current.scrollIntoView({ block: "nearest" });

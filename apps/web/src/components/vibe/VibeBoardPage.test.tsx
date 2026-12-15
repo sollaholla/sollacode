@@ -2672,6 +2672,39 @@ describe("VibeBoardPage", () => {
       ).toBeNull();
       expect(statusRegion?.textContent).toContain("Removed bridge-glitch.png");
 
+      // Pasting a multi-image batch and removing one immediately updates the feedback pill instead of leaving a stale count.
+      const batchOne = new File([new Uint8Array([1, 2, 3])], "batch-a.png", { type: "image/png" });
+      const batchTwo = new File([new Uint8Array([4, 5, 6])], "batch-b.png", { type: "image/png" });
+      const batchPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(batchPaste, "clipboardData", {
+        value: { files: [batchOne, batchTwo], items: [] },
+      });
+      await act(async () => {
+        autoTextarea?.dispatchEvent(batchPaste);
+      });
+      await vi.waitFor(() => {
+        expect(
+          autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')
+            ?.textContent,
+        ).toContain("Pasted 2 images");
+      });
+      await act(async () => {
+        autoComposer
+          ?.querySelector<HTMLButtonElement>('button[aria-label="Remove batch-a.png"]')
+          ?.click();
+      });
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]')?.textContent,
+      ).toContain("Pasted batch-b.png");
+      await act(async () => {
+        autoComposer
+          ?.querySelector<HTMLButtonElement>('button[aria-label="Remove batch-b.png"]')
+          ?.click();
+      });
+      expect(
+        autoComposer?.querySelector('[data-slot="vibe-composer-attachment-feedback"]'),
+      ).toBeNull();
+
       // Switch to Manual tab and verify Enter navigation, inline attachment paste/removal, and compact Type/Priority toggle.
       const manualTab = document.querySelector<HTMLButtonElement>("#vibe-create-tab-manual");
       await act(async () => {
@@ -2982,6 +3015,41 @@ describe("VibeBoardPage", () => {
             .getBoundingClientRect().width,
         ).toBeGreaterThan(0);
         expect(popup!.scrollWidth).toBeLessThanOrEqual(popup!.clientWidth + 1);
+
+        // Pasting 6+ images on desktop wraps the attachment strip past 2 rows and auto-scrolls vertically
+        // so the newest pasted chip remains fully visible inside the strip viewport.
+        for (let index = 2; index <= 7; index += 1) {
+          const extraShot = new File([tinyValidPng], `desktop-shot-${index}.png`, {
+            type: "image/png",
+          });
+          const extraPaste = new Event("paste", { bubbles: true, cancelable: true });
+          Object.defineProperty(extraPaste, "clipboardData", {
+            value: { files: [extraShot], items: [] },
+          });
+          await act(async () => {
+            manualDescription?.dispatchEvent(extraPaste);
+          });
+          await vi.waitFor(() => {
+            expect(
+              popup?.querySelectorAll('[data-slot="vibe-composer-attachment-chip"]'),
+            ).toHaveLength(index);
+          });
+        }
+        const desktopStrip = popup?.querySelector<HTMLElement>(
+          '[data-slot="vibe-composer-attachments"]',
+        );
+        const desktopChips = Array.from(
+          popup?.querySelectorAll<HTMLElement>('[data-slot="vibe-composer-attachment-chip"]') ?? [],
+        );
+        const newestChip = desktopChips[desktopChips.length - 1];
+        expect(desktopStrip).not.toBeNull();
+        expect(newestChip).not.toBeNull();
+        expect(desktopStrip!.scrollHeight).toBeGreaterThan(desktopStrip!.clientHeight);
+        expect(desktopStrip!.scrollTop).toBeGreaterThan(0);
+        const desktopStripRect = desktopStrip!.getBoundingClientRect();
+        const newestChipRect = newestChip!.getBoundingClientRect();
+        expect(newestChipRect.top).toBeGreaterThanOrEqual(desktopStripRect.top - 1);
+        expect(newestChipRect.bottom).toBeLessThanOrEqual(desktopStripRect.bottom + 1);
       } finally {
         vvHeight.mockRestore();
         vvOffsetTop.mockRestore();
