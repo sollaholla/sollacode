@@ -281,4 +281,56 @@ describe("vibeStorage backup worktrees", () => {
         }
       }),
   );
+
+  it.effect(
+    "reuses the measured free-space reading on cached tree estimates instead of probing statfs 3 times",
+    () =>
+      Effect.gen(function* () {
+        const primary = "/primary/worktrees";
+        const root = "/repos/acme";
+        let readFreeCalls = 0;
+        const git = {
+          run: (_cwd: string, args: ReadonlyArray<string>) => {
+            if (args[0] === "rev-parse") {
+              return Effect.succeed({ exitCode: 0, stdout: `${"b".repeat(40)}\n`, stderr: "" });
+            }
+            return Effect.succeed({ exitCode: 0, stdout: "4096\n", stderr: "" });
+          },
+        };
+        const readFree = () =>
+          Effect.sync(() => {
+            readFreeCalls += 1;
+            return 80 * GiB;
+          });
+        const budget = makeWorktreeBudget(git, readFree);
+
+        // Cold tree estimate: reads free space before and after uncached ls-tree,
+        // and passes the latest reading straight back to selectWorktreeDestination.
+        const first = yield* selectWorktreeDestination({
+          root,
+          branch: "main",
+          primaryWorktreesDir: primary,
+          backupWorktreesDir: null,
+          reserve: 5 * GiB,
+          budget,
+          readFree,
+        });
+        assert.strictEqual(first.ok, true);
+        assert.strictEqual(readFreeCalls, 2);
+
+        // Warm cached tree estimate: only 1 readFree call total.
+        readFreeCalls = 0;
+        const second = yield* selectWorktreeDestination({
+          root,
+          branch: "main",
+          primaryWorktreesDir: primary,
+          backupWorktreesDir: null,
+          reserve: 5 * GiB,
+          budget,
+          readFree,
+        });
+        assert.strictEqual(second.ok, true);
+        assert.strictEqual(readFreeCalls, 1);
+      }),
+  );
 });

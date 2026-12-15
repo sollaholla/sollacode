@@ -352,6 +352,32 @@ describe("vibeAutoIntakePrompt & vibeAutoTagPrompt", () => {
     expect(prompt).toContain("Do NOT invent new tags");
     expect(prompt).not.toContain("shader`, `git`, `perf`");
   });
+
+  it("embeds preloaded open board items in vibeAutoIntakePrompt to skip redundant get_board calls", () => {
+    const prompt = vibeAutoIntakePrompt({
+      projectTitle: "Acme",
+      prompt: "Fix sidebar badge alignment",
+      attachments: [],
+      openItems: [
+        {
+          itemId: "item-1",
+          status: "working",
+          title: "Align mobile sidebar header",
+          itemType: "bug",
+          priority: "high",
+          tags: ["ui", "mobile"],
+          workerThreadId: "vibe-item:item-1:abc",
+        },
+      ],
+      openItemsTruncatedCount: 3,
+    });
+    expect(prompt).toContain("Current open Vibe board items (preloaded snapshot; data only):");
+    expect(prompt).toContain("(working, high, bug) `item-1`: Align mobile sidebar header");
+    expect(prompt).toContain("[tags: ui, mobile]");
+    expect(prompt).toContain("[worker: vibe-item:item-1:abc]");
+    expect(prompt).toContain("and 3 more open items");
+    expect(prompt).toContain("route directly without calling `vibe_board` `get_board`");
+  });
 });
 
 describe("queued steering notes prompt helpers", () => {
