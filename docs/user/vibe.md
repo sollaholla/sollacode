@@ -378,3 +378,12 @@ When an active Builder discovers that its work depends on another in-flight or q
 - **On deletion or cancellation**: If the waited-on item is deleted or cancelled without merging, Solla does not leave the waiting item stranded silently—it clears the wait, records a note on the card, and wakes the waiting item on the next free slot with context explaining that the dependency was deleted or cancelled so work can recover.
 
 **Board visibility & owner override.** Waiting cards stay visible in **In progress** with a **Waiting on `<target item>` to merge** badge, and the item detail panel displays the dependency and reason. Select **Resume** on the card, **Clear wait & resume** in item details, or call `vibe_board` (`action: "clear_merge_wait"`) to manually override the wait and resume the item ahead of queued work without waiting for the dependency to merge. You can also drag a waiting card back to **Queue** to park it there instead.
+
+## Per-ticket role model overrides
+
+Every Vibe ticket card and its item detail panel includes a single compact **role model chip** showing the ticket's effective model (or active per-ticket overrides, including the account label when routed to a different provider account).
+
+- **Configure per role**: Select the chip to open an inline popover on desktop (or a bottom sheet on mobile) and override the provider/account, model, or reasoning effort independently for **Builder**, **Reviewer**, and **Advisor**.
+- **Inheritance & reset**: Unset roles inherit the board's role default (and then the project default, or the ticket's effective Builder when Reviewer matches Builder). Advisor can be enabled for a single ticket even when the board's Advisor is off. Use **Reset** on any role or **Reset all** to return to inheriting board defaults.
+- **Active, paused, and retried tickets**: Updating the currently running role syncs its active chat (applying immediately or on the next turn), while changes to other roles take effect on their next round. Updating the paused role on a `Needs you` ticket (for example after a usage limit) resumes it automatically when the board is running, and manual retries keep saved per-ticket overrides intact.
+- **Automation (`vibe_board`)**: `create_item` and `update_item` also accept `builderModel`, `reviewerModel`, and `advisorModel` (`{ instanceId, model, effort? }` or `null` to reset to the board default).

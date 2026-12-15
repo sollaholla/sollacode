@@ -1460,3 +1460,222 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "vibe_board create_item and update_item resolve and reset per-ticket role model overrides",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-item-models");
+      const createdInputs: Array<unknown> = [];
+      const updatedInputs: Array<unknown> = [];
+      let currentItem = {
+        itemId: "item-roles-1" as never,
+        projectId,
+        title: "Harden scheduler",
+        description: "Test per-ticket overrides.",
+        status: "queued" as const,
+        position: 1,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 0,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        builderModelSelection: null as unknown,
+        advisorModelSelection: null as unknown,
+        reviewerModelSelection: null as unknown,
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-15T00:00:00.000Z",
+        startedAt: null,
+        completedAt: null,
+      };
+      const fakeProvider = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: "antigravity" as const,
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready" as const,
+        auth: { status: "authenticated" as const },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            isDefault: true,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  type: "select",
+                  options: [
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-4-neon-xhigh",
+            name: "Gemini 4 Neon (XHigh)",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      };
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("thread-owner"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([fakeProvider as never]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          ensureBoard: () =>
+            Effect.succeed({
+              projectId,
+              status: "running",
+              maxConcurrentAgents: 2,
+              targetGrade: "A",
+              maxReviewRounds: 6,
+              modelSelection: null,
+              advisorModelSelection: null,
+              reviewerModelSelection: null,
+              releaseModelSelection: null,
+              releaseApproval: "auto",
+              targetBranch: null,
+              autoReleaseReview: true,
+              deployQueuePolicy: "every" as const,
+              autoDeploySettleMinutes: 0,
+              preInstallDrainMinutes: 0,
+              deployMode: "manual",
+              deployWorkflowFiles: [],
+              deployPrompt: null,
+              deployModelSelection: null,
+              autoDequeue: true,
+              reuseChats: true,
+              tagStyles: {},
+              createdAt: "2026-12-15T00:00:00.000Z",
+              updatedAt: "2026-12-15T00:00:00.000Z",
+            }),
+          createItem: (input) =>
+            Effect.sync(() => {
+              createdInputs.push(input);
+              currentItem = {
+                ...currentItem,
+                title: input.title,
+                description: input.description,
+                builderModelSelection: input.builderModelSelection ?? null,
+                advisorModelSelection: input.advisorModelSelection ?? null,
+                reviewerModelSelection: input.reviewerModelSelection ?? null,
+              };
+              return currentItem as never;
+            }),
+          itemDetail: () =>
+            Effect.succeed({
+              item: currentItem as never,
+              notes: [],
+              reviews: [],
+            }),
+          updateItem: (input) =>
+            Effect.sync(() => {
+              updatedInputs.push(input);
+              currentItem = {
+                ...currentItem,
+                ...(input.builderModelSelection !== undefined
+                  ? { builderModelSelection: input.builderModelSelection }
+                  : {}),
+                ...(input.advisorModelSelection !== undefined
+                  ? { advisorModelSelection: input.advisorModelSelection }
+                  : {}),
+                ...(input.reviewerModelSelection !== undefined
+                  ? { reviewerModelSelection: input.reviewerModelSelection }
+                  : {}),
+              };
+              return currentItem as never;
+            }),
+        }),
+      );
+
+      const created = yield* handleVibeBoard({
+        action: "create_item",
+        title: "Harden scheduler",
+        description: "Route to high effort.",
+        builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
+        reviewerModel: { instanceId: "antigravity", model: "gemini-4-neon-xhigh" },
+        advisorModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(created.action, "create_item");
+      assert.deepStrictEqual(
+        (createdInputs[0] as { builderModelSelection?: unknown }).builderModelSelection,
+        {
+          instanceId: "antigravity",
+          model: "gemini-4-neon",
+          options: [{ id: "effort", value: "high" }],
+        },
+      );
+      assert.deepStrictEqual(
+        (createdInputs[0] as { reviewerModelSelection?: unknown }).reviewerModelSelection,
+        {
+          instanceId: "antigravity",
+          model: "gemini-4-neon-xhigh",
+        },
+      );
+      assert.deepStrictEqual(
+        (createdInputs[0] as { advisorModelSelection?: unknown }).advisorModelSelection,
+        {
+          instanceId: "antigravity",
+          model: "gemini-4-neon",
+          options: [{ id: "effort", value: "medium" }],
+        },
+      );
+
+      const cleared = yield* handleVibeBoard({
+        action: "update_item",
+        itemId: "item-roles-1" as never,
+        builderModel: null,
+        reviewerModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
+        advisorModel: null,
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(cleared.action, "update_item");
+      assert.strictEqual(
+        (updatedInputs[0] as { builderModelSelection?: unknown }).builderModelSelection,
+        null,
+      );
+      assert.deepStrictEqual(
+        (updatedInputs[0] as { reviewerModelSelection?: unknown }).reviewerModelSelection,
+        {
+          instanceId: "antigravity",
+          model: "gemini-4-neon",
+          options: [{ id: "effort", value: "medium" }],
+        },
+      );
+      assert.strictEqual(
+        (updatedInputs[0] as { advisorModelSelection?: unknown }).advisorModelSelection,
+        null,
+      );
+    }),
+);

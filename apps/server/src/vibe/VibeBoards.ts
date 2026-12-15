@@ -797,6 +797,9 @@ export function toVibeItem(
     priority: record.priority ?? null,
     tags: record.tags ?? [],
     attachments: record.attachments ?? [],
+    builderModelSelection: record.builderModelSelection ?? null,
+    advisorModelSelection: record.advisorModelSelection ?? null,
+    reviewerModelSelection: record.reviewerModelSelection ?? null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     startedAt: record.startedAt,
@@ -1075,6 +1078,20 @@ export function clearCancelledVibeDeploy(release: VibeReleaseRecord): VibeReleas
     deployNudgedAt: null,
   };
 }
+
+const describeItemModelSelection = (selection: ModelSelection | null): string => {
+  if (selection === null) return "board default";
+  const effort = selection.options?.find(
+    (option) =>
+      (option.id === "reasoningEffort" ||
+        option.id === "effort" ||
+        option.id === "thinkingLevel") &&
+      typeof option.value === "string" &&
+      option.value.trim().length > 0,
+  );
+  const label = effort ? `${selection.model} (${String(effort.value)})` : selection.model;
+  return `${selection.instanceId}/${label}`;
+};
 
 const sameNullableModelSelection = (
   left: ModelSelection | null,
@@ -3971,8 +3988,40 @@ export const make = Effect.gen(function* () {
             }
             const isReviewerPause =
               item.attention.message.startsWith("Reviewer ") && item.submittedAt !== null;
+            const isAdvisorPause = item.attention.message.startsWith("Advisor ");
             const isReleasePause =
               item.attention.message.startsWith("Release ") && item.releaseApprovedAt != null;
+            // Skip items whose paused role is pinned by a per-ticket override,
+            // since changing the board default did not alter their effective model.
+            if (isReviewerPause) {
+              const prevEffectiveReviewer =
+                item.reviewerModelSelection ??
+                board.reviewerModelSelection ??
+                item.builderModelSelection ??
+                board.modelSelection;
+              const nextEffectiveReviewer =
+                item.reviewerModelSelection ??
+                next.reviewerModelSelection ??
+                item.builderModelSelection ??
+                next.modelSelection;
+              if (sameNullableModelSelection(prevEffectiveReviewer, nextEffectiveReviewer)) {
+                continue;
+              }
+            } else if (isAdvisorPause) {
+              const prevEffectiveAdvisor =
+                item.advisorModelSelection ?? board.advisorModelSelection ?? null;
+              const nextEffectiveAdvisor =
+                item.advisorModelSelection ?? next.advisorModelSelection ?? null;
+              if (sameNullableModelSelection(prevEffectiveAdvisor, nextEffectiveAdvisor)) {
+                continue;
+              }
+            } else if (!isReleasePause) {
+              const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
+              const nextEffectiveBuilder = item.builderModelSelection ?? next.modelSelection;
+              if (sameNullableModelSelection(prevEffectiveBuilder, nextEffectiveBuilder)) {
+                continue;
+              }
+            }
             const revived: VibeItemRecord = isReleasePause
               ? {
                   ...item,
@@ -4162,9 +4211,18 @@ export const make = Effect.gen(function* () {
       | "attachments"
       | "createdAt"
       | "updatedAt"
-    >,
+    > &
+      Partial<
+        Pick<
+          VibeItemRecord,
+          "builderModelSelection" | "advisorModelSelection" | "reviewerModelSelection"
+        >
+      >,
   ): VibeItemRecord => ({
     ...input,
+    builderModelSelection: input.builderModelSelection ?? null,
+    advisorModelSelection: input.advisorModelSelection ?? null,
+    reviewerModelSelection: input.reviewerModelSelection ?? null,
     status: "queued",
     workerThreadId: null,
     advisorThreadId: null,
@@ -4265,6 +4323,15 @@ export const make = Effect.gen(function* () {
           priority: input.priority ?? null,
           tags: resolvedTags,
           attachments,
+          ...(input.builderModelSelection !== undefined
+            ? { builderModelSelection: input.builderModelSelection }
+            : {}),
+          ...(input.advisorModelSelection !== undefined
+            ? { advisorModelSelection: input.advisorModelSelection }
+            : {}),
+          ...(input.reviewerModelSelection !== undefined
+            ? { reviewerModelSelection: input.reviewerModelSelection }
+            : {}),
           createdAt: now,
           updatedAt: now,
         });
@@ -4338,22 +4405,184 @@ export const make = Effect.gen(function* () {
         const nextAttachments = [...keptAttachments, ...addedAttachments];
 
         const now = yield* nowIso;
-        const next: VibeItemRecord = {
+        let next: VibeItemRecord = {
           ...item,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
           ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           ...(resolvedTags !== undefined ? { tags: resolvedTags } : {}),
+          ...(input.builderModelSelection !== undefined
+            ? { builderModelSelection: input.builderModelSelection }
+            : {}),
+          ...(input.advisorModelSelection !== undefined
+            ? { advisorModelSelection: input.advisorModelSelection }
+            : {}),
+          ...(input.reviewerModelSelection !== undefined
+            ? { reviewerModelSelection: input.reviewerModelSelection }
+            : {}),
           attachments: nextAttachments,
           updatedAt: now,
         };
+
+        const builderModelChanged =
+          input.builderModelSelection !== undefined &&
+          !sameNullableModelSelection(
+            item.builderModelSelection ?? null,
+            next.builderModelSelection ?? null,
+          );
+        const advisorModelChanged =
+          input.advisorModelSelection !== undefined &&
+          !sameNullableModelSelection(
+            item.advisorModelSelection ?? null,
+            next.advisorModelSelection ?? null,
+          );
+        const reviewerModelChanged =
+          input.reviewerModelSelection !== undefined &&
+          !sameNullableModelSelection(
+            item.reviewerModelSelection ?? null,
+            next.reviewerModelSelection ?? null,
+          );
+        const roleModelsChanged =
+          builderModelChanged || advisorModelChanged || reviewerModelChanged;
+
+        let revivedNotice: string | null = null;
+        if (
+          roleModelsChanged &&
+          item.status === "needs-you" &&
+          item.deployRecovery?.manual !== true &&
+          item.attention !== null &&
+          (item.attention.kind === "usage-limit" || item.attention.kind === "turn-failed")
+        ) {
+          const board = yield* ensureBoard(item.projectId);
+          const gate = yield* activationGate(item.projectId);
+          if (board.status === "running" && vibeCanActivate(gate, item.itemId)) {
+            const isReleasePause =
+              item.attention.message.startsWith("Release ") && item.releaseApprovedAt != null;
+            const isReviewerPause =
+              item.attention.message.startsWith("Reviewer ") && item.submittedAt !== null;
+            const isAdvisorPause = item.attention.message.startsWith("Advisor ");
+
+            if (!isReleasePause) {
+              const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
+              const nextEffectiveBuilder = next.builderModelSelection ?? board.modelSelection;
+              const prevEffectiveReviewer =
+                item.reviewerModelSelection ?? board.reviewerModelSelection ?? prevEffectiveBuilder;
+              const nextEffectiveReviewer =
+                next.reviewerModelSelection ?? board.reviewerModelSelection ?? nextEffectiveBuilder;
+              const prevEffectiveAdvisor =
+                item.advisorModelSelection ?? board.advisorModelSelection ?? null;
+              const nextEffectiveAdvisor =
+                next.advisorModelSelection ?? board.advisorModelSelection ?? null;
+
+              const shouldReviveReviewer =
+                isReviewerPause &&
+                !sameNullableModelSelection(prevEffectiveReviewer, nextEffectiveReviewer);
+              const shouldReviveAdvisor =
+                isAdvisorPause &&
+                !sameNullableModelSelection(prevEffectiveAdvisor, nextEffectiveAdvisor);
+              const shouldReviveBuilder =
+                !isReviewerPause &&
+                !isAdvisorPause &&
+                !sameNullableModelSelection(prevEffectiveBuilder, nextEffectiveBuilder);
+
+              if (shouldReviveReviewer) {
+                next = {
+                  ...next,
+                  status: "working",
+                  attention: null,
+                  activeReviewId: null,
+                  submittedAt: now,
+                  updatedAt: now,
+                };
+                revivedNotice =
+                  "Ticket reviewer model updated; restarting review on the updated reviewer model.";
+              } else if (shouldReviveAdvisor || shouldReviveBuilder) {
+                const bounds = yield* store
+                  .queuePositionBounds(item.projectId)
+                  .pipe(Effect.mapError(storeFailure("reading the queue")));
+                next = {
+                  ...next,
+                  status: "queued",
+                  position: (bounds.min ?? 1) - 1,
+                  attention: null,
+                  promptText: null,
+                  promptMessageId: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  advisorThreadId: null,
+                  advisorPromptMessageId: null,
+                  advisorPromptDispatchedAt: null,
+                  advisorPromptAttempts: 0,
+                  advisorReason: null,
+                  resumeNote:
+                    "Model or account was updated after pausing. Pick up right where you left off.",
+                  updatedAt: now,
+                };
+                revivedNotice = shouldReviveAdvisor
+                  ? "Ticket advisor model updated; resuming automatically."
+                  : "Ticket builder model updated; resuming automatically.";
+              }
+            }
+          }
+        }
+
         yield* store.saveItem(next).pipe(
           Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
           Effect.mapError(storeFailure("saving the item")),
         );
         if (removedAttachments.length > 0) {
           yield* removeUnreferencedAttachmentFiles(removedAttachments);
+        }
+
+        if (roleModelsChanged) {
+          if (revivedNotice !== null) {
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text: revivedNotice,
+            });
+          } else {
+            const roleParts: Array<string> = [];
+            if (builderModelChanged) {
+              roleParts.push(
+                `Builder → ${describeItemModelSelection(next.builderModelSelection ?? null)}`,
+              );
+            }
+            if (reviewerModelChanged) {
+              roleParts.push(
+                `Reviewer → ${describeItemModelSelection(next.reviewerModelSelection ?? null)}`,
+              );
+            }
+            if (advisorModelChanged) {
+              roleParts.push(
+                `Advisor → ${describeItemModelSelection(next.advisorModelSelection ?? null)}`,
+              );
+            }
+            let timingSuffix = ".";
+            if (item.status === "working") {
+              if (item.advisorThreadId !== null) {
+                timingSuffix = advisorModelChanged
+                  ? "; syncing active advisor chat."
+                  : "; applies on the next builder or review turn.";
+              } else {
+                timingSuffix = builderModelChanged
+                  ? "; syncing active builder chat (applies on active/next turn)."
+                  : "; applies on the next review or advisor round.";
+              }
+            } else if (item.status === "reviewing") {
+              timingSuffix =
+                reviewerModelChanged ||
+                (builderModelChanged && (next.reviewerModelSelection ?? null) === null)
+                  ? "; syncing active reviewer chat."
+                  : "; applies on the next builder or advisor turn.";
+            }
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text: `Updated ticket role models (${roleParts.join(", ")})${timingSuffix}`,
+            });
+          }
         }
 
         const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
@@ -4404,11 +4633,13 @@ export const make = Effect.gen(function* () {
             text: `Attachments updated (${parts.join("; ")})${targetThreadId !== null ? "; notified active agent." : "."}`,
           });
         }
-        return next;
+        return { next, roleModelsChanged };
       }),
     ).pipe(
-      Effect.tap((item) => changed(item.projectId)),
-      Effect.map(toVibeItem),
+      Effect.tap(({ next, roleModelsChanged }) =>
+        roleModelsChanged ? finishChange(next.projectId) : changed(next.projectId),
+      ),
+      Effect.map(({ next }) => toVibeItem(next)),
     );
 
   const dispatchThreadInterrupt = (

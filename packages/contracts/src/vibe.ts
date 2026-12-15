@@ -568,6 +568,12 @@ export const VibeItem = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
   attachments: Schema.optionalKey(Schema.Array(ChatImageAttachment)),
+  /** Optional per-ticket Builder model override; `null` or omitted inherits the board default. */
+  builderModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Advisor model override; `null` or omitted inherits the board default. */
+  advisorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Reviewer model override; `null` or omitted inherits the board default. */
+  reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -1195,6 +1201,9 @@ export const VibeItemCreateInput = Schema.Struct({
   attachmentIds: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
 
@@ -1212,6 +1221,9 @@ export const VibeItemUpdateInput = Schema.Struct({
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
   removeAttachmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 

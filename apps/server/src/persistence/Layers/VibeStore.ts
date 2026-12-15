@@ -313,6 +313,9 @@ const ItemDbRow = Schema.Struct({
   priority: Schema.NullOr(VibeItemPriority),
   tags: TagsJson,
   attachments: AttachmentsJson,
+  builderModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -396,6 +399,9 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     priority: row.priority,
     tags: row.tags,
     attachments: row.attachments,
+    builderModelSelection: row.builderModelSelection,
+    advisorModelSelection: row.advisorModelSelection,
+    reviewerModelSelection: row.reviewerModelSelection,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     startedAt: row.startedAt,
@@ -490,6 +496,9 @@ const ITEM_COLUMNS = `
   priority,
   tags_json AS "tags",
   attachments_json AS "attachments",
+  builder_model_selection_json AS "builderModelSelection",
+  advisor_model_selection_json AS "advisorModelSelection",
+  reviewer_model_selection_json AS "reviewerModelSelection",
   created_at AS "createdAt",
   updated_at AS "updatedAt",
   started_at AS "startedAt",
@@ -1289,6 +1298,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         priority: item.priority ?? null,
         tagsJson: JSON.stringify(item.tags ?? []),
         attachmentsJson: JSON.stringify(item.attachments ?? []),
+        builderModelSelectionJson: encodeModel(item.builderModelSelection ?? null),
+        advisorModelSelectionJson: encodeModel(item.advisorModelSelection ?? null),
+        reviewerModelSelectionJson: encodeModel(item.reviewerModelSelection ?? null),
         updatedAt: item.updatedAt,
         startedAt: item.startedAt,
         completedAt: item.completedAt,
@@ -1308,6 +1320,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
+            builder_model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.keepWorktree ? 1 : 0},             ${item.repositoryRoot ?? null}, ${item.releaseTargetBranch ?? null},
@@ -1329,6 +1342,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.releaseWorkspaceFingerprint}, ${values.releaseNudgedAt},
             ${values.releaseConflictFilesJson},
             ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
+            ${values.builderModelSelectionJson}, ${values.advisorModelSelectionJson}, ${values.reviewerModelSelectionJson},
             ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
         `
@@ -1387,6 +1401,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             priority = ${values.priority},
             tags_json = ${values.tagsJson},
             attachments_json = ${values.attachmentsJson},
+            builder_model_selection_json = ${values.builderModelSelectionJson},
+            advisor_model_selection_json = ${values.advisorModelSelectionJson},
+            reviewer_model_selection_json = ${values.reviewerModelSelectionJson},
             updated_at = ${values.updatedAt},
             started_at = ${values.startedAt},
             completed_at = ${values.completedAt}

@@ -604,15 +604,15 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   builderModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Builder model ({ instanceId, model, effort? }), or pass null to reset to the project default. Check action=provider_usage first to pick an account with headroom.",
+      "For update_board, create_item, or update_item: set Builder model ({ instanceId, model, effort? }), or pass null to reset (board: project default; item: inherit board default). Check action=provider_usage first to pick an account with headroom.",
   }),
   advisorModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Advisor model ({ instanceId, model, effort? }), or pass null to turn the Advisor off.",
+      "For update_board, create_item, or update_item: set Advisor model ({ instanceId, model, effort? }), or pass null to reset (board: turn Advisor off; item: inherit board default).",
   }),
   reviewerModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
-      "For update_board: set Reviewer model ({ instanceId, model, effort? }), or pass null to match the Builder model.",
+      "For update_board, create_item, or update_item: set Reviewer model ({ instanceId, model, effort? }), or pass null to reset (board: match Builder model; item: inherit board default).",
   }),
   releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:

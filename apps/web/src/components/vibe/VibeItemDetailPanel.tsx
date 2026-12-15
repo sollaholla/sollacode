@@ -125,6 +125,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import {
   useVibeItemSteer,
   VibeItemSteerPanel,
@@ -774,6 +775,7 @@ export function VibeItemDetailPanel({
   tagStyles,
   allowedTags,
   autoTagRunning,
+  roleModelConfig,
   mobileLayoutOverride,
   onOpenRelease,
   onOpenDeployHistory,
@@ -805,6 +807,7 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
   readonly onOpenDeployHistory?:
@@ -2219,11 +2222,11 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
-          {hasItemActions || hasChatLinks || hasGitMetadata ? (
+          {hasItemActions || hasChatLinks || hasGitMetadata || roleModelConfig ? (
             <div className="flex min-w-0 flex-col gap-2.5">
-              {hasItemActions || hasChatLinks ? (
+              {hasItemActions || hasChatLinks || roleModelConfig ? (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  {hasItemActions ? (
+                  {hasItemActions || roleModelConfig ? (
                     <div
                       role="group"
                       aria-label="Item actions"
@@ -2349,6 +2352,14 @@ export function VibeItemDetailPanel({
                         variant="detail"
                         disabled={saving}
                       />
+                      {roleModelConfig ? (
+                        <VibeItemRoleModelChip
+                          item={item}
+                          config={roleModelConfig}
+                          variant="detail"
+                          disabled={saving}
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                   {hasChatLinks ? (

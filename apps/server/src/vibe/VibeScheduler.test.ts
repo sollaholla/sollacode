@@ -18182,4 +18182,265 @@ describe("inline item steering (steerItem)", () => {
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect(
+    "applies per-ticket Builder, Reviewer, and Advisor overrides with fallback to board defaults and null reset",
+    () => {
+      const world = newWorld();
+      const boardBuilder: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-board-builder",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      };
+      const boardReviewer: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-board-reviewer",
+      };
+      const ticketBuilder: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_work"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const ticketReviewer: ModelSelection = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "effort", value: "xhigh" }],
+      };
+      const ticketAdvisor: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_work"),
+        model: "claude-sonnet-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        // Board has Builder and Reviewer defaults, and Advisor OFF (null).
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: boardBuilder,
+          reviewerModelSelection: boardReviewer,
+          advisorModelSelection: null,
+        });
+
+        // Create item with all 3 per-ticket role overrides (including enabling Advisor for this ticket).
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Complex architecture change",
+          description: "Needs dedicated account and advisor.",
+          builderModelSelection: ticketBuilder,
+          reviewerModelSelection: ticketReviewer,
+          advisorModelSelection: ticketAdvisor,
+        });
+        assert.deepStrictEqual(created.builderModelSelection, ticketBuilder);
+        assert.deepStrictEqual(created.reviewerModelSelection, ticketReviewer);
+        assert.deepStrictEqual(created.advisorModelSelection, ticketAdvisor);
+
+        // Claim -> creates worker chat with ticketBuilder.
+        yield* scheduler.drain;
+        // Start -> triggers per-ticket Advisor even though board advisor is null.
+        yield* scheduler.drain;
+        // Advisor prompt dispatched.
+        yield* scheduler.drain;
+
+        const advising = yield* getItem(created.itemId);
+        assert.ok(advising.workerThreadId);
+        assert.ok(advising.advisorThreadId);
+        assert.ok(advising.advisorPromptMessageId);
+
+        const workerCreate = world.commands.find(
+          (command) =>
+            command.type === "thread.create" && command.threadId === advising.workerThreadId,
+        );
+        const advisorCreate = world.commands.find(
+          (command) =>
+            command.type === "thread.create" && command.threadId === advising.advisorThreadId,
+        );
+        assert.ok(workerCreate && workerCreate.type === "thread.create");
+        assert.ok(advisorCreate && advisorCreate.type === "thread.create");
+        assert.deepStrictEqual(workerCreate.modelSelection, ticketBuilder);
+        assert.deepStrictEqual(advisorCreate.modelSelection, ticketAdvisor);
+
+        // Settle advisor -> builder turn starts with ticketBuilder.
+        yield* settleTurn(world, {
+          threadId: advising.advisorThreadId,
+          messageId: advising.advisorPromptMessageId,
+          state: "completed",
+          reply: "Keep changes scoped.\n\nAGENT_STOP",
+        });
+        yield* drainSettled;
+
+        const builderTurn = lastTurnStart(world);
+        assert.strictEqual(builderTurn.threadId, advising.workerThreadId);
+        assert.deepStrictEqual(builderTurn.modelSelection, ticketBuilder);
+
+        // Hand in work -> reviewer uses ticketReviewer.
+        const review1 = yield* handInAndOpenReview(world, created.itemId);
+        const reviewerCreate = world.commands.find(
+          (command) =>
+            command.type === "thread.create" && command.threadId === review1.reviewerThreadId,
+        );
+        assert.ok(reviewerCreate && reviewerCreate.type === "thread.create");
+        assert.deepStrictEqual(reviewerCreate.modelSelection, ticketReviewer);
+
+        // Reset ticket overrides back to null (inherit board defaults) while round 1 fails.
+        const cleared = yield* boards.updateItem({
+          itemId: created.itemId,
+          builderModelSelection: null,
+          reviewerModelSelection: null,
+          advisorModelSelection: null,
+        });
+        assert.strictEqual(cleared.builderModelSelection, null);
+        assert.strictEqual(cleared.reviewerModelSelection, null);
+        assert.strictEqual(cleared.advisorModelSelection, null);
+
+        // Round 1 fails -> next builder turn falls back to boardBuilder, and round 2 reviewer falls back to boardReviewer.
+        yield* gradeAndSettle(world, review1, failingGrades);
+        yield* scheduler.drain;
+
+        const fallbackBuilderTurn = lastTurnStart(world);
+        assert.strictEqual(fallbackBuilderTurn.threadId, advising.workerThreadId);
+        assert.deepStrictEqual(fallbackBuilderTurn.modelSelection, boardBuilder);
+
+        const review2 = yield* handInAndOpenReview(world, created.itemId);
+        const review2Turn = world.commands.findLast(
+          (command) =>
+            command.type === "thread.turn.start" && command.threadId === review2.reviewerThreadId,
+        );
+        assert.ok(review2Turn && review2Turn.type === "thread.turn.start");
+        assert.deepStrictEqual(review2Turn.modelSelection, boardReviewer);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "syncs active ticket builder on override update, revives usage-paused tickets, and preserves overrides across retries",
+    () => {
+      const world = newWorld();
+      const boardBuilder: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-board-default",
+      };
+      const boardBuilderUpdated: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-board-next",
+      };
+      const ticketOverrideA: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_a"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "medium" }],
+      };
+      const ticketOverrideB: ModelSelection = {
+        instanceId: ProviderInstanceId.make("claude_b"),
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      const ticketReviewerOverride: ModelSelection = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "effort", value: "high" }],
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: boardBuilder,
+          reviewerModelSelection: null,
+          advisorModelSelection: null,
+        });
+
+        const item = yield* startItem(world, "Investigate memory leak");
+        const working = yield* getItem(item.itemId);
+        assert.ok(working.workerThreadId);
+        assert.ok(working.promptMessageId);
+        // Mark the initial builder prompt turn as actively running.
+        const workerShell = world.shells.get(working.workerThreadId)!;
+        const activeTurnId = TurnId.make("turn-ticket-override-1");
+        world.shells.set(working.workerThreadId, {
+          ...workerShell,
+          session: {
+            threadId: working.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId,
+            lastError: null,
+            updatedAt: "2026-12-15T10:01:00.000Z",
+          } as never,
+        });
+
+        // Update both Builder and Reviewer overrides while the item is actively working.
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: ticketOverrideA,
+          reviewerModelSelection: ticketReviewerOverride,
+        });
+        yield* scheduler.drain;
+
+        // Active builder chat is updated to ticketOverrideA.
+        const metaUpdate = world.commands.findLast(
+          (command) =>
+            command.type === "thread.meta.update" && command.threadId === working.workerThreadId,
+        );
+        assert.ok(metaUpdate && metaUpdate.type === "thread.meta.update");
+        assert.deepStrictEqual(metaUpdate.modelSelection, ticketOverrideA);
+
+        const detailAfterUpdate = yield* boards.itemDetail(item.itemId);
+        assert.isTrue(
+          detailAfterUpdate.notes.some((entry) =>
+            entry.text.includes("Updated ticket role models"),
+          ),
+        );
+
+        // Simulate Builder hitting usage limit -> needs-you.
+        const afterSwitch = yield* getItem(item.itemId);
+        assert.ok(afterSwitch.promptMessageId);
+        yield* settleTurn(world, {
+          threadId: working.workerThreadId,
+          messageId: afterSwitch.promptMessageId,
+          state: "error",
+          lastError: "Usage limit exceeded on claude_a",
+        });
+        yield* drainSettled;
+
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "usage-limit");
+
+        // Changing the BOARD default must NOT revive this ticket because its Builder is pinned by a ticket override.
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: boardBuilderUpdated,
+        });
+        const stillPaused = yield* getItem(item.itemId);
+        assert.strictEqual(stillPaused.status, "needs-you");
+
+        // Updating the TICKET's Builder override to another account revives it automatically.
+        const revived = yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: ticketOverrideB,
+        });
+        assert.strictEqual(revived.status, "queued");
+        assert.deepStrictEqual(revived.builderModelSelection, ticketOverrideB);
+        assert.deepStrictEqual(revived.reviewerModelSelection, ticketReviewerOverride);
+
+        // Manual retry also preserves per-ticket overrides.
+        const store = yield* VibeStore;
+        const currentRecord = yield* getItem(item.itemId);
+        yield* store.saveItem({
+          ...currentRecord,
+          status: "needs-you",
+          attention: {
+            kind: "stopped",
+            message: "Paused manually.",
+            at: "2026-12-15T10:00:00.000Z",
+          },
+        });
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "queued");
+        assert.deepStrictEqual(retried.builderModelSelection, ticketOverrideB);
+        assert.deepStrictEqual(retried.reviewerModelSelection, ticketReviewerOverride);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

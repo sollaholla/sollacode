@@ -10,12 +10,15 @@ import {
   VibeBoard,
   VibeBoardSnapshot,
   VibeBoardStreamItem,
+  VibeItem,
   VibeItemAttestInput,
+  VibeItemCreateInput,
   VibeItemMoveInput,
   VibeItemStartInput,
   VibeItemStatus,
   VibeItemSteerInput,
   VibeItemSteerResult,
+  VibeItemUpdateInput,
   VibeKnownItemStatus,
   VibeReleasePreviewResult,
   VibeReviewEvidence,
@@ -434,5 +437,97 @@ describe("Vibe forward-compatible item status decoding", () => {
     });
 
     expect(preview.stagedItems[0]?.status).toBe("waiting-approval");
+  });
+});
+
+describe("Vibe per-ticket role model overrides", () => {
+  const decodeItem = Schema.decodeUnknownSync(VibeItem);
+  const decodeCreateInput = Schema.decodeUnknownSync(VibeItemCreateInput);
+  const decodeUpdateInput = Schema.decodeUnknownSync(VibeItemUpdateInput);
+
+  it("decodes VibeItem with and without optional per-ticket role model overrides", () => {
+    const baseItem = {
+      itemId: "item-roles-1",
+      projectId: "proj-acme",
+      title: "Complex migration",
+      description: "Needs stronger model.",
+      status: "queued",
+      position: 1,
+      workerThreadId: null,
+      workspaceKind: null,
+      branch: null,
+      baseBranch: null,
+      worktreePath: null,
+      reviewRound: 0,
+      reviewRoundLimit: 6,
+      submittedSummary: null,
+      attention: null,
+      mergedCommit: null,
+      createdAt: "2026-12-15T00:00:00.000Z",
+      updatedAt: "2026-12-15T00:00:00.000Z",
+      startedAt: null,
+      completedAt: null,
+    };
+
+    const legacy = decodeItem(baseItem);
+    expect(legacy.builderModelSelection).toBeUndefined();
+    expect(legacy.reviewerModelSelection).toBeUndefined();
+    expect(legacy.advisorModelSelection).toBeUndefined();
+
+    const withOverrides = decodeItem({
+      ...baseItem,
+      builderModelSelection: {
+        instanceId: "claude_work",
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+      reviewerModelSelection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
+      advisorModelSelection: null,
+    });
+    expect(withOverrides.builderModelSelection).toEqual({
+      instanceId: "claude_work",
+      model: "claude-opus-4-6",
+      options: [{ id: "effort", value: "high" }],
+    });
+    expect(withOverrides.reviewerModelSelection).toEqual({
+      instanceId: "codex",
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    });
+    expect(withOverrides.advisorModelSelection).toBeNull();
+  });
+
+  it("decodes VibeItemCreateInput and VibeItemUpdateInput role overrides and null resets", () => {
+    const created = decodeCreateInput({
+      projectId: "proj-acme",
+      title: "Triage cache",
+      description: "Check invalidation",
+      builderModelSelection: {
+        instanceId: "codex",
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      advisorModelSelection: {
+        instanceId: "claude",
+        model: "claude-opus-4-6",
+      },
+    });
+    expect(created.builderModelSelection?.instanceId).toBe("codex");
+    expect(created.advisorModelSelection?.model).toBe("claude-opus-4-6");
+    expect(created.reviewerModelSelection).toBeUndefined();
+
+    const reset = decodeUpdateInput({
+      itemId: "item-roles-1",
+      builderModelSelection: null,
+      reviewerModelSelection: null,
+      advisorModelSelection: null,
+    });
+    expect(reset.builderModelSelection).toBeNull();
+    expect(reset.reviewerModelSelection).toBeNull();
+    expect(reset.advisorModelSelection).toBeNull();
   });
 });

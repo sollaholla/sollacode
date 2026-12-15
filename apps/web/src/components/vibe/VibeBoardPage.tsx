@@ -240,6 +240,11 @@ import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import {
+  VibeItemRoleModelChip,
+  type VibeItemRoleModelConfig,
+  type VibeItemRoleModelUpdateOutcome,
+} from "./VibeItemRoleModelChip";
+import {
   useVibeItemSteer,
   VibeItemSteerPanel,
   VibeItemSteerTrigger,
@@ -1088,6 +1093,7 @@ function VibeItemCard({
   onClearMergeWait,
   clearMergeWaitDisabled,
   onSteer,
+  roleModelConfig,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
@@ -1114,6 +1120,7 @@ function VibeItemCard({
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
@@ -1145,7 +1152,8 @@ function VibeItemCard({
     !isOverlay && Boolean(hasSwapMenu || onStart || onClearMergeWait || onStop || steer.eligible);
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
-  const hasFooterRow = hasQuickAction || hasWorkflowChats;
+  const hasModelChip = !isOverlay && Boolean(roleModelConfig);
+  const hasFooterRow = hasQuickAction || hasWorkflowChats || hasModelChip;
 
   const cardBody = (
     <>
@@ -1430,6 +1438,9 @@ function VibeItemCard({
               workflowChats={workflowChats}
             />
           ) : null}
+          {hasModelChip && roleModelConfig ? (
+            <VibeItemRoleModelChip item={item} config={roleModelConfig} variant="card" />
+          ) : null}
           {item.reviewRound > 0 ? (
             <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
               Round {item.reviewRound}
@@ -1583,6 +1594,7 @@ function SortableQueuedCard({
   swapCapacityLabel,
   onSwapStart,
   onSteer,
+  roleModelConfig,
   mobileActions,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -1600,6 +1612,7 @@ function SortableQueuedCard({
   readonly swapCapacityLabel?: string | undefined;
   readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -1636,6 +1649,7 @@ function SortableQueuedCard({
         swapCapacityLabel={swapCapacityLabel}
         onSwapStart={onSwapStart}
         onSteer={onSteer}
+        roleModelConfig={roleModelConfig}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
@@ -1670,6 +1684,7 @@ function DraggableActiveCard({
   onClearMergeWait,
   clearMergeWaitDisabled,
   onSteer,
+  roleModelConfig,
   mobileActions,
 }: {
   readonly environmentId?: EnvironmentId | undefined;
@@ -1687,6 +1702,7 @@ function DraggableActiveCard({
   readonly onClearMergeWait?: (() => void) | undefined;
   readonly clearMergeWaitDisabled?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
+  readonly roleModelConfig?: VibeItemRoleModelConfig | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const isActiveStatus =
@@ -1727,6 +1743,7 @@ function DraggableActiveCard({
         onClearMergeWait={onClearMergeWait}
         clearMergeWaitDisabled={clearMergeWaitDisabled}
         onSteer={onSteer}
+        roleModelConfig={roleModelConfig}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={dragHandleLabel}
         mobileActions={mobileActions}
@@ -1938,6 +1955,7 @@ export function VibeBoardPage({
 
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
+  const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -4107,6 +4125,57 @@ export function VibeBoardPage({
     },
     [environmentId, steerItem],
   );
+  const handleUpdateItemRoleModels = useCallback(
+    async (
+      itemId: VibeItemId,
+      patch: {
+        readonly builderModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+      },
+    ): Promise<VibeItemRoleModelUpdateOutcome> => {
+      const result = await updateItem({
+        environmentId,
+        input: { itemId, ...patch },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not save role model overrides.",
+        };
+      }
+      return { ok: true };
+    },
+    [environmentId, updateItem],
+  );
+  const itemRoleModelConfig = useMemo<VibeItemRoleModelConfig | undefined>(() => {
+    if (!board) return undefined;
+    return {
+      environmentId,
+      boardDefaults: {
+        builderModelSelection: board.modelSelection,
+        reviewerModelSelection: board.reviewerModelSelection ?? null,
+        advisorModelSelection: board.advisorModelSelection ?? null,
+      },
+      projectDefaultSelection,
+      instanceEntries,
+      envProviders,
+      environmentSettings,
+      onUpdateRoleModels: handleUpdateItemRoleModels,
+    };
+  }, [
+    board,
+    envProviders,
+    environmentId,
+    environmentSettings,
+    handleUpdateItemRoleModels,
+    instanceEntries,
+    projectDefaultSelection,
+  ]);
   const projectRefs = useMemo(
     () => [scopeProjectRef(environmentId, projectId)],
     [environmentId, projectId],
@@ -6290,6 +6359,7 @@ export function VibeBoardPage({
                                 : undefined
                             }
                             onSteer={(message) => handleSteerItem(item, message)}
+                            roleModelConfig={itemRoleModelConfig}
                             mobileActions={queuedMobileActions}
                           />
                         );
@@ -6381,6 +6451,7 @@ export function VibeBoardPage({
                               canAcceptToDone={acceptEligible}
                               onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                               onSteer={(message) => handleSteerItem(item, message)}
+                              roleModelConfig={itemRoleModelConfig}
                               mobileActions={
                                 acceptEligible
                                   ? [
@@ -6417,6 +6488,7 @@ export function VibeBoardPage({
                                 })}
                                 tagStyles={board?.tagStyles}
                                 selected={selectedItemId === item.itemId}
+                                roleModelConfig={itemRoleModelConfig}
                                 onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                               />
                             ))}
@@ -6483,6 +6555,7 @@ export function VibeBoardPage({
                           onSteer={
                             hasKnownStatus ? (message) => handleSteerItem(item, message) : undefined
                           }
+                          roleModelConfig={itemRoleModelConfig}
                           mobileActions={[
                             ...(canClearWait
                               ? [
@@ -6584,6 +6657,7 @@ export function VibeBoardPage({
                                 : "Stop review and return to queue"
                             }
                             onSteer={(message) => handleSteerItem(item, message)}
+                            roleModelConfig={itemRoleModelConfig}
                             mobileActions={[
                               {
                                 id: "return-queue",
@@ -6812,6 +6886,7 @@ export function VibeBoardPage({
                         }
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                         onSteer={(message) => handleSteerItem(item, message)}
+                        roleModelConfig={itemRoleModelConfig}
                       />
                     ))}
                     {columns.done.length === 0 ? (
@@ -6921,6 +6996,7 @@ export function VibeBoardPage({
                                 })}
                                 tagStyles={board?.tagStyles}
                                 selected={selectedItemId === item.itemId}
+                                roleModelConfig={itemRoleModelConfig}
                                 onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                               />
                             ))}
@@ -6997,6 +7073,7 @@ export function VibeBoardPage({
           tagStyles={board?.tagStyles}
           allowedTags={board?.allowedTags}
           autoTagRunning={autoTagRunning}
+          roleModelConfig={itemRoleModelConfig}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
           onOpenDeployHistory={(resolveTarget) => {
