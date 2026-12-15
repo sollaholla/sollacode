@@ -12,7 +12,12 @@
  *
  * @module provider/Drivers/ClaudeDriver
  */
-import { ClaudeSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  ProviderDriverKind,
+  type ServerProvider,
+  type ServerProviderRuntimeCapabilities,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -30,6 +35,7 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import {
   claudeAccountUsageEnvelope,
   claudeAccountUsageMessage,
@@ -111,6 +117,15 @@ export type ClaudeDriverEnv =
   | ServerConfig
   | ServerSettingsService;
 
+const CLAUDE_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
+  taskStop: true,
+  textGeneration: true,
+  threadRollback: true,
+  threadFork: true,
+  modelSwitchRequiresNewThread: false,
+  sharedBackend: getProviderOrchestrationCapabilities(DRIVER_KIND).supportsSharedBackend,
+};
+
 const withInstanceIdentity =
   (input: {
     readonly instanceId: ProviderInstance["instanceId"];
@@ -125,6 +140,7 @@ const withInstanceIdentity =
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     continuation: { groupKey: input.continuationGroupKey },
+    runtimeCapabilities: CLAUDE_RUNTIME_CAPABILITIES,
   });
 
 /**

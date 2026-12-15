@@ -15,6 +15,7 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import { readDeepCodeBalance, resolveDeepCodeConnection } from "../deepcodeUsage.ts";
 import {
   customModelCapabilitiesFrom,
@@ -218,6 +219,8 @@ export const DeepCodeDriver: ProviderDriver<DeepCodeSettings, DeepCodeDriverEnv>
           threadFork: false,
           textGeneration: false,
           modelSwitchRequiresNewThread: false,
+          sharedBackend:
+            getProviderOrchestrationCapabilities(DEEPCODE_DRIVER_KIND).supportsSharedBackend,
         },
       };
     });

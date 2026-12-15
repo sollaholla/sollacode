@@ -54,6 +54,95 @@ export const DEFAULT_CLAUDE_IDLE_COMPACTION_MODE: ClaudeIdleCompactionMode = "on
 export const ThreadEnvMode = Schema.Literals(["local", "worktree"]);
 export type ThreadEnvMode = typeof ThreadEnvMode.Type;
 
+/**
+ * App-wide Chat Mode controlling whether chats run on dedicated per-thread
+ * provider sessions (`"standard"`) or share warm provider model sessions
+ * across threads (`"shared-backend"`).
+ */
+export const ChatMode = Schema.Literals(["standard", "shared-backend"]);
+export type ChatMode = typeof ChatMode.Type;
+export const DEFAULT_CHAT_MODE: ChatMode = "standard";
+
+export const MIN_SHARED_BACKEND_CONCURRENCY = 1;
+export const MAX_SHARED_BACKEND_CONCURRENCY = 32;
+export const DEFAULT_SHARED_BACKEND_CONCURRENCY = 4;
+export const SharedBackendConcurrency = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SHARED_BACKEND_CONCURRENCY,
+    maximum: MAX_SHARED_BACKEND_CONCURRENCY,
+  }),
+);
+export type SharedBackendConcurrency = typeof SharedBackendConcurrency.Type;
+
+export const MIN_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS = 50_000;
+export const MAX_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS = 1_000_000;
+export const DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS = 300_000;
+export const SharedBackendContextRotationTokens = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
+    maximum: MAX_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
+  }),
+);
+export type SharedBackendContextRotationTokens = typeof SharedBackendContextRotationTokens.Type;
+
+/**
+ * Driver-agnostic per-provider-instance configuration for Shared Backend Chat Mode.
+ */
+export const SharedBackendInstanceConfig = Schema.Struct({
+  /**
+   * Single shared model + effort/options used by this provider instance's shared
+   * backend pools. `null` resolves to the provider instance's default model.
+   */
+  modelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /**
+   * Optional per-instance concurrency ceiling override; omitted or `null` falls
+   * back to `SharedBackendSettings.maxActiveThreads`.
+   */
+  maxActiveThreads: Schema.optionalKey(Schema.NullOr(SharedBackendConcurrency)),
+});
+export type SharedBackendInstanceConfig = typeof SharedBackendInstanceConfig.Type;
+
+export const SharedBackendInstanceConfigPatch = Schema.Struct({
+  modelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  maxActiveThreads: Schema.optionalKey(Schema.NullOr(SharedBackendConcurrency)),
+});
+export type SharedBackendInstanceConfigPatch = typeof SharedBackendInstanceConfigPatch.Type;
+
+/**
+ * Server-authoritative settings for Solla Code's app-wide Shared Backend Chat Mode.
+ */
+export const SharedBackendSettings = Schema.Struct({
+  maxActiveThreads: SharedBackendConcurrency.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHARED_BACKEND_CONCURRENCY)),
+  ),
+  contextRotationTokens: SharedBackendContextRotationTokens.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS)),
+  ),
+  defaultInstanceId: Schema.NullOr(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  instances: Schema.Record(ProviderInstanceId, SharedBackendInstanceConfig).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+}).pipe(Schema.withDecodingDefault(Effect.succeed({})));
+export type SharedBackendSettings = typeof SharedBackendSettings.Type;
+
+export const SharedBackendSettingsPatch = Schema.Struct({
+  maxActiveThreads: Schema.optionalKey(SharedBackendConcurrency),
+  contextRotationTokens: Schema.optionalKey(SharedBackendContextRotationTokens),
+  defaultInstanceId: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
+  /**
+   * Merges entries into `sharedBackend.instances`. Passing `null` removes that
+   * instance's override; passing an object updates only supplied fields.
+   */
+  instances: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, Schema.NullOr(SharedBackendInstanceConfigPatch)),
+  ),
+});
+export type SharedBackendSettingsPatch = typeof SharedBackendSettingsPatch.Type;
+
 export const MIN_ATTACHMENT_RETENTION_HOURS = 1;
 export const MAX_ATTACHMENT_RETENTION_HOURS = 8_760;
 export const DEFAULT_ATTACHMENT_RETENTION_HOURS = 48;
@@ -237,6 +326,10 @@ export const ServerSettings = Schema.Struct({
   defaultThreadEnvMode: ThreadEnvMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("local" as const satisfies ThreadEnvMode)),
   ),
+  /** App-wide chat execution mode: dedicated per-chat sessions or shared backend pools. */
+  chatMode: ChatMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_MODE))),
+  /** Global and per-provider-instance configuration for Shared Backend Chat Mode. */
+  sharedBackend: SharedBackendSettings,
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -407,6 +500,8 @@ export const ServerSettingsPatch = Schema.Struct({
   providerHealthRefreshInterval: Schema.optionalKey(Schema.DurationFromMillis),
   backgroundActivityProfile: Schema.optionalKey(BackgroundActivityProfile),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
+  chatMode: Schema.optionalKey(ChatMode),
+  sharedBackend: Schema.optionalKey(SharedBackendSettingsPatch),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   agentModeAnswers: Schema.optionalKey(Schema.Boolean),
   agentModeAutoShip: Schema.optionalKey(Schema.Boolean),

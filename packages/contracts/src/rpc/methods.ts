@@ -237,6 +237,13 @@ export const WS_METHODS = {
   serverReportHostPowerState: "server.reportHostPowerState",
   serverGetBackgroundPolicy: "server.getBackgroundPolicy",
 
+  // Shared Backend Chat Mode (app-wide)
+  sharedBackendGetStatus: "sharedBackend.getStatus",
+  sharedBackendSubscribe: "sharedBackend.subscribe",
+  sharedBackendSetConcurrency: "sharedBackend.setConcurrency",
+  sharedBackendRotatePool: "sharedBackend.rotatePool",
+  sharedBackendStopPool: "sharedBackend.stopPool",
+
   // Source control methods
   sourceControlLookupRepository: "sourceControl.lookupRepository",
   sourceControlCloneRepository: "sourceControl.cloneRepository",

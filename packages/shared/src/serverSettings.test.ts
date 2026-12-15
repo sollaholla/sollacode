@@ -682,4 +682,86 @@ describe("serverSettings helpers", () => {
     expect(Object.hasOwn(merged, "constructor")).toBe(false);
     expect(Object.hasOwn(merged, "prototype")).toBe(false);
   });
+
+  it("merges chatMode and sharedBackend settings without clobbering sibling instance fields or leaking old model options", () => {
+    const agyId = ProviderInstanceId.make("antigravity");
+    const step1 = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      chatMode: "shared-backend",
+      sharedBackend: {
+        maxActiveThreads: 6,
+        contextRotationTokens: 250_000,
+        defaultInstanceId: agyId,
+        instances: {
+          [agyId]: {
+            modelSelection: {
+              instanceId: agyId,
+              model: "gemini-4-neon",
+              options: [{ id: "effort", value: "high" }],
+            },
+            maxActiveThreads: 8,
+          },
+        },
+      },
+    });
+    expect(step1.chatMode).toBe("shared-backend");
+    expect(step1.sharedBackend.maxActiveThreads).toBe(6);
+    expect(step1.sharedBackend.contextRotationTokens).toBe(250_000);
+    expect(step1.sharedBackend.defaultInstanceId).toBe(agyId);
+    expect(step1.sharedBackend.instances[agyId]).toEqual({
+      modelSelection: {
+        instanceId: agyId,
+        model: "gemini-4-neon",
+        options: [{ id: "effort", value: "high" }],
+      },
+      maxActiveThreads: 8,
+    });
+
+    // Updating only maxActiveThreads preserves modelSelection.
+    const step2 = applyServerSettingsPatch(step1, {
+      sharedBackend: {
+        instances: {
+          [agyId]: { maxActiveThreads: 10 },
+        },
+      },
+    });
+    expect(step2.sharedBackend.instances[agyId]).toEqual({
+      modelSelection: {
+        instanceId: agyId,
+        model: "gemini-4-neon",
+        options: [{ id: "effort", value: "high" }],
+      },
+      maxActiveThreads: 10,
+    });
+
+    // Updating modelSelection replaces it atomically (does not keep stale options) while keeping maxActiveThreads.
+    const step3 = applyServerSettingsPatch(step2, {
+      sharedBackend: {
+        instances: {
+          [agyId]: {
+            modelSelection: {
+              instanceId: agyId,
+              model: "gemini-4-flash",
+            },
+          },
+        },
+      },
+    });
+    expect(step3.sharedBackend.instances[agyId]).toEqual({
+      modelSelection: {
+        instanceId: agyId,
+        model: "gemini-4-flash",
+      },
+      maxActiveThreads: 10,
+    });
+
+    // Clearing an instance override with null removes the entry cleanly.
+    const step4 = applyServerSettingsPatch(step3, {
+      sharedBackend: {
+        instances: {
+          [agyId]: null,
+        },
+      },
+    });
+    expect(step4.sharedBackend.instances[agyId]).toBeUndefined();
+  });
 });

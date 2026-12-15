@@ -14,6 +14,7 @@ import * as Duration from "effect/Duration";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -1305,6 +1306,81 @@ it.layer(NodeServices.layer)("server settings", (it) => {
                 }),
               ),
             ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "persists chatMode and sharedBackend settings to disk and decodes legacy settings.json defaults",
+    () =>
+      Effect.gen(function* () {
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        const freshSettingsLayer = () =>
+          ServerSettingsModule.layer.pipe(Layer.provide(ServerSecretStore.layer));
+
+        // Legacy settings.json without chatMode or sharedBackend must decode safely.
+        yield* fs.makeDirectory(pathService.dirname(settingsPath), { recursive: true });
+        yield* fs.writeFileString(settingsPath, '{"enableAssistantStreaming":true}');
+
+        const legacyLoaded = yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          return yield* service.getSettings;
+        }).pipe(Effect.provide(freshSettingsLayer()));
+        assert.strictEqual(legacyLoaded.enableAssistantStreaming, true);
+        assert.strictEqual(legacyLoaded.chatMode, "standard");
+        assert.strictEqual(legacyLoaded.sharedBackend.maxActiveThreads, 4);
+        assert.strictEqual(legacyLoaded.sharedBackend.contextRotationTokens, 300_000);
+        assert.isNull(legacyLoaded.sharedBackend.defaultInstanceId);
+        assert.deepEqual(legacyLoaded.sharedBackend.instances, {});
+
+        const agyId = ProviderInstanceId.make("antigravity");
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          yield* service.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: {
+              maxActiveThreads: 6,
+              contextRotationTokens: 250_000,
+              defaultInstanceId: agyId,
+              instances: {
+                [agyId]: {
+                  modelSelection: {
+                    instanceId: agyId,
+                    model: "gemini-4-neon",
+                    options: [{ id: "effort", value: "medium" }],
+                  },
+                  maxActiveThreads: 8,
+                },
+              },
+            },
+          });
+        }).pipe(Effect.provide(freshSettingsLayer()));
+
+        const reloaded = yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          return yield* service.getSettings;
+        }).pipe(Effect.provide(freshSettingsLayer()));
+        assert.strictEqual(reloaded.chatMode, "shared-backend");
+        assert.strictEqual(reloaded.sharedBackend.maxActiveThreads, 6);
+        assert.strictEqual(reloaded.sharedBackend.contextRotationTokens, 250_000);
+        assert.strictEqual(reloaded.sharedBackend.defaultInstanceId, agyId);
+        assert.deepEqual(reloaded.sharedBackend.instances[agyId], {
+          modelSelection: {
+            instanceId: agyId,
+            model: "gemini-4-neon",
+            options: [{ id: "effort", value: "medium" }],
+          },
+          maxActiveThreads: 8,
+        });
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(
+            ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3-settings-shared-backend-",
+            }),
           ),
         ),
       ),

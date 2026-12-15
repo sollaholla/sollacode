@@ -529,6 +529,7 @@ describe("ProviderInstanceRegistryLive — all drivers slice", () => {
         textGeneration: true,
         threadRollback: false,
         threadFork: false,
+        sharedBackend: false,
       });
 
       yield* mutator.reconcile({

@@ -47,6 +47,7 @@ import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
 import { ServerConfig } from "../../config.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import {
   ProviderRegistry,
@@ -369,6 +370,16 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   const withSteeringSupport = (snapshot: ServerProvider): ServerProvider => ({
     ...snapshot,
     supportsLiveSteering: instance.adapter.capabilities.liveSteering !== "unsupported",
+    ...(snapshot.runtimeCapabilities !== undefined
+      ? {
+          runtimeCapabilities: {
+            ...snapshot.runtimeCapabilities,
+            sharedBackend:
+              snapshot.runtimeCapabilities.sharedBackend ??
+              getProviderOrchestrationCapabilities(snapshot.driver).supportsSharedBackend,
+          },
+        }
+      : {}),
   });
   return {
     instanceId: instance.instanceId,

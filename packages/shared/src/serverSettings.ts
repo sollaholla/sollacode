@@ -5,6 +5,8 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  type SharedBackendInstanceConfig,
+  type SharedBackendSettings,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -134,6 +136,46 @@ function mergeModelSelectionOptionsById(input: {
   return [...merged.entries()].map(([id, value]) => ({ id, value }));
 }
 
+function mergeSharedBackendSettings(
+  current: SharedBackendSettings,
+  patch: NonNullable<ServerSettingsPatch["sharedBackend"]>,
+): SharedBackendSettings {
+  let instances = current.instances;
+  if (patch.instances !== undefined) {
+    const nextInstances: Record<string, SharedBackendInstanceConfig> = { ...current.instances };
+    for (const [instanceId, instancePatch] of Object.entries(patch.instances)) {
+      if (instancePatch === null) {
+        delete nextInstances[instanceId];
+        continue;
+      }
+      const existing = Object.hasOwn(current.instances, instanceId)
+        ? current.instances[instanceId as keyof typeof current.instances]
+        : undefined;
+      const modelSelection =
+        instancePatch.modelSelection !== undefined
+          ? instancePatch.modelSelection
+          : (existing?.modelSelection ?? null);
+      const maxActiveThreads =
+        instancePatch.maxActiveThreads !== undefined
+          ? instancePatch.maxActiveThreads
+          : existing?.maxActiveThreads;
+      nextInstances[instanceId] = {
+        modelSelection,
+        ...(maxActiveThreads !== undefined ? { maxActiveThreads } : {}),
+      };
+    }
+    instances = nextInstances as SharedBackendSettings["instances"];
+  }
+
+  return {
+    maxActiveThreads: patch.maxActiveThreads ?? current.maxActiveThreads,
+    contextRotationTokens: patch.contextRotationTokens ?? current.contextRotationTokens,
+    defaultInstanceId:
+      patch.defaultInstanceId !== undefined ? patch.defaultInstanceId : current.defaultInstanceId,
+    instances,
+  };
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   patch: ServerSettingsPatch,
@@ -144,6 +186,7 @@ export function applyServerSettingsPatch(
     providerHealthRefreshInterval,
     backgroundActivityProfile,
     backgroundActivity,
+    sharedBackend,
     orchestrator,
     providerApiKeyAccountAction: _writeOnlyProviderApiKeyAction,
     providerInstanceChanges,
@@ -223,6 +266,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
+      : {}),
+    ...(sharedBackend !== undefined
+      ? { sharedBackend: mergeSharedBackendSettings(current.sharedBackend, sharedBackend) }
       : {}),
     ...(orchestratorPatch !== undefined
       ? { orchestrator: deepMerge(current.orchestrator, orchestratorPatch) }

@@ -17,6 +17,7 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeGrokTextGeneration } from "../../textGeneration/GrokTextGeneration.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import { makeGrokAdapter } from "../Layers/GrokAdapter.ts";
 import {
   buildInitialGrokProviderSnapshot,
@@ -77,6 +78,7 @@ const GROK_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
   threadRollback: false,
   threadFork: true,
   modelSwitchRequiresNewThread: false,
+  sharedBackend: getProviderOrchestrationCapabilities(DRIVER_KIND).supportsSharedBackend,
 };
 
 const withInstanceIdentity =

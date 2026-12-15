@@ -140,7 +140,10 @@ function descriptorSnapshot(input: {
     })),
     slashCommands: [],
     skills: [],
-    runtimeCapabilities: descriptor.capabilities,
+    runtimeCapabilities: {
+      ...descriptor.capabilities,
+      sharedBackend: false,
+    },
   };
 }
 
@@ -178,6 +181,7 @@ function unavailableSnapshot(input: {
       threadRollback: false,
       threadFork: false,
       modelSwitchRequiresNewThread: true,
+      sharedBackend: false,
     },
   };
 }

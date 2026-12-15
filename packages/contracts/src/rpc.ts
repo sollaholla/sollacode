@@ -254,6 +254,13 @@ import {
 } from "./rpc/workspace.ts";
 
 import {
+  WsSharedBackendGetStatusRpc,
+  WsSharedBackendRotatePoolRpc,
+  WsSharedBackendSetConcurrencyRpc,
+  WsSharedBackendStopPoolRpc,
+  WsSharedBackendSubscribeRpc,
+} from "./rpc/sharedBackend.ts";
+import {
   WsVibeAutoIntakeRpc,
   WsVibeAutoTagRpc,
   WsVibeBoardSteerRpc,
@@ -294,6 +301,7 @@ import {
 
 export * from "./rpc/methods.ts";
 export * from "./rpc/server.ts";
+export * from "./rpc/sharedBackend.ts";
 export * from "./rpc/workspace.ts";
 export * from "./rpc/previewAndRemote.ts";
 export * from "./rpc/agentsAndOrchestration.ts";
@@ -345,6 +353,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerReportClientActivityRpc,
   WsServerReportHostPowerStateRpc,
   WsServerGetBackgroundPolicyRpc,
+  WsSharedBackendGetStatusRpc,
+  WsSharedBackendSubscribeRpc,
+  WsSharedBackendSetConcurrencyRpc,
+  WsSharedBackendRotatePoolRpc,
+  WsSharedBackendStopPoolRpc,
   WsSourceControlLookupRepositoryRpc,
   WsSourceControlCloneRepositoryRpc,
   WsSourceControlPublishRepositoryRpc,

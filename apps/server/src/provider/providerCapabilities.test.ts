@@ -47,6 +47,39 @@ describe("providerCapabilities", () => {
     expect(unknown.reportsCacheUsage).toBe(false);
   });
 
+  it("explicitly declares supportsSharedBackend for every built-in provider driver", () => {
+    const expectedUnsupported = [
+      "claudeAgent",
+      "codex",
+      "cursor",
+      "grok",
+      "opencode",
+      "deepcode",
+      "muse",
+      "kimi",
+    ] as const;
+
+    expect(KNOWN_PROVIDER_DRIVERS).toEqual(
+      expect.arrayContaining(["antigravity", ...expectedUnsupported]),
+    );
+
+    expect(
+      getProviderOrchestrationCapabilities(ProviderDriverKind.make("antigravity"))
+        .supportsSharedBackend,
+    ).toBe(true);
+
+    for (const driver of expectedUnsupported) {
+      expect(
+        getProviderOrchestrationCapabilities(ProviderDriverKind.make(driver)).supportsSharedBackend,
+      ).toBe(false);
+    }
+
+    expect(getProviderOrchestrationCapabilities("unknown-driver").supportsSharedBackend).toBe(
+      false,
+    );
+    expect(getProviderOrchestrationCapabilities(undefined).supportsSharedBackend).toBe(false);
+  });
+
   it("classifies deferred recovery failures at the provider boundary", () => {
     expect(
       classifyProviderDeferredRecovery({

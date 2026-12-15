@@ -45,6 +45,8 @@ export interface ProviderOrchestrationCapabilities {
   readonly supportsNativeHostTools: boolean;
   /** Provider supports proactive pre-expiry idle session compaction. */
   readonly supportsIdleCompaction: boolean;
+  /** Provider supports app-wide Shared Backend Chat Mode session multiplexing. */
+  readonly supportsSharedBackend: boolean;
   /** Task-ID prefix for child background tasks owned by the provider's local session process. */
   readonly sessionProcessOwnedBackgroundTaskPrefix: string | null;
 }
@@ -61,6 +63,7 @@ const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
   reportsCacheUsage: false,
   supportsNativeHostTools: false,
   supportsIdleCompaction: false,
+  supportsSharedBackend: false,
   sessionProcessOwnedBackgroundTaskPrefix: null,
 };
 
@@ -74,6 +77,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
     supportsIdleCompaction: true,
+    supportsSharedBackend: false,
   },
   codex: {
     ...DEFAULT_CAPABILITIES,
@@ -81,16 +85,39 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     tracksRestartedSessionIdentity: true,
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
+    supportsSharedBackend: false,
     sessionProcessOwnedBackgroundTaskPrefix: "codex-subagent:",
+  },
+  cursor: {
+    ...DEFAULT_CAPABILITIES,
+    supportsSharedBackend: false,
+  },
+  grok: {
+    ...DEFAULT_CAPABILITIES,
+    supportsSharedBackend: false,
+  },
+  opencode: {
+    ...DEFAULT_CAPABILITIES,
+    supportsSharedBackend: false,
   },
   antigravity: {
     ...DEFAULT_CAPABILITIES,
     reportsCacheUsage: true,
+    supportsSharedBackend: true,
+  },
+  deepcode: {
+    ...DEFAULT_CAPABILITIES,
+    supportsSharedBackend: false,
   },
   muse: {
     ...DEFAULT_CAPABILITIES,
     replacesStreamedAssistantWithSnapshots: true,
     supportsTranscriptReplayRecovery: true,
+    supportsSharedBackend: false,
+  },
+  kimi: {
+    ...DEFAULT_CAPABILITIES,
+    supportsSharedBackend: false,
   },
 };
 

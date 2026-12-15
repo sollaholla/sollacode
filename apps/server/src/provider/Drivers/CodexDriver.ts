@@ -21,7 +21,12 @@
  *
  * @module provider/Drivers/CodexDriver
  */
-import { CodexSettings, ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import {
+  CodexSettings,
+  ProviderDriverKind,
+  type ServerProvider,
+  type ServerProviderRuntimeCapabilities,
+} from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -36,6 +41,7 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import { makeCodexAdapter } from "../Layers/CodexAdapter.ts";
 import {
   checkCodexProviderStatus,
@@ -113,6 +119,15 @@ export type CodexDriverEnv =
  * `providerSnapshot.ts` is widened to accept `instanceId`/`driver`, this
  * wrapper disappears.
  */
+const CODEX_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
+  taskStop: true,
+  textGeneration: true,
+  threadRollback: true,
+  threadFork: true,
+  modelSwitchRequiresNewThread: false,
+  sharedBackend: getProviderOrchestrationCapabilities(DRIVER_KIND).supportsSharedBackend,
+};
+
 const withInstanceIdentity =
   (input: {
     readonly instanceId: ProviderInstance["instanceId"];
@@ -127,6 +142,7 @@ const withInstanceIdentity =
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
     continuation: { groupKey: input.continuationGroupKey },
+    runtimeCapabilities: CODEX_RUNTIME_CAPABILITIES,
   });
 
 export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {

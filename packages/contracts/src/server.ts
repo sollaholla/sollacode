@@ -216,13 +216,19 @@ export const ServerProviderUpdateState = Schema.Struct({
 });
 export type ServerProviderUpdateState = typeof ServerProviderUpdateState.Type;
 
-/** Runtime features negotiated from an external provider bridge descriptor. */
+/** Runtime features negotiated from a provider driver or external provider bridge descriptor. */
 export const ServerProviderRuntimeCapabilities = Schema.Struct({
   taskStop: Schema.Boolean,
   textGeneration: Schema.Boolean,
   threadRollback: Schema.Boolean,
   threadFork: Schema.Boolean,
   modelSwitchRequiresNewThread: Schema.Boolean,
+  /**
+   * Whether this provider instance supports Solla Code's app-wide Shared Backend
+   * Chat Mode (multiplexing multiple threads onto a shared warm provider session).
+   * Absent on older servers and interpreted as `false`.
+   */
+  sharedBackend: Schema.optionalKey(Schema.Boolean),
 });
 export type ServerProviderRuntimeCapabilities = typeof ServerProviderRuntimeCapabilities.Type;
 
