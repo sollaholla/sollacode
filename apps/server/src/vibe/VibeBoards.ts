@@ -21,6 +21,7 @@ import {
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ThreadId,
+  VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEFAULT_TARGET_GRADE,
@@ -38,6 +39,7 @@ import {
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
+  VIBE_STEER_THREAD_ID_PREFIX,
   VIBE_TAG_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
   VibeItemId,
@@ -59,6 +61,9 @@ import {
   type VibeAutoTagResult,
   type VibeBoard,
   type VibeBoardSnapshot,
+  type VibeBoardSteerInput,
+  type VibeBoardSteerResult,
+  type VibeBoardSteeringState,
   type VibeItemStatus,
   type VibeSchedulerPhase,
   type VibeSchedulerStall,
@@ -286,6 +291,7 @@ import {
   resolveVibeDirectory,
   vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
+import { isThreadWorking } from "@t3tools/shared/threadWorking";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { storagePolicy, minWorktreeFreeDiskBytes } from "./vibeStoragePolicy.ts";
@@ -303,6 +309,7 @@ import {
   extractQueuedSteeringSection,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
+  vibeBoardSteerPrompt,
   vibeWorkerReleaseKickbackPrompt,
 } from "./vibePrompts.ts";
 import {
@@ -325,6 +332,106 @@ const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
 /** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
 const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
 const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
+/**
+ * Grace window after `steerBoard` dispatches `thread.create` + `thread.turn.start`
+ * before the projection has observed the new session or turn. Any terminal session
+ * or turn state clears `active` immediately without waiting for this window.
+ */
+export const VIBE_BOARD_STEER_DISPATCH_GRACE_MS = 15_000;
+
+type BoardSteeringShell = Pick<
+  OrchestrationThreadShell,
+  "archivedAt" | "session" | "latestTurn" | "pendingWork" | "backgroundTasks"
+>;
+
+/**
+ * Pure projection of a board's live steering state from persisted `vibe_boards`
+ * columns and the steering chat's current thread shell.
+ *
+ * Delegates working detection to canonical `isThreadWorking` so server and
+ * client agree on background tasks, pending work, and terminal session states
+ * (`error`, `stopped`, `interrupted`), ensuring `"Steering"` clears cleanly on
+ * completion, error, stop, archive, deletion, or stale unstarted dispatch — and
+ * reactivates automatically when the user sends a follow-up turn.
+ */
+export function resolveVibeBoardSteeringState(input: {
+  readonly board: Pick<
+    VibeStoredBoard,
+    "steeringThreadId" | "steeringStartedAt" | "steeringPromptSummary" | "steeringActive"
+  >;
+  readonly shell: BoardSteeringShell | null;
+  readonly nowMs: number;
+}): { readonly state: VibeBoardSteeringState | null; readonly threadDeleted: boolean } {
+  const threadId = input.board.steeringThreadId ?? null;
+  const startedAt = input.board.steeringStartedAt ?? null;
+  if (threadId === null || startedAt === null) {
+    return { state: null, threadDeleted: false };
+  }
+  const startedAtMs = Date.parse(startedAt);
+  const withinGrace =
+    input.board.steeringActive === true &&
+    Number.isFinite(startedAtMs) &&
+    input.nowMs - startedAtMs < VIBE_BOARD_STEER_DISPATCH_GRACE_MS;
+
+  if (input.shell === null) {
+    if (withinGrace) {
+      return {
+        state: {
+          active: true,
+          threadId,
+          startedAt,
+          promptSummary: input.board.steeringPromptSummary ?? null,
+        },
+        threadDeleted: false,
+      };
+    }
+    return { state: null, threadDeleted: true };
+  }
+
+  const shell = input.shell;
+  if (shell.archivedAt !== null) {
+    return {
+      state: {
+        active: false,
+        threadId,
+        startedAt,
+        promptSummary: input.board.steeringPromptSummary ?? null,
+      },
+      threadDeleted: false,
+    };
+  }
+
+  if (isThreadWorking(shell, input.nowMs)) {
+    return {
+      state: {
+        active: true,
+        threadId,
+        startedAt,
+        promptSummary: input.board.steeringPromptSummary ?? null,
+      },
+      threadDeleted: false,
+    };
+  }
+
+  const sessionStatus = shell.session?.status;
+  const hasTerminalStatus =
+    sessionStatus === "error" ||
+    sessionStatus === "stopped" ||
+    sessionStatus === "interrupted" ||
+    sessionStatus === "ready" ||
+    (shell.latestTurn !== null && shell.latestTurn.state !== "running");
+
+  const active = !hasTerminalStatus && withinGrace;
+  return {
+    state: {
+      active,
+      threadId,
+      startedAt,
+      promptSummary: input.board.steeringPromptSummary ?? null,
+    },
+    threadDeleted: false,
+  };
+}
 
 const deployFailureReasons = {
   build: "The release build failed.",
@@ -553,6 +660,11 @@ export interface VibeBoardsShape {
     options?: { readonly replaceItemId?: VibeItemId },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly steerItem: (input: VibeItemSteerInput) => Effect.Effect<VibeItemSteerResult, VibeError>;
+  readonly steerBoard: (
+    input: VibeBoardSteerInput,
+  ) => Effect.Effect<VibeBoardSteerResult, VibeError>;
+  /** Reconciles persisted board steering flags against live steering thread shells and notifies subscribers on transitions. */
+  readonly reconcileBoardSteering: () => Effect.Effect<void>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly durableJobs: (input: DurableJobInput) => Effect.Effect<DurableJobSnapshot, VibeError>;
   readonly workerDurableJobs: (
@@ -3286,9 +3398,11 @@ export const make = Effect.gen(function* () {
           toVibeItemMergeWait(waitRow, itemTitlesById.get(waitRow.targetItemId) ?? null),
         );
       }
+      const steering = yield* resolveBoardSteering(storedBoard);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
+        steering: steering.state,
         items: yield* Effect.forEach(items, (item) => {
           const wait =
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
@@ -3369,6 +3483,13 @@ export const make = Effect.gen(function* () {
       if (rows) failuresByProject.set(board.projectId, yield* currentDeployFailures(board, rows));
     }
     const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
+    const steeringByProject = new Map<ProjectId, VibeBoardSteeringState | null>();
+    for (const board of boards) {
+      if (board.steeringThreadId != null) {
+        const resolved = yield* resolveBoardSteering(board);
+        steeringByProject.set(board.projectId, resolved.state);
+      }
+    }
     const summaries = boards.map((board): VibeBoardSummary => {
       const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
       const count = (status: VibeItem["status"]) =>
@@ -3433,6 +3554,9 @@ export const make = Effect.gen(function* () {
           })),
         activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
+        ...(steeringByProject.has(board.projectId)
+          ? { steering: steeringByProject.get(board.projectId) ?? null }
+          : {}),
         updatedAt: board.updatedAt,
       };
     });
@@ -7492,6 +7616,249 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  const resolveBoardSteering = (board: VibeStoredBoard) =>
+    Effect.gen(function* () {
+      const threadId = board.steeringThreadId ?? null;
+      if (threadId === null || board.steeringStartedAt == null) {
+        return { state: null as VibeBoardSteeringState | null, threadDeleted: false };
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const shell = yield* projections
+        .getThreadShellById(threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      return resolveVibeBoardSteeringState({
+        board,
+        shell: Option.getOrNull(shell),
+        nowMs,
+      });
+    });
+
+  const reconcileBoardSteering: VibeBoardsShape["reconcileBoardSteering"] = () =>
+    Effect.gen(function* () {
+      const allBoards = yield* store
+        .listBoards()
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeStoredBoard> => []));
+      for (const board of allBoards) {
+        if (board.steeringThreadId == null && !board.steeringActive) continue;
+        const resolved = yield* resolveBoardSteering(board);
+        const shouldClear = resolved.threadDeleted || resolved.state === null;
+        const nextActive = resolved.state?.active ?? false;
+        const needsUpdate =
+          (shouldClear &&
+            (board.steeringThreadId != null ||
+              board.steeringStartedAt != null ||
+              board.steeringPromptSummary != null ||
+              board.steeringActive === true)) ||
+          (!shouldClear && nextActive !== Boolean(board.steeringActive));
+        if (!needsUpdate) continue;
+        const updatedProjectId = yield* withLock(
+          Effect.gen(function* () {
+            const latestOpt = yield* store
+              .getBoard(board.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeStoredBoard>()));
+            if (Option.isNone(latestOpt)) return null;
+            const latest = latestOpt.value;
+            const latestResolved = yield* resolveBoardSteering(latest);
+            const clearLatest = latestResolved.threadDeleted || latestResolved.state === null;
+            const nextLatestActive = latestResolved.state?.active ?? false;
+            const stillNeedsUpdate =
+              (clearLatest &&
+                (latest.steeringThreadId != null ||
+                  latest.steeringStartedAt != null ||
+                  latest.steeringPromptSummary != null ||
+                  latest.steeringActive === true)) ||
+              (!clearLatest && nextLatestActive !== Boolean(latest.steeringActive));
+            if (!stillNeedsUpdate) return null;
+            const now = yield* nowIso;
+            yield* store
+              .updateBoardSteering({
+                projectId: latest.projectId,
+                steeringThreadId: clearLatest ? null : (latest.steeringThreadId ?? null),
+                steeringStartedAt: clearLatest ? null : (latest.steeringStartedAt ?? null),
+                steeringPromptSummary: clearLatest ? null : (latest.steeringPromptSummary ?? null),
+                steeringActive: clearLatest ? false : nextLatestActive,
+                updatedAt: now,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return latest.projectId;
+          }),
+        );
+        if (updatedProjectId !== null) {
+          yield* changed(updatedProjectId);
+        }
+      }
+    });
+
+  const steerBoard: VibeBoardsShape["steerBoard"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const prompt = input.prompt.trim();
+        if (prompt.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Enter a board steering instruction before submitting.",
+          });
+        }
+        if (Option.isNone(engine)) {
+          return yield* new VibeOperationError({
+            operation: "starting board steering",
+            detail: "Orchestration engine is unavailable on this host.",
+          });
+        }
+        const context = yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const existingSteering = yield* resolveBoardSteering(board);
+        if (existingSteering.state?.active) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Board steering is already running. Open the steering chat to send follow-ups.",
+          });
+        }
+
+        let modelSelection: ModelSelection | null =
+          input.modelSelection ??
+          board.modelSelection ??
+          context.defaultModelSelection ??
+          board.advisorModelSelection;
+        if (modelSelection === null) {
+          const latestModel = yield* store
+            .latestProjectModelSelection(input.projectId)
+            .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+          modelSelection = Option.getOrNull(latestModel);
+        }
+        if (modelSelection === null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Choose a Builder or Advisor model on the Vibe board before starting board steering.",
+          });
+        }
+
+        const openStatuses = [
+          "working",
+          "reviewing",
+          "waiting-resource",
+          "waiting-merge",
+          "merging",
+          "ready-to-release",
+          "needs-you",
+          "queued",
+        ] as const;
+        const openItemRecords = yield* store
+          .listProjectItemsByStatus(input.projectId, [...openStatuses])
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+        const statusOrder = new Map<string, number>(
+          openStatuses.map((status, index) => [status, index]),
+        );
+        const orderedOpenItems = [...openItemRecords].toSorted(
+          (left, right) =>
+            (statusOrder.get(left.status) ?? 99) - (statusOrder.get(right.status) ?? 99) ||
+            left.position - right.position,
+        );
+        const STEER_OPEN_ITEMS_LIMIT = 40;
+        const preloadedOpenItems = orderedOpenItems
+          .slice(0, STEER_OPEN_ITEMS_LIMIT)
+          .map((entry) => ({
+            itemId: entry.itemId,
+            status: entry.status,
+            title: entry.title,
+            itemType: entry.itemType ?? null,
+            priority: entry.priority ?? null,
+            tags: entry.tags ?? [],
+            workerThreadId: entry.workerThreadId,
+          }));
+        const openItemsTruncatedCount = Math.max(
+          0,
+          orderedOpenItems.length - preloadedOpenItems.length,
+        );
+
+        const steerId = NodeCrypto.randomBytes(6).toString("hex");
+        const threadId = ThreadId.make(
+          `${VIBE_STEER_THREAD_ID_PREFIX}${input.projectId}:${steerId}`,
+        );
+        const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? prompt;
+        const promptSummary = clip(firstLine, VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH);
+        const title = clip(`Steer: ${firstLine}`, 80);
+        const now = yield* nowIso;
+
+        yield* engine.value
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`vibe-board-steer-thread:${threadId}`),
+            threadId,
+            projectId: input.projectId,
+            title: title as VibeItem["title"],
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "creating board steering chat",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}board-steer:${steerId}`);
+        yield* engine.value
+          .dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`vibe-board-steer-turn:${steerId}`),
+            threadId,
+            message: {
+              messageId,
+              role: "user",
+              text: vibeBoardSteerPrompt({
+                projectTitle: context.title,
+                prompt,
+                boardStatus: board.status,
+                allowedTags: resolveVibeAllowedTags(board.allowedTags),
+                openItems: preloadedOpenItems,
+                openItemsTruncatedCount,
+              }),
+              inputOrigin: "agent-loop",
+              attachments: [],
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "starting board steering turn",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        yield* store
+          .updateBoardSteering({
+            projectId: input.projectId,
+            steeringThreadId: threadId,
+            steeringStartedAt: now,
+            steeringPromptSummary: promptSummary,
+            steeringActive: true,
+            updatedAt: now,
+          })
+          .pipe(Effect.mapError(storeFailure("saving board steering state")));
+
+        yield* changed(input.projectId);
+        const steering: VibeBoardSteeringState = {
+          active: true,
+          threadId,
+          startedAt: now,
+          promptSummary,
+        };
+        return { threadId, steering } satisfies VibeBoardSteerResult;
+      }),
+    );
+
   const autoIntake: VibeBoardsShape["autoIntake"] = (input) =>
     Effect.gen(function* () {
       const prompt = input.prompt.trim();
@@ -10035,6 +10402,8 @@ export const make = Effect.gen(function* () {
     retryItem,
     startItem,
     steerItem,
+    steerBoard,
+    reconcileBoardSteering,
     acceptItem,
     attestCriterion,
     itemImages,

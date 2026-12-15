@@ -960,9 +960,29 @@ export const VibeSchedulerStall = Schema.Struct({
 });
 export type VibeSchedulerStall = typeof VibeSchedulerStall.Type;
 
+export const VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH = 200;
+
+export const VibeBoardSteeringState = Schema.Struct({
+  /** True while the board-level steering chat is actively starting or running a turn. */
+  active: Schema.Boolean,
+  /** Steering chat thread ID for this board, kept reachable after completion for follow-ups. */
+  threadId: ThreadId,
+  /** When the latest board-level steering request was started. */
+  startedAt: IsoDateTime,
+  /** Short preview of the latest steering prompt submitted from the board. */
+  promptSummary: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(Schema.isMaxLength(VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH)),
+    ),
+  ),
+});
+export type VibeBoardSteeringState = typeof VibeBoardSteeringState.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   ...VibeRepositoryFields,
+  /** Active or most recent board-level steering run and its steering chat thread. */
+  steering: Schema.optionalKey(Schema.NullOr(VibeBoardSteeringState)),
   items: Schema.Array(VibeItem),
   /** Present while a scheduler step has run past the stall bound. */
   schedulerStall: Schema.optionalKey(VibeSchedulerStall),
@@ -1054,6 +1074,8 @@ export const VibeBoardSummary = Schema.Struct({
   activeDeployCount: Schema.optionalKey(NonNegativeInt),
   /** Releases whose latest Deploy Agent run failed. */
   deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
+  /** Active or most recent board-level steering run and its steering chat thread. */
+  steering: Schema.optionalKey(Schema.NullOr(VibeBoardSteeringState)),
   updatedAt: IsoDateTime,
 });
 export type VibeBoardSummary = typeof VibeBoardSummary.Type;
@@ -1377,6 +1399,21 @@ export const VibeItemSteerResult = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
 });
 export type VibeItemSteerResult = typeof VibeItemSteerResult.Type;
+
+/** Launches a project-scoped board-level steering chat with `vibe_board` management capability. */
+export const VibeBoardSteerInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+  /** Optional model/account override; defaults to board Builder / project default / Advisor / latest model. */
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+});
+export type VibeBoardSteerInput = typeof VibeBoardSteerInput.Type;
+
+export const VibeBoardSteerResult = Schema.Struct({
+  threadId: ThreadId,
+  steering: VibeBoardSteeringState,
+});
+export type VibeBoardSteerResult = typeof VibeBoardSteerResult.Type;
 
 export const VibeItemImagesInput = Schema.Struct({
   itemId: VibeItemId,
@@ -1748,6 +1785,7 @@ export const VIBE_RELEASE_THREAD_ID_PREFIX = "vibe-release:";
 export const VIBE_DEPLOY_THREAD_ID_PREFIX = "vibe-deploy:";
 export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
 export const VIBE_TAG_THREAD_ID_PREFIX = "vibe-tag:";
+export const VIBE_STEER_THREAD_ID_PREFIX = "vibe-steer:";
 /** Message-id prefix of every prompt the Vibe loop sends. */
 export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
 
@@ -1765,6 +1803,8 @@ export const isVibeIntakeThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
 export const isVibeTagThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_TAG_THREAD_ID_PREFIX);
+export const isVibeSteerThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_STEER_THREAD_ID_PREFIX);
 export const isVibeThreadId = (threadId: string): boolean =>
   isVibeWorkerThreadId(threadId) ||
   isVibeAdvisorThreadId(threadId) ||
@@ -1772,12 +1812,14 @@ export const isVibeThreadId = (threadId: string): boolean =>
   isVibeReleaseThreadId(threadId) ||
   isVibeDeployThreadId(threadId) ||
   isVibeIntakeThreadId(threadId) ||
-  isVibeTagThreadId(threadId);
+  isVibeTagThreadId(threadId) ||
+  isVibeSteerThreadId(threadId);
 export const isVibeReadOnlyThreadId = (threadId: string): boolean =>
   isVibeAdvisorThreadId(threadId) ||
   isVibeReviewThreadId(threadId) ||
   isVibeReleaseThreadId(threadId) ||
   isVibeIntakeThreadId(threadId) ||
-  isVibeTagThreadId(threadId);
+  isVibeTagThreadId(threadId) ||
+  isVibeSteerThreadId(threadId);
 export const isVibePromptMessageId = (messageId: string): boolean =>
   messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

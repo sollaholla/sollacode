@@ -948,6 +948,66 @@ it.effect(
       const boardRes = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
       assert.include(boardRes.detail, "allowedTags=[rendering, shaders]");
 
+      // Board-level steering threads (`vibe-steer:`) also get full `vibe_board` management access.
+      const steerCalls: Array<{ readonly op: string; readonly payload: unknown }> = [];
+      const steerLayer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("vibe-steer:project-acme:steer-1"),
+          providerSessionId: "session-steer",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          snapshot: () =>
+            Effect.succeed({
+              board: baseBoard,
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
+          deleteItem: (itemId) => {
+            steerCalls.push({ op: "delete_item", payload: { itemId } });
+            return Effect.void;
+          },
+          updateItem: (input) => {
+            steerCalls.push({ op: "update_item", payload: input });
+            return Effect.succeed({
+              ...baseItem,
+              ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            });
+          },
+        }),
+      );
+      const steerBoardRes = yield* handleVibeBoard({ action: "get_board" }).pipe(
+        Effect.provide(steerLayer),
+      );
+      assert.include(steerBoardRes.detail, "Loaded Vibe board");
+      yield* handleVibeBoard({
+        action: "update_item",
+        itemId: baseItem.itemId,
+        priority: "high",
+      }).pipe(Effect.provide(steerLayer));
+      yield* handleVibeBoard({
+        action: "delete_item",
+        itemId: baseItem.itemId,
+      }).pipe(Effect.provide(steerLayer));
+      assert.isTrue(steerCalls.some((entry) => entry.op === "update_item"));
+      assert.isTrue(steerCalls.some((entry) => entry.op === "delete_item"));
+
       yield* handleVibeBoard({
         action: "create_item",
         title: "Fix lighting",

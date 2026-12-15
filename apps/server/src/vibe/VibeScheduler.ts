@@ -24,6 +24,7 @@ import {
   VibeReviewId,
   isVibeAdvisorThreadId,
   isVibeReviewThreadId,
+  isVibeSteerThreadId,
   isVibeThreadId,
   type ChatAttachment,
   type ModelSelection,
@@ -510,10 +511,16 @@ export function shouldWakeVibeSchedulerForEvent(event: OrchestrationEvent): bool
   switch (event.type) {
     case "thread.session-set":
       return (
-        isVibeThreadId(event.payload.threadId) &&
-        event.payload.session.status !== "running" &&
-        event.payload.session.status !== "starting"
+        isVibeSteerThreadId(event.payload.threadId) ||
+        (isVibeThreadId(event.payload.threadId) &&
+          event.payload.session.status !== "running" &&
+          event.payload.session.status !== "starting")
       );
+    case "thread.turn-start-requested":
+    case "thread.turn-interrupt-requested":
+    case "thread.session-stop-requested":
+    case "thread.unarchived":
+      return isVibeSteerThreadId(event.payload.threadId);
     case "thread.turn-diff-completed":
     case "thread.user-input-response-requested":
     case "thread.archived":
@@ -8042,6 +8049,7 @@ export const make = Effect.gen(function* () {
     yield* stepPhaseNow("needs-you", reconcileNeedsYou);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
+    yield* inStep({ phase: "load" }, boards.reconcileBoardSteering());
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());

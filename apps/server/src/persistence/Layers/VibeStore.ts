@@ -145,6 +145,10 @@ const BoardDbRow = Schema.Struct({
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
   hostResources: Schema.fromJsonString(Schema.Array(VibeHostResourceConfig)),
+  steeringThreadId: Schema.NullOr(ThreadId),
+  steeringStartedAt: Schema.NullOr(IsoDateTime),
+  steeringPromptSummary: NullableString,
+  steeringActive: Schema.Number,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -161,6 +165,10 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
   autoDequeue: row.autoDequeue !== 0,
   reuseChats: row.reuseChats !== 0,
   keepWorktreeDefault: row.keepWorktreeDefault == null ? null : row.keepWorktreeDefault !== 0,
+  steeringThreadId: row.steeringThreadId,
+  steeringStartedAt: row.steeringStartedAt,
+  steeringPromptSummary: nonEmptyOrNull(row.steeringPromptSummary),
+  steeringActive: row.steeringActive !== 0,
 });
 
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
@@ -558,6 +566,10 @@ const BOARD_COLUMNS = `
   tag_styles_json AS "tagStyles",
   allowed_tags_json AS "allowedTags",
   host_resources_json AS "hostResources",
+  steering_thread_id AS "steeringThreadId",
+  steering_started_at AS "steeringStartedAt",
+  steering_prompt_summary AS "steeringPromptSummary",
+  steering_active AS "steeringActive",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -766,6 +778,17 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));
+
+    const updateBoardSteering: VibeStoreShape["updateBoardSteering"] = (input) =>
+      sql`
+      UPDATE vibe_boards SET
+        steering_thread_id = ${input.steeringThreadId},
+        steering_started_at = ${input.steeringStartedAt},
+        steering_prompt_summary = ${input.steeringPromptSummary},
+        steering_active = ${input.steeringActive ? 1 : 0},
+        updated_at = ${input.updatedAt}
+      WHERE project_id = ${input.projectId}
+    `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateBoardSteering")));
 
     const saveWorkspaceSettings: VibeStoreShape["saveWorkspaceSettings"] = (
       projectId,
@@ -2061,6 +2084,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ),
       insertBoardIfMissing,
       saveBoard,
+      updateBoardSteering,
       getWorkspaceSettings: (projectId, root) =>
         getWorkspaceSettingsRow({ projectId, root }).pipe(
           Effect.map(Option.map((row) => row.settings)),

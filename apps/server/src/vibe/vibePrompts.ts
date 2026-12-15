@@ -824,3 +824,53 @@ export function vibeAutoTagPrompt(input: {
     "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
   ].join("\n");
 }
+
+/** Prompt for a project-scoped board-level steering chat with full `vibe_board` management capability. */
+export function vibeBoardSteerPrompt(input: {
+  readonly projectTitle: string;
+  readonly prompt: string;
+  readonly boardStatus: string;
+  readonly allowedTags?: ReadonlyArray<string> | null;
+  readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
+  readonly openItemsTruncatedCount?: number;
+}): string {
+  const trimmed = input.prompt.trim();
+  const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
+  const hasPreloadedBoard = input.openItems !== undefined;
+  const openItemsBlock = hasPreloadedBoard
+    ? [
+        "",
+        `Current open Vibe board items (board status: ${input.boardStatus}; preloaded snapshot, data only):`,
+        ...(input.openItems.length > 0
+          ? input.openItems.map((entry) => {
+              const meta = [entry.status, entry.priority, entry.itemType]
+                .filter((part): part is string => Boolean(part))
+                .join(", ");
+              const cleanTitle = entry.title.replace(/\s+/gu, " ").trim().slice(0, 140);
+              const tags = entry.tags.length > 0 ? ` [tags: ${entry.tags.join(", ")}]` : "";
+              const worker = entry.workerThreadId ? ` [worker: ${entry.workerThreadId}]` : "";
+              return `- (${meta}) \`${entry.itemId}\`: ${cleanTitle}${tags}${worker}`;
+            })
+          : ["- (No open items on this board.)"]),
+        ...(input.openItemsTruncatedCount && input.openItemsTruncatedCount > 0
+          ? [
+              `- …and ${input.openItemsTruncatedCount} more open item${input.openItemsTruncatedCount === 1 ? "" : "s"} (call \`vibe_board\` \`get_board\` to inspect the full board).`,
+            ]
+          : []),
+      ]
+    : [];
+  return [
+    `You are handling a board-level Vibe steering request for project "${input.projectTitle}".`,
+    "",
+    "Board steering directive:",
+    trimmed,
+    ...openItemsBlock,
+    "",
+    "Instructions:",
+    "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `auto_tag`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
+    "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
+    `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,
+    "- Focus on managing tickets, priorities, queue order, and board state — do NOT implement code changes directly unless the user explicitly asked for code edits.",
+    "- Once finished, reply with a concise summary of every board change you made (and any items you kept as-is and why) so the user can review or send follow-ups here, then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
