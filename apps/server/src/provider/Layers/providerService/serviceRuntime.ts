@@ -82,6 +82,7 @@ import {
   SharedBackendPoolManager,
   type SharedBackendThreadRoutingInput,
 } from "../../sharedBackend/SharedBackendPoolManager.ts";
+import type { SharedMuxHistoryMessage } from "../../sharedBackend/types.ts";
 import * as ProviderEventLoggers from "../ProviderEventLoggers.ts";
 import {
   correlateRuntimeEventWithInstance,
@@ -934,12 +935,68 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     },
   );
 
+  const MAX_SHARED_BACKEND_HISTORY_MESSAGES = 24;
+  const MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS = 8_000;
+
+  const loadSharedBackendPreviousMessages = Effect.fn(
+    "ProviderService.loadSharedBackendPreviousMessages",
+  )(function* (input: {
+    readonly threadId: ThreadId;
+    readonly currentMessageId?: MessageId | undefined;
+    readonly currentPrompt?: string | undefined;
+  }): Effect.fn.Return<ReadonlyArray<SharedMuxHistoryMessage>> {
+    const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+    if (Option.isNone(snapshotQuery)) return [];
+
+    const detailOpt = yield* snapshotQuery.value
+      .getThreadDetailById(input.threadId, { messageLimit: 40, activityLimit: 0 })
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+
+    const rawMessages = Option.isSome(detailOpt)
+      ? detailOpt.value.messages
+      : Option.match(
+          yield* snapshotQuery.value
+            .getThreadIngestionContext(input.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none())),
+          {
+            onNone: () => [],
+            onSome: (ctx) => ctx.messages,
+          },
+        );
+
+    const eligible = rawMessages.filter(
+      (msg): msg is typeof msg & { readonly role: "user" | "assistant" } =>
+        (msg.role === "user" || msg.role === "assistant") &&
+        msg.text.trim().length > 0 &&
+        (input.currentMessageId === undefined || msg.id !== input.currentMessageId),
+    );
+
+    const trimmedCurrentPrompt = input.currentPrompt?.trim();
+    const deduped =
+      input.currentMessageId === undefined &&
+      trimmedCurrentPrompt &&
+      eligible.length > 0 &&
+      eligible[eligible.length - 1]!.role === "user" &&
+      eligible[eligible.length - 1]!.text.trim() === trimmedCurrentPrompt
+        ? eligible.slice(0, -1)
+        : eligible;
+
+    return deduped.slice(-MAX_SHARED_BACKEND_HISTORY_MESSAGES).map((msg) => ({
+      role: msg.role,
+      text:
+        msg.text.length > MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS
+          ? `${msg.text.slice(0, MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS)}\n[truncated]`
+          : msg.text,
+    }));
+  });
+
   return {
     analytics,
     registry,
     directory,
     sharedBackendPoolManager,
     resolveSharedBackendRoute,
+    loadSharedBackendPreviousMessages,
     runtimeEventPubSub,
     nowIso,
     withContextRecoveryLock,

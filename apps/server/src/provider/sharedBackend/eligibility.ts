@@ -51,7 +51,11 @@ export interface SharedBackendEligibilityPolicy {
   readonly allowVibeWorkers: boolean;
   /** Custom / VM agent chats (default false to keep private agent context/tools isolated). */
   readonly allowVmAgents: boolean;
-  /** Runtime modes eligible for shared backend sessions (approval-required stays dedicated). */
+  /**
+   * Runtime modes eligible for shared backend sessions.
+   * `approval-required` and `auto-accept-edits` stay on dedicated per-chat sessions
+   * where interactive approval prompts are supported without escalating privileges.
+   */
   readonly allowedRuntimeModes: ReadonlySet<RuntimeMode>;
   /** Interaction modes eligible for shared backend sessions. */
   readonly allowedInteractionModes: ReadonlySet<ProviderInteractionMode>;
@@ -69,7 +73,7 @@ export const DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY: SharedBackendEligibility
   allowDelegatedChats: true,
   allowVibeWorkers: true,
   allowVmAgents: false,
-  allowedRuntimeModes: new Set<RuntimeMode>(["full-access", "auto", "auto-accept-edits"]),
+  allowedRuntimeModes: new Set<RuntimeMode>(["full-access", "auto"]),
   allowedInteractionModes: new Set<ProviderInteractionMode>(["default", "agent", "plan"]),
   isolateByProject: true,
 };

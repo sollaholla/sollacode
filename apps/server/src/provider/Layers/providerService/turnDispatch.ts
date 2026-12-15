@@ -84,6 +84,7 @@ export function makeProviderTurnDispatch(
     directory,
     sharedBackendPoolManager,
     resolveSharedBackendRoute,
+    loadSharedBackendPreviousMessages,
     nowIso,
     withContextRecoveryLock,
     withLiveSteerLock,
@@ -259,10 +260,16 @@ export function makeProviderTurnDispatch(
                       messageDeliveryReceipts: false,
                     }),
                   );
+                  const previousMessages = yield* loadSharedBackendPreviousMessages({
+                    threadId: input.threadId,
+                    currentMessageId: input.messageId,
+                    currentPrompt: input.input,
+                  });
                   const submitted = yield* sharedBackendPoolManager
                     .submitTurn({
                       ...sharedRoute.routingInput,
                       prompt: input.input ?? "",
+                      ...(previousMessages.length > 0 ? { previousMessages } : {}),
                       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
                     })
                     .pipe(

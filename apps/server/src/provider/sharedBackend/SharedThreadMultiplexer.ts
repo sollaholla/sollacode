@@ -262,7 +262,9 @@ export interface SharedThreadMultiplexerShape {
     readonly activeCount: number;
     readonly queuedCount: number;
   }>;
-  readonly listActiveThreads: () => Effect.Effect<{
+  readonly listActiveThreads: (options?: {
+    readonly includeHistory?: boolean | undefined;
+  }) => Effect.Effect<{
     readonly poolId: SharedBackendPoolId;
     readonly activeThreads: ReadonlyArray<ActiveMuxThreadView>;
     readonly concurrency: SharedMuxConcurrencyView;
@@ -311,7 +313,9 @@ export interface SharedThreadMultiplexerShape {
   readonly markAllActiveForRedispatch: () => Effect.Effect<ReadonlyArray<ActiveMuxThreadView>>;
   /** Cleanly fails all active and queued turns (e.g., when crash retries are exhausted). */
   readonly failAllPending: (errorMessage: string) => Effect.Effect<number>;
-  readonly getStatus: () => Effect.Effect<{
+  readonly getStatus: (options?: {
+    readonly includeNewlyAdmitted?: boolean | undefined;
+  }) => Effect.Effect<{
     readonly poolId: SharedBackendPoolId;
     readonly concurrency: SharedMuxConcurrencyView;
     readonly newlyAdmitted: ReadonlyArray<ActiveMuxThreadView>;
@@ -542,7 +546,8 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
 
     const listActiveThreads: SharedThreadMultiplexerShape["listActiveThreads"] = Effect.fn(
       "SharedThreadMultiplexer.listActiveThreads",
-    )(function* () {
+    )(function* (options) {
+      const includeHistory = options?.includeHistory ?? true;
       return yield* SynchronizedRef.modify(stateRef, (state) => {
         const nextEntries = new Map(state.entries);
         const activeThreads: ActiveMuxThreadView[] = [];
@@ -550,7 +555,8 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
         for (const threadId of state.activeOrder) {
           const entry = nextEntries.get(threadId);
           if (!entry || entry.status !== "active") continue;
-          activeThreads.push(toActiveView(entry));
+          const view = toActiveView(entry);
+          activeThreads.push(includeHistory ? view : { ...view, previousMessages: [] });
           if (!entry.announcedToBackend) {
             nextEntries.set(threadId, { ...entry, announcedToBackend: true });
             changed = true;
@@ -1081,8 +1087,19 @@ export const makeSharedThreadMultiplexer = Effect.fn("SharedThreadMultiplexer.ma
 
     const getStatus: SharedThreadMultiplexerShape["getStatus"] = Effect.fn(
       "SharedThreadMultiplexer.getStatus",
-    )(function* () {
+    )(function* (options) {
+      const includeNewlyAdmitted = options?.includeNewlyAdmitted ?? true;
       return yield* SynchronizedRef.modify(stateRef, (state) => {
+        if (!includeNewlyAdmitted) {
+          return [
+            {
+              poolId: input.poolId,
+              concurrency: buildConcurrencyView(state),
+              newlyAdmitted: [] as ReadonlyArray<ActiveMuxThreadView>,
+            },
+            state,
+          ] as const;
+        }
         const { nextState, newlyAdmitted } = collectAndMarkUnannounced(state);
         return [
           {

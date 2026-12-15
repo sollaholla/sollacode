@@ -1,7 +1,9 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderInstanceId, SharedBackendPoolId } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -51,6 +53,11 @@ rl.on("line", (line) => {
   });
 
   if (msg.method === "initialize") {
+    if (mode === "stall-initialize") {
+      // Record PID and hook cwd, then hang without replying to simulate a slow/stuck handshake.
+      record({ direction: "stalled-initialize", pid: process.pid, cwd: process.cwd() });
+      return;
+    }
     send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
     return;
   }
@@ -73,6 +80,43 @@ rl.on("line", (line) => {
     if (mode === "rate-limit") {
       process.stderr.write("Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429))\\n");
       process.exit(1);
+      return;
+    }
+    if (mode === "persistent-rate-limit") {
+      // Emit 429 on stderr WITHOUT exiting — simulates persistent \`agy acp\` process!
+      process.stderr.write("Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429))\\n");
+      return;
+    }
+    if (mode === "mode-permissions") {
+      global.__pendingPromptId = msg.id;
+      global.__modePermQueue = [
+        {
+          id: "mode-perm-exec",
+          toolCall: { name: "run_command", kind: "execute", toolCallId: "tc-exec-1" },
+        },
+        {
+          id: "mode-perm-write",
+          toolCall: { name: "write_file", kind: "edit", toolCallId: "tc-write-1" },
+        },
+        {
+          id: "mode-perm-mux",
+          toolCall: { name: "mux_list_active_threads", kind: "other", toolCallId: "tc-mux-1" },
+        },
+      ];
+      const next = global.__modePermQueue.shift();
+      send({
+        jsonrpc: "2.0",
+        id: next.id,
+        method: "session/request_permission",
+        params: {
+          toolCall: next.toolCall,
+          options: [
+            { optionId: "allow-once", kind: "allow_once", name: "Allow" },
+            { optionId: "allow-session", kind: "allow_always", name: "Allow Always" },
+            { optionId: "reject-once", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
       return;
     }
     if (mode === "forbidden-tool") {
@@ -126,6 +170,33 @@ rl.on("line", (line) => {
         },
       },
     });
+    return;
+  }
+  if (typeof msg.id === "string" && msg.id.startsWith("mode-perm-") && msg.result) {
+    record({ direction: "mode-permission-reply", id: msg.id, result: msg.result });
+    if (Array.isArray(global.__modePermQueue) && global.__modePermQueue.length > 0) {
+      const next = global.__modePermQueue.shift();
+      send({
+        jsonrpc: "2.0",
+        id: next.id,
+        method: "session/request_permission",
+        params: {
+          toolCall: next.toolCall,
+          options: [
+            { optionId: "allow-once", kind: "allow_once", name: "Allow" },
+            { optionId: "allow-session", kind: "allow_always", name: "Allow Always" },
+            { optionId: "reject-once", kind: "reject_once", name: "Deny" },
+          ],
+        },
+      });
+    } else if (global.__pendingPromptId !== undefined) {
+      send({
+        jsonrpc: "2.0",
+        id: global.__pendingPromptId,
+        result: { stopReason: "end_turn" },
+      });
+      global.__pendingPromptId = undefined;
+    }
     return;
   }
   if (msg.id === "perm-1" && msg.result) {
@@ -383,6 +454,212 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
           expect(promptFailure.failure.retryable).toBe(true);
         }
         yield* host.close;
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails immediately with RATE_LIMITED_429 (never deadlocking on exitCode) and terminates persistent non-exiting agy acp process",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-persistent-429-" });
+        const mockScriptPath = path.join(tmpRoot, "mock-acp.cjs");
+        const tracePath = path.join(tmpRoot, "trace.ndjson");
+        yield* fs.writeFileString(mockScriptPath, MOCK_ACP_SCRIPT);
+
+        const factory = yield* makeAntigravityAcpSharedBackendHostFactory({
+          binaryPath: process.execPath,
+          binaryArgsPrefix: [mockScriptPath],
+          environment: { MOCK_ACP_TRACE_PATH: tracePath, MOCK_ACP_MODE: "persistent-rate-limit" },
+          promptTimeout: Duration.seconds(10),
+        }).pipe(
+          Effect.provide(
+            ServerConfig.layerTest(tmpRoot, tmpRoot).pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        );
+
+        const host = yield* factory.start({
+          poolId: SharedBackendPoolId.make("pool-persistent-429"),
+          instanceId: ProviderInstanceId.make("antigravity"),
+          anchorCwd: tmpRoot,
+          allowedRoots: [tmpRoot],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          mcpServer: {
+            name: "t3-code",
+            url: "http://127.0.0.1:19999/mcp",
+            authorizationHeader: "Bearer test-token",
+          },
+          systemPromptAppend: "TEST",
+          disableSubagents: true,
+        });
+
+        const pid = host.pid!;
+        const promptFailure = yield* host.sendPrompt("Trigger persistent 429").pipe(Effect.result);
+        expect(promptFailure._tag).toBe("Failure");
+        if (promptFailure._tag === "Failure") {
+          // Must fail with RATE_LIMITED_429 — NOT RPC_TIMEOUT!
+          expect(promptFailure.failure.code).toBe("RATE_LIMITED_429");
+          expect(promptFailure.failure.retryable).toBe(true);
+        }
+
+        // Wait for supervisor teardown via host.close (joins closedDone cleanly)
+        yield* host.close;
+        expect(isPidAlive(pid)).toBe(false);
+        const traceLines = (yield* fs.readFileString(tracePath))
+          .trim()
+          .split("\n")
+          .map((line) => decodeJsonSync(line) as Record<string, unknown>);
+        const hookCwd = String(
+          traceLines.find((entry) => entry.method === "session/new")?.cwd ?? "",
+        );
+        expect(hookCwd.length).toBeGreaterThan(0);
+        expect(yield* fs.exists(hookCwd)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "cleans up child PID and ephemeral hook directory when start() is interrupted mid-handshake",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-interrupt-start-" });
+        const mockScriptPath = path.join(tmpRoot, "mock-acp.cjs");
+        const tracePath = path.join(tmpRoot, "trace.ndjson");
+        yield* fs.writeFileString(mockScriptPath, MOCK_ACP_SCRIPT);
+
+        const factory = yield* makeAntigravityAcpSharedBackendHostFactory({
+          binaryPath: process.execPath,
+          binaryArgsPrefix: [mockScriptPath],
+          environment: { MOCK_ACP_TRACE_PATH: tracePath, MOCK_ACP_MODE: "stall-initialize" },
+        }).pipe(
+          Effect.provide(
+            ServerConfig.layerTest(tmpRoot, tmpRoot).pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        );
+
+        const startFiber = yield* factory
+          .start({
+            poolId: SharedBackendPoolId.make("pool-interrupt-start"),
+            instanceId: ProviderInstanceId.make("antigravity"),
+            anchorCwd: tmpRoot,
+            allowedRoots: [tmpRoot],
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+            },
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            mcpServer: {
+              name: "t3-code",
+              url: "http://127.0.0.1:19999/mcp",
+              authorizationHeader: "Bearer test-token",
+            },
+            systemPromptAppend: "TEST",
+            disableSubagents: true,
+          })
+          .pipe(Effect.forkChild);
+
+        // Wait until the child process actually wrote its PID & hook workspace to tracePath
+        let stalledRecord: { pid: number; cwd: string } | undefined;
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          if (yield* fs.exists(tracePath)) {
+            const raw = (yield* fs.readFileString(tracePath)).trim();
+            if (raw.length > 0) {
+              const entries = raw
+                .split("\n")
+                .map((line) => decodeJsonSync(line) as Record<string, unknown>);
+              const found = entries.find((entry) => entry.direction === "stalled-initialize");
+              if (found && typeof found.pid === "number" && typeof found.cwd === "string") {
+                stalledRecord = { pid: found.pid, cwd: found.cwd };
+                break;
+              }
+            }
+          }
+          yield* Effect.sleep(Duration.millis(20));
+        }
+
+        expect(stalledRecord).toBeDefined();
+        expect(isPidAlive(stalledRecord!.pid)).toBe(true);
+        expect(yield* fs.exists(stalledRecord!.cwd)).toBe(true);
+
+        // Interrupting start() MUST kill the child process and remove the ephemeral hook dir!
+        yield* Fiber.interrupt(startFiber);
+
+        expect(isPidAlive(stalledRecord!.pid)).toBe(false);
+        expect(yield* fs.exists(stalledRecord!.cwd)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "denies command and file-write permission requests in plan mode while permitting mux_* tools",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-plan-perms-" });
+        const mockScriptPath = path.join(tmpRoot, "mock-acp.cjs");
+        const tracePath = path.join(tmpRoot, "trace.ndjson");
+        yield* fs.writeFileString(mockScriptPath, MOCK_ACP_SCRIPT);
+
+        const factory = yield* makeAntigravityAcpSharedBackendHostFactory({
+          binaryPath: process.execPath,
+          binaryArgsPrefix: [mockScriptPath],
+          environment: { MOCK_ACP_TRACE_PATH: tracePath, MOCK_ACP_MODE: "mode-permissions" },
+        }).pipe(
+          Effect.provide(
+            ServerConfig.layerTest(tmpRoot, tmpRoot).pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        );
+
+        const host = yield* factory.start({
+          poolId: SharedBackendPoolId.make("pool-plan-perms"),
+          instanceId: ProviderInstanceId.make("antigravity"),
+          anchorCwd: tmpRoot,
+          allowedRoots: [tmpRoot],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+          mcpServer: {
+            name: "t3-code",
+            url: "http://127.0.0.1:19999/mcp",
+            authorizationHeader: "Bearer test-token",
+          },
+          systemPromptAppend: "PLAN MODE",
+          disableSubagents: true,
+        });
+
+        yield* host.sendPrompt("Attempt tools in plan mode");
+        yield* host.close;
+
+        const traceLines = (yield* fs.readFileString(tracePath))
+          .trim()
+          .split("\n")
+          .map((line) => decodeJsonSync(line) as Record<string, unknown>);
+        const replies = new Map(
+          traceLines
+            .filter((entry) => entry.direction === "mode-permission-reply")
+            .map((entry) => [String(entry.id), entry.result]),
+        );
+
+        expect(replies.get("mode-perm-exec")).toEqual({
+          outcome: { outcome: "selected", optionId: "reject-once" },
+        });
+        expect(replies.get("mode-perm-write")).toEqual({
+          outcome: { outcome: "selected", optionId: "reject-once" },
+        });
+        expect(replies.get("mode-perm-mux")).toEqual({
+          outcome: { outcome: "selected", optionId: "allow-once" },
+        });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

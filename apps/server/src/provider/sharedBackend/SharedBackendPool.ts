@@ -12,8 +12,10 @@ import {
   RuntimeTaskId,
   ThreadId,
   type ProviderRuntimeEvent,
+  type ProviderTurnUsage,
   type SharedBackendPoolId,
   type SharedBackendPoolState,
+  type ThreadTokenUsageSnapshot,
   type TurnId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -162,7 +164,109 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
   let mcpCredential: McpSessionRegistry.McpIssuedCredential | undefined;
   let hasSentInitialPrompt = false;
   let recoveryPending = false;
+  let latestHostUsage: SharedBackendHostUsage | null = null;
+  let attributedUsage = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    thoughtTokens: 0,
+  };
   const turnsWithProgressTask = new Set<string>();
+
+  const claimTurnUsageDelta = (): {
+    readonly rawUsage: {
+      readonly inputTokens: number;
+      readonly outputTokens: number;
+      readonly cacheReadTokens: number;
+      readonly cacheWriteTokens: number;
+      readonly thinkingTokens: number;
+      readonly totalTokens: number;
+    };
+    readonly turnUsage: ProviderTurnUsage;
+    readonly contextSnapshot: ThreadTokenUsageSnapshot | null;
+  } | null => {
+    if (latestHostUsage === null) return null;
+    const inputTokens = Math.max(
+      0,
+      Math.round(latestHostUsage.inputTokens - attributedUsage.inputTokens),
+    );
+    const outputTokens = Math.max(
+      0,
+      Math.round(latestHostUsage.outputTokens - attributedUsage.outputTokens),
+    );
+    const cacheReadTokens = Math.max(
+      0,
+      Math.round(latestHostUsage.cachedReadTokens - attributedUsage.cachedReadTokens),
+    );
+    const cacheWriteTokens = Math.max(
+      0,
+      Math.round(latestHostUsage.cachedWriteTokens - attributedUsage.cachedWriteTokens),
+    );
+    const thinkingTokens = Math.max(
+      0,
+      Math.round(latestHostUsage.thoughtTokens - attributedUsage.thoughtTokens),
+    );
+    const totalTokens = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+    if (totalTokens === 0) return null;
+
+    attributedUsage = {
+      inputTokens: Math.max(attributedUsage.inputTokens, latestHostUsage.inputTokens),
+      outputTokens: Math.max(attributedUsage.outputTokens, latestHostUsage.outputTokens),
+      cachedReadTokens: Math.max(
+        attributedUsage.cachedReadTokens,
+        latestHostUsage.cachedReadTokens,
+      ),
+      cachedWriteTokens: Math.max(
+        attributedUsage.cachedWriteTokens,
+        latestHostUsage.cachedWriteTokens,
+      ),
+      thoughtTokens: Math.max(attributedUsage.thoughtTokens, latestHostUsage.thoughtTokens),
+    };
+
+    const reasoningTokens = Math.min(thinkingTokens, outputTokens);
+    const modelName = input.poolKey.modelSelection.model.trim();
+    const turnUsage: ProviderTurnUsage = {
+      inputTokens,
+      cachedInputTokens: cacheReadTokens,
+      cacheWriteTokens,
+      outputTokens,
+      ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+      ...(modelName.length > 0 ? { model: modelName } : {}),
+    };
+    const usedTokens = latestHostUsage.contextTokens ?? 0;
+    const contextSnapshot: ThreadTokenUsageSnapshot | null =
+      usedTokens > 0
+        ? {
+            usedTokens,
+            ...(latestHostUsage.contextLimitTokens !== null &&
+            latestHostUsage.contextLimitTokens > 0
+              ? { maxTokens: latestHostUsage.contextLimitTokens }
+              : {}),
+            inputTokens,
+            cachedInputTokens: cacheReadTokens,
+            outputTokens,
+            reasoningOutputTokens: reasoningTokens,
+            lastUsedTokens: usedTokens,
+            lastInputTokens: inputTokens,
+            lastCachedInputTokens: cacheReadTokens,
+            lastOutputTokens: outputTokens,
+            lastReasoningOutputTokens: reasoningTokens,
+          }
+        : null;
+    return {
+      rawUsage: {
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        thinkingTokens: reasoningTokens,
+        totalTokens,
+      },
+      turnUsage,
+      contextSnapshot,
+    };
+  };
 
   const nextEventId = (kind: string, threadId: ThreadId, turnId: TurnId): EventId =>
     EventId.make(`shared-mux:${input.poolId}:${threadId}:${turnId}:${kind}:${++eventSequence}`);
@@ -282,12 +386,33 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
               status: "completed",
             },
           });
+          const claimedUsage = claimTurnUsageDelta();
+          if (claimedUsage?.contextSnapshot) {
+            yield* input.callbacks.emitRuntimeEvent({
+              ...baseEventFields(submission.threadId, submission.turnId, at),
+              eventId: nextEventId(
+                "thread.token-usage.updated",
+                submission.threadId,
+                submission.turnId,
+              ),
+              type: "thread.token-usage.updated",
+              payload: {
+                usage: claimedUsage.contextSnapshot,
+              },
+            });
+          }
           yield* input.callbacks.emitRuntimeEvent({
             ...baseEventFields(submission.threadId, submission.turnId, at),
             eventId: nextEventId("turn.completed", submission.threadId, submission.turnId),
             type: "turn.completed",
             payload: {
               state: "completed",
+              ...(claimedUsage
+                ? {
+                    usage: claimedUsage.rawUsage,
+                    turnUsage: claimedUsage.turnUsage,
+                  }
+                : {}),
             },
           });
           yield* signalWake();
@@ -370,6 +495,7 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
   const handleHostUsage = Effect.fn("SharedBackendPool.handleHostUsage")(function* (
     usage: SharedBackendHostUsage,
   ) {
+    latestHostUsage = usage;
     const ts = yield* nowIso;
     const shouldRotate = yield* Ref.modify(runtimeRef, (current) => {
       const nextContextTokens = usage.contextTokens ?? current.contextTokens;
@@ -404,12 +530,28 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
     const currentHost = host;
     host = undefined;
     hasSentInitialPrompt = false;
+    latestHostUsage = null;
+    attributedUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedReadTokens: 0,
+      cachedWriteTokens: 0,
+      thoughtTokens: 0,
+    };
     if (currentHost) {
       yield* currentHost.close.pipe(Effect.ignore);
     }
   });
 
   const ensureHostStarted = Effect.fn("SharedBackendPool.ensureHostStarted")(function* () {
+    if ((yield* Ref.get(runtimeRef)).closed) {
+      return yield* new SharedBackendHostError({
+        driverKind: input.poolKey.driverKind,
+        message: "Shared Backend pool closed before host startup.",
+        retryable: false,
+        code: "SESSION_CLOSED",
+      });
+    }
     if (host !== undefined) {
       if (mcpCredential) {
         yield* touchPoolMcpCredential(mcpCredential.config.providerSessionId);
@@ -442,6 +584,15 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
           code: "MCP_REGISTRY_UNAVAILABLE",
         });
       }
+      if ((yield* Ref.get(runtimeRef)).closed) {
+        yield* revokePoolMcpCredential(issued.config.providerSessionId).pipe(Effect.ignore);
+        return yield* new SharedBackendHostError({
+          driverKind: input.poolKey.driverKind,
+          message: "Shared Backend pool closed while issuing MCP credential.",
+          retryable: false,
+          code: "SESSION_CLOSED",
+        });
+      }
       mcpCredential = issued;
       yield* muxBroker.register({
         poolId: input.poolId,
@@ -451,6 +602,19 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
     }
 
     const runtimeState = yield* Ref.get(runtimeRef);
+    if (runtimeState.closed) {
+      const staleCred = mcpCredential;
+      mcpCredential = undefined;
+      if (staleCred) {
+        yield* revokePoolMcpCredential(staleCred.config.providerSessionId).pipe(Effect.ignore);
+      }
+      return yield* new SharedBackendHostError({
+        driverKind: input.poolKey.driverKind,
+        message: "Shared Backend pool closed before starting host.",
+        retryable: false,
+        code: "SESSION_CLOSED",
+      });
+    }
     const allowedRoots = [...runtimeState.allowedRoots];
     const systemPromptAppend = buildSharedBackendSystemPrompt({
       poolId: input.poolId,
@@ -487,6 +651,24 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
           detail,
         }).pipe(Effect.andThen(signalWake())),
     });
+
+    // Re-check `closed` after `hostFactory.start()` completes: if `finalizeClosed()`
+    // ran concurrently while `start()` was in flight, close `startedHost` immediately
+    // so it can never leak.
+    if ((yield* Ref.get(runtimeRef)).closed) {
+      yield* startedHost.close.pipe(Effect.ignore);
+      const staleCred = mcpCredential;
+      mcpCredential = undefined;
+      if (staleCred) {
+        yield* revokePoolMcpCredential(staleCred.config.providerSessionId).pipe(Effect.ignore);
+      }
+      return yield* new SharedBackendHostError({
+        driverKind: input.poolKey.driverKind,
+        message: "Shared Backend pool closed while host startup was in flight.",
+        retryable: false,
+        code: "SESSION_CLOSED",
+      });
+    }
 
     host = startedHost;
     const readyTs = yield* nowIso;
@@ -796,6 +978,10 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
       const runtimeState = yield* Ref.get(runtimeRef);
       if (runtimeState.state === "draining" || runtimeState.state === "rotating") {
         yield* finalizeClosed();
+      } else if (res.wasActive && host !== undefined) {
+        // Sole remaining active turn was cancelled with no siblings left; cancel
+        // the in-flight host turn promptly so it stops burning tokens.
+        yield* host.cancelTurn.pipe(Effect.ignore);
       }
     }
     return { cancelled: res.cancelled, wasActive: res.wasActive };

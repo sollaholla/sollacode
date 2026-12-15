@@ -132,6 +132,7 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
       [{ threadId: ThreadId.make("agent-builder:1") }, "isolated_agent_builder"],
       [{ isVmAgent: true, vmAgentId: "agent-1" }, "isolated_vm_agent"],
       [{ runtimeMode: "approval-required" }, "runtime_mode_isolated"],
+      [{ runtimeMode: "auto-accept-edits" }, "runtime_mode_isolated"],
       [
         {
           threadModelPolicy: {
@@ -202,9 +203,7 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
 
   it("separates pools across incompatible trust boundaries (runtimeMode, project, model/effort)", () => {
     const base = evaluateSharedBackendEligibility(makeContext());
-    const diffRuntime = evaluateSharedBackendEligibility(
-      makeContext({ runtimeMode: "auto-accept-edits" }),
-    );
+    const diffRuntime = evaluateSharedBackendEligibility(makeContext({ runtimeMode: "auto" }));
     const diffProject = evaluateSharedBackendEligibility(
       makeContext({ projectId: projectB, projectWorkspaceRoot: "/Users/me/other-app" }),
     );

@@ -475,10 +475,17 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
           modelSelection: nextModelSelection,
           trustBoundary: agingPool.poolKey.trustBoundary,
         });
-        const successor = yield* createPoolUnlocked(successorKey, settings);
+        // Reuse an existing accepting pool for `successorKey` if one already exists
+        // (e.g. during a model/effort transition onto an active target pool); for
+        // same-key rotation, `agingPool` was already removed from `activePoolIdByKeyRef`
+        // above so this creates a fresh successor pool.
+        const successor = yield* getOrCreateAcceptingPoolUnlocked(successorKey, settings);
+        const migratedAt = yield* nowIso;
         for (const entry of migratedEntries) {
           const submission = entry.submission;
-          yield* successor.submitTurn(submission, entry.completionDeferred);
+          // Update `threadPoolRef` and `virtualSessionsRef` BEFORE submitting to the
+          // successor pool so a fast completion in `emitRuntimeEvent` always observes
+          // the successor pool binding and never leaves a stale `threadPoolRef` entry.
           yield* Ref.update(threadPoolRef, (current) => {
             const next = new Map(current);
             next.set(submission.threadId, successor.poolId);
@@ -492,9 +499,11 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
               ...existing,
               poolId: successor.poolId,
               modelSelection: nextModelSelection,
+              updatedAt: migratedAt,
             });
             return next;
           });
+          yield* successor.submitTurn(submission, entry.completionDeferred);
         }
       }
     }
@@ -927,6 +936,18 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
             yield* Ref.update(threadPoolRef, (current) => {
               const next = new Map(current);
               next.delete(queued.threadId);
+              return next;
+            });
+            yield* Ref.update(virtualSessionsRef, (current) => {
+              const existing = current.get(queued.threadId);
+              if (!existing) return current;
+              const next = new Map(current);
+              next.set(queued.threadId, {
+                ...existing,
+                activeTurnId:
+                  existing.activeTurnId === queued.turnId ? null : existing.activeTurnId,
+                updatedAt: ts,
+              });
               return next;
             });
           }

@@ -7,6 +7,8 @@ import { SharedBackendMuxToolkit } from "./tools.ts";
 import {
   SharedBackendMuxToolError,
   type MuxCompleteThreadInput,
+  type MuxGetStatusInput,
+  type MuxListActiveThreadsInput,
   type MuxPostUpdateInput,
   type MuxReadThreadInput,
 } from "./types.ts";
@@ -42,9 +44,11 @@ const resolvePoolBinding = Effect.fn("SharedBackendMuxToolkit.resolvePoolBinding
 });
 
 const handleListActiveThreads = Effect.fn("SharedBackendMuxToolkit.mux_list_active_threads")(
-  function* () {
+  function* (input: MuxListActiveThreadsInput) {
     const binding = yield* resolvePoolBinding("mux_list_active_threads");
-    return yield* binding.multiplexer.listActiveThreads();
+    return yield* binding.multiplexer.listActiveThreads({
+      includeHistory: input.includeHistory,
+    });
   },
 );
 
@@ -128,9 +132,13 @@ const handleCompleteThread = Effect.fn("SharedBackendMuxToolkit.mux_complete_thr
   return result;
 });
 
-const handleGetStatus = Effect.fn("SharedBackendMuxToolkit.mux_get_status")(function* () {
+const handleGetStatus = Effect.fn("SharedBackendMuxToolkit.mux_get_status")(function* (
+  input: MuxGetStatusInput,
+) {
   const binding = yield* resolvePoolBinding("mux_get_status");
-  return yield* binding.multiplexer.getStatus();
+  return yield* binding.multiplexer.getStatus({
+    includeNewlyAdmitted: input.includeNewlyAdmitted,
+  });
 });
 
 export const SharedBackendMuxToolkitHandlersLive = SharedBackendMuxToolkit.toLayer({

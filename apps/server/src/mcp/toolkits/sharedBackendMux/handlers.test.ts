@@ -149,6 +149,10 @@ describe("SharedBackendMuxToolkit HTTP scoping, isolation, and hardening", () =>
           threadId: ThreadId.make("thread-a1"),
           turnId: TurnId.make("turn-a1"),
           prompt: "Inspect worktree alpha",
+          previousMessages: [
+            { role: "user", text: "Earlier question" },
+            { role: "assistant", text: "Earlier answer" },
+          ],
           workingDirectory: "/Users/me/.solla/worktrees/acme/wt-alpha",
           worktreePath: "/Users/me/.solla/worktrees/acme/wt-alpha",
           projectWorkspaceRoot: "/Users/me/acme",
@@ -270,7 +274,70 @@ describe("SharedBackendMuxToolkit HTTP scoping, isolation, and hardening", () =>
           expect((deniedNonMux.json as { error?: { code?: number } }).error?.code).toBe(-32601);
         }
 
-        // 5. Pool A reads its own thread with full multi-worktree metadata
+        // 5a. mux_get_status({ includeNewlyAdmitted: false }) does NOT consume unannounced threads
+        const statusPeekRes = yield* postMcpJson(
+          httpClient,
+          poolACred.config.authorizationHeader,
+          encodeJsonSync({
+            jsonrpc: "2.0",
+            id: 51,
+            method: "tools/call",
+            params: { name: "mux_get_status", arguments: { includeNewlyAdmitted: false } },
+          }),
+          poolASessionId,
+        );
+        const statusPeek = decodeJsonSync(
+          (
+            statusPeekRes.json as {
+              result: { content: Array<{ text: string }> };
+            }
+          ).result.content[0]!.text,
+        ) as { newlyAdmitted: Array<{ threadId: string }> };
+        expect(statusPeek.newlyAdmitted).toHaveLength(0);
+
+        // Next mux_get_status({}) still observes and consumes the unannounced thread
+        const statusConsumeRes = yield* postMcpJson(
+          httpClient,
+          poolACred.config.authorizationHeader,
+          encodeJsonSync({
+            jsonrpc: "2.0",
+            id: 52,
+            method: "tools/call",
+            params: { name: "mux_get_status", arguments: {} },
+          }),
+          poolASessionId,
+        );
+        const statusConsume = decodeJsonSync(
+          (
+            statusConsumeRes.json as {
+              result: { content: Array<{ text: string }> };
+            }
+          ).result.content[0]!.text,
+        ) as { newlyAdmitted: Array<{ threadId: string }> };
+        expect(statusConsume.newlyAdmitted.map((t) => t.threadId)).toEqual(["thread-a1"]);
+
+        // 5b. mux_list_active_threads({ includeHistory: false }) omits previousMessages
+        const listNoHistoryRes = yield* postMcpJson(
+          httpClient,
+          poolACred.config.authorizationHeader,
+          encodeJsonSync({
+            jsonrpc: "2.0",
+            id: 53,
+            method: "tools/call",
+            params: { name: "mux_list_active_threads", arguments: { includeHistory: false } },
+          }),
+          poolASessionId,
+        );
+        const listNoHistory = decodeJsonSync(
+          (
+            listNoHistoryRes.json as {
+              result: { content: Array<{ text: string }> };
+            }
+          ).result.content[0]!.text,
+        ) as { activeThreads: Array<{ previousMessages: Array<unknown> }> };
+        expect(listNoHistory.activeThreads[0]?.previousMessages).toEqual([]);
+
+        // 5c. Pool A reads its own thread with full multi-worktree metadata & previousMessages
         const listActiveRes = yield* postMcpJson(
           httpClient,
           poolACred.config.authorizationHeader,
@@ -296,6 +363,7 @@ describe("SharedBackendMuxToolkit HTTP scoping, isolation, and hardening", () =>
             worktreePath: string | null;
             projectWorkspaceRoot: string | null;
             branch: string | null;
+            previousMessages: Array<{ role: string; text: string }>;
           }>;
         };
         expect(listContent.poolId).toBe("pool-a");
@@ -307,6 +375,7 @@ describe("SharedBackendMuxToolkit HTTP scoping, isolation, and hardening", () =>
           projectWorkspaceRoot: "/Users/me/acme",
           branch: "feat/alpha",
         });
+        expect(listContent.activeThreads[0]?.previousMessages).toHaveLength(2);
 
         // 6. Pool A CANNOT access or complete Pool B's thread!
         const crossPoolRead = yield* postMcpJson(

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -30,6 +31,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
+import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ResourceAttribution from "../../resourceTelemetry/ResourceAttribution.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
@@ -235,7 +237,9 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
                       yield* Deferred.await(releaseGate);
                     }
 
+                    let stepCount = 0;
                     for (const thread of listed.activeThreads) {
+                      stepCount += 1;
                       const read = yield* callPoolMcpTool<{
                         ok: boolean;
                         thread: {
@@ -265,24 +269,24 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
                         progress: `Working in ${read.thread.workingDirectory}`,
                         status: "working",
                       });
+                      // Stream per-step usage BEFORE mux_complete_thread (matching real AGY ACP)
+                      yield* (
+                        startInput.onUsage?.({
+                          contextTokens: 18_500 + stepCount * 1_000,
+                          contextLimitTokens: 1_048_576,
+                          inputTokens: stepCount * 1_500,
+                          outputTokens: stepCount * 300,
+                          cachedReadTokens: stepCount * 4_500,
+                          cachedWriteTokens: 0,
+                          thoughtTokens: stepCount * 100,
+                          cacheHitRate: 0.75,
+                        }) ?? Effect.void
+                      );
                       yield* callPoolMcpTool(startInput.mcpServer, "mux_complete_thread", {
                         threadId: thread.threadId,
                         response: `Completed ${thread.threadId} in ${read.thread.workingDirectory}`,
                       });
                     }
-
-                    yield* (
-                      startInput.onUsage?.({
-                        contextTokens: 18_500,
-                        contextLimitTokens: 1_048_576,
-                        inputTokens: 1_500,
-                        outputTokens: 300,
-                        cachedReadTokens: 4_500,
-                        cachedWriteTokens: 0,
-                        thoughtTokens: 100,
-                        cacheHitRate: 0.75,
-                      }) ?? Effect.void
-                    );
 
                     return { stopReason: "end_turn", assistantText: "ok" };
                   }),
@@ -402,13 +406,26 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           yield* Deferred.await(bothCompletedEvents);
           const events = yield* Ref.get(collectedEventsRef);
           for (const tid of [tAlpha, tBeta]) {
-            const types = events.filter((e) => e.threadId === tid).map((e) => e.type);
+            const threadEvents = events.filter((e) => e.threadId === tid);
+            const types = threadEvents.map((e) => e.type);
             expect(types).toContain("turn.started");
             expect(types).toContain("task.progress");
             expect(types).toContain("task.completed");
             expect(types).toContain("content.delta");
             expect(types).toContain("item.completed");
+            expect(types).toContain("thread.token-usage.updated");
             expect(types).toContain("turn.completed");
+            const completedEvent = threadEvents.find((e) => e.type === "turn.completed");
+            expect(
+              completedEvent?.type === "turn.completed" && completedEvent.payload.turnUsage,
+            ).toEqual({
+              inputTokens: 1_500,
+              cachedInputTokens: 4_500,
+              cacheWriteTokens: 0,
+              outputTokens: 300,
+              reasoningTokens: 100,
+              model: "gemini-4-neon",
+            });
           }
 
           yield* poolManager.stopAll;
@@ -458,7 +475,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           const mkTurn = (
             id: string,
             overrides: Partial<{
-              runtimeMode: "full-access" | "auto-accept-edits";
+              runtimeMode: "full-access" | "auto";
               projectId: ProjectId;
             }> = {},
           ) =>
@@ -533,7 +550,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           // Trust-boundary separation: distinct runtimeMode, distinct project, and Vibe worker
           // each get their own isolated pool!
           const diffRuntime = yield* mkTurn("thread-diff-runtime", {
-            runtimeMode: "auto-accept-edits",
+            runtimeMode: "auto",
           });
           const diffProject = yield* mkTurn("thread-diff-project", {
             projectId: projectBeta,
@@ -1221,6 +1238,10 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           }),
         );
 
+        const observedHistoryByThreadRef = yield* Ref.make<
+          Record<string, ReadonlyArray<{ readonly role: string; readonly text: string }>>
+        >({});
+
         const sharedHostFactory: SharedBackendSessionHostFactory = {
           driverKind: agyDriver,
           start: (startInput) =>
@@ -1234,6 +1255,23 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
                     activeThreads: Array<{ threadId: string; prompt: string }>;
                   }>(startInput.mcpServer, "mux_list_active_threads", {});
                   for (const thread of listed.activeThreads) {
+                    const read = yield* callPoolMcpTool<{
+                      ok: boolean;
+                      thread: {
+                        previousMessages: ReadonlyArray<{
+                          readonly role: string;
+                          readonly text: string;
+                        }>;
+                      };
+                    }>(startInput.mcpServer, "mux_read_thread", {
+                      threadId: thread.threadId,
+                    });
+                    if (read.ok) {
+                      yield* Ref.update(observedHistoryByThreadRef, (prev) => ({
+                        ...prev,
+                        [thread.threadId]: read.thread.previousMessages,
+                      }));
+                    }
                     yield* callPoolMcpTool(startInput.mcpServer, "mux_complete_thread", {
                       threadId: thread.threadId,
                       response: `Shared reply: ${thread.prompt}`,
@@ -1245,6 +1283,42 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
               close: Effect.void,
             }),
         };
+
+        const mainThreadId = ThreadId.make("thread-ordinary-main");
+        const currentFollowUpMessageId = MessageId.make("msg-current-followup");
+        const projectionQueryLayer = Layer.succeed(ProjectionSnapshotQuery, {
+          getThreadShellById: () => Effect.succeed(Option.none()),
+          getProjectShellById: () => Effect.succeed(Option.none()),
+          getThreadDetailById: (threadId: ThreadId) =>
+            Effect.succeed(
+              threadId === mainThreadId
+                ? Option.some({
+                    id: mainThreadId,
+                    messages: [
+                      {
+                        id: MessageId.make("msg-prev-1"),
+                        role: "user",
+                        text: "Prior question before shared backend",
+                        createdAt: "2026-12-15T11:50:00.000Z",
+                      },
+                      {
+                        id: MessageId.make("msg-prev-2"),
+                        role: "assistant",
+                        text: "Prior assistant reply",
+                        createdAt: "2026-12-15T11:51:00.000Z",
+                      },
+                      {
+                        id: currentFollowUpMessageId,
+                        role: "user",
+                        text: "Main chat request",
+                        createdAt: "2026-12-15T11:52:00.000Z",
+                      },
+                    ],
+                  } as never)
+                : Option.none(),
+            ),
+          getThreadIngestionContext: () => Effect.succeed(Option.none()),
+        } as unknown as ProjectionSnapshotQuery["Service"]);
 
         // Patch subscribeChanges so ProviderServiceLive can subscribe cleanly without PubSub setup
         const safeRegistryLayer = Layer.effect(
@@ -1272,6 +1346,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
         const fullLayer = ProviderServiceLive.pipe(
           Layer.provideMerge(safeRegistryLayer),
           Layer.provideMerge(directoryLayer),
+          Layer.provideMerge(projectionQueryLayer),
           Layer.provideMerge(AnalyticsService.layerTest),
           Layer.provideMerge(ProviderEventLoggers.layer),
           Layer.provideMerge(ResourceAttribution.layer),
@@ -1346,6 +1421,7 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
 
           yield* providerService.sendTurn({
             threadId: mainThread,
+            messageId: currentFollowUpMessageId,
             input: "Main chat request",
             interactionMode: "agent",
           });
@@ -1357,6 +1433,20 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           });
 
           yield* Deferred.await(bothDone);
+
+          // Follow-up conversation continuity: mainThread MUST carry prior user/assistant
+          // messages from ProjectionSnapshotQuery while excluding the current messageId!
+          const observedHistory = yield* Ref.get(observedHistoryByThreadRef);
+          expect(observedHistory[mainThread]).toEqual([
+            {
+              role: "user",
+              text: "Prior question before shared backend",
+            },
+            {
+              role: "assistant",
+              text: "Prior assistant reply",
+            },
+          ]);
 
           // Dedicated adapter was NOT called for the shared-backend turns!
           expect(yield* Ref.get(dedicatedTurnsRef)).toHaveLength(1);
@@ -1393,6 +1483,340 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           expect(allDedicatedTurns).toHaveLength(2);
           expect(allDedicatedTurns[1]?.startsWith(`${mainThread}:Back on standard`)).toBe(true);
         }).pipe(Effect.scoped, Effect.provide(fullLayer));
+      }),
+  );
+
+  it.effect(
+    "clears virtualSessionsRef.activeTurnId on stopPool, cancels host turn on sole-active cancel, closes host on in-flight close race, and reuses existing accepting pool on rotation",
+    () =>
+      Effect.gen(function* () {
+        // 1. Concurrent close() while hostFactory.start() is in flight MUST close the started host (0 leaks)
+        const startEntered = yield* Deferred.make<void>();
+        const releaseStart = yield* Deferred.make<void>();
+        const leakedHostClosedDone = yield* Deferred.make<void>();
+        const leakedHostClosedRef = yield* Ref.make(0);
+
+        const slowStartFactory: SharedBackendSessionHostFactory = {
+          driverKind: agyDriver,
+          start: (startInput) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(startEntered, undefined).pipe(Effect.ignore);
+              yield* Deferred.await(releaseStart);
+              return {
+                driverKind: agyDriver,
+                sessionId: `slow-${startInput.poolId}`,
+                pid: 70_001,
+                sendPrompt: () => Effect.succeed({ stopReason: "end_turn", assistantText: "ok" }),
+                cancelTurn: Effect.void,
+                close: Ref.update(leakedHostClosedRef, (n) => n + 1).pipe(
+                  Effect.andThen(
+                    Deferred.succeed(leakedHostClosedDone, undefined).pipe(Effect.ignore),
+                  ),
+                ),
+              };
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          const poolManager = yield* SharedBackendPoolManager;
+          yield* settings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { maxActiveThreads: 2 },
+          });
+          const submitted = yield* poolManager.submitTurn({
+            threadId: ThreadId.make("thread-race-close"),
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: defaultModel,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "Starts host slowly",
+          });
+          yield* Deferred.await(startEntered);
+          // Begin draining + cancel the active turn so finalizeClosed() runs while start() is in flight!
+          yield* poolManager.stopPool({ poolId: submitted.poolId });
+          yield* poolManager.interruptTurn(ThreadId.make("thread-race-close"));
+          // Release hostFactory.start() AFTER finalizeClosed() ran -> ensureHostStarted MUST close it!
+          yield* Deferred.succeed(releaseStart, undefined);
+          yield* Deferred.await(leakedHostClosedDone);
+          expect(yield* Ref.get(leakedHostClosedRef)).toBe(1);
+          yield* poolManager.awaitDrainingPools;
+          yield* poolManager.stopAll;
+        }).pipe(Effect.scoped, Effect.provide(makeIntegrationLayer(slowStartFactory)));
+
+        // 2. stopPool clears virtualSessionsRef.activeTurnId for cancelled queued turns,
+        //    AND cancelling the sole remaining active turn invokes host.cancelTurn!
+        const hostCancelCallsRef = yield* Ref.make(0);
+        const promptStartedGate = yield* Deferred.make<void>();
+        const promptHoldGate = yield* Deferred.make<void>();
+
+        const stopAndCancelFactory: SharedBackendSessionHostFactory = {
+          driverKind: agyDriver,
+          start: (startInput) =>
+            Effect.succeed({
+              driverKind: agyDriver,
+              sessionId: `stop-cancel-${startInput.poolId}`,
+              pid: 70_002,
+              sendPrompt: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(promptStartedGate, undefined).pipe(Effect.ignore);
+                  yield* Deferred.await(promptHoldGate);
+                  return { stopReason: "cancelled", assistantText: "" };
+                }),
+              cancelTurn: Ref.update(hostCancelCallsRef, (n) => n + 1),
+              close: Effect.void,
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          const poolManager = yield* SharedBackendPoolManager;
+          const sharedBackend = yield* SharedBackendService;
+          yield* settings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { maxActiveThreads: 1 },
+          });
+
+          const tActive = ThreadId.make("thread-stop-active");
+          const tQueued = ThreadId.make("thread-stop-queued");
+          const s1 = yield* poolManager.submitTurn({
+            threadId: tActive,
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: defaultModel,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "Active turn",
+          });
+          const s2 = yield* poolManager.submitTurn({
+            threadId: tQueued,
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: defaultModel,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "Queued turn",
+          });
+          yield* Deferred.await(promptStartedGate);
+
+          // Interrupting sole active turn on non-draining pool (after stopping queued) triggers host.cancelTurn;
+          // First test stopPool clearing activeTurnId on tQueued:
+          yield* sharedBackend.stopPool({ poolId: s1.poolId, reason: "Operator stop" });
+          expect((yield* Deferred.await(s2.completion)).status).toBe("interrupted");
+          const sessionsAfterStop = yield* poolManager.listVirtualSessions();
+          const queuedSession = sessionsAfterStop.find((s) => s.threadId === tQueued);
+          expect(queuedSession?.activeTurnId).toBeUndefined();
+          expect(queuedSession?.status).toBe("ready");
+
+          yield* poolManager.interruptTurn(tActive);
+          yield* Deferred.succeed(promptHoldGate, undefined);
+          yield* poolManager.awaitDrainingPools;
+
+          // Now verify cancelling sole remaining active turn on a NON-draining pool calls host.cancelTurn
+          const soleStarted = yield* Deferred.make<void>();
+          const soleRelease = yield* Deferred.make<void>();
+          const soleCancelRef = yield* Ref.make(0);
+          yield* Effect.gen(function* () {
+            const innerSettings = yield* ServerSettingsModule.ServerSettingsService;
+            const innerMgr = yield* SharedBackendPoolManager;
+            yield* innerSettings.updateSettings({
+              chatMode: "shared-backend",
+              sharedBackend: { maxActiveThreads: 2 },
+            });
+            const soleThread = ThreadId.make("thread-sole-cancel");
+            yield* innerMgr.submitTurn({
+              threadId: soleThread,
+              instanceId: agyInstance,
+              driverKind: agyDriver,
+              runtimeMode: "full-access",
+              interactionMode: "agent",
+              modelSelection: defaultModel,
+              projectId: projectAcme,
+              projectWorkspaceRoot: "/Users/me/acme",
+              worktreePath: null,
+              branch: "main",
+              workingDirectory: "/Users/me/acme",
+              prompt: "Sole active turn",
+            });
+            yield* Deferred.await(soleStarted);
+            yield* innerMgr.interruptTurn(soleThread);
+            expect(yield* Ref.get(soleCancelRef)).toBe(1);
+            yield* Deferred.succeed(soleRelease, undefined);
+            yield* innerMgr.stopAll;
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              makeIntegrationLayer({
+                driverKind: agyDriver,
+                start: (si) =>
+                  Effect.succeed({
+                    driverKind: agyDriver,
+                    sessionId: `sole-${si.poolId}`,
+                    pid: 70_003,
+                    sendPrompt: () =>
+                      Effect.gen(function* () {
+                        yield* Deferred.succeed(soleStarted, undefined).pipe(Effect.ignore);
+                        yield* Deferred.await(soleRelease);
+                        return { stopReason: "cancelled", assistantText: "" };
+                      }),
+                    cancelTurn: Ref.update(soleCancelRef, (n) => n + 1),
+                    close: Effect.void,
+                  }),
+              }),
+            ),
+          );
+          yield* poolManager.stopAll;
+        }).pipe(Effect.scoped, Effect.provide(makeIntegrationLayer(stopAndCancelFactory)));
+
+        // 3. rotatePoolsUnlocked updates threadPoolRef BEFORE submitTurn (so fast completion leaves
+        //    0 stale threadPoolRef entries) AND reuses an already-accepting pool for target model!
+        const createdPoolIdsRef = yield* Ref.make<Array<string>>([]);
+        const gateA = yield* Deferred.make<void>();
+
+        const fastRotateFactory: SharedBackendSessionHostFactory = {
+          driverKind: agyDriver,
+          start: (startInput) =>
+            Effect.gen(function* () {
+              yield* Ref.update(createdPoolIdsRef, (prev) => [...prev, startInput.poolId]);
+              const isModelA = startInput.modelSelection.options?.[0]?.value === "medium";
+              return {
+                driverKind: agyDriver,
+                sessionId: `rot-reuse-${startInput.poolId}`,
+                pid: 70_004,
+                sendPrompt: () =>
+                  Effect.gen(function* () {
+                    if (isModelA) {
+                      yield* Deferred.await(gateA);
+                    }
+                    const listed = yield* callPoolMcpTool<{
+                      activeThreads: Array<{ threadId: string }>;
+                    }>(startInput.mcpServer, "mux_list_active_threads", {});
+                    for (const t of listed.activeThreads) {
+                      yield* callPoolMcpTool(startInput.mcpServer, "mux_complete_thread", {
+                        threadId: t.threadId,
+                        response: `Fast done ${t.threadId}`,
+                      });
+                    }
+                    return { stopReason: "end_turn", assistantText: "ok" };
+                  }),
+                cancelTurn: Effect.void,
+                close: Effect.void,
+              };
+            }),
+        };
+
+        yield* Effect.gen(function* () {
+          const settings = yield* ServerSettingsModule.ServerSettingsService;
+          const poolManager = yield* SharedBackendPoolManager;
+          yield* settings.updateSettings({
+            chatMode: "shared-backend",
+            sharedBackend: { maxActiveThreads: 1 },
+          });
+
+          const modelA: ModelSelection = {
+            instanceId: agyInstance,
+            model: "gemini-4-neon",
+            options: [{ id: "effort", value: "medium" }],
+          };
+          const modelB: ModelSelection = {
+            instanceId: agyInstance,
+            model: "gemini-4-neon",
+            options: [{ id: "effort", value: "high" }],
+          };
+
+          // Create Pool A (modelA) with 1 held active turn + 1 queued turn,
+          // AND an already-accepting Pool B (modelB)!
+          const tA1 = ThreadId.make("thread-reuse-a1");
+          const tA2 = ThreadId.make("thread-reuse-a2");
+          const tB1 = ThreadId.make("thread-reuse-b1");
+
+          const subA1 = yield* poolManager.submitTurn({
+            threadId: tA1,
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: modelA,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "A1 active",
+          });
+
+          const subA2 = yield* poolManager.submitTurn({
+            threadId: tA2,
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: modelA,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "A2 queued -> should migrate into EXISTING Pool B",
+          });
+
+          const subB1 = yield* poolManager.submitTurn({
+            threadId: tB1,
+            instanceId: agyInstance,
+            driverKind: agyDriver,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            modelSelection: modelB,
+            projectId: projectAcme,
+            projectWorkspaceRoot: "/Users/me/acme",
+            worktreePath: null,
+            branch: "main",
+            workingDirectory: "/Users/me/acme",
+            prompt: "B1 completes immediately on Pool B",
+          });
+          expect(subB1.poolId).not.toBe(subA1.poolId);
+          expect((yield* Deferred.await(subB1.completion)).status).toBe("completed");
+
+          // Now switch instance model to modelB: Pool A rotates and migrates tA2 into the
+          // ALREADY-EXISTING accepting Pool B (without creating a 3rd pool or clobbering Pool B)!
+          yield* settings.updateSettings({
+            sharedBackend: {
+              instances: {
+                [agyInstance]: { modelSelection: modelB },
+              },
+            },
+          });
+
+          // tA2 completes rapidly on reused Pool B
+          expect((yield* Deferred.await(subA2.completion)).status).toBe("completed");
+          // Because threadPoolRef updated BEFORE submitTurn, fast completion cleared threadPoolRef!
+          expect(yield* poolManager.hasActiveOrQueuedTurn(tA2)).toBe(false);
+
+          // Release Pool A so tA1 drains cleanly
+          yield* Deferred.succeed(gateA, undefined);
+          expect((yield* Deferred.await(subA1.completion)).status).toBe("completed");
+          yield* poolManager.awaitDrainingPools;
+
+          // Strictly ONLY 2 pools ever created (Pool A + reused Pool B — zero clobbered/orphaned pools)!
+          expect(new Set(yield* Ref.get(createdPoolIdsRef)).size).toBe(2);
+          yield* poolManager.stopAll;
+        }).pipe(Effect.scoped, Effect.provide(makeIntegrationLayer(fastRotateFactory)));
       }),
   );
 });
