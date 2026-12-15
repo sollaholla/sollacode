@@ -4174,6 +4174,169 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("matches Queue lane Auto/Manual toggle styling and icons to the Done lane Auto-merge/Manual release toggle across desktop header and mobile controls", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ usesWorktrees: true, autoDequeue: true, releaseApproval: "auto" }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    const getQueueHeaderToggle = () =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+        ),
+      ].find((button) => button.closest("#vibe-board-mobile-tools") === null);
+
+    try {
+      await render();
+
+      // Auto state: Queue lane header toggle matches Done lane Auto-merge toggle classes and icon.
+      const queueAutoToggle = getQueueHeaderToggle();
+      const doneAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(queueAutoToggle).not.toBeNull();
+      expect(queueAutoToggle).toBeDefined();
+      expect(doneAutoToggle).not.toBeNull();
+      expect(queueAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(queueAutoToggle?.textContent).toBe("Auto");
+      expect(queueAutoToggle?.className).toBe(doneAutoToggle?.className);
+      expect(queueAutoToggle?.className).toContain("h-5");
+      expect(queueAutoToggle?.className).toContain("gap-1");
+      expect(queueAutoToggle?.className).toContain("rounded-full");
+      expect(queueAutoToggle?.className).not.toContain("min-h-11");
+      expect(queueAutoToggle?.className).not.toContain("h-11");
+
+      const queueAutoIcon = queueAutoToggle?.querySelector("svg");
+      const doneAutoIcon = doneAutoToggle?.querySelector("svg");
+      expect(queueAutoIcon).not.toBeNull();
+      expect(doneAutoIcon).not.toBeNull();
+      expect(queueAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueAutoIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      await act(async () => {
+        queueAutoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: false },
+      });
+
+      // Open mobile More tools drawer and Models settings drawer in Auto state.
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')
+          ?.click();
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
+
+      const mobileToolsAutoToggle = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileToolsAutoToggle).not.toBeNull();
+      expect(mobileToolsAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(mobileToolsAutoToggle?.textContent).toBe("Queue: Auto");
+      expect(mobileToolsAutoToggle?.className).toContain("border-emerald-500/35");
+      expect(mobileToolsAutoToggle?.className).toContain("bg-emerald-500/12");
+      expect(mobileToolsAutoToggle?.className).not.toContain("amber-");
+      expect(mobileToolsAutoToggle?.className).not.toContain("min-h-11");
+      const mobileToolsAutoIcon = mobileToolsAutoToggle?.querySelector("svg");
+      expect(mobileToolsAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(mobileToolsAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      const mobileDrawerAutoSwitch = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-model-settings button[role="switch"]',
+      );
+      expect(mobileDrawerAutoSwitch?.getAttribute("aria-checked")).toBe("true");
+      const mobileDrawerAutoPill =
+        mobileDrawerAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileDrawerAutoPill?.textContent).toBe("Auto");
+      expect(mobileDrawerAutoPill?.className).toContain("h-5");
+      expect(mobileDrawerAutoPill?.className).toContain("gap-1");
+      expect(mobileDrawerAutoPill?.className).toContain("border-emerald-500/35");
+      expect(mobileDrawerAutoPill?.className).toContain("bg-emerald-500/12");
+      expect(mobileDrawerAutoPill?.className).not.toContain("amber-");
+      expect(mobileDrawerAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+
+      // Manual state: Queue lane header toggle matches Done lane Manual release toggle neutral chrome & PlayIcon.
+      fixture.updateBoard.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+      );
+      await render();
+
+      const queueManualToggle = getQueueHeaderToggle();
+      const doneManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(queueManualToggle).toBeDefined();
+      expect(doneManualToggle).not.toBeNull();
+      expect(queueManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(queueManualToggle?.textContent).toBe("Manual");
+      expect(queueManualToggle?.className).toBe(doneManualToggle?.className);
+      expect(queueManualToggle?.className).toContain("border-border/80");
+      expect(queueManualToggle?.className).toContain("bg-background/70");
+      expect(queueManualToggle?.className).toContain("text-muted-foreground");
+      expect(queueManualToggle?.className).not.toContain("amber-");
+
+      const queueManualIcon = queueManualToggle?.querySelector("svg");
+      const doneManualIcon = doneManualToggle?.querySelector("svg");
+      expect(queueManualIcon).not.toBeNull();
+      expect(doneManualIcon).not.toBeNull();
+      expect(queueManualIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(queueManualIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(queueManualIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(queueManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
+      expect(queueManualIcon?.innerHTML).not.toBe(doneAutoIcon?.innerHTML);
+
+      await act(async () => {
+        queueManualToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, autoDequeue: true },
+      });
+
+      const mobileToolsManualToggle = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+      );
+      expect(mobileToolsManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(mobileToolsManualToggle?.textContent).toBe("Queue: Manual");
+      expect(mobileToolsManualToggle?.className).toContain("border-border/80");
+      expect(mobileToolsManualToggle?.className).toContain("bg-background/70");
+      expect(mobileToolsManualToggle?.className).toContain("text-muted-foreground");
+      expect(mobileToolsManualToggle?.className).not.toContain("amber-");
+      expect(mobileToolsManualToggle?.querySelector("svg")?.innerHTML).toBe(
+        doneManualIcon?.innerHTML,
+      );
+
+      const mobileDrawerManualSwitch = container.querySelector<HTMLButtonElement>(
+        '#vibe-board-model-settings button[role="switch"]',
+      );
+      expect(mobileDrawerManualSwitch?.getAttribute("aria-checked")).toBe("false");
+      const mobileDrawerManualPill =
+        mobileDrawerManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
+      expect(mobileDrawerManualPill?.textContent).toBe("Manual");
+      expect(mobileDrawerManualPill?.className).toContain("border-border/80");
+      expect(mobileDrawerManualPill?.className).toContain("bg-background/70");
+      expect(mobileDrawerManualPill?.className).toContain("text-muted-foreground");
+      expect(mobileDrawerManualPill?.className).not.toContain("amber-");
+      expect(mobileDrawerManualPill?.querySelector("svg")?.innerHTML).toBe(
+        doneManualIcon?.innerHTML,
+      );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("places the Deploy role tile inside the responsive role grid alongside the other four roles", async () => {
     for (const usesWorktrees of [true, false]) {
       fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees }));
@@ -9789,6 +9952,435 @@ describe("VibeBoardPage", () => {
         );
         expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(376);
       } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry verifies Queue Auto/Manual toggle matches Done Auto-merge/Manual release toggle in light/dark themes and stays compact on mobile",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          for (const isAuto of [true, false] as const) {
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({
+                usesWorktrees: true,
+                autoDequeue: isAuto,
+                releaseApproval: isAuto ? "auto" : "manual",
+              }),
+            );
+            await act(async () => page.viewport(1280, 800));
+            await render();
+
+            const queueToggle = [
+              ...container.querySelectorAll<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+              ),
+            ].find((button) => button.closest("#vibe-board-mobile-tools") === null)!;
+            const doneToggle = container.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic merge"]',
+            )!;
+            expect(queueToggle).toBeDefined();
+            expect(doneToggle).not.toBeNull();
+
+            const queueRect = queueToggle.getBoundingClientRect();
+            const doneRect = doneToggle.getBoundingClientRect();
+            expect(Math.abs(queueRect.height - 20)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueRect.height - doneRect.height)).toBeLessThanOrEqual(0.5);
+
+            const queueStyle = getComputedStyle(queueToggle);
+            const doneStyle = getComputedStyle(doneToggle);
+            expect(queueStyle.backgroundColor).toBe(doneStyle.backgroundColor);
+            expect(queueStyle.borderTopColor).toBe(doneStyle.borderTopColor);
+            expect(queueStyle.color).toBe(doneStyle.color);
+            expect(queueStyle.borderRadius).toBe(doneStyle.borderRadius);
+            expect(queueStyle.columnGap).toBe(doneStyle.columnGap);
+
+            const queueIconRect = queueToggle.querySelector("svg")!.getBoundingClientRect();
+            const doneIconRect = doneToggle.querySelector("svg")!.getBoundingClientRect();
+            expect(Math.abs(queueIconRect.width - 10)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueIconRect.width - doneIconRect.width)).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(queueIconRect.height - doneIconRect.height)).toBeLessThanOrEqual(0.5);
+          }
+
+          // Narrow mobile viewport: verify More tools drawer toggle & settings drawer pill stay compact.
+          fixture.boardResult = AsyncResult.success(
+            makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+          );
+          await act(async () => page.viewport(390, 844));
+          await render();
+          if (!container.querySelector("#vibe-board-mobile-tools")) {
+            await act(async () => {
+              container
+                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-mobile-tools-toggle"]')!
+                .click();
+            });
+          }
+          if (!container.querySelector("#vibe-board-model-settings")) {
+            await act(async () => {
+              container
+                .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+                .click();
+            });
+          }
+
+          const mobileToolsToggle = container.querySelector<HTMLButtonElement>(
+            '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
+          )!;
+          expect(
+            Math.abs(mobileToolsToggle.getBoundingClientRect().height - 28),
+          ).toBeLessThanOrEqual(0.5);
+          const mobileToolsIcon = mobileToolsToggle.querySelector("svg")!;
+          expect(getComputedStyle(mobileToolsIcon).color).toBe(
+            getComputedStyle(mobileToolsToggle).color,
+          );
+
+          const mobileDrawerPill = container.querySelector<HTMLSpanElement>(
+            '#vibe-board-model-settings button[role="switch"] span.rounded-full',
+          )!;
+          expect(
+            Math.abs(mobileDrawerPill.getBoundingClientRect().height - 20),
+          ).toBeLessThanOrEqual(0.5);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(391);
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps card footer pills, branch badges, and action buttons non-overlapping and clickable across narrow/wide desktop, mobile, and light/dark themes",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const queuedItem: VibeItem = {
+        ...makeItem("footer-queued", "queued"),
+        title: "Tighten shader warmup queue",
+        workerThreadId: "vibe-item:footer-queued" as ThreadId,
+        branch: "vibe/tighten-shader-warmup-queue-1001",
+      };
+      const workingItem: VibeItem = {
+        ...makeItem("footer-working", "working"),
+        title: "Cut terrain shader fragment compile time",
+        priority: "high",
+        tags: ["Perf", "testing"],
+        workerThreadId: "vibe-item:footer-working" as ThreadId,
+        branch: "vibe/cut-terrain-shader-fragment-compile-2002",
+      };
+      const workingCompactItem: VibeItem = {
+        ...makeItem("footer-working-compact", "working"),
+        title: "Keep wide footer on one compact row",
+        workerThreadId: "vibe-item:footer-working-compact" as ThreadId,
+        branch: null,
+      };
+      const waitingMergeItem: VibeItem = {
+        ...makeItem("footer-waiting-merge", "waiting-merge"),
+        title: "Sync streaming LOD cache after merge",
+        workerThreadId: "vibe-item:footer-waiting-merge" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-waiting-merge" as ThreadId,
+        branch: "vibe/sync-streaming-lod-cache-3003",
+        mergeWait: {
+          targetItemId: "footer-working" as VibeItemId,
+          targetItemTitle: "Cut terrain shader fragment compile time",
+          reason: "Needs shader refactor merged first",
+          state: "waiting",
+          resolution: null,
+          requestedAt: "2026-12-10T10:00:00.000Z",
+          readyAt: null,
+        },
+      };
+      const reviewingItem: VibeItem = {
+        ...makeItem("footer-reviewing", "reviewing"),
+        title: "Verify narrow Kanban footer wrapping",
+        workerThreadId: "vibe-item:footer-reviewing" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-reviewing" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/verify-narrow-kanban-footer-4004",
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("footer-needs-you", "needs-you"),
+        title: "Confirm telemetry retention default",
+        workerThreadId: "vibe-item:footer-needs-you" as ThreadId,
+        advisorThreadId: "vibe-advisor:footer-needs-you" as ThreadId,
+        reviewRound: 1,
+        branch: "vibe/confirm-telemetry-retention-5005",
+        attention: {
+          kind: "owner-question",
+          message: "Choose default retention window before continuing.",
+          at: "2026-12-10T10:05:00.000Z",
+        },
+      };
+      const doneItem: VibeItem = {
+        ...makeItem("footer-done", "done"),
+        title: "Compact workflow chat pills on cards",
+        workerThreadId: "vibe-item:footer-done" as ThreadId,
+        releaseThreadId: "vibe-release:footer-done" as ThreadId,
+        reviewRound: 2,
+        branch: "vibe/compact-workflow-chat-pills-6006",
+        attachments: [
+          {
+            type: "image",
+            id: "att-1",
+            name: "before.png",
+            mimeType: "image/png",
+            sizeBytes: 1200,
+          },
+        ],
+      };
+
+      const reviewingReview: VibeReview = {
+        reviewId: "rev-footer-reviewing" as VibeReview["reviewId"],
+        itemId: reviewingItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-reviewing" as ThreadId,
+        status: "running",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "B+", findings: "Check narrow wrapping." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: null,
+      };
+      const needsYouReview: VibeReview = {
+        reviewId: "rev-footer-needs-you" as VibeReview["reviewId"],
+        itemId: needsYouItem.itemId,
+        round: 1,
+        reviewerThreadId: "vibe-review:footer-needs-you" as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "UX", grade: "C+", findings: "Needs owner answer." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:02:00.000Z",
+      };
+      const doneReview: VibeReview = {
+        reviewId: "rev-footer-done" as VibeReview["reviewId"],
+        itemId: doneItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:footer-done" as ThreadId,
+        status: "passed",
+        targetGrade: "A",
+        grades: [{ discipline: "UI", grade: "A+", findings: "Clean layout." }],
+        summary: null,
+        reviewedCommit: null,
+        createdAt: "2026-12-10T10:00:00.000Z",
+        completedAt: "2026-12-10T10:04:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            queuedItem,
+            workingItem,
+            workingCompactItem,
+            waitingMergeItem,
+            reviewingItem,
+            needsYouItem,
+            doneItem,
+          ],
+          reviews: [reviewingReview, needsYouReview, doneReview],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.add("no-transitions");
+
+      const assertCardFooterGeometry = (itemId: string, contextLabel: string) => {
+        const focusButton = container.querySelector<HTMLButtonElement>(`#vibe-item-card-${itemId}`);
+        expect(focusButton, `${contextLabel}: missing card ${itemId}`).not.toBeNull();
+        const card = focusButton!.closest<HTMLElement>("div.group")!;
+        card.scrollIntoView({ block: "center", inline: "center" });
+        const cardRect = card.getBoundingClientRect();
+        expect(cardRect.width, `${contextLabel}: card ${itemId} visible`).toBeGreaterThan(0);
+        expect(
+          card.scrollWidth,
+          `${contextLabel}: card ${itemId} must not overflow horizontally`,
+        ).toBeLessThanOrEqual(card.clientWidth + 1);
+
+        const footer = card.querySelector<HTMLElement>('[data-slot="vibe-card-footer"]');
+        expect(footer, `${contextLabel}: missing footer for ${itemId}`).not.toBeNull();
+
+        // Collect every visible leaf pill/control inside the footer.
+        const items: Array<{ readonly el: HTMLElement; readonly label: string }> = [];
+        for (const el of footer!.querySelectorAll<HTMLElement>("a, button, span")) {
+          // Skip inner spans nested inside an anchor, button, or pill span.
+          if (el.tagName === "SPAN" && el.parentElement?.closest("a, button, span")) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const label =
+            el.getAttribute("aria-label") ??
+            el.getAttribute("title") ??
+            el.textContent?.trim() ??
+            el.tagName;
+          items.push({ el, label });
+        }
+        expect(items.length, `${contextLabel}: footer items for ${itemId}`).toBeGreaterThan(0);
+
+        for (let i = 0; i < items.length; i += 1) {
+          const current = items[i]!;
+          const rect = current.el.getBoundingClientRect();
+          expect(
+            rect.left,
+            `${contextLabel} ${itemId}: "${current.label}" inside card left`,
+          ).toBeGreaterThanOrEqual(cardRect.left - 0.5);
+          expect(
+            rect.right,
+            `${contextLabel} ${itemId}: "${current.label}" inside card right`,
+          ).toBeLessThanOrEqual(cardRect.right + 0.5);
+          expect(
+            rect.bottom,
+            `${contextLabel} ${itemId}: "${current.label}" inside card bottom`,
+          ).toBeLessThanOrEqual(cardRect.bottom + 0.5);
+
+          if (current.el.matches("a, button")) {
+            expect(
+              rect.height,
+              `${contextLabel} ${itemId}: "${current.label}" stays compact (not 44px bloated)`,
+            ).toBeLessThanOrEqual(26);
+            expect(
+              rect.height,
+              `${contextLabel} ${itemId}: "${current.label}" stays legible`,
+            ).toBeGreaterThanOrEqual(20);
+
+            // Verify every SVG icon inside the link/button fits inside its box.
+            for (const icon of current.el.querySelectorAll<SVGElement>("svg")) {
+              const iconRect = icon.getBoundingClientRect();
+              expect(
+                iconRect.right,
+                `${contextLabel} ${itemId}: icon inside "${current.label}"`,
+              ).toBeLessThanOrEqual(rect.right + 0.5);
+            }
+
+            // Verify center point is unobstructed and clickable.
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            if (cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight) {
+              const hit = document.elementFromPoint(cx, cy);
+              expect(
+                hit !== null && current.el.contains(hit),
+                `${contextLabel} ${itemId}: "${current.label}" unobstructed at center (hit ${hit?.outerHTML.slice(0, 80)})`,
+              ).toBe(true);
+            }
+          }
+
+          for (let j = i + 1; j < items.length; j += 1) {
+            const other = items[j]!;
+            const otherRect = other.el.getBoundingClientRect();
+            const overlapX =
+              Math.min(rect.right, otherRect.right) - Math.max(rect.left, otherRect.left);
+            const overlapY =
+              Math.min(rect.bottom, otherRect.bottom) - Math.max(rect.top, otherRect.top);
+            expect(
+              Math.min(overlapX, overlapY),
+              `${contextLabel} ${itemId}: "${current.label}" overlaps "${other.label}"`,
+            ).toBeLessThanOrEqual(0);
+            // Enforce positive spacing on whichever axis separates the two controls (no crowding).
+            const gapX = Math.max(
+              0,
+              Math.max(rect.left, otherRect.left) - Math.min(rect.right, otherRect.right),
+            );
+            const gapY = Math.max(
+              0,
+              Math.max(rect.top, otherRect.top) - Math.min(rect.bottom, otherRect.bottom),
+            );
+            expect(
+              Math.max(gapX, gapY),
+              `${contextLabel} ${itemId}: "${current.label}" crowds "${other.label}"`,
+            ).toBeGreaterThanOrEqual(3);
+          }
+        }
+      };
+
+      try {
+        const allItemIds = [
+          queuedItem.itemId,
+          workingItem.itemId,
+          workingCompactItem.itemId,
+          waitingMergeItem.itemId,
+          reviewingItem.itemId,
+          needsYouItem.itemId,
+          doneItem.itemId,
+        ];
+
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Narrow and wide desktop widths (columns hit min-w-[15rem] at 768/1024/1160 and expand at 1600)
+          for (const width of [768, 1024, 1160, 1600] as const) {
+            await act(async () => page.viewport(width, 900));
+            await render();
+            for (const itemId of allItemIds) {
+              assertCardFooterGeometry(itemId, `${theme} desktop ${width}px`);
+            }
+          }
+
+          // At wide desktop width (1600px), a compact footer stays on a single row.
+          const compactFooter = container
+            .querySelector<HTMLButtonElement>(`#vibe-item-card-${workingCompactItem.itemId}`)!
+            .closest<HTMLElement>("div.group")!
+            .querySelector<HTMLElement>('[data-slot="vibe-card-footer"]')!;
+          const compactChatRect = compactFooter
+            .querySelector<HTMLAnchorElement>("a")!
+            .getBoundingClientRect();
+          const compactSteerRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Steer "]')!
+            .getBoundingClientRect();
+          expect(
+            Math.abs(compactChatRect.top - compactSteerRect.top),
+            `${theme} desktop 1600px compact footer stays single-row`,
+          ).toBeLessThanOrEqual(2);
+
+          // Narrow mobile widths across every lane tab
+          const mobileLaneMap = [
+            { tab: /^Queue/, ids: [queuedItem.itemId] },
+            { tab: /^Needs you/, ids: [needsYouItem.itemId] },
+            {
+              tab: /^In progress/,
+              ids: [workingItem.itemId, workingCompactItem.itemId, waitingMergeItem.itemId],
+            },
+            { tab: /^In review/, ids: [reviewingItem.itemId] },
+            { tab: /^Done/, ids: [doneItem.itemId] },
+          ] as const;
+
+          for (const width of [320, 375] as const) {
+            await act(async () => page.viewport(width, 812));
+            await render();
+            for (const lane of mobileLaneMap) {
+              await act(async () => page.getByRole("tab", { name: lane.tab }).click());
+              for (const itemId of lane.ids) {
+                assertCardFooterGeometry(itemId, `${theme} mobile ${width}px`);
+              }
+            }
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+          }
+        }
+      } finally {
+        document.documentElement.classList.remove("no-transitions");
         document.documentElement.classList.toggle("dark", hadDarkClass);
         await unmount();
         container.remove();

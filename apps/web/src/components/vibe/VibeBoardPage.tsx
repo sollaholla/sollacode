@@ -314,6 +314,23 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   TOOLBAR_CONTROL_OUTLINE_SURFACE,
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
+const VIBE_LANE_MODE_PILL_BASE_CLASS =
+  "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors";
+const VIBE_LANE_MODE_PILL_AUTO_CLASS =
+  "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
+const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_BASE_CLASS,
+  "focus-visible:outline-2 focus-visible:outline-ring",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_CLASS,
+  "hover:bg-emerald-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS = cn(
+  VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+  "hover:text-foreground",
+);
 const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
 const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
 const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
@@ -1123,7 +1140,12 @@ function VibeItemCard({
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
-  const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
+  const hasMetadataRow = Boolean(
+    item.reviewRound > 0 ||
+    (lowest && item.status !== "done") ||
+    item.branch ||
+    attachmentsCount > 0,
+  );
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
   const hasQuickAction =
@@ -1317,9 +1339,13 @@ function VibeItemCard({
             </span>
           ) : null}
           {item.branch ? (
-            <span className="hidden min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex">
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className="hidden min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+            >
               <GitBranchIcon className="size-2.5 shrink-0" />
-              <span className="truncate">{item.branch}</span>
+              <span className="min-w-0 truncate">{item.branch}</span>
             </span>
           ) : null}
         </div>
@@ -1400,40 +1426,48 @@ function VibeItemCard({
         )}
       </div>
       {hasFooterRow ? (
-        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-            {hasWorkflowChats && environmentId && workflowChats ? (
-              <VibeCardWorkflowChatActions
-                environmentId={environmentId}
-                itemTitle={item.title}
-                workflowChats={workflowChats}
-              />
-            ) : null}
-            {item.reviewRound > 0 ? (
-              <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                Round {item.reviewRound}
-              </span>
-            ) : null}
-            {lowest && item.status !== "done" ? (
-              <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
-                Last {lowest}
-              </span>
-            ) : null}
-            {attachmentsCount > 0 ? (
-              <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                <PaperclipIcon className="size-2.5" />
-                {attachmentsCount}
-              </span>
-            ) : null}
-            {item.branch ? (
-              <span className="hidden min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex">
-                <GitBranchIcon className="size-2.5 shrink-0" />
-                <span className="truncate">{item.branch}</span>
-              </span>
-            ) : null}
-          </div>
+        <div
+          data-slot="vibe-card-footer"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+        >
+          {hasWorkflowChats && environmentId && workflowChats ? (
+            <VibeCardWorkflowChatActions
+              environmentId={environmentId}
+              itemTitle={item.title}
+              workflowChats={workflowChats}
+            />
+          ) : null}
+          {item.reviewRound > 0 ? (
+            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              Round {item.reviewRound}
+            </span>
+          ) : null}
+          {lowest && item.status !== "done" ? (
+            <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+              Last {lowest}
+            </span>
+          ) : null}
+          {attachmentsCount > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              <PaperclipIcon className="size-2.5 shrink-0" />
+              {attachmentsCount}
+            </span>
+          ) : null}
+          {item.branch ? (
+            <span
+              data-slot="vibe-card-branch"
+              title={item.branch}
+              className="hidden min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+            >
+              <GitBranchIcon className="size-2.5 shrink-0" />
+              <span className="min-w-0 truncate">{item.branch}</span>
+            </span>
+          ) : null}
           {hasQuickAction ? (
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div
+              data-slot="vibe-card-footer-actions"
+              className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1"
+            >
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
               {onClearMergeWait ? (
                 <Button
@@ -5224,10 +5258,16 @@ export function VibeBoardPage({
                   aria-checked={autoDequeue}
                   aria-label="Toggle automatic dequeue"
                   className={cn(
-                    "h-7 gap-1.5 px-2.5 text-xs",
+                    "h-7 gap-1.5 px-2.5 text-xs before:hidden",
                     autoDequeue
-                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
-                      : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200",
+                      ? cn(
+                          VIBE_LANE_MODE_PILL_AUTO_CLASS,
+                          "dark:bg-emerald-500/12 [:hover,[data-pressed]]:bg-emerald-500/20 dark:[:hover,[data-pressed]]:bg-emerald-500/20",
+                        )
+                      : cn(
+                          VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+                          "hover:text-foreground dark:bg-background/70 [:hover,[data-pressed]]:bg-background/70 dark:[:hover,[data-pressed]]:bg-background/70",
+                        ),
                   )}
                   onClick={() =>
                     void updateBoard({
@@ -5236,6 +5276,17 @@ export function VibeBoardPage({
                     })
                   }
                 >
+                  {autoDequeue ? (
+                    <SparklesIcon
+                      className="size-3.5 shrink-0 text-current opacity-100"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <PlayIcon
+                      className="size-3.5 shrink-0 text-current opacity-100"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span>Queue: {autoDequeue ? "Auto" : "Manual"}</span>
                 </Button>
               </div>
@@ -5349,12 +5400,17 @@ export function VibeBoardPage({
                   <span className="font-medium text-foreground">Auto-dequeue queue</span>
                   <span
                     className={cn(
-                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                      VIBE_LANE_MODE_PILL_BASE_CLASS,
                       autoDequeue
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                        ? VIBE_LANE_MODE_PILL_AUTO_CLASS
+                        : VIBE_LANE_MODE_PILL_MANUAL_CLASS,
                     )}
                   >
+                    {autoDequeue ? (
+                      <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    )}
                     {autoDequeue ? "Auto" : "Manual"}
                   </span>
                 </button>
@@ -6156,14 +6212,19 @@ export function VibeBoardPage({
                                     })
                                   }
                                   className={cn(
-                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                    VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
                                     autoDequeue
-                                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                      : "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
+                                      ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                      : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
                                   )}
                                 />
                               }
                             >
+                              {autoDequeue ? (
+                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              )}
                               {autoDequeue ? "Auto" : "Manual"}
                             </TooltipTrigger>
                             <TooltipPopup>
@@ -6718,10 +6779,10 @@ export function VibeBoardPage({
                                       })
                                     }
                                     className={cn(
-                                      "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
                                       releaseApproval === "auto"
-                                        ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                        : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                        : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
                                     )}
                                   />
                                 }

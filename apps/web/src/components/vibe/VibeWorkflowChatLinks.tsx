@@ -68,7 +68,7 @@ export function VibeWorkflowRoleIcon({
 }
 
 const COMPACT_CHAT_LINK_CLASS =
-  "relative inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
+  "relative inline-flex h-6 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
 
 function primaryChatToneClass(chat: VibeWorkflowChatEntry): string {
   if (!chat.active) {
@@ -105,7 +105,10 @@ export function VibeCardWorkflowChatActions({
   if (!primaryChat || chats.length === 0) return null;
 
   return (
-    <div data-slot="vibe-card-workflow-chats" className="flex min-w-0 flex-wrap items-center gap-1">
+    <div
+      data-slot="vibe-card-workflow-chats"
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
+    >
       <Link
         to="/$environmentId/$threadId"
         params={buildThreadRouteParams(scopeThreadRef(environmentId, primaryChat.threadId))}
@@ -114,14 +117,14 @@ export function VibeCardWorkflowChatActions({
         className={cn(COMPACT_CHAT_LINK_CLASS, primaryChatToneClass(primaryChat))}
       >
         <VibeWorkflowRoleIcon role={primaryChat.role} className="size-2.5" />
-        <span>{primaryChat.label}</span>
+        <span className="min-w-0 truncate">{primaryChat.label}</span>
         {primaryChat.detail ? (
           <>
             {" "}
-            <span className="tabular-nums opacity-75">{primaryChat.detail}</span>
+            <span className="shrink-0 tabular-nums opacity-75">{primaryChat.detail}</span>
           </>
         ) : null}
-        <ExternalLinkIcon className="size-2.5 opacity-65" aria-hidden="true" />
+        <ExternalLinkIcon className="size-2.5 shrink-0 opacity-65" aria-hidden="true" />
       </Link>
 
       {chats.length > 1 ? (
@@ -136,7 +139,7 @@ export function VibeCardWorkflowChatActions({
           >
             <span>Chats</span>
             <span className="tabular-nums opacity-80">{chats.length}</span>
-            <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
+            <ChevronDownIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
           </MenuTrigger>
           <MenuPopup align="start" side="bottom" className="min-w-48">
             <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
