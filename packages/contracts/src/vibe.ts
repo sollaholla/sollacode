@@ -43,6 +43,10 @@ export const VIBE_HOST_RESOURCE_NAME_MAX_LENGTH = 64;
 export const VIBE_MAX_HOST_RESOURCES = 16;
 export const VIBE_MAX_HOST_RESOURCE_CAPACITY = 32;
 export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
+export const VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH = 100;
+export const VIBE_SCHEDULE_CRON_MAX_LENGTH = 128;
+/** Maximum recurring schedule interval in minutes (1 year = 365 days). */
+export const VIBE_SCHEDULE_MAX_INTERVAL_MINUTES = 525_600;
 export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
 export const VIBE_MAX_DEPLOY_WORKFLOW_FILES = 16;
 export const VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH = 512;
@@ -194,6 +198,72 @@ export const VibeItemMergeWait = Schema.Struct({
   readyAt: Schema.NullOr(IsoDateTime),
 });
 export type VibeItemMergeWait = typeof VibeItemMergeWait.Type;
+
+export const VibeScheduleTimezone = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VIBE_SCHEDULE_TIMEZONE_MAX_LENGTH),
+);
+export type VibeScheduleTimezone = typeof VibeScheduleTimezone.Type;
+
+export const VibeScheduleWeekday = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }));
+export type VibeScheduleWeekday = typeof VibeScheduleWeekday.Type;
+
+export const VibeScheduleHour = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 }));
+export type VibeScheduleHour = typeof VibeScheduleHour.Type;
+
+export const VibeScheduleMinute = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 59 }));
+export type VibeScheduleMinute = typeof VibeScheduleMinute.Type;
+
+/**
+ * One-time or recurring schedule controlling when a Vibe ticket becomes eligible
+ * to run. A scheduled ticket stays a single item in place so overlapping triggers
+ * and catch-up after downtime/pause never duplicate items in the queue.
+ */
+export const VibeItemSchedule = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("once"),
+    /** Target start timestamp (normalized to canonical UTC ISO on save). */
+    runAt: IsoDateTime,
+    timezone: Schema.optionalKey(VibeScheduleTimezone),
+    /** When false, holds the scheduled start without losing the configured time. */
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("interval"),
+    /** Repeat cadence in whole minutes (1..525600). */
+    everyMinutes: Schema.Int.check(
+      Schema.isBetween({ minimum: 1, maximum: VIBE_SCHEDULE_MAX_INTERVAL_MINUTES }),
+    ),
+    /** Optional anchor/first start timestamp (UTC ISO); defaults to `now + everyMinutes`. */
+    startAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+    timezone: Schema.optionalKey(VibeScheduleTimezone),
+    /** When false, disables recurrence and holds fresh queued runs until resumed or cleared. */
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("daily"),
+    hour: VibeScheduleHour,
+    minute: VibeScheduleMinute,
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("weekly"),
+    /** Days of week (0 = Sunday .. 6 = Saturday), non-empty. */
+    weekdays: Schema.Array(VibeScheduleWeekday).check(Schema.isMinLength(1), Schema.isMaxLength(7)),
+    hour: VibeScheduleHour,
+    minute: VibeScheduleMinute,
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("cron"),
+    /** Standard 5-field cron expression: `minute hour dayOfMonth month dayOfWeek`. */
+    expression: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_SCHEDULE_CRON_MAX_LENGTH)),
+    timezone: VibeScheduleTimezone,
+    enabled: Schema.optionalKey(Schema.Boolean),
+  }),
+]);
+export type VibeItemSchedule = typeof VibeItemSchedule.Type;
 
 export const VibeResourceLeaseEntry = Schema.Struct({
   leaseId: VibeResourceLeaseId,
@@ -568,6 +638,20 @@ export const VibeItem = Schema.Struct({
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
   attachments: Schema.optionalKey(Schema.Array(ChatImageAttachment)),
+  /** Optional per-ticket Builder model override; `null` or omitted inherits the board default. */
+  builderModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Advisor model override; `null` or omitted inherits the board default. */
+  advisorModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional per-ticket Reviewer model override; `null` or omitted inherits the board default. */
+  reviewerModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  /** Optional one-time or recurring schedule controlling when this item triggers. */
+  schedule: Schema.optionalKey(Schema.NullOr(VibeItemSchedule)),
+  /** Next scheduled UTC ISO run time (`null` when unscheduled, paused, or one-time already started). */
+  nextRunAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Most recent UTC ISO timestamp when this item started a scheduled run. */
+  lastTriggeredAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Total number of runs started for this scheduled/recurring ticket. */
+  scheduleRunCount: Schema.optionalKey(NonNegativeInt),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -947,6 +1031,8 @@ export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
 export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
+  /** Subset of queued items currently held for a future or paused schedule. */
+  scheduled: Schema.optionalKey(NonNegativeInt),
   working: NonNegativeInt,
   waitingResource: Schema.optionalKey(NonNegativeInt),
   waitingMerge: Schema.optionalKey(NonNegativeInt),
@@ -1217,6 +1303,10 @@ export const VibeItemCreateInput = Schema.Struct({
   attachmentIds: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
 
@@ -1234,6 +1324,10 @@ export const VibeItemUpdateInput = Schema.Struct({
     Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
   removeAttachmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  builderModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  schedule: Schema.optional(Schema.NullOr(VibeItemSchedule)),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 

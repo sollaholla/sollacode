@@ -14,7 +14,7 @@ The current advisor ID is cleared when advice ends. To identify an earlier advis
 
 ## Retention checks
 
-Create a card with **Keep worktree** enabled. Verify that a second card in the same project inherits the choice. Complete and then delete the first card. Confirm that the checkout remains through a maintenance pass and that its Storage row still offers the switch. Disable it and check that only a verified clean checkout is removed. Repeat with a local edit to check that it stays. A project reset must restore the environment default without changing existing cards.
+Create a card with **Keep worktree** enabled. Verify that a second card in the same project inherits the choice. Complete and then delete the first card. Confirm that the checkout remains through a maintenance pass and that its Storage row still offers the switch. Disable it and check that a finished checkout (even with ignored build artifacts or generated tracked edits) is removed automatically. Repeat with a sensitive local file (such as `.env`) or a post-ship unmerged commit to check that it stays protected for inspection. A project reset must restore the environment default without changing existing cards.
 
 ## Repeated checkout measurement, 2026-12-12
 

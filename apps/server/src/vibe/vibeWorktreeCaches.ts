@@ -17,8 +17,207 @@ const reproducibleFile =
   /^(?:(?:[\w.@-]+\/)*)?(?:[^/]+\.(?:tsbuildinfo|glb|gltf|bin|pyc|pyo|o|obj|pdb|d)|(?:npm-debug|yarn-error|pnpm-debug)\.log|\.flutter-plugins(?:-dependencies)?|\.packages|\.DS_Store)$/u;
 const sensitivePath =
   /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[\w.-]+)?|credentials\.json|secrets\.json|service-account[\w.-]*\.json|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$/iu;
+const sensitiveDirectory = /(?:^|\/)\.?(?:secrets|credentials)\/$/iu;
 const cacheFileLimit = 64;
 const totalPathLimit = 50_000;
+const sensitiveScanMaxDepth = 2;
+const sensitiveScanDirEntryLimit = 256;
+const sensitiveScanTotalEntryLimit = 512;
+const sensitiveMatchLimit = 8;
+
+function unquotePorcelainPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) {
+    return trimmed;
+  }
+  const inner = trimmed.slice(1, -1);
+  const bytes: Array<number> = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (ch !== "\\" || i + 1 >= inner.length) {
+      for (const byte of Buffer.from(ch, "utf8")) bytes.push(byte);
+      continue;
+    }
+    const next = inner[i + 1]!;
+    if (next >= "0" && next <= "7" && i + 3 < inner.length) {
+      const oct = inner.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/u.test(oct)) {
+        bytes.push(Number.parseInt(oct, 8) & 0xff);
+        i += 3;
+        continue;
+      }
+    }
+    i += 1;
+    switch (next) {
+      case "a":
+        bytes.push(0x07);
+        break;
+      case "b":
+        bytes.push(0x08);
+        break;
+      case "f":
+        bytes.push(0x0c);
+        break;
+      case "n":
+        bytes.push(0x0a);
+        break;
+      case "r":
+        bytes.push(0x0d);
+        break;
+      case "t":
+        bytes.push(0x09);
+        break;
+      case "v":
+        bytes.push(0x0b);
+        break;
+      case '"':
+      case "\\":
+        bytes.push(next.charCodeAt(0));
+        break;
+      default:
+        for (const byte of Buffer.from(next, "utf8")) bytes.push(byte);
+        break;
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+function extractPorcelainTargetPath(line: string): string | null {
+  if (line.length < 4) return null;
+  const x = line[0]!;
+  const y = line[1]!;
+  const isUntrackedOrIgnored = (x === "?" && y === "?") || (x === "!" && y === "!");
+  const isStagedNewOrMoved = x === "A" || x === "C" || x === "R";
+  if (!isUntrackedOrIgnored && !isStagedNewOrMoved) return null;
+  let payload = line.slice(3);
+  if (x === "R" || x === "C") {
+    const arrow = payload.lastIndexOf(" -> ");
+    if (arrow >= 0) payload = payload.slice(arrow + 4);
+  }
+  const relPath = unquotePorcelainPath(payload);
+  return relPath.length > 0 ? relPath : null;
+}
+
+async function scanDirectoryForSensitiveFiles(input: {
+  readonly root: string;
+  readonly startRelDir: string;
+  readonly maxDepth: number;
+  readonly maxDirEntries: number;
+  readonly maxTotalEntries: number;
+  readonly skipRootDotGit?: boolean;
+}): Promise<ReadonlyArray<string>> {
+  const matches: Array<string> = [];
+  let scannedEntries = 0;
+
+  const scan = async (relDir: string, depth: number): Promise<void> => {
+    if (
+      depth > input.maxDepth ||
+      scannedEntries >= input.maxTotalEntries ||
+      matches.length >= sensitiveMatchLimit
+    ) {
+      return;
+    }
+    const absDir = relDir.length > 0 ? NodePath.join(input.root, relDir) : input.root;
+    let dir: NodeFS.Dir;
+    try {
+      const info = await NodeFSP.lstat(absDir);
+      if (!info.isDirectory() || info.isSymbolicLink()) return;
+      dir = await NodeFSP.opendir(absDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    let dirEntries = 0;
+    for await (const entry of dir) {
+      dirEntries += 1;
+      scannedEntries += 1;
+      if (dirEntries > input.maxDirEntries || scannedEntries > input.maxTotalEntries) {
+        break;
+      }
+      if (input.skipRootDotGit && relDir === "" && entry.name === ".git") continue;
+      if (entry.isSymbolicLink()) continue;
+      const relChild = `${relDir}${entry.name}${entry.isDirectory() ? "/" : ""}`;
+      if (entry.isDirectory()) {
+        if (sensitiveDirectory.test(relChild)) {
+          matches.push(relChild);
+          if (matches.length >= sensitiveMatchLimit) return;
+          continue;
+        }
+        if (!reproducibleDirectory.test(relChild)) {
+          await scan(relChild, depth + 1);
+          if (matches.length >= sensitiveMatchLimit) return;
+        }
+        continue;
+      }
+      if (sensitivePath.test(relChild)) {
+        matches.push(relChild);
+        if (matches.length >= sensitiveMatchLimit) return;
+      }
+    }
+  };
+
+  await scan(input.startRelDir, 1);
+  return matches;
+}
+
+/**
+ * Checks untracked (`?? `), ignored (`!! `), and staged-new/renamed (`A`, `C`, `R`)
+ * `git status --porcelain=v1` lines for local sensitive files (such as `.env`,
+ * private keys, or credentials) that automatic finished-worktree cleanup must
+ * preserve. Known reproducible build and cache directories are skipped without crawling.
+ */
+export async function findSensitiveWorktreePaths(
+  worktree: string,
+  dirtyLines: readonly string[],
+): Promise<ReadonlyArray<string>> {
+  const matches: Array<string> = [];
+  const root = await NodeFSP.realpath(worktree);
+
+  for (const line of dirtyLines) {
+    const relPath = extractPorcelainTargetPath(line);
+    if (relPath === null) continue;
+    if (sensitivePath.test(relPath) || sensitiveDirectory.test(relPath)) {
+      matches.push(relPath);
+      if (matches.length >= sensitiveMatchLimit) break;
+      continue;
+    }
+    if (relPath.endsWith("/") && !reproducibleDirectory.test(relPath)) {
+      const nested = await scanDirectoryForSensitiveFiles({
+        root,
+        startRelDir: relPath,
+        maxDepth: sensitiveScanMaxDepth,
+        maxDirEntries: sensitiveScanDirEntryLimit,
+        maxTotalEntries: sensitiveScanTotalEntryLimit,
+      });
+      for (const hit of nested) {
+        matches.push(hit);
+        if (matches.length >= sensitiveMatchLimit) break;
+      }
+      if (matches.length >= sensitiveMatchLimit) break;
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Scans an unregistered partial-removal worktree directory on disk for sensitive
+ * local files (skipping `.git` and known reproducible build directories, never
+ * following symlinks). Throws on unreadable directories so callers fail closed.
+ */
+export async function findSensitiveFilesInDirectory(
+  worktree: string,
+): Promise<ReadonlyArray<string>> {
+  const root = await NodeFSP.realpath(worktree);
+  return scanDirectoryForSensitiveFiles({
+    root,
+    startRelDir: "",
+    maxDepth: 4,
+    maxDirEntries: sensitiveScanDirEntryLimit,
+    maxTotalEntries: 1024,
+    skipRootDotGit: true,
+  });
+}
 
 // lsof exits 1 without diagnostics when none of the named files are open.
 // Only enforced on POSIX hosts where lsof exists; Windows has no lsof binary.

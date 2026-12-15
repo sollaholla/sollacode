@@ -1779,6 +1779,30 @@ export const make = Effect.gen(function* () {
       return Option.getOrNull(latest);
     });
 
+  const resolveItemBuilderModel = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      if (item.builderModelSelection) return item.builderModelSelection;
+      return yield* resolveModel(board, context);
+    });
+
+  const resolveItemAdvisorModel = (item: VibeItemRecord, board: VibeBoard): ModelSelection | null =>
+    item.advisorModelSelection ?? board.advisorModelSelection ?? null;
+
+  const resolveItemReviewerModel = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      if (item.reviewerModelSelection) return item.reviewerModelSelection;
+      if (board.reviewerModelSelection) return board.reviewerModelSelection;
+      return yield* resolveItemBuilderModel(item, board, context);
+    });
+
   /** Existing item chats retain their checkout when the board changes repositories. */
   const workingDirectory = (item: VibeItemRecord, context: VibeProjectContext) => {
     if (item.workspaceKind !== "worktree" || !item.worktreePath) return context.projectRoot;
@@ -1815,10 +1839,11 @@ export const make = Effect.gen(function* () {
     board: VibeBoard,
     context: VibeProjectContext,
     openFindings: ReadonlyArray<VibeDisciplineGrade>,
+    isFreshThread = false,
   ): string => {
     const brief = itemBrief(item, board, context);
     if (
-      item.promptSeq === 0 &&
+      (item.promptSeq === 0 || isFreshThread) &&
       (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote))
     ) {
       return vibeWorkerStartPrompt(brief, null, item.resumeNote);
@@ -2180,7 +2205,10 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (board.reuseChats !== false) {
-        const canonical = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}`);
+        const runSuffix = (item.scheduleRunCount ?? 0) > 1 ? `:run-${item.scheduleRunCount}` : "";
+        const canonical = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}${runSuffix}`,
+        );
         const reusable = yield* resolveReusableThread(canonical);
         if (reusable.kind === "reuse-active" || reusable.kind === "create-canonical") {
           return canonical;
@@ -2260,7 +2288,11 @@ export const make = Effect.gen(function* () {
                   `${current.itemId}:${current.reviewRound}:${current.deployRecovery.deployThreadId ?? current.deployRecovery.failedAt}`,
                 )
                 .digest("hex")
-            : current.itemId;
+            : (current.scheduleRunCount ?? 0) > 1
+              ? NodeCrypto.createHash("sha256")
+                  .update(`${current.itemId}:run:${current.scheduleRunCount}`)
+                  .digest("hex")
+              : current.itemId;
           const branch = vibeBranchName(current.title, workspaceKey);
           const attemptWorktreeSetup = Effect.gen(function* () {
             const startCommit = storagePolicy(item.projectId)
@@ -2395,7 +2427,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      const modelSelection = yield* resolveModel(board, context);
+      const modelSelection = yield* resolveItemBuilderModel(current, board, context);
       if (modelSelection === null) {
         yield* needsYou(
           current,
@@ -2470,16 +2502,20 @@ export const make = Effect.gen(function* () {
   const sendWorkerPrompt = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       if (item.workerThreadId === null) return;
-      if (Option.isNone(yield* getShell(item.workerThreadId))) {
+      const workerShell = yield* getShell(item.workerThreadId);
+      if (Option.isNone(workerShell)) {
         // Defer to stepWorking, which cleanly replaces archived/deleted idle Builder chats.
         yield* boards.wake;
         return;
       }
+      const isFreshThread = workerShell.value.latestTurn === null;
       const openFindings =
-        item.promptSeq > 0
+        item.promptSeq > 0 && !isFreshThread
           ? yield* store.latestReview(item.itemId).pipe(
               Effect.map((latest) =>
-                Option.isSome(latest) && latest.value.status === "failed"
+                Option.isSome(latest) &&
+                latest.value.status === "failed" &&
+                latest.value.round > (item.reviewInvalidatedThroughRound ?? 0)
                   ? latest.value.grades
                   : [],
               ),
@@ -2502,7 +2538,7 @@ export const make = Effect.gen(function* () {
             ? latest.resumeNote && latest.resumeNote.trim().length > 0
               ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
               : latest.promptText
-            : defaultWorkerPrompt(latest, board, context, openFindings);
+            : defaultWorkerPrompt(latest, board, context, openFindings, isFreshThread);
         return {
           ...latest,
           promptSeq: seq,
@@ -2516,7 +2552,7 @@ export const make = Effect.gen(function* () {
         };
       });
       if (saved === null || saved.workerThreadId === null || saved.promptText === null) return;
-      const modelSelection = yield* resolveModel(board, context);
+      const modelSelection = yield* resolveItemBuilderModel(saved, board, context);
       if (!(yield* verifyRevisionCheckout(saved, context))) return;
       yield* dispatchTurn({
         commandId: `vibe-turn:${saved.itemId}:${seq}`,
@@ -2547,7 +2583,10 @@ export const make = Effect.gen(function* () {
       let reviewerThreadId: ThreadId;
       let reusingWarmReviewer = false;
       if (board.reuseChats !== false) {
-        const canonical = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}`);
+        const runSuffix = (item.scheduleRunCount ?? 0) > 1 ? `:run-${item.scheduleRunCount}` : "";
+        const canonical = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}${runSuffix}`,
+        );
         const reusable = yield* resolveReusableThread(canonical);
         if (reusable.kind === "create-canonical") {
           reviewerThreadId = canonical;
@@ -2823,7 +2862,8 @@ export const make = Effect.gen(function* () {
       if (item.advisorPromptDispatchedAt === null) {
         if (Option.isNone(shell)) {
           const modelSelection =
-            board.advisorModelSelection ?? (yield* resolveModel(board, context));
+            resolveItemAdvisorModel(item, board) ??
+            (yield* resolveItemBuilderModel(item, board, context));
           if (modelSelection === null) {
             yield* finishAdvisor({
               item,
@@ -2919,7 +2959,9 @@ export const make = Effect.gen(function* () {
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor:${item.itemId}:${item.promptSeq}:${reason}`,
         );
         const promptText = yield* buildAdvisorPrompt(item, board, context);
-        const advisorModel = board.advisorModelSelection ?? (yield* resolveModel(board, context));
+        const advisorModel =
+          resolveItemAdvisorModel(item, board) ??
+          (yield* resolveItemBuilderModel(item, board, context));
         if (
           advisorModel !== null &&
           !sameModelSelection(shell.value.modelSelection, advisorModel)
@@ -2962,13 +3004,14 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      if (Option.isSome(shell) && board.advisorModelSelection !== null) {
+      const desiredAdvisorModel = resolveItemAdvisorModel(item, board);
+      if (Option.isSome(shell) && desiredAdvisorModel !== null) {
         const switched = yield* syncActiveChatModel({
           item,
           roleLabel: "advisor",
           threadId: advisorThreadId,
           shell: shell.value,
-          desiredModel: board.advisorModelSelection,
+          desiredModel: desiredAdvisorModel,
           hasActivePrompt: item.advisorPromptMessageId !== null,
           onSwitchDispatched: (switchMessageId) =>
             patchItem(item, (latest, now) =>
@@ -3051,7 +3094,9 @@ export const make = Effect.gen(function* () {
               : null,
           );
           if (saved === null || saved.advisorPromptMessageId === null) return;
-          const advisorModel = board.advisorModelSelection ?? (yield* resolveModel(board, context));
+          const advisorModel =
+            resolveItemAdvisorModel(saved, board) ??
+            (yield* resolveItemBuilderModel(saved, board, context));
           yield* dispatchTurn({
             commandId: `vibe-advisor-turn:${saved.itemId}:${saved.promptSeq}:${reason}:retry:${attempt}`,
             threadId: advisorThreadId,
@@ -3106,7 +3151,8 @@ export const make = Effect.gen(function* () {
                 `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor-resume:${item.itemId}:${randomSuffix()}`,
               );
               const advisorModel =
-                board.advisorModelSelection ?? (yield* resolveModel(board, context));
+                resolveItemAdvisorModel(item, board) ??
+                (yield* resolveItemBuilderModel(item, board, context));
               const saved = yield* patchItem(item, (latest, now) =>
                 latest.advisorThreadId === advisorThreadId
                   ? {
@@ -3406,7 +3452,7 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(shell)) {
         const workerState = yield* getThreadState(item.workerThreadId);
         if (item.promptMessageId === null) {
-          const modelSelection = yield* resolveModel(board, context);
+          const modelSelection = yield* resolveItemBuilderModel(item, board, context);
           if (modelSelection === null) return;
           if (workerState === "absent") {
             // Created a moment ago and not projected yet, or the create never
@@ -3520,7 +3566,7 @@ export const make = Effect.gen(function* () {
         );
         if (cleared !== null) releaseFingerprintPending = false;
       }
-      const builderModel = yield* resolveModel(board, context);
+      const builderModel = yield* resolveItemBuilderModel(item, board, context);
       if (item.reviewAcknowledgment == null && !releaseFingerprintPending) {
         const switchedBuilder = yield* syncActiveChatModel({
           item,
@@ -3547,10 +3593,10 @@ export const make = Effect.gen(function* () {
       }
       if (item.promptMessageId === null) {
         if (
-          item.promptSeq === 0 &&
+          (item.promptSeq === 0 || shell.value.latestTurn === null) &&
           (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote)) &&
           item.promptText === null &&
-          board.advisorModelSelection !== null
+          resolveItemAdvisorModel(item, board) !== null
         ) {
           const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "start");
           const saved = yield* patchItem(item, (latest, now) =>
@@ -4280,7 +4326,11 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      if (gradeStalled && !item.reviewAcknowledgment && board.advisorModelSelection !== null) {
+      if (
+        gradeStalled &&
+        !item.reviewAcknowledgment &&
+        resolveItemAdvisorModel(item, board) !== null
+      ) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
         const saved = yield* finalizeFailedReview((latest, now) => ({
           ...latest,
@@ -4587,7 +4637,7 @@ export const make = Effect.gen(function* () {
       }
       const review = reviewOption.value;
       const shell = yield* getShell(review.reviewerThreadId);
-      const reviewerModel = board.reviewerModelSelection ?? (yield* resolveModel(board, context));
+      const reviewerModel = yield* resolveItemReviewerModel(item, board, context);
 
       // Retry now keeps the previous message ID until the replacement is
       // ready. If delivery caught up meanwhile, observe it like any other turn.
@@ -6566,7 +6616,9 @@ export const make = Effect.gen(function* () {
             if (occupied + windingDownGrantedWaiters + windingDownMergeWaiters >= capacity)
               continue;
             if (board.autoDequeue === false) continue;
-            const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
+            const claimNow = yield* nowIso;
+            const nextId =
+              gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId, claimNow));
             if (nextId === null) continue;
             const next = yield* store.getItem(nextId);
             if (Option.isNone(next) || next.value.status !== "queued") continue;
@@ -6715,7 +6767,6 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
         if (item.attention?.kind === "low-disk") continue;
         if (item.attention?.kind === "dispatch-failed" && item.activeReviewId) {
@@ -6853,6 +6904,9 @@ export const make = Effect.gen(function* () {
           item.attention?.kind === "usage-limit" ||
           item.attention?.kind === "turn-failed" ||
           item.attention?.kind === "dispatch-failed";
+        const desiredBuilderModel = recoverableByModelSwitch
+          ? yield* resolveItemBuilderModel(item, board, context.value)
+          : null;
         if (
           board.status === "running" &&
           recoverableByModelSwitch &&
@@ -8037,6 +8091,7 @@ export const make = Effect.gen(function* () {
     for (const item of active) yield* stepItemNow(item);
     yield* inStep({ phase: "load" }, boards.reconcileResourceLeases());
     yield* inStep({ phase: "load" }, boards.reconcileMergeWaits());
+    yield* inStep({ phase: "claim" }, boards.reconcileSchedules());
     yield* stepPhaseNow("claim", claim.pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());

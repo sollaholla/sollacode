@@ -359,6 +359,7 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   readonly nextQueuedItem: (
     projectId: ProjectId,
+    nowIso: string,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
   readonly listCapacityItems: () => Effect.Effect<
     ReadonlyArray<VibeItemRecord>,
@@ -438,7 +439,19 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
   readonly nextQueuedItemId: (
     projectId: ProjectId,
+    nowIso: string,
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  /** Items with an enabled schedule whose `next_run_at <= nowIso`. */
+  readonly listDueScheduledItems: (
+    nowIso: string,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Count of fresh queued items held for a future or paused schedule per project. */
+  readonly scheduledCounts: (
+    nowIso: string,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
+    ProjectionRepositoryError
+  >;
   readonly hasPendingInterrupts: (
     projectId: ProjectId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;

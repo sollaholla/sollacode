@@ -592,6 +592,46 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           detail: "title is required for create_item.",
         });
       }
+      let builderModelSelection: ModelSelection | null | undefined;
+      let advisorModelSelection: ModelSelection | null | undefined;
+      let reviewerModelSelection: ModelSelection | null | undefined;
+      if (
+        input.builderModel !== undefined ||
+        input.advisorModel !== undefined ||
+        input.reviewerModel !== undefined
+      ) {
+        const [providers, currentBoard] = yield* Effect.all([
+          (yield* ProviderRegistry).getProviders,
+          boards.ensureBoard(projectId).pipe(Effect.mapError(mapErr)),
+        ]);
+        if (input.builderModel !== undefined) {
+          builderModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "builderModel",
+            requested: input.builderModel,
+            current: currentBoard.modelSelection,
+            providers,
+          });
+        }
+        if (input.advisorModel !== undefined) {
+          advisorModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "advisorModel",
+            requested: input.advisorModel,
+            current: currentBoard.advisorModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.reviewerModel !== undefined) {
+          reviewerModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "reviewerModel",
+            requested: input.reviewerModel,
+            current: currentBoard.reviewerModelSelection ?? null,
+            providers,
+          });
+        }
+      }
       const item = yield* boards
         .createItem(
           {
@@ -602,19 +642,73 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
             ...(input.tags != null ? { tags: input.tags } : {}),
             ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
+            ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
+            ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
+            ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true, intakeThreadId: threadId },
         )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Queued "${item.title}" on the Vibe board.`,
+        detail:
+          item.nextRunAt != null
+            ? `Scheduled "${item.title}" on the Vibe board (next run at ${item.nextRunAt}).`
+            : item.schedule != null && item.schedule.enabled === false
+              ? `Added "${item.title}" to the Vibe board with a paused schedule.`
+              : `Queued "${item.title}" on the Vibe board.`,
         item,
       };
     }
     case "update_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const title = input.title?.trim();
+      let builderModelSelection: ModelSelection | null | undefined;
+      let advisorModelSelection: ModelSelection | null | undefined;
+      let reviewerModelSelection: ModelSelection | null | undefined;
+      if (
+        input.builderModel !== undefined ||
+        input.advisorModel !== undefined ||
+        input.reviewerModel !== undefined
+      ) {
+        const [providers, detail] = yield* Effect.all([
+          (yield* ProviderRegistry).getProviders,
+          boards.itemDetail(itemId).pipe(Effect.mapError(mapErr)),
+        ]);
+        const currentBoard = yield* boards
+          .ensureBoard(detail.item.projectId)
+          .pipe(Effect.mapError(mapErr));
+        if (input.builderModel !== undefined) {
+          builderModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "builderModel",
+            requested: input.builderModel,
+            current: detail.item.builderModelSelection ?? currentBoard.modelSelection,
+            providers,
+          });
+        }
+        if (input.advisorModel !== undefined) {
+          advisorModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "advisorModel",
+            requested: input.advisorModel,
+            current:
+              detail.item.advisorModelSelection ?? currentBoard.advisorModelSelection ?? null,
+            providers,
+          });
+        }
+        if (input.reviewerModel !== undefined) {
+          reviewerModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "reviewerModel",
+            requested: input.reviewerModel,
+            current:
+              detail.item.reviewerModelSelection ?? currentBoard.reviewerModelSelection ?? null,
+            providers,
+          });
+        }
+      }
       const item = yield* boards
         .updateItem(
           {
@@ -625,13 +719,24 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ...(input.priority !== undefined ? { priority: input.priority } : {}),
             ...(input.tags != null ? { tags: input.tags } : {}),
             ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
+            ...(builderModelSelection !== undefined ? { builderModelSelection } : {}),
+            ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
+            ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+            ...(input.schedule !== undefined ? { schedule: input.schedule } : {}),
           },
           { enforceAllowedTags: true },
         )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated "${item.title}".`,
+        detail:
+          input.schedule === null
+            ? `Updated "${item.title}" (schedule cleared).`
+            : input.schedule !== undefined && item.nextRunAt != null
+              ? `Updated "${item.title}" (next run at ${item.nextRunAt}).`
+              : input.schedule !== undefined && item.schedule?.enabled === false
+                ? `Updated "${item.title}" (schedule paused).`
+                : `Updated "${item.title}".`,
         item,
       };
     }
