@@ -19,6 +19,7 @@ import {
   isVibeIntakeThreadId,
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
+  isVibeSteerThreadId,
   isVibeTagThreadId,
   isVibeWorkerThreadId,
   type ThreadId,
@@ -1464,7 +1465,8 @@ export type VibeThreadRole =
   | "release"
   | "deploy"
   | "intake"
-  | "tag";
+  | "tag"
+  | "steer";
 
 export type VibeWorkflowChatRole = "builder" | "advisor" | "reviewer" | "release" | "deploy";
 
@@ -1499,6 +1501,9 @@ export function resolveVibeThreadRole(
   }
   if (isVibeTagThreadId(threadId)) {
     return { role: "tag", label: "Auto-tag chat", shortLabel: "Auto-tag" };
+  }
+  if (isVibeSteerThreadId(threadId)) {
+    return { role: "steer", label: "Steering chat", shortLabel: "Steer" };
   }
   return null;
 }

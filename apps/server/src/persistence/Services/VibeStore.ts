@@ -132,7 +132,22 @@ export const VibeWorkspaceSettings = Schema.Struct({
   deployModelSelection: VibeBoard.fields.deployModelSelection,
 });
 export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
-export type VibeStoredBoard = VibeBoard & { readonly scopedSettings?: boolean };
+export type VibeStoredBoard = VibeBoard & {
+  readonly scopedSettings?: boolean;
+  readonly steeringThreadId?: ThreadId | null;
+  readonly steeringStartedAt?: IsoDateTime | null;
+  readonly steeringPromptSummary?: string | null;
+  readonly steeringActive?: boolean;
+};
+
+export interface VibeBoardSteeringUpdate {
+  readonly projectId: ProjectId;
+  readonly steeringThreadId: ThreadId | null;
+  readonly steeringStartedAt: IsoDateTime | null;
+  readonly steeringPromptSummary: string | null;
+  readonly steeringActive: boolean;
+  readonly updatedAt: IsoDateTime;
+}
 
 export const VibeDeployExecution = Schema.Struct({
   carriedReleases: Schema.optionalKey(
@@ -361,6 +376,9 @@ export interface VibeStoreShape {
     board: VibeBoard,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveBoard: (board: VibeStoredBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly updateBoardSteering: (
+    input: VibeBoardSteeringUpdate,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveScopedBoard: (
     board: VibeStoredBoard,
     settings: ReadonlyMap<string, VibeWorkspaceSettings>,

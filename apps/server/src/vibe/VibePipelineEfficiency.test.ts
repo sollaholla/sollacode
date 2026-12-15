@@ -377,6 +377,42 @@ describe("Vibe pipeline efficiency optimizations", () => {
         },
       } as OrchestrationEvent),
     );
+
+    // Board-level steering threads wake immediately on start, active/terminal session changes, interrupts, and archive/delete.
+    const steerThreadId = ThreadId.make("vibe-steer:proj-1:run-1");
+    assert.isTrue(shouldWakeVibeSchedulerForEvent(makeSessionEvent(steerThreadId, "starting")));
+    assert.isTrue(shouldWakeVibeSchedulerForEvent(makeSessionEvent(steerThreadId, "running")));
+    assert.isTrue(shouldWakeVibeSchedulerForEvent(makeSessionEvent(steerThreadId, "ready")));
+    assert.isTrue(shouldWakeVibeSchedulerForEvent(makeSessionEvent(steerThreadId, "error")));
+    assert.isTrue(shouldWakeVibeSchedulerForEvent(makeSessionEvent(steerThreadId, "stopped")));
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-start-requested",
+        payload: { threadId: steerThreadId },
+      } as OrchestrationEvent),
+    );
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.turn-interrupt-requested",
+        payload: { threadId: steerThreadId },
+      } as OrchestrationEvent),
+    );
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.archived",
+        payload: { threadId: steerThreadId },
+      } as OrchestrationEvent),
+    );
+    assert.isTrue(
+      shouldWakeVibeSchedulerForEvent({
+        ...base,
+        type: "thread.deleted",
+        payload: { threadId: steerThreadId },
+      } as OrchestrationEvent),
+    );
   });
 
   it.effect(

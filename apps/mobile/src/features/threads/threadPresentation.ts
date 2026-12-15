@@ -143,6 +143,7 @@ export function resolveVibeWorkflowBadge(
         textClassName: "text-emerald-700 dark:text-emerald-300",
       };
     case "deploy":
+    case "steer":
       return {
         ...info,
         pillClassName: "bg-sky-500/12 dark:bg-sky-500/18",

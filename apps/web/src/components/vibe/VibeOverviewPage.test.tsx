@@ -1634,4 +1634,84 @@ describe("VibeOverviewPage", () => {
       }
     },
   );
+
+  it("shows a Steering badge on project cards while board-level steering is active and hides it once inactive", async () => {
+    const projectId = "proj-steer" as ProjectId;
+    const envId = "env-1" as EnvironmentId;
+    fixture.configs = new Map([
+      [envId, { vibeBoards: true, environment: { label: "Studio Mac" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: envId,
+        id: projectId,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    fixture.projectOverviews = [
+      {
+        project: { environmentId: envId, id: projectId },
+        statistics: { tokens: { daily: [] } },
+      },
+    ];
+    const baseBoard: VibeBoardSummary = {
+      projectId,
+      status: "running",
+      maxConcurrentAgents: 2,
+      targetGrade: "A",
+      counts: { queued: 2, working: 0, reviewing: 0, done: 1, needsYou: 0 },
+      reviewsPassed: 1,
+      reviewsFailed: 0,
+      activeTitles: [],
+      steering: {
+        active: true,
+        threadId: "vibe-steer:proj-steer:run1" as never,
+        startedAt: "2026-12-15T10:00:00.000Z" as never,
+        promptSummary: "Clean up outdated tickets",
+      },
+      updatedAt: "2026-12-15T10:00:00.000Z" as never,
+    };
+    fixture.overviewResult = AsyncResult.success({ boards: [baseBoard] });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      expect(
+        container.querySelector('[data-testid="vibe-overview-steering-badge"]')?.textContent,
+      ).toBe("Steering");
+
+      fixture.overviewResult = AsyncResult.success({
+        boards: [
+          {
+            ...baseBoard,
+            steering: { ...baseBoard.steering!, active: false },
+          },
+        ],
+      });
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <SidebarProvider>
+              <VibeOverviewPage />
+            </SidebarProvider>
+          </TooltipProvider>,
+        ),
+      );
+      expect(container.querySelector('[data-testid="vibe-overview-steering-badge"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

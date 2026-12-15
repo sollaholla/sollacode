@@ -236,6 +236,13 @@ import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFi
 import { selectActiveAutoIntakeThreads, VibeAutoIntakeCard } from "./VibeAutoIntakeCard";
 import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import {
+  resolveEffectiveBoardSteering,
+  VibeBoardSteerDialog,
+  VibeBoardSteeringChatLink,
+  VibeBoardSteeringStrip,
+  type VibeBoardSteerOutcome,
+} from "./VibeBoardSteerControl";
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
@@ -1903,6 +1910,7 @@ export function VibeBoardPage({
     : null;
 
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const steerBoard = useAtomCommand(vibeEnvironment.steerBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
@@ -2416,6 +2424,8 @@ export function VibeBoardPage({
   );
   const manualDeployingReleaseIdRef = useRef<VibeReleaseId | null>(null);
   const [autoTaggingBoard, setAutoTaggingBoard] = useState(false);
+  const [boardSteerOpen, setBoardSteerOpen] = useState(false);
+  const [stoppingBoardSteer, setStoppingBoardSteer] = useState(false);
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
   const [customAgentsInput, setCustomAgentsInput] = useState("");
   const [customAgentsError, setCustomAgentsError] = useState<string | null>(null);
@@ -4078,6 +4088,69 @@ export function VibeBoardPage({
     [environmentId, projectId],
   );
   const projectThreads = useThreadShellsForProjectRefs(projectRefs);
+  const snapshotSteering = snapshot?.steering ?? null;
+  const steeringThread = useMemo(() => {
+    if (!snapshotSteering) return null;
+    return projectThreads.find((thread) => thread.id === snapshotSteering.threadId) ?? null;
+  }, [projectThreads, snapshotSteering]);
+  const boardSteeringActive = useNowMinuteValue(
+    () =>
+      resolveEffectiveBoardSteering({
+        snapshotSteering,
+        threadShell: steeringThread,
+        nowMs: Date.now(),
+      })?.active ?? false,
+  );
+  const boardSteering = useMemo(
+    () => (snapshotSteering ? { ...snapshotSteering, active: boardSteeringActive } : null),
+    [boardSteeringActive, snapshotSteering],
+  );
+  useEffect(() => {
+    if (!boardSteeringActive) {
+      setStoppingBoardSteer(false);
+    }
+  }, [boardSteeringActive]);
+  const handleSteerBoard = useCallback(
+    async (prompt: string): Promise<VibeBoardSteerOutcome> => {
+      const result = await steerBoard({
+        environmentId,
+        input: { projectId, prompt },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return {
+          ok: false,
+          error:
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not start board steering.",
+        };
+      }
+      return { ok: true, steering: result.value.steering };
+    },
+    [environmentId, projectId, steerBoard],
+  );
+  const handleStopBoardSteer = useCallback(async () => {
+    if (!boardSteering?.active || stoppingBoardSteer) return;
+    setStoppingBoardSteer(true);
+    const result = await interruptThreadTurn({
+      environmentId,
+      input: steeringThread
+        ? buildThreadTurnInterruptInput(steeringThread)
+        : { threadId: boardSteering.threadId },
+    });
+    if (result._tag === "Failure") {
+      setStoppingBoardSteer(false);
+      if (!isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not stop board steering",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    }
+  }, [boardSteering, environmentId, interruptThreadTurn, steeringThread, stoppingBoardSteer]);
   const autoTagRunning = useNowMinuteValue(() => {
     const nowMs = Date.now();
     return projectThreads.some(
@@ -4628,7 +4701,7 @@ export function VibeBoardPage({
                       <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
                         {activeTagFilterCount}
                       </span>
-                    ) : boardTerminalWorking ? (
+                    ) : boardTerminalWorking || boardSteeringActive ? (
                       <span
                         aria-hidden="true"
                         className="size-1.5 shrink-0 rounded-full bg-sky-500"
@@ -4755,6 +4828,29 @@ export function VibeBoardPage({
                       </TooltipPopup>
                     </Tooltip>
                   ) : null}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={boardSteeringActive ? "secondary" : "outline"}
+                    data-testid="vibe-board-steer-button"
+                    aria-label={
+                      boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                    }
+                    className={cn(
+                      "max-md:hidden gap-1.5",
+                      boardSteeringActive
+                        ? cn(
+                            VIBE_TOPBAR_ACTION_BASE_CLASS,
+                            "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
+                          )
+                        : VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
+                    )}
+                    onClick={() => setBoardSteerOpen(true)}
+                  >
+                    <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Steer</span>
+                  </Button>
 
                   <Button
                     type="button"
@@ -5003,40 +5099,57 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+              {hasAnyBoardTags ||
+              activeTagFilterCount > 0 ||
+              (boardSteering && !boardSteering.active) ? (
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    ref={desktopFilterToggleRef}
-                    type="button"
-                    data-testid="vibe-board-filter-toggle"
-                    aria-expanded={desktopFilterOpen}
-                    aria-controls="vibe-board-tag-filters"
-                    onClick={() => setDesktopFilterOpen((prev) => !prev)}
-                    className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                      desktopFilterOpen || activeTagFilterCount > 0
-                        ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                        : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
-                    )}
-                  >
-                    <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>Filter</span>
-                    {activeTagFilterCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {activeTagFilterCount}
-                      </span>
-                    ) : null}
-                    <ChevronDownIcon
+                  <VibeBoardSteeringChatLink
+                    environmentId={environmentId}
+                    steering={boardSteering}
+                  />
+                  {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                    <button
+                      ref={desktopFilterToggleRef}
+                      type="button"
+                      data-testid="vibe-board-filter-toggle"
+                      aria-expanded={desktopFilterOpen}
+                      aria-controls="vibe-board-tag-filters"
+                      onClick={() => setDesktopFilterOpen((prev) => !prev)}
                       className={cn(
-                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                        desktopFilterOpen && "rotate-180",
+                        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                        desktopFilterOpen || activeTagFilterCount > 0
+                          ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                          : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
                       )}
-                      aria-hidden="true"
-                    />
-                  </button>
+                    >
+                      <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Filter</span>
+                      {activeTagFilterCount > 0 ? (
+                        <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                          {activeTagFilterCount}
+                        </span>
+                      ) : null}
+                      <ChevronDownIcon
+                        className={cn(
+                          "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                          desktopFilterOpen && "rotate-180",
+                        )}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          {board ? (
+            <VibeBoardSteeringStrip
+              environmentId={environmentId}
+              steering={boardSteering}
+              stopping={stoppingBoardSteer}
+              onStop={() => void handleStopBoardSteer()}
+            />
           ) : null}
 
           {/* Collapsible mobile secondary controls drawer (progressive disclosure for Filter, Auto-tag, Project scripts/Git, and Host vitals) */}
@@ -5048,6 +5161,31 @@ export function VibeBoardPage({
               className="flex min-w-0 shrink-0 flex-col gap-2.5 border-b border-border/70 bg-muted/25 px-3 py-2.5 md:hidden"
             >
               <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={boardSteeringActive ? "secondary" : "outline"}
+                  data-testid="vibe-board-mobile-steer-button"
+                  aria-label={
+                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                  }
+                  className={cn(
+                    "h-7 gap-1.5 px-2.5 text-xs",
+                    boardSteeringActive
+                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200"
+                      : TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                  )}
+                  onClick={() => {
+                    setMobileToolsOpen(false);
+                    setBoardSteerOpen(true);
+                  }}
+                >
+                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Steer</span>
+                </Button>
+
+                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
+
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <Button
                     type="button"
@@ -8410,6 +8548,17 @@ export function VibeBoardPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <VibeBoardSteerDialog
+        open={boardSteerOpen}
+        onOpenChange={setBoardSteerOpen}
+        environmentId={environmentId}
+        projectTitle={project?.title ?? "Vibe"}
+        steering={boardSteering}
+        stopping={stoppingBoardSteer}
+        onStop={() => void handleStopBoardSteer()}
+        onSteer={handleSteerBoard}
+      />
     </div>
   );
 }

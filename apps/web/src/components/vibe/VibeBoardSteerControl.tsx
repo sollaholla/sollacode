@@ -1,0 +1,569 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
+import {
+  VIBE_STEER_MESSAGE_MAX_LENGTH,
+  type EnvironmentId,
+  type VibeBoardSteeringState,
+} from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import {
+  CompassIcon,
+  ExternalLinkIcon,
+  MessageSquareIcon,
+  SendHorizontalIcon,
+  SquareIcon,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { flushSync } from "react-dom";
+
+import { cn } from "../../lib/utils";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogTitle,
+} from "../ui/dialog";
+
+export type VibeBoardSteerOutcome =
+  | { readonly ok: true; readonly steering: VibeBoardSteeringState }
+  | { readonly ok: false; readonly error: string };
+
+export type VibeBoardSteerHandler = (prompt: string) => Promise<VibeBoardSteerOutcome>;
+
+export interface VibeBoardSteeringThreadShell {
+  readonly archivedAt: string | null;
+  readonly session?:
+    | {
+        readonly status: string;
+        readonly activeTurnId?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly latestTurn?:
+    | {
+        readonly state?: string | null | undefined;
+        readonly startedAt?: string | null | undefined;
+        readonly completedAt?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly pendingWork?: { readonly state: string } | null | undefined;
+  readonly backgroundTasks?:
+    | {
+        readonly count: number;
+        readonly startedAt: string;
+        readonly lastActivityAt: string;
+      }
+    | null
+    | undefined;
+}
+
+const BOARD_STEER_SUGGESTIONS = [
+  "Clean up unneeded or outdated tickets",
+  "Reprioritize queued work by urgency",
+  "Merge duplicate tickets and refine briefs",
+] as const;
+
+/**
+ * Reconciles the server-persisted `snapshot.steering` state with the local live
+ * thread shell when available, so `"Steering"` clears immediately on completion,
+ * error, stop, or archive and lights up immediately on follow-up turns.
+ */
+export function resolveEffectiveBoardSteering(input: {
+  readonly snapshotSteering: VibeBoardSteeringState | null | undefined;
+  readonly threadShell: VibeBoardSteeringThreadShell | null | undefined;
+  readonly nowMs: number;
+}): VibeBoardSteeringState | null {
+  const base = input.snapshotSteering ?? null;
+  if (base === null) return null;
+  const shell = input.threadShell;
+  if (!shell) return base;
+
+  if (shell.archivedAt !== null) {
+    return base.active ? { ...base, active: false } : base;
+  }
+
+  if (isThreadWorking(shell, input.nowMs)) {
+    return base.active ? base : { ...base, active: true };
+  }
+
+  const sessionStatus = shell.session?.status;
+  const latestTurnState = shell.latestTurn?.state ?? null;
+  const hasTerminalShellState =
+    sessionStatus === "error" ||
+    sessionStatus === "stopped" ||
+    (sessionStatus === "ready" &&
+      (shell.latestTurn == null ||
+        (latestTurnState !== null && latestTurnState !== "running") ||
+        shell.latestTurn.completedAt != null)) ||
+    (latestTurnState !== null && latestTurnState !== "running");
+
+  if (hasTerminalShellState && base.active) {
+    return { ...base, active: false };
+  }
+  return base;
+}
+
+const COMPACT_STEERING_CHAT_LINK_CLASS =
+  "relative inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-sky-500/35 bg-sky-500/10 px-2 text-[11px] font-medium text-sky-800 transition-colors hover:bg-sky-500/18 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-200 dark:hover:bg-sky-400/20 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9";
+
+/**
+ * Slim status strip rendered below the Vibe board header while a board-level
+ * steering run is actively executing. Displays a clear `"Steering"` status
+ * indicator, prompt preview, clickable link to the steering chat for follow-ups,
+ * and an optional Stop control. Clears cleanly once steering finishes, errors,
+ * or stops.
+ */
+export function VibeBoardSteeringStrip({
+  environmentId,
+  steering,
+  stopping = false,
+  onStop,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly steering: VibeBoardSteeringState | null;
+  readonly stopping?: boolean | undefined;
+  readonly onStop?: (() => void) | undefined;
+  readonly className?: string | undefined;
+}) {
+  if (!steering?.active) return null;
+
+  const summary = steering.promptSummary?.trim() ?? "";
+
+  return (
+    <div
+      data-slot="vibe-board-steering-strip"
+      data-testid="vibe-board-steering-strip"
+      data-thread-id={steering.threadId}
+      className={cn(
+        "flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-sky-500/25 bg-sky-500/[0.06] px-3 py-1.5 md:px-5 dark:border-sky-400/25 dark:bg-sky-400/[0.08]",
+        className,
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <span
+          role="status"
+          aria-live="polite"
+          data-testid="vibe-board-steering-status"
+          className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-800 dark:border-sky-400/30 dark:bg-sky-400/18 dark:text-sky-200"
+        >
+          <span className="size-1.5 shrink-0 rounded-full bg-sky-500" aria-hidden="true" />
+          <span>Steering</span>
+        </span>
+        {summary.length > 0 ? (
+          <span title={summary} className="min-w-0 truncate text-xs text-foreground/85">
+            {summary}
+          </span>
+        ) : (
+          <span className="min-w-0 truncate text-xs text-muted-foreground">
+            Updating board tickets and priorities…
+          </span>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Link
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(scopeThreadRef(environmentId, steering.threadId))}
+          data-testid="vibe-board-steering-chat-link"
+          aria-label="Open steering chat"
+          className={COMPACT_STEERING_CHAT_LINK_CLASS}
+        >
+          <MessageSquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
+          <span>Steering chat</span>
+          <ExternalLinkIcon className="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
+        </Link>
+        {onStop ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={stopping}
+            aria-label="Stop board steering"
+            className="h-6 shrink-0 gap-1 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive dark:hover:text-rose-300"
+            onClick={onStop}
+          >
+            <SquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span>{stopping ? "Stopping…" : "Stop"}</span>
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact clickable link to the board's most recent steering chat when steering
+ * has finished, so the user can still jump directly back into the steering
+ * thread to add follow-up messages.
+ */
+export function VibeBoardSteeringChatLink({
+  environmentId,
+  steering,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly steering: VibeBoardSteeringState | null;
+  readonly className?: string | undefined;
+}) {
+  if (!steering || steering.active) return null;
+
+  return (
+    <Link
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(scopeThreadRef(environmentId, steering.threadId))}
+      data-testid="vibe-board-steering-chat-link"
+      aria-label="Open steering chat for follow-ups"
+      title={
+        steering.promptSummary
+          ? `Open steering chat: ${steering.promptSummary}`
+          : "Open steering chat for follow-ups"
+      }
+      className={cn(
+        "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/75 bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-ring dark:hover:text-sky-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+        className,
+      )}
+    >
+      <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
+      <span>Steering chat</span>
+      <ExternalLinkIcon className="size-2.5 shrink-0 opacity-65" aria-hidden="true" />
+    </Link>
+  );
+}
+
+/**
+ * Modal dialog triggered by the board-level Steer button. Lets the user submit
+ * a board-wide steering prompt, jump directly to an active or previous steering
+ * chat for follow-ups, or stop an active steering run.
+ */
+export function VibeBoardSteerDialog({
+  open,
+  onOpenChange,
+  environmentId,
+  projectTitle,
+  steering,
+  stopping = false,
+  onStop,
+  onSteer,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (nextOpen: boolean) => void;
+  readonly environmentId: EnvironmentId;
+  readonly projectTitle: string;
+  readonly steering: VibeBoardSteeringState | null;
+  readonly stopping?: boolean | undefined;
+  readonly onStop?: (() => void) | undefined;
+  readonly onSteer: VibeBoardSteerHandler;
+}) {
+  const baseId = useId();
+  const textareaId = `${baseId}-prompt`;
+  const hintId = `${baseId}-hint`;
+  const errorId = `${baseId}-error`;
+
+  const [draft, setDraft] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const onSteerRef = useRef(onSteer);
+  onSteerRef.current = onSteer;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setError(null);
+      if (!steering?.active) {
+        const frame = window.requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }
+    }
+    return undefined;
+  }, [open, steering?.active]);
+
+  const handleClose = useCallback(() => {
+    if (submittingRef.current) return;
+    setError(null);
+    onOpenChange(false);
+  }, [onOpenChange]);
+
+  const handleSubmit = useCallback(async () => {
+    if (submittingRef.current || steering?.active) return;
+    const trimmed = draftRef.current.trim();
+    if (trimmed.length === 0) return;
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError(null);
+
+    let outcome: VibeBoardSteerOutcome;
+    try {
+      outcome = await onSteerRef.current(trimmed);
+    } catch (caught) {
+      outcome = {
+        ok: false,
+        error:
+          caught instanceof Error && caught.message.trim().length > 0
+            ? caught.message
+            : "Could not start board steering.",
+      };
+    }
+
+    submittingRef.current = false;
+    if (!mountedRef.current) return;
+
+    if (!outcome.ok) {
+      flushSync(() => {
+        setSubmitting(false);
+        setError(outcome.error || "Could not start board steering.");
+      });
+      textareaRef.current?.focus();
+      return;
+    }
+
+    flushSync(() => {
+      setSubmitting(false);
+      setDraft("");
+      setError(null);
+    });
+    onOpenChange(false);
+  }, [onOpenChange, steering?.active]);
+
+  const trimmedEmpty = draft.trim().length === 0;
+  const isActive = Boolean(steering?.active);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === "Enter" &&
+      !event.nativeEvent.isComposing &&
+      (!event.shiftKey || event.metaKey || event.ctrlKey)
+    ) {
+      event.preventDefault();
+      if (!trimmedEmpty && !submitting) {
+        void handleSubmit();
+      }
+    }
+  };
+
+  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void handleSubmit();
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && submittingRef.current) return;
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <CompassIcon className="size-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <span>Steer {projectTitle} board</span>
+          </DialogTitle>
+          <DialogDescription>
+            Launch a dedicated steering chat with board management access to clean up outdated
+            tickets, reprioritize queued work, or audit board state.
+          </DialogDescription>
+        </DialogHeader>
+
+        {isActive && steering ? (
+          <>
+            <DialogPanel className="space-y-3">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-col gap-2 rounded-xl border border-sky-500/30 bg-sky-500/[0.07] p-3 dark:border-sky-400/30 dark:bg-sky-400/[0.08]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex h-5 items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+                    <span className="size-1.5 rounded-full bg-sky-500" aria-hidden="true" />
+                    <span>Steering</span>
+                  </span>
+                </div>
+                {steering.promptSummary ? (
+                  <p className="text-xs leading-relaxed text-foreground">
+                    {steering.promptSummary}
+                  </p>
+                ) : null}
+                <p className="text-xs text-muted-foreground">
+                  A board steering chat is actively running. Open it to inspect progress or send
+                  follow-up instructions.
+                </p>
+              </div>
+            </DialogPanel>
+            <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
+              {onStop ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={stopping}
+                  className="gap-1.5 text-destructive hover:border-destructive/45 hover:bg-destructive/10 hover:text-destructive"
+                  onClick={onStop}
+                >
+                  <SquareIcon className="size-3" aria-hidden="true" />
+                  <span>{stopping ? "Stopping…" : "Stop steering"}</span>
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" onClick={handleClose}>
+                  Close
+                </Button>
+                <Button
+                  size="sm"
+                  render={
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={buildThreadRouteParams(
+                        scopeThreadRef(environmentId, steering.threadId),
+                      )}
+                      data-testid="vibe-board-steer-dialog-chat-link"
+                      onClick={() => onOpenChange(false)}
+                    />
+                  }
+                >
+                  <MessageSquareIcon className="size-3.5" aria-hidden="true" />
+                  <span>Open steering chat</span>
+                  <ExternalLinkIcon className="size-3 opacity-75" aria-hidden="true" />
+                </Button>
+              </div>
+            </DialogFooter>
+          </>
+        ) : (
+          <form onSubmit={handleFormSubmit} className="flex min-h-0 flex-1 flex-col">
+            <DialogPanel className="space-y-3">
+              {steering ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/30 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      Previous steering chat
+                    </div>
+                    {steering.promptSummary ? (
+                      <div className="truncate text-xs text-foreground">
+                        {steering.promptSummary}
+                      </div>
+                    ) : null}
+                  </div>
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={buildThreadRouteParams(
+                      scopeThreadRef(environmentId, steering.threadId),
+                    )}
+                    data-testid="vibe-board-steer-dialog-chat-link"
+                    onClick={() => onOpenChange(false)}
+                    className={COMPACT_STEERING_CHAT_LINK_CLASS}
+                  >
+                    <MessageSquareIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    <span>Open steering chat</span>
+                    <ExternalLinkIcon className="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
+                  </Link>
+                </div>
+              ) : null}
+
+              <div className="space-y-1.5">
+                <label htmlFor={textareaId} className="block text-xs font-medium text-foreground">
+                  Board steering request
+                </label>
+                <textarea
+                  ref={textareaRef}
+                  id={textareaId}
+                  rows={4}
+                  maxLength={VIBE_STEER_MESSAGE_MAX_LENGTH}
+                  value={draft}
+                  disabled={submitting}
+                  placeholder="e.g., Clean up unneeded or outdated tickets, reprioritize queued work, or audit the board…"
+                  aria-invalid={error !== null ? true : undefined}
+                  aria-describedby={error ? errorId : hintId}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    if (error !== null) setError(null);
+                  }}
+                  onKeyDown={handleKeyDown}
+                  className="w-full resize-none rounded-lg border border-border/80 bg-background px-3 py-2 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-xs"
+                />
+                {error ? (
+                  <p id={errorId} role="alert" className="text-xs leading-snug text-destructive">
+                    {error}
+                  </p>
+                ) : (
+                  <p id={hintId} className="text-[11px] text-muted-foreground">
+                    Press Enter to start steering · Shift+Enter for a newline
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {BOARD_STEER_SUGGESTIONS.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setDraft(suggestion);
+                      setError(null);
+                      textareaRef.current?.focus();
+                    }}
+                    className="inline-flex h-6 items-center rounded-full border border-border/75 bg-muted/35 px-2.5 text-[11px] text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            </DialogPanel>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={submitting}
+                onClick={handleClose}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={submitting || trimmedEmpty}
+                className="gap-1.5"
+              >
+                <SendHorizontalIcon className="size-3.5" aria-hidden="true" />
+                <span>{submitting ? "Starting…" : "Start steering"}</span>
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

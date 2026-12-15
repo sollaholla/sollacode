@@ -298,6 +298,7 @@ export const RPC_REQUIRED_SCOPES = {
   // Board changes start, stop and steer agent chats in the project, the same
   // reach as dispatching orchestration commands.
   [WS_METHODS.vibeBoardUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeBoardSteer]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemMove]: AuthOrchestrationOperateScope,
