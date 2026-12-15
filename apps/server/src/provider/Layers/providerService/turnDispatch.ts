@@ -80,7 +80,10 @@ export function makeProviderTurnDispatch(
 ) {
   const {
     analytics,
+    registry,
     directory,
+    sharedBackendPoolManager,
+    resolveSharedBackendRoute,
     nowIso,
     withContextRecoveryLock,
     withLiveSteerLock,
@@ -210,6 +213,115 @@ export function makeProviderTurnDispatch(
         let metricProvider = "unknown";
         let metricModel = input.modelSelection?.model;
         return yield* Effect.gen(function* () {
+          // Shared Backend turn dispatch: when `chatMode === "shared-backend"`
+          // and this thread is eligible, submit directly to the pool manager
+          // without launching a dedicated per-chat provider process.
+          if (sharedBackendPoolManager !== undefined) {
+            const currentBinding = Option.getOrUndefined(
+              yield* directory.getBinding(input.threadId),
+            );
+            const candidateInstanceId =
+              input.modelSelection?.instanceId ?? currentBinding?.providerInstanceId;
+            if (candidateInstanceId !== undefined) {
+              const instanceInfoOpt = yield* registry
+                .getInstanceInfo(candidateInstanceId)
+                .pipe(Effect.option);
+              if (Option.isSome(instanceInfoOpt)) {
+                const candidateDriver = instanceInfoOpt.value.driverKind;
+                const persistedCwd = readPersistedCwd(currentBinding?.runtimePayload);
+                const sharedRoute = yield* resolveSharedBackendRoute({
+                  threadId: input.threadId,
+                  instanceId: candidateInstanceId,
+                  driverKind: candidateDriver,
+                  runtimeMode: currentBinding?.runtimeMode ?? "full-access",
+                  interactionMode: input.interactionMode,
+                  modelSelection: input.modelSelection,
+                  cwd: persistedCwd,
+                  isSideChat: input.isSideChat,
+                  hasAttachments: input.attachments.length > 0,
+                  isStandaloneSlashCommand: McpProviderSession.isStandaloneSlashCommandInput(
+                    input.input,
+                  ),
+                  hasLiveSteerTarget: input.liveSteerTarget !== undefined,
+                  hasPendingContextRecovery: input.contextRecovery !== undefined,
+                });
+
+                if (sharedRoute?.decision.eligible) {
+                  metricProvider = candidateDriver;
+                  metricModel = sharedRoute.effectiveModelSelection.model;
+                  yield* sendOptions?.beforeNativeDispatch ?? Effect.void;
+                  const admittedSessionGeneration =
+                    readSessionGeneration(currentBinding?.runtimePayload) ?? null;
+                  yield* Effect.sync(() =>
+                    sendOptions?.onNativeDispatchRoute?.({
+                      providerInstanceId: candidateInstanceId,
+                      sessionGeneration: admittedSessionGeneration,
+                      messageDeliveryReceipts: false,
+                    }),
+                  );
+                  const submitted = yield* sharedBackendPoolManager
+                    .submitTurn({
+                      ...sharedRoute.routingInput,
+                      prompt: input.input ?? "",
+                      ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProviderAdapterRequestError({
+                            provider: candidateDriver,
+                            method: "sharedBackend/submitTurn",
+                            detail: cause.message,
+                            cause,
+                          }),
+                      ),
+                    );
+                  if (acknowledgeNativeDispatch !== undefined) {
+                    yield* acknowledgeNativeDispatch;
+                  }
+                  yield* directory
+                    .upsert({
+                      threadId: input.threadId,
+                      provider: candidateDriver,
+                      providerInstanceId: candidateInstanceId,
+                      runtimeMode: sharedRoute.routingInput.runtimeMode,
+                      status: "running",
+                      // Never persist a shared pool session ID as resumeCursor.
+                      resumeCursor: null,
+                      runtimePayload: {
+                        cwd: sharedRoute.routingInput.workingDirectory,
+                        model: sharedRoute.effectiveModelSelection.model,
+                        modelSelection: sharedRoute.effectiveModelSelection,
+                        activeTurnId: submitted.turnId,
+                        lastRuntimeEvent: "sharedBackend.submitTurn",
+                        lastRuntimeEventAt: yield* nowIso,
+                        sharedBackend: true,
+                      },
+                    })
+                    .pipe(Effect.ignore);
+                  yield* analytics
+                    .record("provider.turn.sent", {
+                      provider: candidateDriver,
+                      model: sharedRoute.effectiveModelSelection.model,
+                      interactionMode: input.interactionMode,
+                      attachmentCount: input.attachments.length,
+                      hasInput: typeof input.input === "string" && input.input.trim().length > 0,
+                    })
+                    .pipe(Effect.ignore);
+                  return {
+                    threadId: submitted.threadId,
+                    turnId: submitted.turnId,
+                  };
+                } else if (yield* sharedBackendPoolManager.hasThread(input.threadId)) {
+                  // Thread was previously on Shared Backend and is now ineligible
+                  // (for example, chatMode switched back to "standard"): detach its
+                  // virtual shared session cleanly and continue on a dedicated session.
+                  yield* sharedBackendPoolManager.stopThread(input.threadId);
+                }
+              }
+            }
+          }
+
           const routed = yield* resolveRoutableSession({
             threadId: input.threadId,
             operation: "ProviderService.sendTurn",

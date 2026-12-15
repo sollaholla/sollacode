@@ -15,6 +15,7 @@ export type McpCapability =
   | "contacts"
   | "history"
   | "preview"
+  | "shared-backend-mux"
   | "terminals"
   | "vibe"
   | "vm";

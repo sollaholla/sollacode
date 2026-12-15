@@ -48,6 +48,14 @@ export const VIBE_DEPLOY_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.Mc
   "terminals",
 ];
 
+/**
+ * Exclusive capability set issued to a Shared Backend pool's primary session.
+ * Grants access ONLY to `mux_*` tools bound to that exact pool and denies all
+ * regular chat/Vibe/preview/workspace MCP tools.
+ */
+export const SHARED_BACKEND_MUX_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> =
+  ["shared-backend-mux"];
+
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;

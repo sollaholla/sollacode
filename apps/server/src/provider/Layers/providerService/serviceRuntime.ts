@@ -15,14 +15,17 @@ import {
 import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
 import {
   type MessageId,
+  type ModelAccessPolicy,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderInteractionMode,
   type ProviderPendingContextRecovery,
   type ProviderRuntimeEvent,
   type ProviderSendTurnInput,
   type ProviderSession,
   type ProviderTurnAdeInjection,
+  type RuntimeMode,
   type ThreadId,
   isVibeAdvisorThreadId,
   isVibeDeployThreadId,
@@ -75,6 +78,10 @@ import { SollaSkillsStore } from "../../sollaSkills.ts";
 import type { ProviderAdapterShape } from "../../Services/ProviderAdapter.ts";
 import * as ProviderAdapterRegistry from "../../Services/ProviderAdapterRegistry.ts";
 import * as ProviderSessionDirectory from "../../Services/ProviderSessionDirectory.ts";
+import {
+  SharedBackendPoolManager,
+  type SharedBackendThreadRoutingInput,
+} from "../../sharedBackend/SharedBackendPoolManager.ts";
 import * as ProviderEventLoggers from "../ProviderEventLoggers.ts";
 import {
   correlateRuntimeEventWithInstance,
@@ -106,6 +113,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
 
   const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistry;
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+  const sharedBackendPoolManager = Option.getOrUndefined(
+    yield* Effect.serviceOption(SharedBackendPoolManager),
+  );
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
   const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
@@ -797,10 +807,139 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     () => reconcileInstanceSubscriptions,
   ).pipe(Effect.forkScoped);
 
+  if (sharedBackendPoolManager !== undefined) {
+    yield* Stream.runForEach(sharedBackendPoolManager.streamEvents, (event) =>
+      event.providerInstanceId === undefined
+        ? Effect.void
+        : processRuntimeEvent(
+            {
+              instanceId: event.providerInstanceId,
+              provider: event.provider,
+            },
+            event,
+          ),
+    ).pipe(Effect.forkScoped);
+  }
+
+  const resolveSharedBackendRoute = Effect.fn("ProviderService.resolveSharedBackendRoute")(
+    function* (input: {
+      readonly threadId: ThreadId;
+      readonly instanceId: ProviderInstanceId;
+      readonly driverKind: ProviderDriverKind;
+      readonly runtimeMode: RuntimeMode;
+      readonly interactionMode?: ProviderInteractionMode | undefined;
+      readonly modelSelection?: ModelSelection | undefined;
+      readonly cwd?: string | undefined;
+      readonly isSideChat?: boolean | undefined;
+      readonly hasAttachments?: boolean | undefined;
+      readonly isStandaloneSlashCommand?: boolean | undefined;
+      readonly hasLiveSteerTarget?: boolean | undefined;
+      readonly hasPendingContextRecovery?: boolean | undefined;
+    }) {
+      if (sharedBackendPoolManager === undefined) return undefined;
+
+      const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
+      const threadShell = Option.isSome(snapshotQuery)
+        ? Option.getOrUndefined(
+            yield* snapshotQuery.value
+              .getThreadShellById(input.threadId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+          )
+        : undefined;
+      const projectShell =
+        Option.isSome(snapshotQuery) && threadShell !== undefined
+          ? Option.getOrUndefined(
+              yield* snapshotQuery.value
+                .getProjectShellById(threadShell.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : undefined;
+
+      const owningVmAgent = yield* Option.match(yield* Effect.serviceOption(VmAgentStore), {
+        onNone: () => Effect.void,
+        onSome: (store) =>
+          resolveOwningVmAgent({
+            threadId: input.threadId,
+            getAgentByThreadId: store.getByThreadId,
+            getThreadShellById: (id) =>
+              Option.match(snapshotQuery, {
+                onNone: () => Effect.succeed(Option.none()),
+                onSome: (query) =>
+                  query.getThreadShellById(id).pipe(Effect.orElseSucceed(() => Option.none())),
+              }),
+          }).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          ),
+      });
+
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+      const threadModelPolicy: ModelAccessPolicy | undefined = Option.isSome(settingsOpt)
+        ? yield* settingsOpt.value.getSettings.pipe(
+            Effect.map((settings) => {
+              const direct = settings.threadModelPolicies[input.threadId];
+              if (direct !== undefined) return direct;
+              if (threadShell?.sideChatParentThreadId) {
+                return settings.threadModelPolicies[threadShell.sideChatParentThreadId];
+              }
+              return undefined;
+            }),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
+
+      const serverConfigOpt = yield* Effect.serviceOption(ServerConfig);
+      const fallbackAnchor = Option.isSome(serverConfigOpt)
+        ? serverConfigOpt.value.quickChatWorkspaceDir
+        : process.cwd();
+      const worktreePath = threadShell?.worktreePath ?? null;
+      const projectWorkspaceRoot = projectShell?.workspaceRoot ?? null;
+      const workingDirectory = worktreePath ?? input.cwd ?? projectWorkspaceRoot ?? fallbackAnchor;
+      const modelSelection = input.modelSelection ??
+        threadShell?.modelSelection ?? {
+          instanceId: input.instanceId,
+          model: "default",
+        };
+      const interactionMode =
+        input.interactionMode ?? threadShell?.interactionMode ?? ("default" as const);
+
+      const routingInput: SharedBackendThreadRoutingInput = {
+        threadId: input.threadId,
+        instanceId: input.instanceId,
+        driverKind: input.driverKind,
+        runtimeMode: input.runtimeMode,
+        interactionMode,
+        modelSelection,
+        projectId: threadShell?.projectId ?? null,
+        projectWorkspaceRoot,
+        worktreePath,
+        branch: threadShell?.branch ?? null,
+        workingDirectory,
+        isSideChat: input.isSideChat ?? threadShell?.isSideChat,
+        isDelegatedChat: input.threadId.startsWith("delegation-worker:"),
+        isVmAgent: owningVmAgent !== undefined,
+        vmAgentId: owningVmAgent?.vmAgentId ?? null,
+        threadModelPolicy,
+        hasAttachments: input.hasAttachments,
+        isStandaloneSlashCommand: input.isStandaloneSlashCommand,
+        hasLiveSteerTarget: input.hasLiveSteerTarget,
+        hasPendingContextRecovery: input.hasPendingContextRecovery,
+      };
+
+      const evaluated = yield* sharedBackendPoolManager.evaluateRoute(routingInput);
+      return {
+        ...evaluated,
+        routingInput,
+      } as const;
+    },
+  );
+
   return {
     analytics,
     registry,
     directory,
+    sharedBackendPoolManager,
+    resolveSharedBackendRoute,
     runtimeEventPubSub,
     nowIso,
     withContextRecoveryLock,
