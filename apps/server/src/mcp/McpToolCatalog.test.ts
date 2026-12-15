@@ -5,8 +5,10 @@ import { SOLLA_MCP_TOOL_NAMES } from "@t3tools/shared/sollaToolCall";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { Tool } from "effect/unstable/ai";
 import { describe, expect } from "vite-plus/test";
 
+import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "./McpServerInstructions.ts";
 import { DEFAULT_MCP_CAPABILITIES } from "./McpSessionRegistry.ts";
 import {
   buildSollaToolMentionContext,
@@ -15,6 +17,7 @@ import {
   mcpToolsForThreadScope,
   summarizeMcpToolDescription,
 } from "./McpToolCatalog.ts";
+import { VibeBoardTool } from "./toolkits/vibe/tools.ts";
 
 describe("McpToolCatalog", () => {
   it("explains Solla features and gives the agent the available tool for each", () => {
@@ -193,4 +196,19 @@ describe("McpToolCatalog", () => {
       expect(listAllCatalogMcpTools().map((tool) => tool.name)).toContain("preview_snapshot");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("describes preInstallDrainMinutes without claiming deploys restart Solla", () => {
+    const schema = Tool.getJsonSchema(VibeBoardTool) as {
+      readonly properties?: Record<string, { readonly description?: string }>;
+    };
+    const paramDescription = schema.properties?.preInstallDrainMinutes?.description ?? "";
+    const toolDescription = VibeBoardTool.description ?? "";
+
+    expect(paramDescription).toContain("before starting a deploy");
+    expect(paramDescription).not.toMatch(/restarts?\s+Solla/i);
+    expect(toolDescription).toContain("preInstallDrainMinutes");
+    expect(toolDescription).not.toMatch(/restarts?\s+Solla/i);
+    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).toContain("preInstallDrainMinutes");
+    expect(SOLLA_MCP_SERVER_INSTRUCTIONS).not.toMatch(/restarts?\s+Solla/i);
+  });
 });

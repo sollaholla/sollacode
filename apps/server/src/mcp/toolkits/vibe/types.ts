@@ -633,7 +633,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   preInstallDrainMinutes: Schema.optional(Schema.NullOr(VibePreInstallDrainMinutes)).annotate({
     description:
-      "For update_board: before a deploy restarts Solla, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host to finish. 0 (default) installs at once.",
+      "For update_board: before starting a deploy, wait up to 0 to 120 minutes for running Vibe background tasks and detached worker processes on this host to finish. 0 (default) starts deploys at once.",
   }),
   deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
     description:

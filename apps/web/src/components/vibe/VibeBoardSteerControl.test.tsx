@@ -281,6 +281,9 @@ describe("VibeBoardSteeringStrip & VibeBoardSteeringChatLink", () => {
     expect(followUpLink!.getAttribute("href")).toBe(
       `/${encodeURIComponent(ENV_ID)}/${encodeURIComponent(STEER_THREAD_ID)}`,
     );
+    expect(followUpLink!.className).toContain("h-7");
+    expect(followUpLink!.className).toContain("rounded-[10px]");
+    expect(followUpLink!.className).toContain("border-[var(--line-strong)]");
   });
 });
 

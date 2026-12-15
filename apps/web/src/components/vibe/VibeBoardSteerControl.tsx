@@ -244,7 +244,7 @@ export function VibeBoardSteeringChatLink({
           : "Open steering chat for follow-ups"
       }
       className={cn(
-        "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/75 bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-ring dark:hover:text-sky-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+        "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-ring dark:hover:text-sky-200 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
         className,
       )}
     >
