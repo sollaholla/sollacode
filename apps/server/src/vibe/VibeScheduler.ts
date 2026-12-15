@@ -62,6 +62,7 @@ import {
   isTerminalProviderRefusal,
   stripAgentStopToken,
 } from "@t3tools/shared/agentMode";
+import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import {
   classifyThreadPause,
@@ -328,9 +329,7 @@ const sameModelSelection = (left: ModelSelection, right: ModelSelection): boolea
 const describeModelSelection = (selection: ModelSelection): string => {
   const effort = selection.options?.find(
     (option) =>
-      (option.id === "reasoningEffort" ||
-        option.id === "effort" ||
-        option.id === "thinkingLevel") &&
+      (EFFORT_OPTION_DESCRIPTOR_IDS.includes(option.id) || option.id === "thinkingLevel") &&
       typeof option.value === "string" &&
       option.value.trim().length > 0,
   );
@@ -2073,20 +2072,6 @@ export const make = Effect.gen(function* () {
       if (lastSyncedModel.get(input.threadId) === key) {
         return false;
       }
-      lastSyncedModel.set(input.threadId, key);
-
-      const metaUpdated = yield* engine
-        .dispatch({
-          type: "thread.meta.update",
-          commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
-          threadId: input.threadId,
-          modelSelection: input.desiredModel,
-        })
-        .pipe(Effect.result);
-      if (metaUpdated._tag === "Failure") {
-        lastSyncedModel.delete(input.threadId);
-        return false;
-      }
 
       const description = describeModelSelection(input.desiredModel);
       const session = input.shell.session;
@@ -2099,6 +2084,10 @@ export const make = Effect.gen(function* () {
         (isPausedFailedSession(input.shell) || session?.status === "error");
 
       if (runningTurnId !== null || input.hasActivePrompt) {
+        // Dispatch the settings-update switch turn before updating thread
+        // metadata so ProviderCommandReactor observes the outgoing model and
+        // immediately interrupts/replaces the running turn without poisoning
+        // retry state if dispatch is temporarily deferred.
         const switchMessageId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}switch:${input.threadId}:${randomSuffix()}`,
         );
@@ -2131,6 +2120,15 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.result);
         }
         if (switched._tag === "Success" && switched.success) {
+          lastSyncedModel.set(input.threadId, key);
+          yield* engine
+            .dispatch({
+              type: "thread.meta.update",
+              commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
+              threadId: input.threadId,
+              modelSelection: input.desiredModel,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
           settleSeen.delete(input.threadId);
           yield* input
             .onSwitchDispatched(switchMessageId, switchText)
@@ -2143,6 +2141,22 @@ export const make = Effect.gen(function* () {
           );
           return true;
         }
+        lastSyncedModel.delete(input.threadId);
+        return false;
+      }
+
+      lastSyncedModel.set(input.threadId, key);
+      const metaUpdated = yield* engine
+        .dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
+          threadId: input.threadId,
+          modelSelection: input.desiredModel,
+        })
+        .pipe(Effect.result);
+      if (metaUpdated._tag === "Failure") {
+        lastSyncedModel.delete(input.threadId);
+        return false;
       }
 
       yield* note(input.item, `Updated ${input.roleLabel} model to ${description}.`);

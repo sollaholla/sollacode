@@ -288,7 +288,7 @@ describe("VibeItemRoleModelChip", () => {
     await view.unmount();
   });
 
-  it("opens the popover without bubbling clicks to the card and edits effort + resets overrides", async () => {
+  it("opens the popover without bubbling clicks to the card, stages resets until Apply, and shows immediate timing", async () => {
     const onParentClick = vi.fn();
     const onUpdateRoleModels = vi.fn(
       async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),
@@ -326,10 +326,11 @@ describe("VibeItemRoleModelChip", () => {
     );
     expect(editor).not.toBeNull();
     expect(editor?.textContent).toContain("2 overrides");
-    // Active working ticket shows clear apply-timing guidance
-    expect(
-      editor?.querySelector('[data-slot="vibe-ticket-role-models-timing"]')?.textContent,
-    ).toContain("Active role syncs immediately or on the next turn");
+    // Active working ticket clearly explains immediate active-builder switching (not next turn)
+    const timingText =
+      editor?.querySelector('[data-slot="vibe-ticket-role-models-timing"]')?.textContent ?? "";
+    expect(timingText).toContain("switches the active builder immediately");
+    expect(timingText).not.toContain("next turn");
 
     // Verify all 3 roles render with proper source tags
     const builderRow = editor?.querySelector('[data-role="builder"]');
@@ -345,7 +346,7 @@ describe("VibeItemRoleModelChip", () => {
       "Override",
     );
 
-    // One-click per-role reset clears only Builder
+    // Per-role Reset stages locally without dispatching until Apply is clicked
     const resetBuilderButton = editor?.querySelector<HTMLButtonElement>(
       'button[aria-label="Reset Builder to board default"]',
     );
@@ -353,11 +354,26 @@ describe("VibeItemRoleModelChip", () => {
     await act(async () => {
       resetBuilderButton?.click();
     });
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
+    expect(builderRow?.getAttribute("data-dirty")).toBe("true");
+    expect(builderRow?.querySelector('[data-slot="vibe-ticket-role-source"]')?.textContent).toBe(
+      "Board default",
+    );
+
+    // Clicking Builder row Apply commits only Builder reset
+    const applyBuilderButton = editor?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Apply Builder changes"]',
+    );
+    expect(applyBuilderButton).not.toBeNull();
+    await act(async () => {
+      applyBuilderButton?.click();
+    });
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(1);
     expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
       builderModelSelection: null,
     });
 
-    // One-click Reset all clears Builder, Reviewer, and Advisor
+    // Reset all stages clearing all saved overrides until Apply all is clicked
     const resetAllButton = editor?.querySelector<HTMLButtonElement>(
       'button[aria-label="Reset all role models to board default"]',
     );
@@ -365,20 +381,127 @@ describe("VibeItemRoleModelChip", () => {
     await act(async () => {
       resetAllButton?.click();
     });
-    expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(1);
+    const applyAllButton = editor?.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    expect(applyAllButton).not.toBeNull();
+    expect(applyAllButton?.textContent).toContain("Apply all");
+
+    await act(async () => {
+      applyAllButton?.click();
+    });
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(2);
+    expect(onUpdateRoleModels).toHaveBeenLastCalledWith(item.itemId, {
       builderModelSelection: null,
-      reviewerModelSelection: null,
       advisorModelSelection: null,
     });
 
     await view.unmount();
   });
 
-  it("changes reasoning effort via TraitsPicker and surfaces save errors inline", async () => {
+  it("stages model and effort changes locally and commits a single atomic update on Apply", async () => {
+    const onUpdateRoleModels = vi.fn(
+      async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),
+    );
+    const config = makeConfig({ onUpdateRoleModels });
+    const item = makeItem({ status: "working" });
+
+    const view = await renderChip({ item, config, variant: "card" });
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-model-chip"]',
+    );
+    await act(async () => {
+      chip?.click();
+    });
+
+    // 1. Change Builder model to Claude Work -> Claude Opus 4.6
+    const builderModelTrigger = document.body.querySelector<HTMLButtonElement>(
+      `button[aria-label="Builder model for ${item.title}"]`,
+    );
+    expect(builderModelTrigger).not.toBeNull();
+    await act(async () => {
+      builderModelTrigger?.click();
+    });
+
+    const claudeTab = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.getAttribute("aria-label") === "Claude Work",
+    );
+    expect(claudeTab).toBeDefined();
+    await act(async () => {
+      claudeTab?.click();
+    });
+
+    const opusOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find(
+      (option) =>
+        option.textContent?.includes("Opus 4.6") || option.textContent?.includes("Claude Opus 4.6"),
+    );
+    expect(opusOption).toBeDefined();
+    await act(async () => {
+      opusOption?.click();
+    });
+
+    // No update dispatched yet; outer chip still displays committed board default
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
+    expect(chip?.dataset.overridden).toBe("false");
+    expect(chip?.textContent).toContain("GPT-5.4 (Med)");
+
+    // 2. Also change Builder reasoning effort to Max before clicking Apply
+    const builderRow = document.body.querySelector<HTMLElement>('[data-role="builder"]');
+    expect(builderRow?.getAttribute("data-dirty")).toBe("true");
+    const effortTrigger = Array.from(builderRow?.querySelectorAll("button") ?? []).find((button) =>
+      button.textContent?.includes("High"),
+    );
+    expect(effortTrigger).toBeDefined();
+    await act(async () => {
+      effortTrigger?.click();
+    });
+
+    const maxOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find((el) => el.textContent?.includes("Max"));
+    expect(maxOption).toBeDefined();
+    await act(async () => {
+      maxOption?.click();
+    });
+
+    // Still zero intermediate updates!
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
+    const actionsBar = document.body.querySelector<HTMLElement>(
+      '[data-slot="vibe-ticket-role-models-actions"]',
+    );
+    expect(actionsBar?.textContent).toContain("1 role modified");
+
+    // 3. Click Apply -> single atomic update carrying BOTH new model and Max effort
+    const applyButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    expect(applyButton).not.toBeNull();
+    await act(async () => {
+      applyButton?.click();
+    });
+
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(1);
+    expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
+      builderModelSelection: {
+        instanceId: claudeWorkInstanceId,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "max" }],
+      },
+    });
+    // Dirty state clears after successful commit
+    expect(document.body.querySelector('[data-slot="vibe-ticket-role-models-actions"]')).toBeNull();
+
+    await view.unmount();
+  });
+
+  it("reverts unsaved draft edits without dispatching and preserves drafts on save error for retry", async () => {
     const onUpdateRoleModels = vi
       .fn<VibeItemRoleModelConfig["onUpdateRoleModels"]>()
-      .mockResolvedValueOnce({ ok: true })
-      .mockResolvedValueOnce({ ok: false, error: "Server rejected update." });
+      .mockResolvedValueOnce({ ok: false, error: "Server rejected update." })
+      .mockResolvedValueOnce({ ok: true });
     const config = makeConfig({ onUpdateRoleModels });
     const item = makeItem();
 
@@ -400,30 +523,38 @@ describe("VibeItemRoleModelChip", () => {
     );
     expect(effortTrigger).toBeDefined();
 
+    // Stage High effort
     await act(async () => {
       effortTrigger?.click();
     });
-
     const highOption = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
     ).find((el) => el.textContent?.includes("High"));
     expect(highOption).toBeDefined();
-
     await act(async () => {
       highOption?.click();
     });
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
 
-    expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
-      builderModelSelection: {
-        instanceId: codexInstanceId,
-        model: "gpt-5.4",
-        options: [{ id: "reasoningEffort", value: "high" }],
-      },
-    });
-
-    // Trigger a second effort change that fails -> inline alert renders
+    // Revert discards staged change without dispatching
+    const revertButton = document.body.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revert unsaved role model changes"]',
+    );
+    expect(revertButton).not.toBeNull();
     await act(async () => {
-      effortTrigger?.click();
+      revertButton?.click();
+    });
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
+    expect(builderRow?.getAttribute("data-dirty")).toBe("false");
+    expect(document.body.querySelector('[data-slot="vibe-ticket-role-models-actions"]')).toBeNull();
+
+    // Stage Low effort and click Apply -> first attempt fails and preserves draft + shows alert
+    const resetEffortTrigger = Array.from(builderRow?.querySelectorAll("button") ?? []).find(
+      (button) => button.textContent?.includes("Medium"),
+    );
+    expect(resetEffortTrigger).toBeDefined();
+    await act(async () => {
+      resetEffortTrigger?.click();
     });
     const lowOption = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
@@ -433,13 +564,41 @@ describe("VibeItemRoleModelChip", () => {
       lowOption?.click();
     });
 
+    const applyButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    expect(applyButton).not.toBeNull();
+    await act(async () => {
+      applyButton?.click();
+    });
+
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(1);
+    expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
+      builderModelSelection: {
+        instanceId: codexInstanceId,
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      },
+    });
     const alert = document.body.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Server rejected update.");
+    // Draft is preserved so user can immediately retry Apply
+    expect(builderRow?.getAttribute("data-dirty")).toBe("true");
+    const retryApplyButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    expect(retryApplyButton).not.toBeNull();
+    await act(async () => {
+      retryApplyButton?.click();
+    });
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    expect(builderRow?.getAttribute("data-dirty")).toBe("false");
 
     await view.unmount();
   });
 
-  it("opens as a bottom sheet on mobile viewports and keeps the compact chip proportional", async () => {
+  it("opens as a bottom sheet on mobile viewports and keeps compact chip and Apply/Revert controls proportional", async () => {
     Object.defineProperty(window, "matchMedia", {
       writable: true,
       configurable: true,
@@ -480,10 +639,67 @@ describe("VibeItemRoleModelChip", () => {
       sheetPopup?.querySelector('[data-slot="vibe-ticket-role-models-editor"]'),
     ).not.toBeNull();
 
+    // Stage an effort edit inside the mobile sheet and check Apply/Revert stay compact
+    const builderRow = sheetPopup?.querySelector<HTMLElement>('[data-role="builder"]');
+    const effortTrigger = Array.from(builderRow?.querySelectorAll("button") ?? []).find((button) =>
+      button.textContent?.includes("Medium"),
+    );
+    await act(async () => {
+      effortTrigger?.click();
+    });
+    const highOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find((el) => el.textContent?.includes("High"));
+    await act(async () => {
+      highOption?.click();
+    });
+
+    const rowRevert = builderRow?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revert Builder changes"]',
+    );
+    const rowApply = builderRow?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Apply Builder changes"]',
+    );
+    expect(rowRevert?.className).toContain("h-5.5");
+    expect(rowRevert?.className).toContain("sm:h-5.5");
+    expect(rowRevert?.className).toContain("text-[10px]");
+    expect(rowRevert?.className).toContain("sm:text-[10px]");
+    expect(rowRevert?.className).toContain("leading-none");
+    expect(rowRevert?.className).not.toMatch(/\bsm:text-sm\b/);
+    expect(rowApply?.className).toContain("h-5.5");
+    expect(rowApply?.className).toContain("sm:h-5.5");
+    expect(rowApply?.className).toContain("text-[10px]");
+    expect(rowApply?.className).toContain("sm:text-[10px]");
+    expect(rowApply?.className).toContain("leading-none");
+    expect(rowApply?.className).not.toMatch(/\bsm:text-sm\b/);
+
+    const mobileApply = sheetPopup?.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    const mobileRevert = sheetPopup?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revert unsaved role model changes"]',
+    );
+    expect(mobileApply?.className).toContain("h-6");
+    expect(mobileApply?.className).toContain("sm:h-6");
+    expect(mobileApply?.className).toContain("text-[11px]");
+    expect(mobileApply?.className).toContain("sm:text-[11px]");
+    expect(mobileApply?.className).toContain("leading-none");
+    expect(mobileApply?.className).not.toMatch(/\bsm:text-sm\b/);
+    expect(mobileApply?.className).not.toContain("h-11");
+    expect(mobileApply?.className).not.toContain("min-h-11");
+    expect(mobileRevert?.className).toContain("h-6");
+    expect(mobileRevert?.className).toContain("sm:h-6");
+    expect(mobileRevert?.className).toContain("text-[11px]");
+    expect(mobileRevert?.className).toContain("sm:text-[11px]");
+    expect(mobileRevert?.className).toContain("leading-none");
+    expect(mobileRevert?.className).not.toMatch(/\bsm:text-sm\b/);
+    expect(mobileRevert?.className).not.toContain("h-11");
+    expect(mobileRevert?.className).not.toContain("min-h-11");
+
     await view.unmount();
   });
 
-  it("allows overriding provider/account and model for a role via ProviderModelPicker", async () => {
+  it("allows staging overrides across multiple roles and committing atomically with Apply all", async () => {
     const onUpdateRoleModels = vi.fn(
       async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),
     );
@@ -498,7 +714,22 @@ describe("VibeItemRoleModelChip", () => {
       chip?.click();
     });
 
-    // Open Reviewer's ProviderModelPicker and pick Claude Work -> Claude Opus 4.6
+    // Stage Builder effort change -> High
+    const builderRow = document.body.querySelector<HTMLElement>('[data-role="builder"]');
+    const builderEffort = Array.from(builderRow?.querySelectorAll("button") ?? []).find((button) =>
+      button.textContent?.includes("Medium"),
+    );
+    await act(async () => {
+      builderEffort?.click();
+    });
+    const highOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find((el) => el.textContent?.includes("High"));
+    await act(async () => {
+      highOption?.click();
+    });
+
+    // Also stage Reviewer's ProviderModelPicker -> Claude Work -> Claude Opus 4.6
     const reviewerModelTrigger = document.body.querySelector<HTMLButtonElement>(
       `button[aria-label="Reviewer model for ${item.title}"]`,
     );
@@ -526,12 +757,75 @@ describe("VibeItemRoleModelChip", () => {
       opusOption?.click();
     });
 
+    // Zero calls before clicking Apply all
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
+    const applyAll = document.body.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-role-models-apply"]',
+    );
+    expect(applyAll?.textContent).toContain("Apply all");
+    await act(async () => {
+      applyAll?.click();
+    });
+
+    expect(onUpdateRoleModels).toHaveBeenCalledTimes(1);
     expect(onUpdateRoleModels).toHaveBeenCalledWith(item.itemId, {
+      builderModelSelection: {
+        instanceId: codexInstanceId,
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
       reviewerModelSelection: expect.objectContaining({
         instanceId: claudeWorkInstanceId,
         model: "claude-opus-4-6",
       }),
     });
+
+    await view.unmount();
+  });
+
+  it("discards unsaved draft edits when the popover is closed without applying", async () => {
+    const onUpdateRoleModels = vi.fn(
+      async (): Promise<VibeItemRoleModelUpdateOutcome> => ({ ok: true }),
+    );
+    const config = makeConfig({ onUpdateRoleModels });
+    const item = makeItem();
+
+    const view = await renderChip({ item, config, variant: "card" });
+    const chip = view.container.querySelector<HTMLButtonElement>(
+      '[data-slot="vibe-ticket-model-chip"]',
+    );
+    await act(async () => {
+      chip?.click();
+    });
+
+    // Stage an effort edit
+    const builderRow = document.body.querySelector<HTMLElement>('[data-role="builder"]');
+    const effortTrigger = Array.from(builderRow?.querySelectorAll("button") ?? []).find((button) =>
+      button.textContent?.includes("Medium"),
+    );
+    await act(async () => {
+      effortTrigger?.click();
+    });
+    const highOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    ).find((el) => el.textContent?.includes("High"));
+    await act(async () => {
+      highOption?.click();
+    });
+    expect(builderRow?.getAttribute("data-dirty")).toBe("true");
+
+    // Close popover by toggling trigger, then reopen -> draft was discarded cleanly
+    await act(async () => {
+      chip?.click();
+    });
+    await act(async () => {
+      chip?.click();
+    });
+
+    const reopenedBuilderRow = document.body.querySelector<HTMLElement>('[data-role="builder"]');
+    expect(reopenedBuilderRow?.getAttribute("data-dirty")).toBe("false");
+    expect(document.body.querySelector('[data-slot="vibe-ticket-role-models-actions"]')).toBeNull();
+    expect(onUpdateRoleModels).not.toHaveBeenCalled();
 
     await view.unmount();
   });

@@ -4,9 +4,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildVibeTicketRoleModelPatch,
   buildVibeTicketRoleResetAllPatch,
+  diffVibeTicketRoleModelDraft,
   formatVibeTicketRoleSourceTag,
   formatVibeTicketRoleUpdateTiming,
+  mergeVibeTicketRoleModelDraft,
   resolveVibeTicketRoleModels,
+  sameVibeTicketModelSelection,
   summarizeVibeTicketModelChip,
 } from "./vibeItemModels.ts";
 
@@ -177,11 +180,88 @@ describe("vibeItemModels", () => {
     });
 
     expect(formatVibeTicketRoleUpdateTiming("queued", null)).toBeNull();
-    expect(formatVibeTicketRoleUpdateTiming("working", null)).toContain("Active role syncs");
-    expect(formatVibeTicketRoleUpdateTiming("reviewing", null)).toContain("next round");
+    expect(formatVibeTicketRoleUpdateTiming("working", null)).toContain(
+      "switches the active builder immediately",
+    );
+    expect(formatVibeTicketRoleUpdateTiming("working", null)).not.toContain("next turn");
+    expect(formatVibeTicketRoleUpdateTiming("reviewing", null)).toContain(
+      "switches the active reviewer immediately",
+    );
     expect(formatVibeTicketRoleUpdateTiming("needs-you", "usage-limit")).toContain(
       "resumes this ticket automatically",
     );
     expect(formatVibeTicketRoleUpdateTiming("done", null)).toContain("future retry");
+  });
+
+  it("compares selections and computes minimal atomic draft diffs across model, effort, and reset edits", () => {
+    const base = sel("codex", "gpt-5.4", "medium");
+    const highEffort = sel("codex", "gpt-5.4", "high");
+    const claudeMax = sel("claude_work", "claude-opus-4-6", "max");
+
+    expect(sameVibeTicketModelSelection(null, undefined)).toBe(true);
+    expect(sameVibeTicketModelSelection(base, { ...base })).toBe(true);
+    expect(sameVibeTicketModelSelection(base, highEffort)).toBe(false);
+    expect(
+      sameVibeTicketModelSelection(
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "fastMode", value: true },
+          ],
+        },
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+          options: [
+            { id: "fastMode", value: true },
+            { id: "reasoningEffort", value: "high" },
+          ],
+        },
+      ),
+    ).toBe(true);
+
+    const saved = {
+      builderModelSelection: base,
+      reviewerModelSelection: null,
+      advisorModelSelection: null,
+    };
+
+    // Editing back to the saved value clears dirtiness
+    expect(diffVibeTicketRoleModelDraft(saved, { builderModelSelection: { ...base } })).toEqual({
+      patch: {},
+      dirtyRoles: [],
+      dirtyCount: 0,
+      isDirty: false,
+    });
+
+    // Changing Builder model/effort and enabling Advisor produces a single atomic patch
+    const staged = {
+      builderModelSelection: claudeMax,
+      advisorModelSelection: highEffort,
+    };
+    expect(mergeVibeTicketRoleModelDraft(saved, staged)).toEqual({
+      builderModelSelection: claudeMax,
+      reviewerModelSelection: null,
+      advisorModelSelection: highEffort,
+    });
+    expect(diffVibeTicketRoleModelDraft(saved, staged)).toEqual({
+      patch: {
+        builderModelSelection: claudeMax,
+        advisorModelSelection: highEffort,
+      },
+      dirtyRoles: ["builder", "advisor"],
+      dirtyCount: 2,
+      isDirty: true,
+    });
+
+    // Resetting all roles only includes roles that were actually saved as overridden
+    expect(diffVibeTicketRoleModelDraft(saved, buildVibeTicketRoleResetAllPatch())).toEqual({
+      patch: { builderModelSelection: null },
+      dirtyRoles: ["builder"],
+      dirtyCount: 1,
+      isDirty: true,
+    });
   });
 });

@@ -26,6 +26,7 @@ function PopoverPopup({
   alignOffset = 0,
   tooltipStyle = false,
   anchor,
+  keepMounted,
   ...props
 }: PopoverPrimitive.Popup.Props & {
   viewportClassName?: string;
@@ -35,6 +36,7 @@ function PopoverPopup({
   alignOffset?: PopoverPrimitive.Positioner.Props["alignOffset"];
   tooltipStyle?: boolean;
   anchor?: PopoverPrimitive.Positioner.Props["anchor"];
+  keepMounted?: PopoverPrimitive.Portal.Props["keepMounted"];
 }) {
   return (
     // Avoid Base UI's Popover.Viewport here: it is only for detached
@@ -42,7 +44,7 @@ function PopoverPopup({
     // to the popup's initial open dimensions, preventing in-place content
     // switches (e.g. Usage -> Claude accounts, inline confirmations) from
     // resizing cleanly with Floating UI's ResizeObserver.
-    <PopoverPrimitive.Portal>
+    <PopoverPrimitive.Portal keepMounted={keepMounted}>
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}

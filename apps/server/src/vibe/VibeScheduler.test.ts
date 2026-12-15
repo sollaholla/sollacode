@@ -18358,6 +18358,7 @@ describe("inline item steering (steerItem)", () => {
         });
 
         // Update both Builder and Reviewer overrides while the item is actively working.
+        const commandsBeforeUpdate = world.commands.length;
         yield* boards.updateItem({
           itemId: item.itemId,
           builderModelSelection: ticketOverrideA,
@@ -18365,24 +18366,45 @@ describe("inline item steering (steerItem)", () => {
         });
         yield* scheduler.drain;
 
-        // Active builder chat is updated to ticketOverrideA.
-        const metaUpdate = world.commands.findLast(
+        // Active builder chat is immediately switched via guarded Settings updated turn
+        // before thread metadata is synced to ticketOverrideA.
+        const switchCommands = world.commands.slice(commandsBeforeUpdate);
+        const switchTurnIndex = switchCommands.findIndex(
+          (command) =>
+            command.type === "thread.turn.start" && command.threadId === working.workerThreadId,
+        );
+        const metaUpdateIndex = switchCommands.findIndex(
           (command) =>
             command.type === "thread.meta.update" && command.threadId === working.workerThreadId,
         );
+        assert.isTrue(switchTurnIndex >= 0);
+        assert.isTrue(metaUpdateIndex > switchTurnIndex);
+
+        const switchTurn = switchCommands[switchTurnIndex];
+        assert.ok(switchTurn && switchTurn.type === "thread.turn.start");
+        assert.strictEqual(switchTurn.expectedActiveTurnId, activeTurnId);
+        assert.deepStrictEqual(switchTurn.modelSelection, ticketOverrideA);
+        assert.include(
+          switchTurn.message.text,
+          "Settings updated: claude-opus-4-6 with medium effort",
+        );
+
+        const metaUpdate = switchCommands[metaUpdateIndex];
         assert.ok(metaUpdate && metaUpdate.type === "thread.meta.update");
         assert.deepStrictEqual(metaUpdate.modelSelection, ticketOverrideA);
 
         const detailAfterUpdate = yield* boards.itemDetail(item.itemId);
-        assert.isTrue(
-          detailAfterUpdate.notes.some((entry) =>
-            entry.text.includes("Updated ticket role models"),
-          ),
+        const updateNote = detailAfterUpdate.notes.find((entry) =>
+          entry.text.includes("Updated ticket role models"),
         );
+        assert.ok(updateNote);
+        assert.include(updateNote.text, "switching active builder immediately");
+        assert.notInclude(updateNote.text, "next turn");
 
         // Simulate Builder hitting usage limit -> needs-you.
         const afterSwitch = yield* getItem(item.itemId);
         assert.ok(afterSwitch.promptMessageId);
+        assert.strictEqual(afterSwitch.promptMessageId, switchTurn.message.messageId);
         yield* settleTurn(world, {
           threadId: working.workerThreadId,
           messageId: afterSwitch.promptMessageId,
@@ -18428,6 +18450,180 @@ describe("inline item steering (steerItem)", () => {
         assert.strictEqual(retried.status, "queued");
         assert.deepStrictEqual(retried.builderModelSelection, ticketOverrideB);
         assert.deepStrictEqual(retried.reviewerModelSelection, ticketReviewerOverride);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "immediately switches an active builder on effort-only edits, resets to board default, and retries cleanly when deferred",
+    () => {
+      const world = newWorld();
+      const boardBuilderMedium: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      };
+      const ticketBuilderHigh: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: boardBuilderMedium,
+          reviewerModelSelection: null,
+          advisorModelSelection: null,
+        });
+
+        const item = yield* startItem(world, "Effort switch test");
+        const working = yield* getItem(item.itemId);
+        assert.ok(working.workerThreadId);
+        assert.ok(working.promptMessageId);
+
+        const activeTurn1 = TurnId.make("turn-effort-1");
+        world.shells.set(working.workerThreadId, {
+          ...world.shells.get(working.workerThreadId)!,
+          session: {
+            threadId: working.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: activeTurn1,
+            lastError: null,
+            updatedAt: "2026-12-15T10:02:00.000Z",
+          } as never,
+        });
+
+        // 1. Effort-only change (medium -> high on same provider & model) switches immediately
+        const beforeEffortChange = world.commands.length;
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: ticketBuilderHigh,
+        });
+        yield* scheduler.drain;
+
+        const effortCommands = world.commands.slice(beforeEffortChange);
+        const effortSwitchTurn = effortCommands.find(
+          (command) =>
+            command.type === "thread.turn.start" && command.threadId === working.workerThreadId,
+        );
+        assert.ok(effortSwitchTurn && effortSwitchTurn.type === "thread.turn.start");
+        assert.strictEqual(effortSwitchTurn.expectedActiveTurnId, activeTurn1);
+        assert.deepStrictEqual(effortSwitchTurn.modelSelection, ticketBuilderHigh);
+        assert.include(effortSwitchTurn.message.text, "Settings updated: gpt-5.4 with high effort");
+
+        const afterEffortSwitch = yield* getItem(item.itemId);
+        assert.strictEqual(afterEffortSwitch.promptMessageId, effortSwitchTurn.message.messageId);
+
+        // 2. Resetting builder override back to null (board default medium) also switches immediately
+        const activeTurn2 = TurnId.make("turn-effort-2");
+        world.shells.set(working.workerThreadId, {
+          ...world.shells.get(working.workerThreadId)!,
+          session: {
+            threadId: working.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: activeTurn2,
+            lastError: null,
+            updatedAt: "2026-12-15T10:03:00.000Z",
+          } as never,
+        });
+
+        const beforeReset = world.commands.length;
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: null,
+        });
+        yield* scheduler.drain;
+
+        const resetCommands = world.commands.slice(beforeReset);
+        const resetSwitchTurn = resetCommands.find(
+          (command) =>
+            command.type === "thread.turn.start" && command.threadId === working.workerThreadId,
+        );
+        assert.ok(resetSwitchTurn && resetSwitchTurn.type === "thread.turn.start");
+        assert.strictEqual(resetSwitchTurn.expectedActiveTurnId, activeTurn2);
+        assert.deepStrictEqual(resetSwitchTurn.modelSelection, boardBuilderMedium);
+        assert.include(
+          resetSwitchTurn.message.text,
+          "Settings updated: gpt-5.4 with medium effort",
+        );
+
+        // 3. If a switch dispatch is transiently skipped (e.g. mergePriority during pending interrupts),
+        //    thread metadata must NOT be prematurely overwritten, and the switch lands once unblocked.
+        const store = yield* VibeStore;
+        const activeTurn3 = TurnId.make("turn-effort-3");
+        world.shells.set(working.workerThreadId, {
+          ...world.shells.get(working.workerThreadId)!,
+          session: {
+            threadId: working.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: activeTurn3,
+            lastError: null,
+            updatedAt: "2026-12-15T10:04:00.000Z",
+          } as never,
+        });
+        const currentForDefer = yield* getItem(item.itemId);
+        yield* store.saveItem({ ...currentForDefer, mergePriority: true });
+        const pendingInterruptThreadId = ThreadId.make("vibe-item:other-pending");
+        world.deferInterrupts.add(pendingInterruptThreadId);
+        yield* store.savePendingInterrupt({
+          projectId,
+          threadId: pendingInterruptThreadId,
+          commandId: CommandId.make("vibe-pause:pending-test"),
+          requestedAt: "2026-12-15T10:04:00.000Z",
+        });
+
+        const beforeDeferred = world.commands.length;
+        yield* boards.updateItem({
+          itemId: item.itemId,
+          builderModelSelection: ticketBuilderHigh,
+        });
+        yield* scheduler.drain;
+
+        // While deferred, neither turn.start nor premature meta.update was sent
+        const deferredCommands = world.commands.slice(beforeDeferred);
+        assert.strictEqual(
+          deferredCommands.filter((c) => "threadId" in c && c.threadId === working.workerThreadId)
+            .length,
+          0,
+        );
+        assert.deepStrictEqual(
+          world.shells.get(working.workerThreadId)?.modelSelection,
+          boardBuilderMedium,
+        );
+
+        // Once the pending interrupt clears, the next drain immediately executes the switch!
+        world.deferInterrupts.delete(pendingInterruptThreadId);
+        const pendingRows = yield* store.listPendingInterrupts(projectId);
+        for (const pending of pendingRows) {
+          yield* store.recordInterruptOutcome({
+            threadId: pending.threadId,
+            commandId: pending.commandId,
+            stopped: true,
+          });
+        }
+        yield* scheduler.drain;
+
+        const retriedSwitchTurn = world.commands
+          .slice(beforeDeferred)
+          .find(
+            (command) =>
+              command.type === "thread.turn.start" && command.threadId === working.workerThreadId,
+          );
+        assert.ok(retriedSwitchTurn && retriedSwitchTurn.type === "thread.turn.start");
+        assert.strictEqual(retriedSwitchTurn.expectedActiveTurnId, activeTurn3);
+        assert.deepStrictEqual(retriedSwitchTurn.modelSelection, ticketBuilderHigh);
+        assert.deepStrictEqual(
+          world.shells.get(working.workerThreadId)?.modelSelection,
+          ticketBuilderHigh,
+        );
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );

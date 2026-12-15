@@ -482,4 +482,57 @@ describe("RpcSessionFactory", () => {
       expect(sockets[0]?.readyState).toBe(TestWebSocket.CLOSED);
     }).pipe(Effect.provide(TestClock.layer())),
   );
+
+  it.effect("fails a foreground probe immediately when the socket disconnects mid-probe", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { factory, sockets } = yield* makeFactory();
+        const session = yield* factory.connect(PREPARED);
+        const readyFiber = yield* Effect.forkChild(session.ready);
+        const socket = yield* awaitSocket(sockets);
+        socket.open();
+        yield* completeInitialConfig(socket);
+        yield* Fiber.join(readyFiber);
+
+        const probeFiber = yield* Effect.forkChild(Effect.flip(session.probe));
+        yield* awaitRequest(socket, 1);
+
+        socket.close(1006, "network dropped");
+        const error = yield* Fiber.join(probeFiber);
+
+        expect(error).toBeInstanceOf(ConnectionTransientError);
+        expect(error).toMatchObject({
+          reason: "transport",
+        });
+      }),
+    ),
+  );
+
+  it.effect("does not deadlock when session.closed interrupts an in-flight foreground probe", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { factory, sockets } = yield* makeFactory();
+        const session = yield* factory.connect(PREPARED);
+        const readyFiber = yield* Effect.forkChild(session.ready);
+        const socket = yield* awaitSocket(sockets);
+        socket.open();
+        yield* completeInitialConfig(socket);
+        yield* Fiber.join(readyFiber);
+
+        const racedFiber = yield* Effect.forkChild(
+          Effect.flip(Effect.raceFirst(session.closed, session.probe)),
+        );
+        yield* awaitRequest(socket, 1);
+
+        socket.close(1006, "half-open socket reset on wakeup");
+        const error = yield* Fiber.join(racedFiber);
+
+        expect(error).toBeInstanceOf(ConnectionTransientError);
+        expect(error).toMatchObject({
+          reason: "transport",
+          message: "Test environment disconnected.",
+        });
+      }),
+    ),
+  );
 });

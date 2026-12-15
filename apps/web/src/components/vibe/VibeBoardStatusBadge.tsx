@@ -2,9 +2,23 @@ import {
   formatVibeBoardDisplayStatusTitle,
   type VibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
-import { CircleDashedIcon, CloudUploadIcon, PauseCircleIcon, PlayCircleIcon } from "lucide-react";
+import type { VibeGrade } from "@t3tools/contracts";
+import {
+  CircleDashedIcon,
+  CloudUploadIcon,
+  CompassIcon,
+  FolderIcon,
+  GitBranchIcon,
+  PauseCircleIcon,
+  PlayCircleIcon,
+  RocketIcon,
+} from "lucide-react";
+import { useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { TOOLBAR_CONTROL_OUTLINE_SURFACE } from "../ui/toolbar-control";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 interface VibeBoardStatusBadgeProps {
@@ -131,5 +145,200 @@ export function VibeBoardStatusBadge({
       </TooltipTrigger>
       <TooltipPopup>{description}</TooltipPopup>
     </Tooltip>
+  );
+}
+
+export interface VibeBoardStatusLightProps {
+  readonly status: VibeBoardDisplayStatus;
+  readonly open?: boolean | undefined;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+  readonly maxConcurrentAgents?: number | undefined;
+  readonly targetGrade?: VibeGrade | undefined;
+  readonly autoDequeue?: boolean | undefined;
+  readonly usesWorktrees?: boolean | undefined;
+  readonly boardSteeringActive?: boolean | undefined;
+  readonly failedDeployCount?: number | undefined;
+  readonly onOpenDeployments?: (() => void) | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  readonly className?: string | undefined;
+}
+
+const STATUS_LIGHT_DOT_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
+  deploying: "bg-sky-500 ring-[3px] ring-sky-500/25",
+  running: "bg-emerald-500 ring-[3px] ring-emerald-500/25",
+  paused: "bg-amber-500 ring-[3px] ring-amber-500/25",
+  idle: "bg-muted-foreground/55 ring-[3px] ring-muted-foreground/15",
+};
+
+const STATUS_LIGHT_SURFACE_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
+  deploying: "border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/18",
+  running: "border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/18",
+  paused: "border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/18",
+  idle: TOOLBAR_CONTROL_OUTLINE_SURFACE,
+};
+
+const STATUS_POPOVER_ACCENT_CLASS: Record<VibeBoardDisplayStatus["kind"], string> = {
+  deploying: "text-sky-700 dark:text-sky-300",
+  running: "text-emerald-700 dark:text-emerald-300",
+  paused: "text-amber-700 dark:text-amber-300",
+  idle: "text-muted-foreground",
+};
+
+/**
+ * Compact tappable status indicator light for mobile Vibe board headers.
+ * Tapping opens a small popover with full status details, live board
+ * telemetry, and a contextual deployment drill-down without inflating header
+ * chrome or running continuous animations.
+ */
+export function VibeBoardStatusLight({
+  status,
+  open: controlledOpen,
+  triggerRef,
+  maxConcurrentAgents,
+  targetGrade,
+  autoDequeue,
+  usesWorktrees,
+  boardSteeringActive = false,
+  failedDeployCount = 0,
+  onOpenDeployments,
+  onOpenChange,
+  className,
+}: VibeBoardStatusLightProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
+
+  const description = formatVibeBoardDisplayStatusTitle(status);
+  const showDeployAction =
+    onOpenDeployments !== undefined && (status.kind === "deploying" || failedDeployCount > 0);
+  const deployActionLabel = failedDeployCount > 0 ? "View deploy failure" : "Open deployments";
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        render={
+          <button
+            ref={triggerRef}
+            type="button"
+            data-testid="vibe-board-status-light"
+            data-status-kind={status.kind}
+            data-draining={status.isDraining ? "true" : undefined}
+            aria-label={`Board status: ${status.label}. ${description}`}
+            className={cn(
+              "relative inline-flex size-7 shrink-0 items-center justify-center rounded-[10px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+              STATUS_LIGHT_SURFACE_CLASS[status.kind],
+              className,
+            )}
+          />
+        }
+      >
+        <span
+          aria-hidden="true"
+          className={cn("size-2.5 rounded-full", STATUS_LIGHT_DOT_CLASS[status.kind])}
+        />
+      </PopoverTrigger>
+      <PopoverPopup
+        data-testid="vibe-board-status-popover"
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        className="w-[min(18rem,calc(100vw-1rem))] md:hidden"
+        viewportClassName="p-3"
+      >
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 text-xs font-semibold",
+                STATUS_POPOVER_ACCENT_CLASS[status.kind],
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn("size-2 shrink-0 rounded-full", STATUS_LIGHT_DOT_CLASS[status.kind])}
+              />
+              <StatusIcon kind={status.kind} />
+              <span>{status.label}</span>
+            </div>
+            {usesWorktrees !== undefined ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {usesWorktrees ? (
+                  <>
+                    <GitBranchIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    Worktrees
+                  </>
+                ) : (
+                  <>
+                    <FolderIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                    Shared folder
+                  </>
+                )}
+              </span>
+            ) : null}
+          </div>
+
+          <p className="text-xs leading-snug text-muted-foreground">{description}</p>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {maxConcurrentAgents !== undefined ? (
+              <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/35 px-1.5 py-0.5 font-medium tabular-nums text-foreground">
+                {status.activeAgents}/{maxConcurrentAgents}{" "}
+                {maxConcurrentAgents === 1 ? "agent" : "agents"}
+              </span>
+            ) : null}
+            {targetGrade !== undefined ? (
+              <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/35 px-1.5 py-0.5 font-medium text-foreground">
+                Target {targetGrade}
+              </span>
+            ) : null}
+            {autoDequeue !== undefined ? (
+              <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/35 px-1.5 py-0.5 font-medium text-muted-foreground">
+                Queue: {autoDequeue ? "Auto" : "Manual"}
+              </span>
+            ) : null}
+            {boardSteeringActive ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 font-medium text-sky-700 dark:text-sky-300">
+                <CompassIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                Steering
+              </span>
+            ) : null}
+            {failedDeployCount > 0 ? (
+              <span className="inline-flex items-center rounded-md border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
+                Deploy failed
+              </span>
+            ) : null}
+          </div>
+
+          {showDeployAction ? (
+            <div className="border-t border-border/60 pt-2">
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                className={cn(
+                  "h-7 w-full gap-1.5 text-xs",
+                  failedDeployCount > 0
+                    ? "border border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                    : "border border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
+                )}
+                onClick={() => {
+                  handleOpenChange(false);
+                  onOpenDeployments?.();
+                }}
+              >
+                <RocketIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>{deployActionLabel}</span>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </PopoverPopup>
+    </Popover>
   );
 }

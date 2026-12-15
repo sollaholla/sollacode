@@ -164,6 +164,97 @@ export function buildVibeTicketRoleResetAllPatch(): VibeTicketRoleModelOverrides
   };
 }
 
+function normalizeModelOptionsKey(options: ModelSelection["options"]): string {
+  if (!options || options.length === 0) return "";
+  return [...options]
+    .toSorted((left, right) => left.id.localeCompare(right.id))
+    .map((entry) => `${entry.id}=${JSON.stringify(entry.value)}`)
+    .join("&");
+}
+
+/** Structural equality for nullable ModelSelection values (including effort/options). */
+export function sameVibeTicketModelSelection(
+  left: ModelSelection | null | undefined,
+  right: ModelSelection | null | undefined,
+): boolean {
+  const normalizedLeft = left ?? null;
+  const normalizedRight = right ?? null;
+  if (normalizedLeft === normalizedRight) return true;
+  if (normalizedLeft === null || normalizedRight === null) return false;
+  if (
+    normalizedLeft.instanceId !== normalizedRight.instanceId ||
+    normalizedLeft.model !== normalizedRight.model
+  ) {
+    return false;
+  }
+  return (
+    normalizeModelOptionsKey(normalizedLeft.options) ===
+    normalizeModelOptionsKey(normalizedRight.options)
+  );
+}
+
+/** Overlays staged local draft overrides onto the ticket's persisted overrides. */
+export function mergeVibeTicketRoleModelDraft(
+  saved: Partial<VibeTicketRoleModelOverrides>,
+  draft: Partial<VibeTicketRoleModelOverrides>,
+): VibeTicketRoleModelOverrides {
+  return {
+    builderModelSelection:
+      "builderModelSelection" in draft
+        ? (draft.builderModelSelection ?? null)
+        : (saved.builderModelSelection ?? null),
+    reviewerModelSelection:
+      "reviewerModelSelection" in draft
+        ? (draft.reviewerModelSelection ?? null)
+        : (saved.reviewerModelSelection ?? null),
+    advisorModelSelection:
+      "advisorModelSelection" in draft
+        ? (draft.advisorModelSelection ?? null)
+        : (saved.advisorModelSelection ?? null),
+  };
+}
+
+export interface VibeTicketRoleModelDraftDiff {
+  readonly patch: Partial<VibeTicketRoleModelOverrides>;
+  readonly dirtyRoles: ReadonlyArray<VibeTicketModelRole>;
+  readonly dirtyCount: number;
+  readonly isDirty: boolean;
+}
+
+/**
+ * Computes the minimal atomic update patch and dirty-role list for staged
+ * per-ticket role model edits relative to the ticket's persisted overrides.
+ */
+export function diffVibeTicketRoleModelDraft(
+  saved: Partial<VibeTicketRoleModelOverrides>,
+  draft: Partial<VibeTicketRoleModelOverrides>,
+): VibeTicketRoleModelDraftDiff {
+  const patch: {
+    builderModelSelection?: ModelSelection | null;
+    reviewerModelSelection?: ModelSelection | null;
+    advisorModelSelection?: ModelSelection | null;
+  } = {};
+  const dirtyRoles: Array<VibeTicketModelRole> = [];
+
+  for (const role of VIBE_TICKET_MODEL_ROLES) {
+    const field = vibeTicketRoleFieldName(role);
+    if (!(field in draft)) continue;
+    const savedValue = saved[field] ?? null;
+    const draftValue = draft[field] ?? null;
+    if (!sameVibeTicketModelSelection(savedValue, draftValue)) {
+      patch[field] = draftValue;
+      dirtyRoles.push(role);
+    }
+  }
+
+  return {
+    patch,
+    dirtyRoles,
+    dirtyCount: dirtyRoles.length,
+    isDirty: dirtyRoles.length > 0,
+  };
+}
+
 export function formatVibeTicketRoleSourceTag(state: VibeTicketRoleModelState): string {
   switch (state.source) {
     case "ticket":
@@ -272,8 +363,11 @@ export function formatVibeTicketRoleUpdateTiming(
   status: VibeItemStatus,
   attentionKind: VibeAttentionKind | null | undefined,
 ): string | null {
-  if (status === "working" || status === "reviewing") {
-    return "Active role syncs immediately or on the next turn; other roles apply on their next round.";
+  if (status === "working") {
+    return "Applying switches the active builder immediately; other roles apply on their next round.";
+  }
+  if (status === "reviewing") {
+    return "Applying switches the active reviewer immediately; other roles apply on their next round.";
   }
   if (
     status === "needs-you" &&
@@ -281,7 +375,7 @@ export function formatVibeTicketRoleUpdateTiming(
       attentionKind === "turn-failed" ||
       attentionKind === "dispatch-failed")
   ) {
-    return "Changing the paused role's model resumes this ticket automatically when the board is running.";
+    return "Applying a new model for the paused role resumes this ticket automatically when the board is running.";
   }
   if (status === "done" || status === "ready-to-release" || status === "merging") {
     return "Saved on this ticket for any future retry or revision.";

@@ -288,9 +288,17 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
       }),
   });
   const networkStatus = yield* SubscriptionRef.make<"unknown" | "offline" | "online">("online");
+  const currentNetworkStatus = yield* Ref.make<"unknown" | "offline" | "online">("online");
   const connectivity = Connectivity.Connectivity.of({
-    status: SubscriptionRef.get(networkStatus),
+    status: Ref.get(currentNetworkStatus),
     changes: SubscriptionRef.changes(networkStatus),
+  });
+  const wakeups = yield* SubscriptionRef.make<{
+    readonly sequence: number;
+    readonly reason: "application-active" | "credentials-changed";
+  }>({
+    sequence: 0,
+    reason: "application-active",
   });
   const profileStore = ConnectionProfileStore.ConnectionProfileStore.of({
     get: (connectionId) =>
@@ -380,7 +388,12 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
         Layer.succeed(Connectivity.Connectivity, connectivity),
         Layer.succeed(
           ConnectionWakeups.ConnectionWakeups,
-          ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+          ConnectionWakeups.ConnectionWakeups.of({
+            changes: SubscriptionRef.changes(wakeups).pipe(
+              Stream.drop(1),
+              Stream.map((event) => event.reason),
+            ),
+          }),
         ),
         Layer.succeed(ConnectionDriver.ConnectionDriver, driver),
         cacheLayer,
@@ -408,6 +421,17 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     dispatchedThreadCommand,
     deferredThreadCommandRemoved,
     networkStatus,
+    setNetworkStatus: (status: "unknown" | "offline" | "online") =>
+      Ref.set(currentNetworkStatus, status).pipe(
+        Effect.andThen(SubscriptionRef.set(networkStatus, status)),
+      ),
+    setNetworkStatusSilently: (status: "unknown" | "offline" | "online") =>
+      Ref.set(currentNetworkStatus, status),
+    wake: (reason: "application-active" | "credentials-changed") =>
+      SubscriptionRef.update(wakeups, (event) => ({
+        sequence: event.sequence + 1,
+        reason,
+      })),
   };
 });
 
@@ -1114,6 +1138,78 @@ describe("EnvironmentRegistry", () => {
         );
         expect(yield* Ref.get(harness.disconnectedSshTargets)).toEqual([SSH_TARGET]);
       }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "refreshes network status and reconnects an offline environment on wakeup after a missed online event",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness([]);
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.registerPlatform(new PrimaryConnectionRegistration({ target: TARGET }));
+          yield* awaitConnectionState(
+            registry,
+            TARGET.environmentId,
+            (state) => state.phase === "connected" && state.generation === 1,
+          );
+
+          yield* harness.setNetworkStatus("offline");
+          yield* awaitConnectionState(
+            registry,
+            TARGET.environmentId,
+            (state) => state.phase === "offline",
+          );
+          expect(yield* SubscriptionRef.get(registry.networkStatus)).toBe("offline");
+
+          // Missed "online" event across suspension: only status reflects "online".
+          yield* harness.setNetworkStatusSilently("online");
+          yield* harness.wake("application-active");
+
+          const recovered = yield* awaitConnectionState(
+            registry,
+            TARGET.environmentId,
+            (state) => state.phase === "connected" && state.generation === 2,
+          );
+          expect(recovered.network).toBe("online");
+          expect(yield* SubscriptionRef.get(registry.networkStatus)).toBe("online");
+        }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      }),
+  );
+
+  it.effect("refreshes network status on retryNow after a missed online event", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness([]);
+
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.registerPlatform(new PrimaryConnectionRegistration({ target: TARGET }));
+        yield* awaitConnectionState(
+          registry,
+          TARGET.environmentId,
+          (state) => state.phase === "connected" && state.generation === 1,
+        );
+
+        yield* harness.setNetworkStatus("offline");
+        yield* awaitConnectionState(
+          registry,
+          TARGET.environmentId,
+          (state) => state.phase === "offline",
+        );
+
+        yield* harness.setNetworkStatusSilently("online");
+        yield* registry.retryNow(TARGET.environmentId);
+
+        const recovered = yield* awaitConnectionState(
+          registry,
+          TARGET.environmentId,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+        expect(recovered.network).toBe("online");
+        expect(yield* SubscriptionRef.get(registry.networkStatus)).toBe("online");
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );
 });
