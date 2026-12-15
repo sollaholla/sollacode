@@ -11,6 +11,7 @@ import {
   buildAntigravityElicitationContent,
   ANTIGRAVITY_NETWORK_ERROR_MESSAGE,
   classifyAntigravityAssistantChunk,
+  isAntigravityNativeLogLine,
   isAntigravityUnauthenticatedErrorText,
   normalizeAntigravityAcpToolCall,
   parseAntigravityAcpLine,
@@ -340,6 +341,31 @@ describe("antigravityAcp helpers", () => {
     expect(antigravityAuthExhaustedMessage(ANTIGRAVITY_AUTH_RETRY_MAX_ATTEMPTS)).toContain(
       "after 5 retry attempts",
     );
+
+    expect(
+      isAntigravityNativeLogLine(
+        "I1214 22:50:40.639150       1 serve.go:30] Starting ACP server (pid 40400)",
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNativeLogLine(
+        "I1214 22:50:40.730983      26 auth.go:322] applyAuthResult: email=work@example.com, authMethod=consumer, quotaProject=",
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNativeLogLine(
+        'I1214 22:50:40.639472      25 auth_handlers.go:64] Sending initialize response: {"protocolVersion":1}',
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityNativeLogLine("ERROR: logging before google.Init: I0909 run.go:371] info"),
+    ).toBe(true);
+    expect(isAntigravityNativeLogLine("unexpected ACP child crash")).toBe(false);
+    expect(
+      isAntigravityNativeLogLine(
+        "UNAUTHENTICATED (code 401): Request had invalid authentication credentials.",
+      ),
+    ).toBe(false);
   });
 
   it("parses AGY elicitation/create ask_question schemas and maps answers back to const and *_other", () => {

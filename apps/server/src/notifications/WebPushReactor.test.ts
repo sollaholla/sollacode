@@ -139,10 +139,46 @@ it("publishes a request push when a session settles into a usage-limit pause", (
   });
   // In-flight error before turn completes does not double-push.
   expect(pushActionForEvent(sessionEvent({ activeTurnId: "turn-1" }), environmentId)).toBeNull();
-  // Non-usage failures (outages) stay out of usage-limit pushes.
+  // Non-usage failures (outages) and ACP handshake payloads stay out of usage-limit pushes.
   expect(
     pushActionForEvent(sessionEvent({ lastError: "API error: 503 overloaded" }), environmentId),
   ).toBeNull();
+  expect(
+    pushActionForEvent(
+      sessionEvent({
+        lastError:
+          'logout":{}},"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server"},"authMethods":[]}\nI1214 22:43:51.655360 84 auth.go:322] applyAuthResult: email=work@example.com, quotaProject=',
+      }),
+      environmentId,
+    ),
+  ).toBeNull();
+  // Vibe-managed threads emit board-level Vibe attention pushes instead of chat usage-limit pushes.
+  const vibeEvent = decodeEvent({
+    sequence: 3,
+    eventId: "vibe-session-event",
+    type: "thread.session-set",
+    aggregateKind: "thread",
+    aggregateId: "vibe-deploy:release-1",
+    occurredAt: "2026-10-08T12:05:00.000Z",
+    commandId: null,
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: {
+      threadId: "vibe-deploy:release-1",
+      session: {
+        threadId: "vibe-deploy:release-1",
+        status: "error",
+        providerName: "claudeAgent",
+        providerInstanceId: "claude_2",
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: "You've hit your weekly limit · resets Dec 5 · out of usage credits",
+        updatedAt: "2026-10-08T12:05:00.000Z",
+      },
+    },
+  });
+  expect(pushActionForEvent(vibeEvent, environmentId)).toBeNull();
 });
 
 it.effect(
@@ -163,11 +199,15 @@ it.effect(
     VALUES ('block', 'agent', 'Sign in', 'Open the login page', ${now}, ${now})`;
       yield* sql`INSERT INTO projection_pending_approvals (request_id, thread_id, status, created_at)
     VALUES ('pending', 'thread', 'pending', ${now}), ('resolved', 'thread', 'resolved', ${now})`;
-      yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, pending_user_input_count)
-    VALUES ('thread', 'project', 'Thread', ${now}, ${now}, 1),
-    ('usage-thread', 'project', 'Usage Thread', ${now}, ${now}, 0)`;
+      yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, pending_user_input_count, settled_override)
+    VALUES ('thread', 'project', 'Thread', ${now}, ${now}, 1, NULL),
+    ('usage-thread', 'project', 'Usage Thread', ${now}, ${now}, 0, NULL),
+    ('settled-usage-thread', 'project', 'Settled Usage Thread', ${now}, ${now}, 0, 'settled'),
+    ('vibe-deploy:release-1', 'project', 'Deploy main', ${now}, ${now}, 0, NULL)`;
       yield* sql`INSERT INTO projection_thread_sessions (thread_id, status, provider_name, runtime_mode, active_turn_id, last_error, updated_at)
-    VALUES ('usage-thread', 'stopped', 'claudeAgent', 'full-access', NULL, 'You''ve hit your weekly limit · out of usage credits', ${now})`;
+    VALUES ('usage-thread', 'stopped', 'claudeAgent', 'full-access', NULL, 'You''ve hit your weekly limit · out of usage credits', ${now}),
+    ('settled-usage-thread', 'stopped', 'claudeAgent', 'full-access', NULL, 'You''ve hit your weekly limit · out of usage credits', ${now}),
+    ('vibe-deploy:release-1', 'error', 'claudeAgent', 'full-access', NULL, 'You''ve hit your weekly limit · out of usage credits', ${now})`;
       yield* sql`INSERT INTO projection_thread_activities (activity_id, thread_id, tone, kind, summary, payload_json, created_at)
     VALUES ('input', 'thread', 'info', 'user-input.requested', 'Choose an option', '{"requestId":"question"}', ${now})`;
       const published: PushAttention[] = [];
@@ -210,6 +250,31 @@ it.effect(
                 streamDomainEvents: Stream.make(
                   makeEvent("approval.requested"),
                   makeEvent("approval.resolved"),
+                  decodeEvent({
+                    sequence: 3,
+                    eventId: "settled-session-event",
+                    type: "thread.session-set",
+                    aggregateKind: "thread",
+                    aggregateId: "settled-usage-thread",
+                    occurredAt: now,
+                    commandId: null,
+                    causationEventId: null,
+                    correlationId: null,
+                    metadata: {},
+                    payload: {
+                      threadId: "settled-usage-thread",
+                      session: {
+                        threadId: "settled-usage-thread",
+                        status: "error",
+                        providerName: "claudeAgent",
+                        providerInstanceId: "claude_2",
+                        runtimeMode: "full-access",
+                        activeTurnId: null,
+                        lastError: "You've hit your weekly limit · out of usage credits",
+                        updatedAt: now,
+                      },
+                    },
+                  }),
                 ),
               }),
               Layer.mock(ServerEnvironment)({ getEnvironmentId: Effect.succeed(environmentId) }),

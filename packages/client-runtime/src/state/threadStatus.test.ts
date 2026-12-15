@@ -89,6 +89,33 @@ describe("resolveCanonicalThreadStatus", () => {
     expect(resolveCanonicalThreadStatus({ thread: errored, includeError: false })).toBeNull();
   });
 
+  it("does not resolve Vibe-managed or settled threads to paused on usage limits", () => {
+    const vibePaused = makeThread({
+      id: ThreadId.make("vibe-deploy:release-1"),
+      session: {
+        ...makeThread().session!,
+        threadId: ThreadId.make("vibe-deploy:release-1"),
+        status: "stopped",
+        activeTurnId: null,
+        lastError: "You've hit your weekly limit",
+      },
+    });
+    expect(resolveCanonicalThreadStatus({ thread: vibePaused })).toBeNull();
+
+    const settledPaused = makeThread({
+      id: ThreadId.make("thread-settled"),
+      settledOverride: "settled",
+      session: {
+        ...makeThread().session!,
+        threadId: ThreadId.make("thread-settled"),
+        status: "stopped",
+        activeTurnId: null,
+        lastError: "You've hit your weekly limit",
+      },
+    });
+    expect(resolveCanonicalThreadStatus({ thread: settledPaused })).toBeNull();
+  });
+
   it("resolves plan-ready only when latest turn is settled and actionable", () => {
     const settledTurn = {
       turnId: TurnId.make("turn-1"),

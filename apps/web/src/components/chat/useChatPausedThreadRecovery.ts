@@ -423,6 +423,7 @@ export interface UseChatPausedThreadCardInput {
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly canResumeTogether: boolean;
   readonly resumableSessionFailure: boolean;
+  readonly activeThreadSettled?: boolean | undefined;
   readonly activeProviderAuthenticationPaused: boolean;
   readonly dismissedServerError: string | null;
   readonly unsentMessageId: string | null;
@@ -482,6 +483,7 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
     providerStatuses,
     canResumeTogether,
     resumableSessionFailure,
+    activeThreadSettled = false,
     activeProviderAuthenticationPaused,
     dismissedServerError,
     unsentMessageId,
@@ -499,6 +501,7 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
   const pausedFailure =
     isServerThread &&
     resumableSessionFailure &&
+    !activeThreadSettled &&
     !activeProviderAuthenticationPaused &&
     activeThread?.session?.lastError !== dismissedServerError
       ? (activeThread?.session?.lastError ?? null)

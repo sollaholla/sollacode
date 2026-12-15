@@ -981,6 +981,18 @@ export function antigravityAuthExhaustedMessage(maxAttempts: number): string {
   return `Antigravity authentication failed (UNAUTHENTICATED 401) after ${count} retry ${count === 1 ? "attempt" : "attempts"}. Sign in to Antigravity again before retrying.`;
 }
 
+const ANTIGRAVITY_NATIVE_LOG_LINE_PATTERN =
+  /^(?:ERROR:\s+logging before google\.Init:|Log file created at:|Running on machine:|Binary:\s+Built with|Log line format:\s+\[IWEF\]|[IWEF]\d{4}\s+(?:\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+)?\S+:\d+\])/;
+
+/**
+ * True when an `agy acp --log-file /dev/stderr` line is native Go glog output
+ * (which can contain ACP handshake JSON, account emails, and `quotaProject=`
+ * metadata) rather than a direct CLI error message.
+ */
+export function isAntigravityNativeLogLine(line: string): boolean {
+  return ANTIGRAVITY_NATIVE_LOG_LINE_PATTERN.test(line);
+}
+
 /** True when an ACP RPC error or `agy` stderr line reports a Google 401 UNAUTHENTICATED failure. */
 export function isAntigravityUnauthenticatedErrorText(text: string): boolean {
   if (ANTIGRAVITY_STDERR_OR_RPC_AUTH_ERROR_PATTERN.test(text)) return true;

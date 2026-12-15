@@ -318,6 +318,12 @@ rl.on('line', (line) => {
       return;
     }
 
+    if (mode === 'glog-crash') {
+      process.stderr.write('I1214 22:50:40.639472      25 auth_handlers.go:64] Sending initialize response: {"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"tier":true,"turnUsage":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.31"},"authMethods":[{"id":"oauth-personal"}]}\\n');
+      process.stderr.write('I1214 22:50:40.730983      26 auth.go:322] applyAuthResult: email=work@example.com, authMethod=consumer, quotaProject=\\n');
+      process.exit(1);
+    }
+
     if (mode === 'auth-401-mid-turn-recover') {
       if (spawnNumber === 1) {
         update(state.sessionId, {
@@ -3729,6 +3735,28 @@ describe("Antigravity ACP adapter lifecycle", () => {
         events.filter((e) => e.type === "runtime.error").map((e) => e.payload.message),
       ).toEqual([expect.stringContaining("RESOURCE_EXHAUSTED (429)")]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "drops native glog lines from stderr so process exits do not leak ACP handshake or quotaProject text into lastError",
+    () =>
+      Effect.gen(function* () {
+        const { adapter } = yield* setup("glog-crash");
+        const { events, first } = yield* observe(adapter);
+        yield* adapter.startSession({ threadId, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({ threadId, input: "test" }).pipe(Effect.result);
+        yield* Deferred.await(first);
+        const completed = events.find((e) => e.type === "turn.completed");
+        expect(completed?.payload).toMatchObject({ state: "failed" });
+        const errorMessage =
+          completed?.type === "turn.completed" && completed.payload.state === "failed"
+            ? (completed.payload.errorMessage ?? "")
+            : "";
+        expect(errorMessage).not.toContain("Antigravity ACP Server");
+        expect(errorMessage).not.toContain("quotaProject");
+        expect(errorMessage).not.toContain("work@example.com");
+        expect(errorMessage).toContain("Antigravity exited 1");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(
