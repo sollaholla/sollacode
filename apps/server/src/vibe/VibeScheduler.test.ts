@@ -19,6 +19,7 @@ import {
   ThreadId,
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_RELEASE_THREAD_ID_PREFIX,
@@ -102,6 +103,7 @@ import {
   VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_SCHEDULER_STALL_CHECK_MS,
   VIBE_SCHEDULER_STALL_RELOG_MS,
+  VIBE_SCHEDULER_STEP_TIMEOUT_MS,
   VIBE_SETTLE_STABLE_MS,
   VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
@@ -135,6 +137,15 @@ interface World {
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
+  /** Optional observer invoked on every `getThreadShellById` read. */
+  onShellRead?: ((threadId: ThreadId) => void) | undefined;
+  /** Optional hook invoked before each mocked `GitVcsDriver.execute` call. */
+  onGitExecute?:
+    | ((input: {
+        readonly cwd: string;
+        readonly args: ReadonlyArray<string>;
+      }) => Effect.Effect<void>)
+    | undefined;
   /** The next shell read of `threadId` signals `entered`, then waits for `release`. */
   stallShellOnce?:
     | {
@@ -222,10 +233,18 @@ const makeRepository = (root: string) => {
 };
 
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
-const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Effect<void>) =>
+const gitLayer = (
+  real: boolean,
+  worktreesDir?: string,
+  beforeStatus?: Effect.Effect<void>,
+  world?: World,
+) =>
   Layer.mock(GitVcsDriver)({
     execute: (input) =>
       Effect.gen(function* () {
+        if (world?.onGitExecute) {
+          yield* world.onGitExecute({ cwd: input.cwd, args: input.args });
+        }
         if (beforeStatus && input.args[0] === "status" && input.args.includes("--ignored=matching"))
           yield* beforeStatus;
         if (!real) return { exitCode: 128, stdout: "", stderr: "not a git repository" } as never;
@@ -288,6 +307,7 @@ const makeLayer = (
       ),
     getThreadShellById: (threadId) =>
       Effect.gen(function* () {
+        world.onShellRead?.(threadId);
         const stall = world.stallShellOnce;
         if (stall?.threadId === threadId) {
           world.stallShellOnce = undefined;
@@ -465,7 +485,7 @@ const makeLayer = (
         ]),
     }),
     engine,
-    gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus),
+    gitLayer(options.realGit ?? false, options.worktreesDir, options.beforeStatus, world),
     options.runnerGate
       ? Layer.mock(VibeVerification)({ gate: () => Effect.succeed(options.runnerGate!) })
       : Layer.empty,
@@ -14670,6 +14690,7 @@ describe("scheduler stall", () => {
 
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(pass);
+      for (let i = 0; i < 4; i++) yield* Effect.yieldNow;
       assert.isUndefined((yield* boards.snapshot(projectId)).schedulerStall);
     }).pipe(Effect.scoped, Effect.provide(makeLayer(world)));
   });
@@ -14765,12 +14786,407 @@ describe("scheduler stall", () => {
       const { entered } = yield* stallNextStep(world, item.workerThreadId, false);
       const pass = yield* Effect.forkChild(scheduler.drain);
       yield* Deferred.await(entered);
-      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS + 1_000));
-      assert.isNotNull(yield* boards.schedulerStall);
       yield* Fiber.interrupt(pass);
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS + 1_000));
       assert.isNull(yield* boards.schedulerStall);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect("interrupts and clears an interruptible stuck step at the step timeout", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const store = yield* VibeStore;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId);
+      const { entered } = yield* stallNextStep(world, item.workerThreadId, false);
+      const pass = yield* Effect.forkChild(scheduler.drain);
+      yield* Deferred.await(entered);
+
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+      yield* Fiber.join(pass);
+      for (let i = 0; i < 4; i++) yield* Effect.yieldNow;
+
+      // The interruptible fiber terminated cleanly, so the stall banner never fires.
+      yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STALL_MS + 1_000));
+      assert.isNull(yield* boards.schedulerStall);
+      const notes = yield* store.listItemNotes(item.itemId, 10);
+      assert.isTrue(
+        notes.some((entry) => entry.text.includes("Scheduler step timed out")),
+        "expected a timeout note on the item",
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "isolates an uninterruptible stuck step so another item starts review and the stuck item is never stepped concurrently",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+          const stuckItem = yield* startItem(world);
+          yield* TestClock.adjust(Duration.seconds(1));
+          const second = yield* boards.createItem({
+            projectId,
+            title: "Second item ready for review",
+            description: "Ship the change.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const handedInItem = yield* getItem(second.itemId);
+          assert.strictEqual(handedInItem.status, "working");
+          assert.ok(stuckItem.workerThreadId && handedInItem.workerThreadId);
+          assert.ok(handedInItem.promptMessageId);
+
+          // Hand in the second item and settle its builder turn so it is ready to start review.
+          yield* boards.submitWork({
+            threadId: handedInItem.workerThreadId,
+            summary: "Ready for independent review.",
+          });
+          yield* settleTurn(world, {
+            threadId: handedInItem.workerThreadId,
+            messageId: handedInItem.promptMessageId,
+            state: "completed",
+          });
+          // First drain registers settleSeen for the second item; advance past the settle window.
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS));
+
+          // Now make the first item's next step hang forever and ignore interruption.
+          let stuckStepReads = 0;
+          world.onShellRead = (threadId) => {
+            if (threadId === stuckItem.workerThreadId) stuckStepReads += 1;
+          };
+          const { entered, release } = yield* stallNextStep(world, stuckItem.workerThreadId, true);
+          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+
+          const pass = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          assert.strictEqual(stuckStepReads, 1);
+
+          // Advance to the step timeout: stuckItem detaches without awaiting interruption,
+          // and the same pass continues to handedInItem and starts its review.
+          yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+          yield* Fiber.join(pass);
+
+          const afterFirstPass = yield* getItem(handedInItem.itemId);
+          assert.strictEqual(afterFirstPass.status, "reviewing");
+          assert.lengthOf(yield* store.listItemReviews(handedInItem.itemId), 1);
+
+          // Run another drain while stuckItem's old fiber is STILL alive:
+          // stuckItem must be skipped (never stepped concurrently), and the reviewer prompt dispatches.
+          const readsBeforeSecondDrain = stuckStepReads;
+          yield* scheduler.drain;
+          assert.strictEqual(
+            stuckStepReads,
+            readsBeforeSecondDrain,
+            "stuck item must not be stepped concurrently while its old fiber is still running",
+          );
+          const notes = yield* store.listItemNotes(stuckItem.itemId, 10);
+          assert.isTrue(
+            notes.some((entry) => entry.text.includes("Scheduler step timed out")),
+            "stuck item should record a system note when its step times out",
+          );
+          // Recovery must never stop the provider session or prune chat history.
+          assert.isFalse(
+            world.commands.some(
+              (cmd) =>
+                cmd.type === "thread.turn.interrupt" && cmd.threadId === stuckItem.workerThreadId,
+            ),
+          );
+
+          // Past the 15-minute stall threshold, the stuck detached fiber still surfaces on the banner.
+          yield* TestClock.adjust(
+            Duration.millis(VIBE_SCHEDULER_STALL_MS - VIBE_SCHEDULER_STEP_TIMEOUT_MS + 1_000),
+          );
+          assert.deepStrictEqual((yield* boards.schedulerStall)?.itemId, stuckItem.itemId);
+
+          // Once the old fiber finally exits, the stall clears and the item can be stepped again.
+          yield* Deferred.succeed(release, undefined);
+          for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
+          assert.isNull(yield* boards.schedulerStall);
+          yield* scheduler.drain;
+          assert.isAbove(stuckStepReads, readsBeforeSecondDrain);
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.effect(
+    "keeps merges serialized when a merging item hangs uninterruptibly while another item starts review",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: 3,
+            autoReleaseReview: false,
+          });
+
+          // Create three items in their own worktrees (distinct startedAt ensures deterministic order: itemA -> itemB -> itemC).
+          const itemA = yield* startItem(world);
+          yield* TestClock.adjust(Duration.seconds(1));
+          const createdB = yield* boards.createItem({
+            projectId,
+            title: "Second merging item",
+            description: "Add feature B.",
+          });
+          const createdC = yield* boards.createItem({
+            projectId,
+            title: "Third working item",
+            description: "Ready for review.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const itemB = yield* getItem(createdB.itemId);
+          const itemC = yield* getItem(createdC.itemId);
+          assert.ok(itemA.worktreePath && itemB.worktreePath && itemC.worktreePath);
+          assert.ok(itemC.workerThreadId && itemC.promptMessageId);
+
+          // Commit distinct changes on itemA and itemB, then accept both into `merging`.
+          NodeFS.writeFileSync(NodePath.join(itemA.worktreePath, "feature-a.txt"), "feature A\n");
+          assert.strictEqual(runGit(itemA.worktreePath, ["add", "feature-a.txt"]).exitCode, 0);
+          assert.strictEqual(
+            runGit(itemA.worktreePath, ["commit", "-m", "Add feature A"]).exitCode,
+            0,
+          );
+          NodeFS.writeFileSync(NodePath.join(itemB.worktreePath, "feature-b.txt"), "feature B\n");
+          assert.strictEqual(runGit(itemB.worktreePath, ["add", "feature-b.txt"]).exitCode, 0);
+          assert.strictEqual(
+            runGit(itemB.worktreePath, ["commit", "-m", "Add feature B"]).exitCode,
+            0,
+          );
+          yield* boards.acceptItem({ itemId: itemA.itemId });
+          yield* boards.acceptItem({ itemId: itemB.itemId });
+          assert.strictEqual((yield* getItem(itemA.itemId)).status, "merging");
+          assert.strictEqual((yield* getItem(itemB.itemId)).status, "merging");
+
+          // Hand in itemC and let it pass the settle window so it is ready to start review.
+          yield* boards.submitWork({
+            threadId: itemC.workerThreadId,
+            summary: "Feature C ready for review.",
+          });
+          yield* settleTurn(world, {
+            threadId: itemC.workerThreadId,
+            messageId: itemC.promptMessageId,
+            state: "completed",
+          });
+          // Prime settleSeen for itemC without stepping itemA/itemB by temporarily checking after stall setup:
+          // Actually stall itemA on its very first git merge call while itemC primes, then advance and drain!
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+
+          let stalledOnce = false;
+          const activeMergeWorktrees = new Map<string, number>();
+          let maxConcurrentMergeWorktrees = 0;
+          let itemBMergeAttemptsWhileStuck = 0;
+          const worktreeA = itemA.worktreePath;
+          const worktreeB = itemB.worktreePath;
+
+          world.onGitExecute = ({ cwd, args }) => {
+            const isMergeWorktree = cwd === worktreeA || cwd === worktreeB;
+            if (!isMergeWorktree) return Effect.void;
+            return Effect.acquireUseRelease(
+              Effect.gen(function* () {
+                if (cwd === worktreeB && stalledOnce && !(yield* Deferred.isDone(release))) {
+                  itemBMergeAttemptsWhileStuck += 1;
+                }
+                activeMergeWorktrees.set(cwd, (activeMergeWorktrees.get(cwd) ?? 0) + 1);
+                maxConcurrentMergeWorktrees = Math.max(
+                  maxConcurrentMergeWorktrees,
+                  activeMergeWorktrees.size,
+                );
+              }),
+              () =>
+                Effect.gen(function* () {
+                  if (!stalledOnce && cwd === worktreeA && args[0] === "rev-parse") {
+                    stalledOnce = true;
+                    yield* Deferred.succeed(entered, undefined);
+                    yield* Effect.uninterruptible(Deferred.await(release));
+                  }
+                }),
+              () =>
+                Effect.sync(() => {
+                  const next = (activeMergeWorktrees.get(cwd) ?? 1) - 1;
+                  if (next <= 0) activeMergeWorktrees.delete(cwd);
+                  else activeMergeWorktrees.set(cwd, next);
+                }),
+            );
+          };
+
+          // Pass 1: itemA enters stepMerging (holding the merge lock) and stalls uninterruptibly.
+          // After VIBE_SCHEDULER_STEP_TIMEOUT_MS, itemA detaches, itemB is skipped by the merge lock,
+          // and itemC observes its settled turn.
+          const pass1 = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+          yield* Fiber.join(pass1);
+
+          // Advance past itemC's settle window and run pass 2 while itemA is STILL stuck in stepMerging.
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS));
+          yield* scheduler.drain;
+
+          // itemC started review, itemB did NOT enter git merge while itemA holds the merge lock,
+          // and merges never ran concurrently!
+          assert.strictEqual((yield* getItem(itemC.itemId)).status, "reviewing");
+          assert.lengthOf(yield* store.listItemReviews(itemC.itemId), 1);
+          assert.strictEqual((yield* getItem(itemB.itemId)).status, "merging");
+          assert.strictEqual(
+            itemBMergeAttemptsWhileStuck,
+            0,
+            "second merging item must wait while the stuck merge holds the merge lock",
+          );
+          assert.strictEqual(maxConcurrentMergeWorktrees, 1);
+
+          // Release itemA's stuck fiber: its merge lock and in-flight guard release cleanly.
+          yield* Deferred.succeed(release, undefined);
+          for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
+          assert.isNull(yield* boards.schedulerStall);
+
+          // Next drain lands both itemA and itemB sequentially onto main!
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(itemA.itemId)).status, "done");
+          assert.strictEqual((yield* getItem(itemB.itemId)).status, "done");
+          assert.strictEqual(maxConcurrentMergeWorktrees, 1);
+          assert.isTrue(NodeFS.existsSync(NodePath.join(world.workspaceRoot, "feature-a.txt")));
+          assert.isTrue(NodeFS.existsSync(NodePath.join(world.workspaceRoot, "feature-b.txt")));
+          const itemANotes = yield* store.listItemNotes(itemA.itemId, 10);
+          assert.isTrue(
+            itemANotes.some((entry) => entry.text.includes("Scheduler step timed out")),
+          );
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.effect(
+    "serializes queued deploys on the same project in the same pass when the first deploy detaches on timeout",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+
+          // Create a second branch so two queued deploys on the same project have distinct
+          // scopes and both return "ready" from queuedDeployOrder.
+          assert.strictEqual(
+            runGit(world.workspaceRoot, ["branch", "release-b", "main"]).exitCode,
+            0,
+          );
+
+          const release1Id = VibeReleaseId.make("stall-deploy-1");
+          const release2Id = VibeReleaseId.make("stall-deploy-2");
+          const t1 = DateTime.formatIso(yield* DateTime.now);
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: release1Id,
+              projectId,
+              baseBranch: "main",
+              releaseVersion: "v1.0.0" as NonNullable<
+                ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+              >,
+              status: "shipped",
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: t1,
+              shippedAt: t1,
+            }),
+          );
+          yield* TestClock.adjust(Duration.seconds(1));
+          const t2 = DateTime.formatIso(yield* DateTime.now);
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: release2Id,
+              projectId,
+              baseBranch: "release-b",
+              releaseVersion: "v1.0.1" as NonNullable<
+                ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+              >,
+              status: "shipped",
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: t2,
+              shippedAt: t2,
+            }),
+          );
+          yield* boards.deployRelease({ releaseId: release1Id });
+          yield* boards.deployRelease({ releaseId: release2Id });
+
+          // Stall release1 uninterruptibly inside pinDeploy (before thread.create and before
+          // runningDeployProjects.add) so the deploy detaches mid-pass.
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+          let stalledOnce = false;
+          world.onGitExecute = ({ args }) =>
+            Effect.gen(function* () {
+              if (
+                !stalledOnce &&
+                args[0] === "rev-parse" &&
+                args.includes("refs/heads/main^{commit}")
+              ) {
+                stalledOnce = true;
+                yield* Deferred.succeed(entered, undefined);
+                yield* Effect.uninterruptible(Deferred.await(release));
+              }
+            });
+
+          // Pass 1: release1 detaches at VIBE_SCHEDULER_STEP_TIMEOUT_MS; release2 MUST NOT
+          // launch concurrently in the same pass while release1's detached fiber is still running.
+          const pass1 = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+          yield* Fiber.join(pass1);
+
+          const deployCreates = () =>
+            world.commands.filter(
+              (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+                cmd.type === "thread.create" && isVibeDeployThreadId(cmd.threadId),
+            );
+          assert.lengthOf(
+            deployCreates().filter((cmd) =>
+              cmd.threadId.startsWith(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${release2Id}:`),
+            ),
+            0,
+            "second queued deploy on the same project must not start in the same pass",
+          );
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(release2Id)).deployStatus,
+            "queued",
+          );
+
+          // A second drain while release1 is still stuck must also keep release2 queued.
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(release2Id)).deployStatus,
+            "queued",
+          );
+
+          // Release release1's stuck fiber; once it unwinds, the next drain runs at most one deploy at a time.
+          yield* Deferred.succeed(release, undefined);
+          for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
+          assert.isNull(yield* boards.schedulerStall);
+
+          yield* scheduler.drain;
+          const activeAfter = yield* store.listActiveDeploys();
+          const runningAfter = activeAfter.filter((entry) => entry.deployStatus === "running");
+          assert.strictEqual(runningAfter.length, 1);
+        }).pipe(Effect.scoped),
+      ),
+  );
 });
 
 describe("VibeScheduler pre-install drain", () => {

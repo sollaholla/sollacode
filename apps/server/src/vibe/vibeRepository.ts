@@ -2,10 +2,13 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { sameVibeWorkspacePath } from "@t3tools/shared/vibe";
 
 import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
+
+const VIBE_REPOSITORY_FS_TIMEOUT_MS = 15_000;
 
 export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
   git: VibeGitRunner,
@@ -17,7 +20,10 @@ export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
     reason: "Choose a Git repository in a workspace directory.",
   } as const;
   if (isForbidden(directory)) return forbidden;
-  const canonical = yield* Effect.tryPromise(() => NodeFSP.realpath(directory)).pipe(Effect.result);
+  const canonical = yield* Effect.tryPromise(() => NodeFSP.realpath(directory)).pipe(
+    Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
+    Effect.result,
+  );
   if (canonical._tag === "Failure") {
     return {
       kind: "folder",
@@ -27,7 +33,10 @@ export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
   if (isForbidden(canonical.success)) {
     return forbidden;
   }
-  const stat = yield* Effect.tryPromise(() => NodeFSP.stat(canonical.success)).pipe(Effect.result);
+  const stat = yield* Effect.tryPromise(() => NodeFSP.stat(canonical.success)).pipe(
+    Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
+    Effect.result,
+  );
   if (stat._tag === "Failure" || !stat.success.isDirectory()) {
     return { kind: "folder", reason: "Choose a directory inside a Git repository." };
   }
@@ -45,7 +54,10 @@ export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
   }
   const canonicalRepoRoot = yield* Effect.tryPromise(() =>
     NodeFSP.realpath(detection.repositoryRoot!),
-  ).pipe(Effect.orElseSucceed(() => NodePath.resolve(detection.repositoryRoot!)));
+  ).pipe(
+    Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
+    Effect.orElseSucceed(() => NodePath.resolve(detection.repositoryRoot!)),
+  );
   if (isForbidden(detection.repositoryRoot) || isForbidden(canonicalRepoRoot)) {
     return forbidden;
   }
@@ -126,6 +138,7 @@ export const validateVibeWorkflowContainment = Effect.fn("validateVibeWorkflowCo
       }
       return null;
     }).pipe(
+      Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
       Effect.orElseSucceed(
         () => "Could not verify the workflow file paths in the working directory.",
       ),
@@ -143,7 +156,10 @@ export const resolveVibeDirectory = Effect.fn("resolveVibeDirectory")(function* 
     const canonical = await NodeFSP.realpath(path);
     if (isForbidden(canonical) || !(await NodeFSP.stat(canonical)).isDirectory()) return null;
     return canonical;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
+    Effect.orElseSucceed(() => null),
+  );
 });
 
 /** Pin the approved directory and its Git metadata entry across scheduling and retries. */
@@ -187,7 +203,10 @@ export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function
       }
     }
     return `${root.dev}:${root.ino}:${metadata ? `${metadata.dev}:${metadata.ino}` : ""}`;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    Effect.timeout(Duration.millis(VIBE_REPOSITORY_FS_TIMEOUT_MS)),
+    Effect.orElseSucceed(() => null),
+  );
 });
 
 /** Confirm the approved directory still owns the workflow paths at execution time. */

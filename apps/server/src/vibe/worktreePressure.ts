@@ -8,6 +8,7 @@ import {
   type ProviderSession,
 } from "@t3tools/contracts";
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -56,7 +57,10 @@ const checkout = (base: string, path: string | null | undefined) =>
     if (!bucket || bucket === ".." || !name || NodePath.isAbsolute(relative)) return null;
     const root = NodePath.join(base, bucket, name);
     return (await NodeFSP.lstat(NodePath.join(root, ".git"))).isFile() ? root : null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => null),
+  );
 
 type Observation = { owner: ProviderSession; baseline: number; notified: boolean };
 function sameTurn(a: ProviderSession, b: ProviderSession) {
@@ -78,8 +82,12 @@ export function makeWorktreePressureCheck(
 ) {
   let observations = new Map<string, Observation>();
   const owners = Effect.gen(function* () {
-    const base = yield* Effect.tryPromise(() => NodeFSP.realpath(directory));
-    const sessions = yield* providers.listSessions({ includeStale: true });
+    const base = yield* Effect.tryPromise(() => NodeFSP.realpath(directory)).pipe(
+      Effect.timeout(Duration.seconds(15)),
+    );
+    const sessions = yield* providers
+      .listSessions({ includeStale: true })
+      .pipe(Effect.timeout(Duration.seconds(15)));
     const found = new Map<string, ProviderSession | null>();
     for (const session of sessions) {
       if (session.status !== "running" && !session.activeBackgroundTaskCount) continue;
@@ -140,9 +148,10 @@ export function makeWorktreePressureCheck(
       if (!session?.activeTurnId || !session.providerInstanceId || !sameTurn(prior.owner, session))
         continue;
       prior.notified = true;
-      const capabilities = yield* providers
-        .getCapabilities(session.providerInstanceId)
-        .pipe(Effect.orElseSucceed(() => null));
+      const capabilities = yield* providers.getCapabilities(session.providerInstanceId).pipe(
+        Effect.timeout(Duration.seconds(15)),
+        Effect.orElseSucceed(() => null),
+      );
       if (!capabilities || capabilities.liveSteering === "unsupported") continue;
       const latest = yield* readFree(directory);
       if (latest === null || latest >= warningBytes) break;
@@ -155,7 +164,7 @@ export function makeWorktreePressureCheck(
             activeTurnId: session.activeTurnId,
           },
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.timeout(Duration.seconds(15)), Effect.ignore);
     }
   }).pipe(Effect.catchCause(() => Effect.void));
 }
