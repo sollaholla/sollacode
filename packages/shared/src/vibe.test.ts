@@ -1112,7 +1112,7 @@ describe("vibeCheckLabel", () => {
     );
   });
 
-  it("labels cross-platform waived checks honestly without claiming execution", () => {
+  it("labels waived checks honestly without claiming execution", () => {
     expect(
       vibeCheckLabel({
         criterion: "C2",
@@ -1120,7 +1120,7 @@ describe("vibeCheckLabel", () => {
         source: "reviewer",
         status: "waived",
       }),
-    ).toBe("C2 · Cross-platform waived · reviewer · waived");
+    ).toBe("C2 · Waived · reviewer · waived");
     expect(
       vibeCheckLabel({
         criterion: "C3",
@@ -1128,7 +1128,7 @@ describe("vibeCheckLabel", () => {
         source: "reviewer",
         status: "waived",
       }),
-    ).toBe("C3 · Cross-platform waived · reviewer · waived");
+    ).toBe("C3 · Waived · reviewer · waived");
   });
 });
 

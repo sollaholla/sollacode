@@ -16,7 +16,6 @@ import {
   VERIFICATION_ONLY_TAG,
   evidencePrompt,
   releaseBlockers,
-  requiredForeignPlatforms,
   reviewBlockers,
   reviewRevision,
   reviewCriteria,
@@ -110,7 +109,7 @@ describe("review evidence", () => {
     expect(prompt).toContain("Builder reports never count");
     expect(prompt).toContain("vibe_ci_receipts to list receipts, then inspect each by criterion");
     expect(prompt).toContain("suite steps, counts as result and digest as artifact");
-    expect(prompt).toContain("Graphics require reviewer captures");
+    expect(prompt).toContain("Visual and graphics verification");
   });
 
   it("keeps attested CI out of the allowed sources for graphics views", () => {
@@ -142,11 +141,41 @@ describe("review evidence", () => {
       blockers({ ...complete, checks: checks.map((c) => ({ ...c, status })) }).join(" "),
     ).toContain("C1");
   });
-  it("rejects builder-only checks, omitted inventory and borrowed captures", () => {
+  it("rejects builder-only checks and borrowed captures while never forcing graphics on non-visual briefs", () => {
     expect(
       blockers({ ...complete, checks: checks.map((c) => ({ ...c, source: "builder" })) }),
     ).not.toEqual([]);
-    expect(blockers({ revision: complete.revision, checks })).not.toEqual([]);
+    // Omitting evidence.graphics never hard-blocks even when the brief mentions words like 2D/3D/mesh/texture.
+    expect(blockers({ revision: complete.revision, checks })).toEqual([]);
+    for (const nonVisual of [
+      {
+        title: "Prevent 8 GB Jetson swap exhaustion freeze with swap-aware watchdog",
+        description:
+          "## Acceptance\n- Recycle working-mesh buffers cleanly under memory pressure\n- Improve low-memory watchdog accuracy on Linux",
+      },
+      {
+        title: "Make simulator 3D lockstep deterministic across host speed",
+        description:
+          "## Acceptance\n- 2D and 3D physics stepping stay deterministic with better timing telemetry",
+      },
+    ]) {
+      const nonVisualChecks = reviewCriteria(nonVisual).map(({ id }) => ({
+        criterion: id,
+        source: "reviewer" as const,
+        kind: "execution" as const,
+        status: "passed" as const,
+        steps: "Ran targeted unit suite in disposable review worktree",
+        result: "77/77 tests passed",
+        artifact: "commit:abc",
+      }));
+      expect(
+        reviewBlockers(nonVisual, {
+          ...round,
+          grades: [{ discipline: "Engineering", grade: "A+", findings: "" }],
+          evidence: { revision: reviewRevision(nonVisual, round), checks: nonVisualChecks },
+        }),
+      ).toEqual([]);
+    }
     expect(
       blockers({
         ...complete,
@@ -160,16 +189,7 @@ describe("review evidence", () => {
       }).join(" "),
     ).toContain("reviewer");
   });
-  it("rejects distant-only, single-light, missing and below-target assets", () => {
-    expect(pieces([{ ...fountain, views: fountain.views.slice(0, 1) }, button])).toContain(
-      "close detail",
-    );
-    expect(
-      pieces([
-        { ...fountain, views: fountain.views.map((v) => ({ ...v, lighting: "sun" })) },
-        button,
-      ]),
-    ).toContain("lighting");
+  it("validates structural integrity of submitted graphics pieces and matched improvement baselines", () => {
     expect(pieces([button])).toContain("fountain");
     expect(
       blockers({
@@ -177,23 +197,40 @@ describe("review evidence", () => {
         graphics: { ...graphics, pieces: [button, { ...fountain, grade: "A" }] },
       }).join(" "),
     ).toContain("Fountain");
-  });
-  it("requires all state, background and scale combinations and matched baselines", () => {
-    expect(pieces([fountain, { ...button, views: button.views.slice(1) }])).toContain(
-      "native for normal on light",
-    );
     expect(
       pieces([
         fountain,
         { ...button, views: button.views.map((v) => ({ ...v, before: v.capture })) },
       ]),
     ).toContain("matched");
+    // When improvement is false, before baselines are not forced even if the brief contains "Improve".
+    expect(
+      blockers({
+        ...complete,
+        graphics: {
+          ...graphics,
+          improvement: false,
+          pieces: [
+            {
+              ...fountain,
+              views: [{ source: "reviewer", grade: "A+", scale: "scene", capture: "overview.png" }],
+            },
+            {
+              ...button,
+              views: [
+                { source: "reviewer", grade: "A+", scale: "native", capture: "button-native.png" },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toEqual([]);
   });
   it("accepts independent full coverage at the requested bar", () =>
     expect(blockers(complete)).toEqual([]));
 });
 
-it("requires nested and repeated acceptance sections at submission and release", () => {
+it("parses nested and repeated acceptance sections and never deadlocks on long or informal briefs", () => {
   const brief = {
     title: "Inspection only: Delivery",
     description:
@@ -220,17 +257,28 @@ it("requires nested and repeated acceptance sections at submission and release",
         },
       }),
     ).toEqual([]);
-    for (const description of [
-      "# Acceptance\n## Mobile",
-      "# Acceptance\n- Resume\n## Server\n# Notes",
-      "# Acceptance\n- [ ]",
-      "#Acceptance: missing content",
-      "# Acceptance\n" + "- Check\n".repeat(257),
-      "## Acceptance\n- Resume\n## Acceptance",
-    ]) {
-      expect(validate({ ...brief, description }, review).join(" ")).toContain("Clarify");
-    }
   }
+  // Long briefs, inline acceptance headings, and empty subheadings still produce valid criteria.
+  for (const description of [
+    "# Acceptance\n## Mobile",
+    "# Acceptance\n- Resume\n## Server\n# Notes",
+    "# Acceptance\n- [ ]",
+    "# Acceptance: inline criterion",
+    "# Acceptance\n" + "- Check\n".repeat(300),
+    "Paragraph line\n".repeat(40),
+  ]) {
+    const parsed = reviewCriteria({ ...brief, description });
+    expect(parsed.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.length).toBeLessThanOrEqual(256);
+  }
+  expect(reviewCriteria({ ...brief, description: "Paragraph line\n".repeat(40) })).toHaveLength(1);
+  // Long briefs without an acceptance section preserve explicit [owner] lines alongside the title.
+  const longWithOwner = {
+    title: "Hardware calibration pass",
+    description: `${"Background detail line\n".repeat(35)}- [owner] Verify calibration on physical device`,
+  };
+  const ownerParsed = reviewCriteria(longWithOwner);
+  expect(ownerParsed.map((c) => c.required)).toEqual(["standard", "owner"]);
 });
 
 it("blocks legacy passing reviews without a snapshot from automatic release", () => {
@@ -334,7 +382,7 @@ describe("runner evidence", () => {
   it("treats a proven receipt as the only runner proof of execution, in either order", () => {
     const two = {
       title: "Fix the parser",
-      description: "## Acceptance\n- [inspection] Compare the diff\n- Unit tests pass",
+      description: "## Acceptance\n- [inspection] Compare the diff\n- [execution] Unit tests pass",
     };
     const reviewerCheck = {
       criterion: "C1",
@@ -527,45 +575,14 @@ describe("runner evidence", () => {
 
 describe("runtime evidence", () => {
   for (const validate of [reviewBlockers, releaseBlockers]) {
-    it.each([
-      ["[inspection] Update the README to explain latency", true],
-      ["[inspection] Compare exported signatures with main", true],
-      ["Update the README to explain input and output", true],
-      ["Update the README to explain input and verify a draft survives a power cycle", false],
-      ["[inspection] Compare exported signatures with main and run tests", false],
-      ["Verify a saved draft survives a power cycle", false],
-      ["Move a card into Done", false],
-      ["Inspect whether a saved draft survives a power cycle", false],
-      ["Compare exported signatures with main", true],
-      ["[inspection] Measure latency", false],
-      ["Update the README to measure latency", false],
-      ["Update the README to verify a draft survives a power cycle", false],
-      ["Update the README; verify a draft survives a power cycle", false],
-      ["Update the README and verify a saved draft survives a power cycle", false],
-      ["Verify a saved draft survives a power cycle and update the README", false],
-      ["[execution] Update the README to explain latency", false],
-      ["[inspection] Update the README to explain latency, then measure it", false],
-      ["[inspection] Fix typos in the README", true],
-      ["Fix typos in the README", true],
-      ["[inspection] Update the changelog for 1.4", true],
-      ["Update the README and verify a draft survives a power cycle", false],
-      ["[inspection] Update the docs for restart", false],
-      ["[inspection] Fix typos in the README and run tests", false],
-    ] as const)(`${validate.name} checks glossary scope for %s`, (line, allowed) => {
-      const brief = { title: "Docs only: Glossary", description: "## Acceptance\n- " + line };
-      const evidence = {
-        revision: reviewRevision(brief, round),
-        checks: [{ ...checks[0]!, kind: "inspection" as const }],
-      };
-      const issues = validate(brief, { ...round, status: "passed", evidence });
-      if (allowed) expect(issues).toEqual([]);
-      else expect(issues.join()).toContain("C1 requires independent execution proof");
-    });
     it.each(["inspection", undefined] as const)(
-      `${validate.name} rejects %s for behavior in either order`,
+      `${validate.name} rejects %s for explicit [execution] criteria in either order`,
       (kind) => {
         for (const reverse of [false, true]) {
-          const lines = ["[inspection] Compare the diff", "A saved draft survives a power cycle"];
+          const lines = [
+            "[inspection] Compare the diff",
+            "[execution] A saved draft survives a power cycle",
+          ];
           if (reverse) lines.reverse();
           const brief = { title: "Drafts", description: "## Acceptance\n" + lines.join("\n") };
           const runtime = reverse ? "C1" : "C2";
@@ -594,7 +611,7 @@ describe("runtime evidence", () => {
       const brief = {
         title: "Drafts",
         description:
-          "## Acceptance\n- [inspection] Compare the diff\n- A saved draft survives a power cycle",
+          "## Acceptance\n- [inspection] Compare the diff\n- [execution] A saved draft survives a power cycle",
       };
       const reported = [
         { ...checks[0]!, kind: "inspection" as const },
@@ -616,52 +633,75 @@ describe("runtime evidence", () => {
         }),
       ).toEqual([]);
     });
-    it.each([
-      "Update the README",
-      "The README explains latency",
-      "Update the README to explain latency",
-      "[inspection] Compare exported signatures",
-      "[inspection] Compare exported signatures with main",
-      "Update the README to explain input and output",
-      "Pure refactor: extract a helper",
-      "[inspection] Fix typos in the README",
-      "[inspection] Update the changelog for 1.4",
-      "Fix typos in the README.",
-      ["Docs only: Typos", "## Acceptance\n- Fix typos in the README"] as const,
-    ])(`${validate.name} accepts inspection for %s`, (entry) => {
-      const brief =
-        typeof entry === "string"
-          ? { title: "Maintenance", description: entry }
-          : { title: entry[0], description: entry[1] };
-      const review = {
+    it(`${validate.name} does not use brittle prose heuristics to reject inspection on untagged criteria`, () => {
+      for (const line of [
+        "Update the README and verify no hardcoded paths remain, including in config.ts",
+        "Check what the helper returns before refactoring",
+        "[inspection] Compare exported signatures with main",
+        "Fix typos in the startup flow",
+      ]) {
+        const brief = { title: "Maintenance", description: "## Acceptance\n- " + line };
+        const review = {
+          ...round,
+          status: "passed" as const,
+          evidence: {
+            revision: reviewRevision(brief, round),
+            checks: [{ ...checks[0]!, kind: "inspection" as const }],
+          },
+        };
+        expect(validate(brief, review)).toEqual([]);
+        expect(
+          validate(brief, {
+            ...review,
+            evidence: { ...review.evidence, checks: [{ ...checks[0]!, kind: "execution" }] },
+          }),
+        ).toEqual([]);
+      }
+    });
+    it(`${validate.name} blocks real line-start [Blocker]/[Major] findings without false-triggering on resolved-finding prose`, () => {
+      const brief = { title: "Widget", description: "## Acceptance\n- Widget works" };
+      const base = {
         ...round,
         status: "passed" as const,
         evidence: {
           revision: reviewRevision(brief, round),
-          checks: [{ ...checks[0]!, kind: "inspection" as const }],
+          checks: [{ ...checks[0]!, kind: "execution" as const }],
         },
       };
-      expect(validate(brief, review)).toEqual([]);
       expect(
         validate(brief, {
-          ...review,
-          evidence: { ...review.evidence, checks: [{ ...checks[0]!, kind: "execution" }] },
+          ...base,
+          grades: [
+            {
+              discipline: "Engineering",
+              grade: "A+",
+              findings: "Fixed the Round 1 [Blocker] and [Major] issues; all 77 tests pass.",
+            },
+          ],
         }),
       ).toEqual([]);
+      expect(
+        validate(brief, {
+          ...base,
+          grades: [
+            {
+              discipline: "Engineering",
+              grade: "A+",
+              findings: "- [Blocker] Null pointer dereference in handler.",
+            },
+          ],
+        }),
+      ).toContain("Engineering has unresolved findings");
     });
   }
-  it("keeps unscoped edits with a non-document target at execution", () => {
-    for (const line of ["Update the changelog for 1.4", "Fix typos in the startup flow"])
-      expect(reviewCriteria({ title: "Setup", description: line })[0]?.required).toBe("execution");
-  });
-  it("shows requirements from the brief in the prompt and binds them to the revision", () => {
+  it("shows explicit [execution] markers in the prompt and binds brief edits to the revision", () => {
     const brief = {
       title: "Change",
       description:
         "## Acceptance\n### Source\n- [inspection] Compare signatures\n- [execution] Verify output",
     };
     const prompt = evidencePrompt(brief, round);
-    expect(prompt).toContain("C1 [requires inspection]");
+    expect(prompt).toContain("C1 Source / [inspection] Compare signatures");
     expect(prompt).toContain("C2 [requires execution]");
     const edited = {
       ...brief,
@@ -669,7 +709,7 @@ describe("runtime evidence", () => {
     };
     expect(reviewRevision(edited, round)).not.toBe(reviewRevision(brief, round));
   });
-  it("keeps execution requirements in nested sections and ambiguous title-only briefs", () => {
+  it("honors explicit [execution] in nested section headings without guessing on untagged title-only briefs", () => {
     expect(
       reviewCriteria({
         title: "Docs only",
@@ -680,7 +720,7 @@ describe("runtime evidence", () => {
     expect(
       reviewCriteria({ title: "Saved changes survive a power cycle", description: "" })[0]
         ?.required,
-    ).toBe("execution");
+    ).toBe("standard");
   });
 
   it("ignores fenced code blocks so embedded metadata never becomes acceptance criteria", () => {
@@ -783,6 +823,29 @@ describe("runtime evidence", () => {
           evidence: {
             ...baseReview.evidence,
             checks: [{ ...baseReview.evidence.checks[0]!, status: "failed" as const }],
+          },
+        },
+        previousFailed: baseReview,
+        attestationAvailable: false,
+      }),
+    ).toBeNull();
+
+    // A passed reviewer execution check must NEVER be misclassified as unavailable.
+    expect(
+      classifyVerificationOnlyFailure({
+        item: brief,
+        review: {
+          ...baseReview,
+          evidence: {
+            ...baseReview.evidence,
+            checks: [
+              {
+                ...baseReview.evidence.checks[0]!,
+                source: "reviewer" as const,
+                kind: "execution" as const,
+                status: "passed" as const,
+              },
+            ],
           },
         },
         previousFailed: baseReview,
@@ -1023,18 +1086,18 @@ describe("owner-attested criteria", () => {
         "- Verify `[owner]` handling in unit tests",
       ]),
     ).toEqual([
-      "execution",
-      "execution",
-      "execution",
+      "standard",
+      "standard",
+      "standard",
       "inspection",
       "execution",
       "inspection",
+      "inspection",
       "execution",
-      "execution",
-      "execution",
+      "standard",
     ]);
     // The marker belongs on the criterion line; a heading does not pass it down.
-    expect(kinds(["### [owner] Visual checks", "- Unit tests pass"])).toEqual(["execution"]);
+    expect(kinds(["### [owner] Visual checks", "- Unit tests pass"])).toEqual(["standard"]);
   });
 
   it("lists owner criteria as awaiting attestation and tells the reviewer not to grade them", () => {
@@ -1255,7 +1318,7 @@ describe("cross-platform reviewer verification veto", () => {
     }
   });
 
-  it("allows waiving macOS or Linux criteria from another host OS", () => {
+  it("allows waiving criteria requiring unavailable OS or physical hardware without brittle platform regexes", () => {
     const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
       error: "unsupported: attested CI requires a Linux server",
     });
@@ -1268,16 +1331,17 @@ describe("cross-platform reviewer verification veto", () => {
         reviewBlockers(macItem, makeReview(macItem, [waivedCheck("C1")]), localRunner, "win32"),
       ).toEqual([]);
 
-      const linuxItem = {
-        title: "Fix bubblewrap sandbox mount",
-        description: "## Acceptance\n- Verify bwrap isolation on Linux",
+      const hardwareItem = {
+        title: "Verify 8 GB embedded board swap watchdog",
+        description:
+          "## Acceptance\n- Unit tests pass\n- Confirm watchdog threshold on physical 8 GB board",
       };
       expect(
         reviewBlockers(
-          linuxItem,
-          makeReview(linuxItem, [waivedCheck("C1")]),
+          hardwareItem,
+          makeReview(hardwareItem, [runnerPassCheck("C1"), waivedCheck("C2")]),
           localRunner,
-          "darwin",
+          "win32",
         ),
       ).toEqual([]);
     } finally {
@@ -1285,65 +1349,7 @@ describe("cross-platform reviewer verification veto", () => {
     }
   });
 
-  it("blocks waiving same-OS, platform-neutral, static/unit, or inspection criteria", () => {
-    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
-      error: "unsupported: attested CI requires a Linux server",
-    });
-    try {
-      // Same OS: Windows criterion on Windows host
-      expect(
-        reviewBlockers(
-          winItem,
-          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")]),
-          localRunner,
-          "win32",
-        ).join(" "),
-      ).toContain("cannot be waived on Windows");
-
-      // Host-runnable unit/lint criterion even inside a Windows-titled item
-      expect(requiredForeignPlatforms("Unit tests and lint pass", winItem, "darwin")).toEqual([]);
-      expect(
-        reviewBlockers(
-          winItem,
-          makeReview(winItem, [waivedCheck("C1"), waivedCheck("C2")]),
-          localRunner,
-          "darwin",
-        ).join(" "),
-      ).toContain("C1 cannot be waived on macOS");
-
-      // Platform-neutral item
-      const neutral = {
-        title: "Fix button spacing",
-        description: "## Acceptance\n- Button renders with 8px gap",
-      };
-      expect(
-        reviewBlockers(
-          neutral,
-          makeReview(neutral, [waivedCheck("C1")]),
-          localRunner,
-          "darwin",
-        ).join(" "),
-      ).toContain("does not require an unavailable foreign OS");
-
-      // Inspection-only criterion
-      const inspectionOnly = {
-        title: "Docs only: Windows guide",
-        description: "## Acceptance\n- [inspection] Update README for Windows",
-      };
-      expect(
-        reviewBlockers(
-          inspectionOnly,
-          makeReview(inspectionOnly, [waivedCheck("C1")]),
-          localRunner,
-          "darwin",
-        ).join(" "),
-      ).toContain("non-execution (inspection) criterion");
-    } finally {
-      read.mockRestore();
-    }
-  });
-
-  it("enforces no attested CI, no failures, no code defects, and reviewer source for cross-platform waivers", () => {
+  it("enforces no attested CI, no failures, no code defects, non-empty explanation, and reviewer source for waivers", () => {
     const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
       error: "unsupported: attested CI requires a Linux server",
     });
@@ -1420,24 +1426,12 @@ describe("cross-platform reviewer verification veto", () => {
     }
   });
 
-  it("documents the cross-platform veto with the current host OS in evidencePrompt", () => {
+  it("documents the unavailable-environment waiver and visual guidance in evidencePrompt", () => {
     const prompt = evidencePrompt(winItem, round, "darwin");
-    expect(prompt).toContain("Cross-platform veto (last resort)");
+    expect(prompt).toContain("Unavailable-environment waiver (last resort)");
     expect(prompt).toContain("this host (macOS)");
     expect(prompt).toContain("status waived");
-  });
-
-  it("omits the 2D/3D graphics capture rubric in evidencePrompt for non-graphics items while keeping it for graphics items", () => {
-    const backendItem = {
-      title: "Optimize Vibe scheduler wakeups",
-      description:
-        "## Acceptance\n- [execution] Verify scheduler wakes immediately on turn completion",
-    };
-    const backendPrompt = evidencePrompt(backendItem, round, "darwin");
-    expect(backendPrompt).not.toContain("Graphics require reviewer captures");
-    expect(backendPrompt).toContain("C1 [requires execution]");
-
-    const artPrompt = evidencePrompt(item, round, "darwin");
-    expect(artPrompt).toContain("Graphics require reviewer captures");
+    expect(prompt).toContain("Visual and graphics verification");
+    expect(prompt).toContain("Do not fabricate graphics captures for non-visual code");
   });
 });

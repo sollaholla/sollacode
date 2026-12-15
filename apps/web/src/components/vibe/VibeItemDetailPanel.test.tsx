@@ -2651,7 +2651,7 @@ describe("VibeItemDetailPanel review cards", () => {
         "C2 · Execution (unverified) · attested-ci · unavailable",
       );
       expect(container.textContent).toContain("C3 · Inspection · reviewer · passed");
-      expect(container.textContent).toContain("C4 · Cross-platform waived · reviewer · waived");
+      expect(container.textContent).toContain("C4 · Waived · reviewer · waived");
       expect(list?.textContent).toContain("Attested CI · C1");
       expect(list?.textContent).toContain("Ed25519 key 1e2c7a79b340");
       expect(list?.textContent).toContain("Attested CI · C256");

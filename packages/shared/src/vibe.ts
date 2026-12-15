@@ -53,7 +53,7 @@ export function vibeCheckLabel(
 ) {
   const id = /^C[1-9]\d{0,2}$/u.test(check.criterion) ? check.criterion : "Unknown check";
   if (check.status === "waived") {
-    return `${id} · Cross-platform waived · ${check.source} · waived`;
+    return `${id} · Waived · ${check.source} · waived`;
   }
   const kind =
     check.kind === "execution"

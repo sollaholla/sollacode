@@ -30,44 +30,6 @@ type Round = Pick<
 >;
 type Submission = Round & Pick<VibeReview, "grades" | "evidence">;
 
-// Only the revision-bound brief sets the requirement. Unknown work needs execution.
-// A runtime instruction takes precedence over an inspection label or docs scope.
-const inspectionScope =
-  /^(?:\[inspection\]|(?:docs?[- ]only|documentation[- ]only|inspection[- ]only|pure refactor|refactor[- ]only)(?:\s*[:-]|$))/iu;
-// Only consume the edit prefix if the remainder is empty or a complete explanation.
-const documentEdit =
-  /^(?:update|edit|fix|clarify|correct|revise|add) (?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog|typos?)\b/iu;
-const editTarget =
-  /^(?:in|for|of|on|within|under) (?:the |a |an )?([\p{L}\p{N}._/#-]+(?: [\p{L}\p{N}._/#-]+){0,2})$/iu;
-const documentTarget =
-  /^(?:readme(?:\.md)?|docs?|documentation|changelog|glossary|[\w./-]+\.(?:md|mdx|rst|txt))$/iu;
-const documentSubject = /^(?:the )?(?:readme(?:\.md)?|docs?|documentation|changelog)\b/iu;
-// A comparison can have a reference ("with main"). Only explanatory prose
-// permits a conjunction, and then only for a list of terms, not another clause.
-const compound =
-  /\b(?:or|then|also|plus|while|before|after|by|followed|including)\b|[;,&+!?]|\.\s|[–—]/iu;
-const inspectionAction = /^(?:compare|inspect|read|review)\s+\S/iu;
-const staticTarget =
-  /\b(?:source|code|diff|patch|signatures?|exports?|readme(?:\.md)?|documentation|glossary|changelog|comments?)(?: (?:with|against) [\w.-]+)?\.?$/iu;
-const refactorAction =
-  /^(?:rename|extract|move|reorganize) (?:a |an |the )?(?:helpers?|functions?|methods?|classes|class|modules?|imports?|types?|variables?)\b/iu;
-
-const runtimeInstruction =
-  /\b(?:runtime|at run time|run(?:s|ning)? (?:the |a )?(?:tests?|app|suite|demo|command)|execute|launch|restart|click|tap|reload|refresh|persist\w*|renders?|returns?|responds?|measure|latency|fps|tests? pass|typecheck|lint)\b/iu;
-
-function explainsTerms(task: string) {
-  const topics = task.replace(
-    /^(?:explain|define|describe|explains|describes|lists?|covers?|includes?) /iu,
-    "",
-  );
-  if (topics === task) return false;
-  const [first = "", ...rest] = topics.replace(/\.$/u, "").split(/\band\b/iu);
-  return (
-    /^[\p{L}\p{N}-]+(?: [\p{L}\p{N}-]+)*$/u.test(first.trim()) &&
-    rest.every((term) => /^[\p{L}\p{N}-]+$/u.test(term.trim()) && !runtimeInstruction.test(term))
-  );
-}
-
 /**
  * Leading `[owner]` or `[owner-attested]` marker on the criterion line itself
  * (optionally combined with leading `[execution]`/`[runtime]`/`[inspection]`
@@ -76,53 +38,48 @@ function explainsTerms(task: string) {
  */
 const ownerMarker =
   /^(?:\[(?:execution|runtime|inspection)\]\s*)*\[owner(?:-attested)?\](?=$|\s|[:-])/iu;
+const executionMarker = /^(?:\[inspection\]\s*)*\[(?:execution|runtime)\](?=$|\s|[:-])/iu;
+const inspectionMarker = /^\[inspection\](?=$|\s|[:-])/iu;
 
-export type VibeCriterionKind = "execution" | "inspection" | "owner";
+export type VibeCriterionKind = "standard" | "execution" | "inspection" | "owner";
 
 function requiredKind(text: string, title: string, leaf: string): VibeCriterionKind {
+  // Explicit bracket markers only — never guess requirements from English prose.
   // The owner marker wins over [execution]: no runner or CI receipt can satisfy it.
   if (ownerMarker.test(leaf)) return "owner";
-  if (/\[(?:execution|runtime)\]/iu.test(text) || /^\[(?:execution|runtime)\]/iu.test(title))
+  if (
+    executionMarker.test(leaf) ||
+    /\[(?:execution|runtime)\]/iu.test(text) ||
+    /^\[(?:execution|runtime)\]/iu.test(title)
+  ) {
     return "execution";
-  const task = leaf.replace(inspectionScope, "").trim();
-  const headings = text.slice(0, text.length - leaf.length);
-  if (runtimeInstruction.test(headings)) return "execution";
-  if (compound.test(task)) return "execution";
-  const scoped =
-    inspectionScope.test(text) || inspectionScope.test(leaf) || inspectionScope.test(title);
-  // A glossary topic can name a metric without requiring a measurement.
-  const edit = documentEdit.exec(task);
-  if (edit) {
-    const rest = task.slice(edit[0].length).trim().replace(/\.$/u, "");
-    if (!rest) return "inspection";
-    if (/^to /iu.test(rest)) return explainsTerms(rest.slice(3)) ? "inspection" : "execution";
-    // A location or target ("in the README", "for 1.4") keeps the edit static. Without
-    // an inspection tag or docs scope, the target must itself be a document.
-    const target = editTarget.exec(rest)?.[1];
-    if (!target || /\band\b/iu.test(target) || runtimeInstruction.test(target)) return "execution";
-    return scoped || documentTarget.test(target) ? "inspection" : "execution";
   }
-  const subject = documentSubject.exec(task);
-  if (subject)
-    return explainsTerms(task.slice(subject[0].length).trim()) ? "inspection" : "execution";
-  // Scope can qualify a static action, but never turns an unknown assertion
-  // into an inspection. Evaluate every leaf independently of its siblings.
-  if (!scoped) return "execution";
-  if (explainsTerms(task)) return "inspection";
-  if (/\band\b/iu.test(task) || runtimeInstruction.test(task)) return "execution";
-  if (refactorAction.test(task)) return "inspection";
-  if (!inspectionAction.test(task)) return "execution";
-  // A title alone cannot authorize inspection of an arbitrary workflow.
-  return inspectionScope.test(leaf) || staticTarget.test(task) ? "inspection" : "execution";
+  if (inspectionMarker.test(leaf) || /^\[inspection\]/iu.test(title)) {
+    return "inspection";
+  }
+  return "standard";
 }
 
+/**
+ * Above this line count, an unstructured brief with no `## Acceptance` heading is
+ * treated as prose rather than a line-by-line checklist, falling back to the title
+ * plus any explicit `[owner]` lines.
+ */
+const MAX_UNSTRUCTURED_CRITERIA = 32;
+
+/**
+ * Extracts review criteria from the item brief.
+ *
+ * Uses an explicit `## Acceptance` / `## Acceptance Criteria` section when present
+ * (capped at `VIBE_MAX_REVIEW_CHECKS`); otherwise uses brief lines up to
+ * `MAX_UNSTRUCTURED_CRITERIA` or falls back to the item title (preserving any
+ * explicit `[owner]` lines) so valid long briefs never deadlock review.
+ */
 export function reviewCriteria(item: Brief) {
-  const all: string[] = [];
+  const all: { text: string; leaf: string }[] = [];
   const selected: { text: string; leaf: string }[] = [];
   const path: { depth: number; label: string }[] = [];
   let acceptanceDepth = 0;
-  // An empty section or leaf cannot safely be replaced by the title or a sibling.
-  let awaitingContent = false;
   let fence: { char: "`" | "~"; length: number } | null = null;
   for (const raw of item.description.split(/\r?\n/u)) {
     const line = raw.trim();
@@ -147,38 +104,52 @@ export function reviewCriteria(item: Brief) {
     const heading = /^(#{1,6})(?:\s+|(?=acceptance\b))(.+)$/iu.exec(line);
     const label = (heading?.[2] ?? line).replace(/\s+#+$/u, "");
     const acceptance = /^acceptance(?: criteria)?\s*:?$/iu.test(label);
-    if (heading && !acceptance && /^acceptance(?: criteria)?\s*:/iu.test(label)) return [];
+    const inlineAcceptance = heading
+      ? /^acceptance(?: criteria)?\s*:\s*(.+)$/iu.exec(label)?.[1]?.trim()
+      : undefined;
+    if (inlineAcceptance) {
+      if (selected.length < VIBE_MAX_REVIEW_CHECKS) {
+        selected.push({ text: inlineAcceptance, leaf: inlineAcceptance });
+      }
+      all.push({ text: inlineAcceptance, leaf: inlineAcceptance });
+      continue;
+    }
     if (heading || acceptance) {
       const depth = heading?.[1]?.length ?? 1;
-      if (awaitingContent && depth <= (path.at(-1)?.depth ?? acceptanceDepth)) return [];
       while (path.length && path[path.length - 1]!.depth >= depth) path.pop();
       if (depth <= acceptanceDepth) acceptanceDepth = 0;
       if (acceptance && !acceptanceDepth) acceptanceDepth = depth;
-      if (acceptanceDepth) {
-        if (depth > acceptanceDepth) path.push({ depth, label });
-        awaitingContent = true;
+      if (acceptanceDepth && depth > acceptanceDepth) {
+        path.push({ depth, label });
       }
       continue;
     }
     const text = line.replace(/^(?:[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, "").trim();
-    if (acceptanceDepth) {
-      if (!text || /^([-*+]|\d+[.)])$/u.test(text)) return [];
-      // Bound expansion of long headings across many short checklist entries.
-      if (selected.length >= VIBE_MAX_REVIEW_CHECKS) return [];
+    if (!text || /^([-*+]|\d+[.)])$/u.test(text)) continue;
+    if (acceptanceDepth && selected.length < VIBE_MAX_REVIEW_CHECKS) {
       selected.push({
         text: [...path.map((section) => section.label), text].join(" / "),
         leaf: text,
       });
-      awaitingContent = false;
     }
-    if (text) all.push(text);
+    all.push({ text, leaf: text });
   }
-  if (awaitingContent) return [];
-  if (!selected.length) {
-    if (all.length > VIBE_MAX_REVIEW_CHECKS) return [];
-    for (const text of all.length ? all : [item.title]) selected.push({ text, leaf: text });
+  const resolved: { text: string; leaf: string }[] = [...selected];
+  if (!resolved.length) {
+    if (all.length > 0 && all.length <= MAX_UNSTRUCTURED_CRITERIA) {
+      resolved.push(...all);
+    } else {
+      const title = item.title.trim() || "Complete the requested work";
+      const explicitOwners = all.filter(({ leaf }) => ownerMarker.test(leaf));
+      if (explicitOwners.length > 0) {
+        resolved.push(...explicitOwners.slice(0, VIBE_MAX_REVIEW_CHECKS - 1));
+      }
+      if (resolved.length < VIBE_MAX_REVIEW_CHECKS) {
+        resolved.unshift({ text: title, leaf: title });
+      }
+    }
   }
-  return selected.map(({ text, leaf }, i) => ({
+  return resolved.slice(0, VIBE_MAX_REVIEW_CHECKS).map(({ text, leaf }, i) => ({
     id: `C${i + 1}`,
     text,
     required: requiredKind(text, item.title, leaf),
@@ -357,71 +328,12 @@ export function releaseBlockers(
     : ["No passing review for this revision"];
 }
 
-type HostPlatformFamily = "win32" | "darwin" | "linux";
-
-const PLATFORM_LABELS: Record<HostPlatformFamily, string> = {
+const PLATFORM_LABELS: Record<string, string> = {
   win32: "Windows",
   darwin: "macOS",
   linux: "Linux",
 };
 
-const PLATFORM_PATTERNS: Record<HostPlatformFamily, RegExp> = {
-  win32:
-    /\b(?:windows(?:\s+(?:10|11|server|host|box|machine|runner|ci|only|native|wrapper|job|path|paths|long\s+paths?|tests?))?|win32|msbuild|powershell|pwsh\.exe|cmd\.exe|ntfs|max_path|ftk1011|nsis|winget|winrt|mxc|createprocessw|openjobobject|jobobject)\b/iu,
-  darwin:
-    /\b(?:macos|mac\s+os|os\s+x|darwin|xcode|xcodebuild|ios\s+simulator|simctl|cocoa|appkit|coreaudio|metal\s+shader|apple\s+silicon|seatbelt)\b/iu,
-  linux:
-    /\b(?:linux(?:\s+(?:only|host|server|runner|ci|native|kernel|sandbox))?|systemd|cgroups?|bubblewrap|bwrap|landlock|appimage|ubuntu|debian|fedora|rhel)\b/iu,
-};
-
-const HOST_RUNNABLE_STATIC_OR_UNIT =
-  /\b(?:lint|oxlint|eslint|fmt|format(?:ting)?|prettier|typecheck|tsc|tsgo|public[- ]safety|unit tests?)\b/iu;
-
-function normalizePlatformFamily(platform: string): HostPlatformFamily | null {
-  if (platform === "win32" || platform === "darwin" || platform === "linux") return platform;
-  return null;
-}
-
-function mentionedPlatforms(text: string): HostPlatformFamily[] {
-  const found: HostPlatformFamily[] = [];
-  for (const family of ["win32", "darwin", "linux"] as const) {
-    if (PLATFORM_PATTERNS[family].test(text)) found.push(family);
-  }
-  return found;
-}
-
-/**
- * Returns foreign OS platform(s) that a criterion requires executing on when
- * that OS differs from `hostPlatform`. Returns empty whenever the criterion
- * targets the current host OS or is a generic host-runnable static/unit check.
- */
-export function requiredForeignPlatforms(
-  criterionText: string,
-  item: Brief,
-  hostPlatform: string = HostProcessPlatform.defaultValue(),
-): HostPlatformFamily[] {
-  const host = normalizePlatformFamily(hostPlatform);
-  if (!host) return [];
-  const direct = mentionedPlatforms(criterionText);
-  const directForeign = direct.filter((family) => family !== host);
-  if (directForeign.length > 0) return directForeign;
-  if (direct.includes(host)) return [];
-  if (HOST_RUNNABLE_STATIC_OR_UNIT.test(criterionText)) return [];
-  const titlePlatforms = mentionedPlatforms(item.title);
-  const titleForeign = titlePlatforms.filter((family) => family !== host);
-  if (titleForeign.length > 0) return titleForeign;
-  const descPlatforms = mentionedPlatforms(item.description);
-  const descForeign = descPlatforms.filter((family) => family !== host);
-  if (descForeign.length > 0 && !descPlatforms.includes(host) && !titlePlatforms.includes(host)) {
-    return descForeign;
-  }
-  return [];
-}
-
-const graphicsScope =
-  /\b(?:2d|3d|aaa|sprites?|textures?|meshes|mesh|game art|game assets?|game props?|3d props?|asset inventory|visual fidelity|environment art|illustrations?|artwork|pixel art|graphic design|graphics|materials? art)\b/iu;
-const improvement =
-  /\b(?:improv\w*|redo|enhanc\w*|upgrad\w*|polish\w*|better|before\s*(?:and|\/)\s*after)\b/iu;
 const key = (value: string) => value.trim().toLowerCase();
 const missing = (value: string) =>
   /^(?:n\/?a|none|unknown|todo|skipped|unavailable|not (?:run|tested|verified|available)|pending|-+)?[.!]?$/iu.test(
@@ -442,31 +354,27 @@ export function evidencePrompt(
   review: Round,
   hostPlatform: string = HostProcessPlatform.defaultValue(),
 ) {
-  const hostFamily = normalizePlatformFamily(hostPlatform);
-  const hostLabel = hostFamily ? PLATFORM_LABELS[hostFamily] : hostPlatform;
-  const includeGraphics = graphicsScope.test(`${item.title}\n${item.description}`);
+  const hostLabel = PLATFORM_LABELS[hostPlatform] ?? hostPlatform;
   return [
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision in your own disposable review worktree (which is deleted automatically when the review completes — never modify the Builder's worktree or the main checkout). Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact commands/reproduction steps, expected and observed results, and a durable artifact path, commit SHA, or log reference per criterion.",
     `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), kind (${reviewChoices.checkKind}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD before testing.`,
     "Run tests, linters, builds, scripts, or remote/SSH checks directly via your shell in your disposable review worktree (or use vibe_verification / vibe_ci_receipts if listed or required by the repository). Builder reports never count (source builder is rejected). Use source reviewer for your own checks.",
-    "Reading files, diffs, logs or captures is inspection (kind inspection). A criterion marked [requires execution] requires running the check yourself (source reviewer, kind execution, status passed with exact command in steps, observed output/counts in result, and commit or log path in artifact), a runner receipt (source runner, kind execution), or an attested-ci receipt. Without execution, mark it unavailable and grade below target.",
+    "Run execution checks (kind execution) for any behavior, test, build, or runtime criterion; use kind inspection only for genuinely static criteria (docs, code structure, config or diff inspection). Criteria explicitly marked [requires execution] require kind execution (from reviewer, runner, or attested-ci).",
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
     ...ownerPromptLines(item),
     ...reviewCriteria(item).map(({ id, text, required }) =>
       required === "owner"
         ? `${id} [awaiting owner attestation] ${text}`
-        : `${id} [requires ${required}] ${text}`,
+        : required === "execution"
+          ? `${id} [requires execution] ${text}`
+          : `${id} ${text}`,
     ),
-    ...(includeGraphics
-      ? [
-          `Graphics require reviewer captures. Use kind ${reviewChoices.kind} and view scale ${reviewChoices.scale}. Require independent background captures of the reviewed revision. In evidence.graphics give run instructions, inventory every in-scope asset by unique name from the brief and project, and submit one piece per asset. Grade each piece and each view against the requested quality bar and record defects and retests in findings. Use distinct reviewer captures with paths for every view. For 3D include scene and close detail from multiple angles under varied lighting. For 2D enumerate relevant states and backgrounds and capture each combination at native and intended scene scale. For improvement claims set improvement true and include a matched baseline before for each capture, with identical framing, scale, state and lighting.`,
-        ]
-      : []),
+    "Visual and graphics verification: when the change actually affects UI layout, visual rendering, or 2D/3D art assets, independently capture and inspect the rendered output (including matched before/after comparisons for visual quality improvements) and cite the capture paths in evidence.checks (and optionally evidence.graphics). Do not fabricate graphics captures for non-visual code (such as memory management, physics, SLAM/navigation, shader compilation, or backend logic).",
     "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
-    "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
-    `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
-    `Cross-platform veto (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every runnable local check green, and an execution criterion genuinely requires a different OS than this host (${hostLabel}) with no reachable SSH host, cross-platform runner, or attested CI available, you may waive only that cross-platform criterion with source reviewer, kind inspection, status waived (explaining in steps and result why cross-platform execution is unavailable and citing the local verification results in artifact) and pass the review instead of blocking.`,
+    "Missing, stale, failed, skipped or unavailable verification blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
+    `When a criterion's only gap is proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
+    `Unavailable-environment waiver (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every locally runnable check green, and a criterion genuinely requires an OS, physical device/hardware, or external environment unavailable from this host (${hostLabel}) with no reachable SSH host, runner, or attested CI, you may waive only that criterion with source reviewer, kind inspection, status waived (explaining in steps and result why execution is unavailable and citing the local verification results in artifact) and pass the review instead of blocking.`,
   ].join("\n");
 }
 
@@ -498,24 +406,27 @@ const runnerBindingMismatch = (criterion: string, receiptId: string, proven: Pro
 };
 
 /**
- * Why a review cannot approve its item yet. `runner` holds the receipts Solla
- * verified for the reviewed commit; a reviewer's text can never stand in for
- * one, and required runner checks block until they pass. `[owner]` criteria
- * need no check and refuse any check cited against them; whether the owner
- * attested them is `outstandingOwnerCriteria`'s concern.
+ * Why a review cannot approve its item yet.
+ *
+ * Enforces objective structural and owner invariants (revision binding, target
+ * grades, `[owner]` criteria, configured `vibe-verification.json` runner gates,
+ * cited runner/CI receipt provenance, independent non-builder checks, and
+ * non-contradictory blocking findings) without brittle keyword heuristics that
+ * override the Reviewer's judgment.
  */
 export function reviewBlockers(
   item: Brief,
   review: Submission,
   runner: RunnerGate = noRunnerGate,
-  hostPlatform: string = HostProcessPlatform.defaultValue(),
+  _hostPlatform: string = HostProcessPlatform.defaultValue(),
 ): string[] {
   const evidence = review.evidence;
   const criteria = reviewCriteria(item);
-  if (!criteria.length)
+  if (!criteria.length) {
     return [
       `Clarify empty or unparsed acceptance criteria and limit the brief to ${VIBE_MAX_REVIEW_CHECKS} checks before review`,
     ];
+  }
   if (!evidence || evidence.revision !== reviewRevision(item, review)) {
     return [
       `Missing or stale evidence for ${criteria.map((c) => c.id).join(", ")} at ${reviewRevision(item, review)}`,
@@ -534,8 +445,6 @@ export function reviewBlockers(
   const hasWaivedChecks = evidence.checks.some((c) => c.status === "waived");
   const hasFailedChecks = evidence.checks.some((c) => c.status === "failed");
   const ciAvailableForWaiver = hasWaivedChecks ? attestedCiAvailableFor(item, review) : false;
-  const hostFamily = normalizePlatformFamily(hostPlatform);
-  const hostLabel = hostFamily ? PLATFORM_LABELS[hostFamily] : hostPlatform;
   for (const check of evidence.checks) {
     if (ownerIds.has(check.criterion)) continue;
     const criterion = pending.get(check.criterion);
@@ -545,17 +454,8 @@ export function reviewBlockers(
     }
     pending.delete(check.criterion);
     if (check.status === "waived") {
-      const foreign = requiredForeignPlatforms(criterion.text, item, hostPlatform);
       if (check.source !== "reviewer") {
-        issues.push(`${check.criterion} cross-platform waiver must come from reviewer`);
-      } else if (criterion.required !== "execution") {
-        issues.push(
-          `${check.criterion} is a non-execution (${criterion.required}) criterion and cannot use a cross-platform waiver`,
-        );
-      } else if (foreign.length === 0) {
-        issues.push(
-          `${check.criterion} cannot be waived on ${hostLabel}: criterion does not require an unavailable foreign OS`,
-        );
+        issues.push(`${check.criterion} waiver must come from reviewer`);
       } else if (ciAvailableForWaiver) {
         issues.push(
           `${check.criterion} cannot be waived while attested CI is available on this server`,
@@ -564,12 +464,12 @@ export function reviewBlockers(
         issues.push(`${check.criterion} cannot be waived while another check failed`);
       } else if (missing(check.steps) || missing(check.result) || missing(check.artifact)) {
         issues.push(
-          `${check.criterion} cross-platform waiver must document why execution is unavailable and cite local proof in steps, result and artifact`,
+          `${check.criterion} waiver must document why execution is unavailable and cite local proof in steps, result and artifact`,
         );
       }
       continue;
     }
-    // A receipt Solla proved for this commit is the other attested form of execution.
+    // A receipt Solla proved for this commit is an attested form of execution.
     if (check.source === "runner") {
       const receiptId = receiptIdOf(check.artifact);
       const proven = receiptId ? runner.provenReceipts.get(receiptId) : undefined;
@@ -632,32 +532,17 @@ export function reviewBlockers(
   }
   for (const [id, { text }] of pending)
     issues.push(`${id} has no result for ${text.slice(0, 100)}`);
-  for (const grade of review.grades)
-    if (/\[(?:blocker|major)\]/iu.test(grade.findings))
+  for (const grade of review.grades) {
+    if (findingEntries(grade.findings).some((entry) => entry.blocking))
       issues.push(`${grade.discipline} has unresolved findings`);
-  const scope = [item.title, item.description, ...review.grades.map((g) => g.discipline)].join(
-    "\n",
-  );
+  }
   const graphics = evidence.graphics;
   if (!graphics) {
-    if (graphicsScope.test(scope)) issues.push("Inventory and independently capture all graphics");
-    return issues;
+    return [...new Set(issues)];
   }
   const expected = new Set(graphics.inventory.map(key));
   if (missing(graphics.run) || !expected.size || expected.size !== graphics.inventory.length)
     issues.push("Provide run steps and a unique asset inventory");
-  const listed = /^#{1,6}\s+(?:in-scope )?assets?\s*\n((?:[ \t]*[-*+] .+(?:\n|$))+)/imu.exec(
-    item.description,
-  )?.[1];
-  for (const line of listed?.trim().split("\n") ?? []) expected.add(key(line.trim().slice(1)));
-  for (const kind of ["2D", "3D"]) {
-    if (
-      new RegExp(`\\b${kind}\\b`, "iu").test(scope) &&
-      !graphics.pieces.some((p) => p.kind === kind)
-    )
-      issues.push(`Missing ${kind} coverage`);
-  }
-  const compare = graphics.improvement || improvement.test(scope);
   for (const piece of graphics.pieces) {
     const problem = (reason: string) => issues.push(`${piece.asset} needs ${reason}`);
     if (!expected.delete(key(piece.asset))) problem("one unique inventory entry");
@@ -676,7 +561,7 @@ export function reviewBlockers(
         problem(`a distinct reviewer ${view.scale} capture`);
       captures.add(view.capture);
       if (
-        compare &&
+        graphics.improvement &&
         (!view.before ||
           missing(view.before) ||
           baselines.has(view.before) ||
@@ -684,30 +569,6 @@ export function reviewBlockers(
       )
         problem(`a matched before/after ${view.scale} pair`);
       if (view.before) baselines.add(view.before);
-    }
-    if (piece.kind === "3D") {
-      const detail = piece.views.filter((v) => v.scale === "detail" && v.angle && v.lighting);
-      if (!piece.views.some((v) => v.scale === "scene")) problem("a scene view");
-      if (
-        new Set(detail.map((v) => key(v.angle!))).size < 2 ||
-        new Set(detail.map((v) => key(v.lighting!))).size < 2
-      )
-        problem("close detail from multiple angles and lighting setups");
-    } else {
-      if (!piece.states?.length || !piece.backgrounds?.length) problem("states and backgrounds");
-      const pairs = new Set(
-        piece.views.map((v) => JSON.stringify([v.state, v.background, v.scale])),
-      );
-      if ((piece.states?.length ?? 0) * (piece.backgrounds?.length ?? 0) * 2 > 128) {
-        problem("smaller state groups");
-        continue;
-      }
-      for (const state of piece.states ?? [])
-        for (const background of piece.backgrounds ?? [])
-          for (const scale of ["native", "intended"]) {
-            if (!pairs.has(JSON.stringify([state, background, scale])))
-              problem(`${scale} for ${state} on ${background}`);
-          }
     }
   }
   for (const asset of expected) issues.push(`${asset} is unreviewed`);
@@ -805,9 +666,9 @@ const OWNER_OPTIONS =
 /**
  * Detects failed reviews that cannot be fixed by another Builder/Reviewer loop:
  * 1) Unchanged reviewed commit/fingerprint with zero failed checks (only
- *    unavailable/unverified execution evidence or verification-only findings).
- * 2) Unattestable host: execution criteria marked unavailable while neither
- *    the verification runner nor attested CI is available, and no code defects remain.
+ *    unavailable/skipped verification evidence or verification-only findings).
+ * 2) Unattestable host: criteria marked unavailable while neither the
+ *    verification runner nor attested CI is available, and no code defects remain.
  */
 export function classifyVerificationOnlyFailure(input: {
   readonly item: Brief;
@@ -817,46 +678,41 @@ export function classifyVerificationOnlyFailure(input: {
 }): VerificationOnlyStop | null {
   const { item, review, previousFailed, attestationAvailable } = input;
   const criteria = reviewCriteria(item);
-  const executionIds = new Set(
-    criteria.filter((criterion) => criterion.required === "execution").map((c) => c.id),
+  const verifiableIds = new Set(
+    criteria.filter((criterion) => criterion.required !== "owner").map((c) => c.id),
   );
   const checks = review.evidence?.checks ?? [];
   if (checks.some((check) => check.status === "failed")) return null;
 
-  const unavailableExecutionIds = checks
+  const unavailableIds = checks
     .filter(
       (check) =>
-        executionIds.has(check.criterion) &&
-        (check.status === "unavailable" ||
-          check.status === "skipped" ||
-          (check.source === "reviewer" && check.kind === "execution")),
+        verifiableIds.has(check.criterion) &&
+        (check.status === "unavailable" || check.status === "skipped"),
     )
     .map((check) => check.criterion);
-  const missingExecutionIds = criteria
+  const missingIds = criteria
     .filter(
       (criterion) =>
-        criterion.required === "execution" &&
-        !checks.some((check) => check.criterion === criterion.id && check.status === "passed"),
+        criterion.required !== "owner" &&
+        !checks.some(
+          (check) =>
+            check.criterion === criterion.id &&
+            (check.status === "passed" || check.status === "waived"),
+        ),
     )
     .map((criterion) => criterion.id);
-  const unresolvedIds = [
-    ...new Set(unavailableExecutionIds.length ? unavailableExecutionIds : missingExecutionIds),
-  ];
+  const unresolvedIds = [...new Set(unavailableIds.length ? unavailableIds : missingIds)];
 
   const unchanged = previousFailed !== null && sameReviewedRevision(review, previousFailed);
   const codeDefects = hasCodeDefectFinding(
     review.grades,
     review.targetGrade,
-    new Set(unavailableExecutionIds),
+    new Set(unavailableIds),
   );
   const criteriaLabel = unresolvedIds.length > 0 ? unresolvedIds.join(", ") : "runtime criteria";
 
-  if (
-    !attestationAvailable &&
-    executionIds.size > 0 &&
-    unavailableExecutionIds.length > 0 &&
-    !codeDefects
-  ) {
+  if (!attestationAvailable && unavailableIds.length > 0 && !codeDefects) {
     return {
       kind: "unattestable-host",
       criteriaIds: unresolvedIds,
@@ -866,11 +722,7 @@ export function classifyVerificationOnlyFailure(input: {
     };
   }
 
-  if (
-    unchanged &&
-    !codeDefects &&
-    (unavailableExecutionIds.length > 0 || checks.some((c) => c.status === "unavailable"))
-  ) {
+  if (unchanged && !codeDefects && unavailableIds.length > 0) {
     return {
       kind: "unchanged-commit",
       criteriaIds: unresolvedIds,

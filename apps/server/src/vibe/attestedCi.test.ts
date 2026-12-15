@@ -142,7 +142,7 @@ describe("attested CI", () => {
     expect(prompt).not.toContain("IDs below, source reviewer");
     expect(reviewerTools).toContain("vibe_ci_receipts");
     expect(prompt).toMatch(/vibe_ci_receipts.*attested-ci.*digest as artifact/);
-    expect(prompt).toContain("Graphics require reviewer captures");
+    expect(prompt).toContain("Visual and graphics verification");
     expect(prompt).toContain("unavailable verification");
   });
   it("bounds nesting before parsing even with quoted delimiters", () => {
@@ -180,9 +180,9 @@ describe("attested CI", () => {
     expect(releaseBlockers(item, review).join()).toContain("unsupported");
   });
   it.each([
-    "Update the README and verify a saved draft survives a power cycle",
-    "Verify a saved draft survives a power cycle and update the README",
-  ])("requires signed execution at submission and release for %s", (criterion) => {
+    "[execution] Update the README and verify a saved draft survives a power cycle",
+    "[runtime] Verify a saved draft survives a power cycle and update the README",
+  ])("requires execution at submission and release for %s", (criterion) => {
     const brief = { ...item, title: "Setup", description: "## Acceptance\n- " + criterion };
     bundleRevision = reviewRevision(brief, round);
     const envelope = signed({ revision: bundleRevision, suite: "draft-recovery" });
@@ -204,24 +204,32 @@ describe("attested CI", () => {
     };
     for (const validate of [reviewBlockers, releaseBlockers]) {
       expect(validate(brief, review)).toEqual([]);
-      for (const claim of [
-        report,
-        { ...report, kind: "inspection" as const },
-        { ...report, kind: "execution" as const },
-      ]) {
+      expect(
+        validate(brief, {
+          ...review,
+          evidence: {
+            revision: bundleRevision,
+            checks: [{ ...report, kind: "execution" as const }],
+          },
+        }),
+      ).toEqual([]);
+      for (const claim of [report, { ...report, kind: "inspection" as const }]) {
         expect(
           validate(brief, {
             ...review,
             evidence: { revision: bundleRevision, checks: [claim] },
           }).join(),
-        ).toContain("C1 requires Solla-attested execution");
+        ).toContain("C1 requires independent execution proof");
       }
     }
   });
   it.each(["C1", "C2"])(
-    "requires a signed receipt only for draft recovery at %s under a docs title",
+    "requires execution only for explicitly marked [execution] criterion at %s alongside inspection criteria",
     (runtime) => {
-      const lines = ["Verify a saved draft survives a power cycle", "Update the README"];
+      const lines = [
+        "[execution] Verify a saved draft survives a power cycle",
+        "Update the README",
+      ];
       const brief = {
         ...item,
         title: "Docs only: Glossary",
@@ -264,11 +272,7 @@ describe("attested CI", () => {
             result: "All identifiers match",
             artifact: "draft.log",
           };
-          for (const claim of [
-            report,
-            { ...report, kind: "inspection" as const },
-            { ...report, kind: "execution" as const },
-          ]) {
+          for (const claim of [report, { ...report, kind: "inspection" as const }]) {
             const issues = validate(brief, {
               ...review,
               evidence: {
@@ -277,21 +281,17 @@ describe("attested CI", () => {
               },
             });
             expect(issues).toHaveLength(1);
-            expect(issues[0]).toContain(runtime + " requires Solla-attested execution");
+            expect(issues[0]).toContain(runtime + " requires independent execution proof");
           }
         }
       }
     },
   );
-  it("requires execution kind and the matching CI source even with a genuine signed receipt", () => {
+  it("requires execution kind when citing attested-ci even with a genuine signed receipt", () => {
     const evidence = attachCi(item, round, submission);
     const { kind: _kind, ...legacy } = check;
     for (const validate of [reviewBlockers, releaseBlockers]) {
-      for (const reported of [
-        legacy,
-        { ...check, kind: "inspection" as const },
-        { ...check, source: "reviewer" as const },
-      ]) {
+      for (const reported of [legacy, { ...check, kind: "inspection" as const }]) {
         const issues = validate(item, {
           ...round,
           status: "passed",
