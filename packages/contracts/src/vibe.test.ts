@@ -111,6 +111,42 @@ describe("Vibe review evidence decoding", () => {
   it.each([null, "verified", "ci"])("rejects invalid evidence kind %s", (kind) => {
     expect(() => decode({ revision: "r1", checks: [{ ...check, kind }] })).toThrow();
   });
+  it("allows waived status on checks but rejects waived status on graphics pieces", () => {
+    expect(
+      decode({
+        revision: "r1",
+        checks: [{ ...check, kind: "inspection", status: "waived" }],
+      }).checks[0]?.status,
+    ).toBe("waived");
+    expect(() =>
+      decode({
+        revision: "r1",
+        checks: [check],
+        graphics: {
+          inventory: ["Hero"],
+          run: "Run render scene",
+          improvement: false,
+          pieces: [
+            {
+              asset: "Hero",
+              kind: "3D",
+              grade: "A+",
+              status: "waived",
+              findings: "Verified",
+              views: [
+                {
+                  source: "reviewer",
+                  grade: "A+",
+                  scale: "scene",
+                  capture: "hero.png",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+  });
 });
 
 describe("Vibe owner attestations", () => {

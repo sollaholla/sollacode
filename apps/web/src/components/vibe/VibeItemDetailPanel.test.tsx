@@ -2615,6 +2615,7 @@ describe("VibeItemDetailPanel review cards", () => {
             { criterion: "C1", kind: "execution", source: "attested-ci", status: "passed" },
             { criterion: "C2", kind: "execution", source: "attested-ci", status: "unavailable" },
             { criterion: "C3", kind: "inspection", source: "reviewer", status: "passed" },
+            { criterion: "C4", kind: "inspection", source: "reviewer", status: "waived" },
           ],
           ciReceipts: ["C1", "C256"].map((criterion) => ({
             criterion,
@@ -2630,6 +2631,7 @@ describe("VibeItemDetailPanel review cards", () => {
         "C2 · Execution (unverified) · attested-ci · unavailable",
       );
       expect(container.textContent).toContain("C3 · Inspection · reviewer · passed");
+      expect(container.textContent).toContain("C4 · Cross-platform waived · reviewer · waived");
       expect(list?.textContent).toContain("Attested CI · C1");
       expect(list?.textContent).toContain("Ed25519 key 1e2c7a79b340");
       expect(list?.textContent).toContain("Attested CI · C256");
