@@ -234,7 +234,7 @@ In **Release → Deploy**, choose a queue for the deployment directory. **Every 
 
 Newest only applies if the deployment directory uses it now or the deploy was approved under it, so switching to it also retires deploys approved earlier. A newer deployment contains a release's commits when each one is an ancestor of its pinned commit, or, for a deploy approved under Every release, of that release's own landed commits.
 
-For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Manual deploys have no delay. Changes apply to future approvals.
+For **Newest only**, set **Auto-deploy delay** to 0–240 whole minutes and select **Save delay**. Each automatic deploy waits from its own ship time, including across restarts. Newer queued releases take priority. Lowering or clearing **Auto-deploy delay** (or switching to **Every release**) immediately recalculates or clears the wait on already-queued releases in that directory, and selecting **Deploy now** on the newest waiting release starts it immediately. Manual deploys have no delay.
 
 At dispatch, **Newest only** pins the local target branch commit, or HEAD for a branchless Git workspace. If Vibe cannot resolve the commit, deployment fails. The Deploy Agent must verify that exact source before deploying. History shows the pin for each attempt. **Carried by** identifies the successful deploy that included an older release’s verified commits. Ancestry checks are bounded, so some superseded releases may have no attribution.
 

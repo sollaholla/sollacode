@@ -4066,12 +4066,6 @@ describe("VibeScheduler deploy failure recovery", () => {
           const older = yield* ship(world, "v2.0.0", sha);
           yield* TestClock.adjust(60_000);
           const newer = yield* ship(world, "v2.0.1", sha);
-          yield* boards.updateBoard({
-            projectId,
-            deployQueuePolicy: "every",
-            autoDeploySettleMinutes: 0,
-            preInstallDrainMinutes: 0,
-          });
           const row = Option.getOrThrow(yield* store.getRelease(newer));
           assert.strictEqual(
             Date.parse(row.deployNotBefore!) - Date.parse(row.shippedAt!),
@@ -4145,6 +4139,128 @@ describe("VibeScheduler deploy failure recovery", () => {
             Option.getOrThrow(yield* store.getRelease(newer)).deployStatus,
             "running",
           );
+        }),
+      ),
+  );
+
+  it.effect(
+    "recalculates or clears settle delay immediately when autoDeploySettleMinutes or deployQueuePolicy changes",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: "newest",
+            autoDeploySettleMinutes: 30,
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const older = yield* ship(world, "v3.0.0", sha);
+          yield* TestClock.adjust(60_000);
+          const newer = yield* ship(world, "v3.0.1", sha);
+          const initialNewer = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(
+            Date.parse(initialNewer.deployNotBefore!) - Date.parse(initialNewer.shippedAt!),
+            1_800_000,
+          );
+
+          // Lowering the settle window from 30m to 10m recalculates deployNotBefore immediately.
+          yield* TestClock.adjust(120_000);
+          yield* boards.updateBoard({ projectId, autoDeploySettleMinutes: 10 });
+          const shortened = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(
+            Date.parse(shortened.deployNotBefore!) - Date.parse(shortened.shippedAt!),
+            600_000,
+          );
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 0);
+
+          // Setting autoDeploySettleMinutes to 0 clears deployNotBefore and deploys right away
+          // while preserving newest-only pinning and superseding the older queued release.
+          yield* boards.updateBoard({ projectId, autoDeploySettleMinutes: 0 });
+          const cleared = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.isNull(cleared.deployNotBefore);
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 1);
+          const running = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(running.deployStatus, "running");
+          assert.strictEqual(running.deployedCommit, sha);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(older)).deploySupersededBy,
+            "v3.0.1",
+          );
+          yield* boards.submitDeployResult({
+            threadId: running.deployThreadId!,
+            status: "succeeded",
+            summary: "Deployed",
+          });
+
+          // Switching deployQueuePolicy from newest to every also clears waiting settle delays.
+          yield* boards.updateBoard({
+            projectId,
+            deployQueuePolicy: "newest",
+            autoDeploySettleMinutes: 20,
+          });
+          const waiting = yield* ship(world, "v3.0.2", sha);
+          assert.ok(Option.getOrThrow(yield* store.getRelease(waiting)).deployNotBefore);
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "every" });
+          assert.isNull(Option.getOrThrow(yield* store.getRelease(waiting)).deployNotBefore);
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(waiting)).deployStatus,
+            "running",
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "allows deployRelease to start a settling queued release immediately while blocking older deferred ones",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const store = yield* VibeStore;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            autoDequeue: false,
+            deployMode: "auto",
+            deployQueuePolicy: "newest",
+            autoDeploySettleMinutes: 30,
+          });
+          const sha = runGit(world.workspaceRoot, ["rev-parse", "main"]).stdout.trim();
+          const older = yield* ship(world, "v4.0.0", sha);
+          yield* TestClock.adjust(60_000);
+          const newer = yield* ship(world, "v4.0.1", sha);
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 0);
+
+          // Older settling release is still blocked while newer is queued.
+          const olderRefused = yield* Effect.flip(boards.deployRelease({ releaseId: older }));
+          assert.include(olderRefused.message, "v4.0.1");
+
+          // Triggering Deploy now on the newest settling release clears deployNotBefore immediately.
+          const accelerated = yield* boards.deployRelease({ releaseId: newer });
+          assert.strictEqual(accelerated.deployStatus, "queued");
+          assert.isUndefined(accelerated.deployNotBefore);
+
+          // Re-triggering once already immediately queued (no settle wait left) is refused.
+          const duplicateRefused = yield* Effect.flip(boards.deployRelease({ releaseId: newer }));
+          assert.include(duplicateRefused.message, "already queued or running");
+
+          yield* scheduler.drain;
+          assert.lengthOf(turnStarts(world), 1);
+          const running = Option.getOrThrow(yield* store.getRelease(newer));
+          assert.strictEqual(running.deployStatus, "running");
+          assert.strictEqual(running.deployedCommit, sha);
+          const retired = Option.getOrThrow(yield* store.getRelease(older));
+          assert.isNull(retired.deployStatus);
+          assert.strictEqual(retired.deploySupersededBy, "v4.0.1");
         }),
       ),
   );

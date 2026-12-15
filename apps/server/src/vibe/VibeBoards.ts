@@ -3611,6 +3611,85 @@ export const make = Effect.gen(function* () {
             : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
+        // Apply delay and queue-policy changes immediately to waiting queued deploys and
+        // still-shipping releases in this deploy directory so lowering or clearing the
+        // settle delay does not trap already-queued releases on an obsolete countdown.
+        if (
+          deploySettings &&
+          (input.autoDeploySettleMinutes !== undefined || input.deployQueuePolicy !== undefined)
+        ) {
+          const nextSettleMinutes =
+            deploySettings.deployQueuePolicy === "newest"
+              ? deploySettings.autoDeploySettleMinutes
+              : 0;
+          const nowMs = Date.parse(now);
+          const waitingDeploys = (yield* store
+            .listActiveDeploys()
+            .pipe(Effect.mapError(storeFailure("loading queued deploys")))).filter(
+            (entry) =>
+              entry.projectId === input.projectId &&
+              entry.deployStatus === "queued" &&
+              entry.deployNotBefore !== null &&
+              sameVibeWorkspacePath(
+                entry.workspaceRoot ?? context.deployWorkspaceRoot,
+                context.deployWorkspaceRoot,
+              ),
+          );
+          for (const entry of waitingDeploys) {
+            const baseMs = entry.shippedAt ? Date.parse(entry.shippedAt) : Number.NaN;
+            const targetMs =
+              nextSettleMinutes > 0 && Number.isFinite(baseMs)
+                ? baseMs + nextSettleMinutes * 60_000
+                : Number.NaN;
+            const nextDeployNotBefore =
+              Number.isFinite(targetMs) && targetMs > nowMs
+                ? DateTime.formatIso(DateTime.makeUnsafe(targetMs))
+                : null;
+            const nextExecution =
+              entry.deployExecution != null &&
+              entry.deployExecution.autoDeploySettleMinutes !== nextSettleMinutes
+                ? { ...entry.deployExecution, autoDeploySettleMinutes: nextSettleMinutes }
+                : entry.deployExecution;
+            if (
+              nextDeployNotBefore !== entry.deployNotBefore ||
+              nextExecution !== entry.deployExecution
+            ) {
+              yield* store
+                .saveRelease({
+                  ...entry,
+                  deployNotBefore: nextDeployNotBefore,
+                  ...(nextExecution !== undefined ? { deployExecution: nextExecution } : {}),
+                })
+                .pipe(Effect.mapError(storeFailure("updating queued deploy delay")));
+            }
+          }
+          const shippingReleases = (yield* store
+            .listShippingReleases(input.projectId)
+            .pipe(Effect.mapError(storeFailure("loading shipping releases")))).filter(
+            (entry) =>
+              entry.deployStatus === null &&
+              entry.deployExecution != null &&
+              entry.deployExecution.autoDeploySettleMinutes !== nextSettleMinutes &&
+              sameVibeWorkspacePath(
+                entry.workspaceRoot ?? context.deployWorkspaceRoot,
+                context.deployWorkspaceRoot,
+              ),
+          );
+          for (const entry of shippingReleases) {
+            const execution = entry.deployExecution;
+            if (!execution) continue;
+            yield* store
+              .saveRelease({
+                ...entry,
+                deployExecution: {
+                  ...execution,
+                  autoDeploySettleMinutes: nextSettleMinutes,
+                },
+              })
+              .pipe(Effect.mapError(storeFailure("updating pending deploy delay")));
+          }
+        }
+
         if (input.gitRepoPath !== undefined) {
           detections.delete(current.gitRepoPath ?? current.projectRoot);
           detections.delete(gitRepoPath ?? context.projectRoot);
@@ -8516,7 +8595,12 @@ export const make = Effect.gen(function* () {
               detail: `This release was superseded by ${release.deploySupersededBy}. Deploy the newest release instead.`,
             });
           }
-          if (release.deployStatus === "queued" || release.deployStatus === "running") {
+          const isSettlingQueuedDeploy =
+            release.deployStatus === "queued" && release.deployNotBefore !== null;
+          if (
+            (release.deployStatus === "queued" && !isSettlingQueuedDeploy) ||
+            release.deployStatus === "running"
+          ) {
             return yield* new VibeInvalidRequestError({
               detail: "A deploy is already queued or running for this release.",
             });
