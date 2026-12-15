@@ -29,7 +29,7 @@ export const VIBE_DEFAULT_TARGET_GRADE: VibeGrade = "A";
 export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 32;
 /** Agents every board on one server may run at once, leaving the person's own chats room. */
 export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 64;
-export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 6;
+export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 10;
 export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
 export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
 export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;

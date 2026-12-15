@@ -16069,4 +16069,77 @@ describe("review loop stops", () => {
       );
     },
   );
+
+  it.effect(
+    "defaults new boards to 10 maxReviewRounds and preserves reviewRoundLimit when a priority merge blocker preempts an active review",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.board.maxReviewRounds, 10);
+
+        const blocker = yield* boards.createItem({
+          projectId,
+          title: "Merge blocker item",
+          description: "Needs rebase first.",
+        });
+        const peer = yield* boards.createItem({
+          projectId,
+          title: "Peer item in review",
+          description: "Should not lose a review round when preempted.",
+        });
+        const blockerRecord = Option.getOrThrow(yield* store.getItem(blocker.itemId));
+        const releaseThreadId = ThreadId.make(`vibe-release:${blocker.itemId}:1`);
+        yield* store.saveItem({
+          ...blockerRecord,
+          status: "merging",
+          releaseThreadId,
+        });
+        const peerRecord = Option.getOrThrow(yield* store.getItem(peer.itemId));
+        const reviewId = VibeReviewId.make("rev-preempted-1");
+        yield* store.insertReview({
+          reviewId,
+          itemId: peer.itemId,
+          round: 2,
+          status: "running",
+          reviewerThreadId: ThreadId.make(`vibe-review:${peer.itemId}`),
+          promptMessageId: MessageId.make("msg-rev-preempted"),
+          promptDispatchedAt: "2026-12-10T12:00:00.000Z",
+          promptAttempts: 1,
+          nudgedAt: null,
+          targetGrade: "A+",
+          grades: [],
+          summary: null,
+          reviewedCommit: null,
+          workspaceFingerprint: null,
+          evidence: null,
+          createdAt: "2026-12-10T12:00:00.000Z",
+          completedAt: null,
+        });
+        yield* store.saveItem({
+          ...peerRecord,
+          status: "reviewing",
+          reviewRound: 2,
+          reviewRoundLimit: 10,
+          activeReviewId: reviewId,
+        });
+
+        yield* boards.submitReleaseDecision({
+          threadId: releaseThreadId,
+          verdict: "request_changes",
+          summary: "Branch has merge conflicts with main.",
+          blocker: true,
+        });
+
+        const pausedPeer = Option.getOrThrow(yield* store.getItem(peer.itemId));
+        assert.strictEqual(pausedPeer.status, "queued");
+        assert.strictEqual(pausedPeer.reviewRoundLimit, 11);
+        const abandonedReview = Option.getOrThrow(yield* store.getReview(reviewId));
+        assert.strictEqual(abandonedReview.status, "invalid");
+        assert.include(abandonedReview.summary ?? "", "Merge blocker item");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

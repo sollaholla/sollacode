@@ -49,6 +49,7 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CompassIcon,
   ExternalLinkIcon,
   GitBranchIcon,
@@ -469,20 +470,29 @@ function VibeReviewCard({
     review.status !== "invalid" &&
     review.status !== "paused";
 
+  const statusLabel = review.status === "invalid" ? "interrupted" : review.status;
   const statusIcon =
     review.status === "passed" ? (
       <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
     ) : review.status === "paused" ? (
       <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-    ) : review.status === "failed" || review.status === "invalid" ? (
+    ) : review.status === "invalid" ? (
+      <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+    ) : review.status === "failed" ? (
       <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
     ) : null;
 
   const headerContent = (
     <>
       {statusIcon}
-      <span className="min-w-0 wrap-anywhere">
-        Round {review.round} · {review.status}
+      <span
+        className={cn(
+          "min-w-0 wrap-anywhere",
+          review.status === "invalid" && "text-muted-foreground",
+        )}
+      >
+        Round {review.round} · {statusLabel}
+        {review.status === "invalid" && !hasGrades ? " (not counted)" : ""}
         {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
       </span>
     </>

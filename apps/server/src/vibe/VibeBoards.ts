@@ -3724,6 +3724,7 @@ export const make = Effect.gen(function* () {
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
     now: string,
+    reason?: string,
   ) {
     if (item.activeReviewId === null) {
       return { invalidated: false, reviewerThreadId: null as ThreadId | null };
@@ -3734,7 +3735,14 @@ export const make = Effect.gen(function* () {
       review.value.itemId === item.itemId &&
       (review.value.status === "running" || review.value.status === "paused")
     ) {
-      yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+      const summary =
+        review.value.summary ?? (review.value.grades.length === 0 && reason ? reason : null);
+      yield* store.saveReview({
+        ...review.value,
+        status: "invalid",
+        summary,
+        completedAt: now,
+      });
       // A review parked on its Reviewer's question still has a live turn
       // holding the open card; any other paused review has none.
       const live = review.value.status === "running" || isOwnerQuestionReview(item, review.value);
@@ -3848,7 +3856,11 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               let bumpedReviewRoundLimit = item.reviewRoundLimit;
               if (returningToQueue && item.status === "reviewing" && item.activeReviewId !== null) {
-                const abandoned = yield* abandonActiveReview(item, now);
+                const abandoned = yield* abandonActiveReview(
+                  item,
+                  now,
+                  "Interrupted when item was returned to the queue.",
+                );
                 if (abandoned.reviewerThreadId !== null) {
                   threadsToInterrupt.push(abandoned.reviewerThreadId);
                 }
@@ -5166,7 +5178,11 @@ export const make = Effect.gen(function* () {
                 Effect.gen(function* () {
                   let bumpedReviewRoundLimit = replaceItem.reviewRoundLimit;
                   if (replaceItem.status === "reviewing" && replaceItem.activeReviewId !== null) {
-                    const abandoned = yield* abandonActiveReview(replaceItem, now);
+                    const abandoned = yield* abandonActiveReview(
+                      replaceItem,
+                      now,
+                      "Interrupted when another item was started in its slot.",
+                    );
                     if (abandoned.reviewerThreadId !== null) {
                       threadsToInterrupt.push(abandoned.reviewerThreadId);
                     }
@@ -7325,8 +7341,12 @@ export const make = Effect.gen(function* () {
     for (const [index, item] of active.entries()) {
       if (item.workerThreadId !== null) threads.add(item.workerThreadId);
       if (item.advisorThreadId !== null) threads.add(item.advisorThreadId);
+      let bumpedReviewRoundLimit = item.reviewRoundLimit;
       if (item.activeReviewId !== null) {
-        const abandoned = yield* abandonActiveReview(item, now);
+        const abandoned = yield* abandonActiveReview(item, now, options.activity);
+        if (abandoned.invalidated) {
+          bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
+        }
         if (abandoned.reviewerThreadId !== null) {
           threads.add(abandoned.reviewerThreadId);
         }
@@ -7340,6 +7360,7 @@ export const make = Effect.gen(function* () {
         attention: options.lowDisk
           ? { kind: "low-disk", message: options.activity, at: now }
           : item.attention,
+        reviewRoundLimit: bumpedReviewRoundLimit,
         position: firstPosition + index,
         resumeNote: options.resumeNote,
         updatedAt: now,
