@@ -243,6 +243,13 @@ describe("VibeBoardSteeringStrip & VibeBoardSteeringChatLink", () => {
     const stopBtn = container!.querySelector<HTMLButtonElement>(
       'button[aria-label="Stop board steering"]',
     )!;
+    expect(stopBtn.className).toContain("h-6");
+    expect(stopBtn.className).toContain("text-[11px]");
+    expect(stopBtn.className).toContain("sm:text-[11px]");
+    expect(stopBtn.className).not.toMatch(/\bsm:text-sm\b/);
+    expect(link!.className).toContain("h-6");
+    expect(link!.className).toContain("text-[11px]");
+    expect(link!.className).toContain("leading-none");
     await act(async () => {
       stopBtn.click();
     });

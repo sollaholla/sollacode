@@ -10114,8 +10114,17 @@ describe("VibeBoardPage", () => {
         title: "Verify narrow Kanban footer wrapping",
         workerThreadId: "vibe-item:footer-reviewing" as ThreadId,
         advisorThreadId: "vibe-advisor:footer-reviewing" as ThreadId,
-        reviewRound: 2,
+        reviewRound: 3,
         branch: "vibe/verify-narrow-kanban-footer-4004",
+        attachments: [
+          {
+            type: "image",
+            id: "att-review-1",
+            name: "footer.png",
+            mimeType: "image/png",
+            sizeBytes: 980,
+          },
+        ],
       };
       const needsYouItem: VibeItem = {
         ...makeItem("footer-needs-you", "needs-you"),
@@ -10244,6 +10253,13 @@ describe("VibeBoardPage", () => {
         for (let i = 0; i < items.length; i += 1) {
           const current = items[i]!;
           const rect = current.el.getBoundingClientRect();
+          const style = getComputedStyle(current.el);
+          const fontSize = Number.parseFloat(style.fontSize);
+          const lineHeight = Number.parseFloat(style.lineHeight);
+          const fontWeight = Number.parseInt(style.fontWeight, 10);
+          const isInteractive = current.el.matches("a, button");
+          const isMonoPill = !isInteractive && current.el.classList.contains("font-mono");
+
           expect(
             rect.left,
             `${contextLabel} ${itemId}: "${current.label}" inside card left`,
@@ -10257,16 +10273,32 @@ describe("VibeBoardPage", () => {
             `${contextLabel} ${itemId}: "${current.label}" inside card bottom`,
           ).toBeLessThanOrEqual(cardRect.bottom + 0.5);
 
-          if (current.el.matches("a, button")) {
-            expect(
-              rect.height,
-              `${contextLabel} ${itemId}: "${current.label}" stays compact (not 44px bloated)`,
-            ).toBeLessThanOrEqual(26);
-            expect(
-              rect.height,
-              `${contextLabel} ${itemId}: "${current.label}" stays legible`,
-            ).toBeGreaterThanOrEqual(20);
+          // Every footer pill/chip/button shares the unified 24px compact row height.
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height (not 44px bloated or undersized)`,
+          ).toBeGreaterThanOrEqual(23);
+          expect(
+            rect.height,
+            `${contextLabel} ${itemId}: "${current.label}" matches unified 24px height`,
+          ).toBeLessThanOrEqual(25);
 
+          // Standardized compact typography scale (never leaks Button's 14px sm:text-sm).
+          const expectedFontSize = isMonoPill ? 10.5 : 11;
+          expect(
+            Math.abs(fontSize - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" font-size ${style.fontSize} matches ${expectedFontSize}px`,
+          ).toBeLessThanOrEqual(0.1);
+          expect(
+            Math.abs(lineHeight - expectedFontSize),
+            `${contextLabel} ${itemId}: "${current.label}" line-height ${style.lineHeight} matches leading-none`,
+          ).toBeLessThanOrEqual(0.25);
+          expect(
+            fontWeight,
+            `${contextLabel} ${itemId}: "${current.label}" follows interactive(500) vs metadata(400) weight hierarchy`,
+          ).toBe(isInteractive ? 500 : 400);
+
+          if (isInteractive) {
             // Verify every SVG icon inside the link/button fits inside its box.
             for (const icon of current.el.querySelectorAll<SVGElement>("svg")) {
               const iconRect = icon.getBoundingClientRect();
@@ -10312,6 +10344,18 @@ describe("VibeBoardPage", () => {
               Math.max(gapX, gapY),
               `${contextLabel} ${itemId}: "${current.label}" crowds "${other.label}"`,
             ).toBeGreaterThanOrEqual(3);
+
+            // Siblings on the same wrapped row share exact top/bottom vertical alignment.
+            if (Math.abs(rect.top - otherRect.top) < 12) {
+              expect(
+                Math.abs(rect.top - otherRect.top),
+                `${contextLabel} ${itemId}: "${current.label}" top-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+              expect(
+                Math.abs(rect.bottom - otherRect.bottom),
+                `${contextLabel} ${itemId}: "${current.label}" bottom-aligns with "${other.label}"`,
+              ).toBeLessThanOrEqual(1);
+            }
           }
         }
       };
@@ -10339,21 +10383,25 @@ describe("VibeBoardPage", () => {
             }
           }
 
-          // At wide desktop width (1600px), a compact footer stays on a single row.
+          // At wide desktop width (1600px across 5 lanes), a compact footer wraps to at most 2 cleanly aligned rows.
           const compactFooter = container
             .querySelector<HTMLButtonElement>(`#vibe-item-card-${workingCompactItem.itemId}`)!
             .closest<HTMLElement>("div.group")!
             .querySelector<HTMLElement>('[data-slot="vibe-card-footer"]')!;
-          const compactChatRect = compactFooter
-            .querySelector<HTMLAnchorElement>("a")!
-            .getBoundingClientRect();
           const compactSteerRect = compactFooter
             .querySelector<HTMLButtonElement>('button[aria-label^="Steer "]')!
             .getBoundingClientRect();
+          const compactStopRect = compactFooter
+            .querySelector<HTMLButtonElement>('button[aria-label^="Stop "]')!
+            .getBoundingClientRect();
           expect(
-            Math.abs(compactChatRect.top - compactSteerRect.top),
-            `${theme} desktop 1600px compact footer stays single-row`,
-          ).toBeLessThanOrEqual(2);
+            Math.abs(compactSteerRect.top - compactStopRect.top),
+            `${theme} desktop 1600px compact footer actions share one aligned row`,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            compactFooter.getBoundingClientRect().height,
+            `${theme} desktop 1600px compact footer stays within 2 compact rows`,
+          ).toBeLessThanOrEqual(70);
 
           // Narrow mobile widths across every lane tab
           const mobileLaneMap = [

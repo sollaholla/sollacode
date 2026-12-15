@@ -66,6 +66,10 @@ import {
   SheetTitle,
 } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
+import {
+  VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+  VIBE_DETAIL_ACTION_CONTROL_CLASS,
+} from "./vibeCardControls";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 
@@ -244,7 +248,7 @@ function VibeTicketRoleRow({
             disabled={disabled}
             aria-label={`Reset ${roleLabel} to board default`}
             title={`Reset ${roleLabel} to board default`}
-            className="h-5.5 shrink-0 gap-1 px-1.5 text-[10px] text-muted-foreground hover:text-foreground"
+            className="h-5.5 sm:h-5.5 shrink-0 gap-1 px-1.5 text-[10px] leading-none sm:text-[10px] sm:leading-none text-muted-foreground hover:text-foreground [&_svg]:mx-0"
             onClick={() => onResetRole(state.role)}
           >
             <RotateCcwIcon className="size-2.5" aria-hidden="true" />
@@ -264,7 +268,7 @@ function VibeTicketRoleRow({
           {...(isAdvisorOff ? { placeholderLabel: "Off (board default)" } : {})}
           disabled={disabled}
           triggerVariant="outline"
-          triggerClassName="h-7 min-w-0 flex-[1_1_9rem] max-w-none bg-background/85 text-xs text-foreground/90 hover:text-foreground"
+          triggerClassName="h-7 sm:h-7 min-w-0 flex-[1_1_9rem] max-w-none bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
           triggerAriaLabel={`${roleLabel} model for ${itemTitle}`}
           onSwitchProviderAccount={config.onSwitchProviderAccount}
           onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -286,7 +290,7 @@ function VibeTicketRoleRow({
             modelOptions={state.effective.options}
             allowPromptInjectedEffort={false}
             triggerVariant="outline"
-            triggerClassName="h-7 max-w-full shrink-0 bg-background/85 text-xs text-foreground/90 hover:text-foreground"
+            triggerClassName="h-7 sm:h-7 max-w-full shrink-0 bg-background/85 text-xs sm:text-xs text-foreground/90 hover:text-foreground"
             onModelOptionsChange={(nextOptions) => {
               if (!state.effective) return;
               onSelectModel(
@@ -496,13 +500,15 @@ export function VibeItemRoleModelChip({
   const triggerClassName = cn(
     isCard
       ? cn(
-          "h-6 min-w-0 max-w-full shrink gap-1 px-1.5 text-[11px] font-medium",
+          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+          "min-w-0 max-w-full shrink",
           summary.hasOverrides
             ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
             : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
         )
       : cn(
-          "h-7 min-w-0 max-w-full gap-1.5 px-2 text-xs font-medium",
+          VIBE_DETAIL_ACTION_CONTROL_CLASS,
+          "min-w-0 max-w-full",
           summary.hasOverrides
             ? "border-primary/40 bg-primary/10 text-primary hover:border-primary/55 hover:bg-primary/15"
             : "border-border/80 bg-secondary/75 text-foreground hover:border-border hover:bg-accent",
@@ -517,11 +523,14 @@ export function VibeItemRoleModelChip({
           driverKind={primaryEntry.driverKind}
           displayName={primaryEntry.displayName}
           accentColor={primaryEntry.accentColor}
-          className="size-3.5 shrink-0"
+          className={cn("shrink-0", isCard ? "size-3" : "size-3.5")}
           iconClassName="size-3"
         />
       ) : (
-        <SlidersHorizontalIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
+        <SlidersHorizontalIcon
+          className={cn("shrink-0 opacity-75", isCard ? "size-2.5" : "size-3")}
+          aria-hidden="true"
+        />
       )}
       <span className="min-w-0 truncate">{summary.label}</span>
       {saving ? (
@@ -565,7 +574,10 @@ export function VibeItemRoleModelChip({
             variant="ghost"
             disabled={saving || disabled}
             aria-label="Reset all role models to board default"
-            className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            className={cn(
+              VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+              "shrink-0 px-1.5 text-muted-foreground hover:text-foreground",
+            )}
             onClick={handleResetAll}
           >
             <RotateCcwIcon className="size-3" aria-hidden="true" />

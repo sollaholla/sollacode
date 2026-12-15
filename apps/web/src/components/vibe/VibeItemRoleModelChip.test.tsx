@@ -386,6 +386,9 @@ describe("VibeItemRoleModelChip", () => {
     const chip = view.container.querySelector<HTMLButtonElement>(
       '[data-slot="vibe-ticket-model-chip"]',
     );
+    expect(chip?.className).toContain("text-xs");
+    expect(chip?.className).toContain("sm:text-xs");
+    expect(chip?.className).not.toMatch(/\bsm:text-sm\b/);
     await act(async () => {
       chip?.click();
     });
@@ -458,8 +461,12 @@ describe("VibeItemRoleModelChip", () => {
       '[data-slot="vibe-ticket-model-chip"]',
     );
     expect(chip).not.toBeNull();
-    // Ensure compact card chip never inflates visible box to 44px on mobile/touch
+    // Ensure compact card chip shares the unified 11px/24px scale and never leaks sm:text-sm or 44px chrome
     expect(chip?.className).toContain("h-6");
+    expect(chip?.className).toContain("text-[11px]");
+    expect(chip?.className).toContain("sm:text-[11px]");
+    expect(chip?.className).toContain("leading-none");
+    expect(chip?.className).not.toMatch(/\bsm:text-sm\b/);
     expect(chip?.className).not.toContain("min-h-11");
     expect(chip?.className).not.toContain("h-11");
 
