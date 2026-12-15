@@ -737,6 +737,23 @@ export interface VibeStoreShape {
     readonly doneSettledBeforeIso: string;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  /**
+   * Non-archived Vibe item, review, advisor, and per-item release threads
+   * scoped to `itemId` in `projectId` (parents before side chats).
+   */
+  readonly listItemThreads: (
+    itemId: VibeItemId,
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  /**
+   * Non-archived, non-running per-item Vibe threads (worker, review, advisor,
+   * and per-item release — excluding shared project release threads) whose
+   * owning item no longer exists on any board (parents before side chats).
+   */
+  readonly listOrphanedVibeItemThreads: (input: {
+    readonly projectId?: ProjectId;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
 
   readonly getRelease: (
     releaseId: VibeReleaseId,

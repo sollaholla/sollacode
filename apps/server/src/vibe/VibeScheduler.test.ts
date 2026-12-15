@@ -3684,14 +3684,37 @@ describe("VibeScheduler deploy failure recovery", () => {
           if (order !== "accept then ship") {
             const auditing = yield* getItem(item.itemId);
             assert.ok(auditing.releaseThreadId);
+            // Approve the audit while main advances with a conflicting edit so fast-forward
+            // routes the item back to Builder (mergePriority=false) with the release still open.
+            NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "feature.txt"), "main-edit\n");
+            assert.strictEqual(runGit(world.workspaceRoot, ["add", "feature.txt"]).exitCode, 0);
+            assert.strictEqual(
+              runGit(world.workspaceRoot, ["commit", "-m", "main conflict"]).exitCode,
+              0,
+            );
             yield* boards.submitReleaseDecision({
               threadId: auditing.releaseThreadId,
-              verdict: "request_changes",
-              summary: "Revise the feature.",
+              verdict: "approve",
+              summary: "Looks ready.",
             });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(item.itemId)).mergePriority, false);
+            assert.notStrictEqual(runGit(item.worktreePath, ["merge", "main"]).exitCode, 0);
+            NodeFS.writeFileSync(
+              NodePath.join(item.worktreePath, "feature.txt"),
+              "main-edit + feature\n",
+            );
+            assert.strictEqual(runGit(item.worktreePath, ["add", "feature.txt"]).exitCode, 0);
+            assert.strictEqual(runGit(item.worktreePath, ["commit", "--no-edit"]).exitCode, 0);
+            const postConflictReview = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, postConflictReview, [
+              { discipline: "Engineering", grade: "B+", findings: "Minor polish left." },
+            ]);
             yield* TestClock.adjust(1000);
             yield* boards.acceptItem({
               itemId: item.itemId,
+              reviewId: postConflictReview.reviewId,
               shipImmediately: order === "ship then accept",
             });
             if (order === "ship then stage and reship") {
@@ -3715,6 +3738,7 @@ describe("VibeScheduler deploy failure recovery", () => {
             [shipped.releaseId],
           );
           const ready = yield* getItem(item.itemId);
+          assert.strictEqual(ready.status, "merging");
           assert.ok(ready.releaseThreadId);
           yield* boards.submitReleaseDecision({
             threadId: ready.releaseThreadId,
@@ -11985,7 +12009,24 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.ok(auditing.releaseThreadId);
         assert.strictEqual(auditing.reviewInvalidatedThroughRound, 1);
 
-        // Release Agent kicks it back with request_changes.
+        // Accepting while merging (default or explicit reviewId) is rejected before interrupting.
+        const interruptsBeforeMerging = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        for (const payload of [
+          { itemId: item.itemId },
+          { itemId: item.itemId, reviewId: review1.reviewId },
+        ]) {
+          const mergingErr = yield* Effect.flip(boards.acceptItem(payload));
+          assert.strictEqual(mergingErr._tag, "VibeInvalidRequestError");
+          assert.include(mergingErr.detail, "already merging");
+        }
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBeforeMerging,
+        );
+
+        // Release Agent kicks it back with request_changes -> sets mergePriority=true and cutoff=1.
         yield* boards.submitReleaseDecision({
           threadId: auditing.releaseThreadId,
           verdict: "request_changes",
@@ -11996,16 +12037,46 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
         const kickedBack = yield* getItem(item.itemId);
         assert.strictEqual(kickedBack.status, "working");
+        assert.strictEqual(kickedBack.mergePriority, true);
         assert.strictEqual(kickedBack.reviewInvalidatedThroughRound, 1);
 
-        // Explicit accept of Round 1 is rejected.
-        const rejected = yield* Effect.flip(
+        // Both explicit Round 1 and default accept are rejected while mergePriority=true without
+        // interrupting any thread or touching the worktree.
+        const interruptsBeforePriority = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        const headBeforePriority = git(item.worktreePath, "rev-parse", "HEAD");
+        for (const payload of [
+          { itemId: item.itemId, reviewId: review1.reviewId },
+          { itemId: item.itemId },
+        ]) {
+          const rejected = yield* Effect.flip(boards.acceptItem(payload));
+          assert.strictEqual(rejected._tag, "VibeInvalidRequestError");
+          assert.include(rejected.detail, "merge-priority blocker");
+        }
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBeforePriority,
+        );
+        assert.strictEqual(git(item.worktreePath, "rev-parse", "HEAD"), headBeforePriority);
+
+        // Even after moving the item back to Queue (clearing mergePriority) and restarting it,
+        // reviewInvalidatedThroughRound still blocks pre-conflict Round 1, while accepting without
+        // reviewId commits the conflict-resolved worktree instead of rolling back to Round 1.
+        yield* boards.moveItem({ itemId: item.itemId, beforeItemId: null });
+        yield* boards.updateBoard({ projectId, status: "running" });
+        yield* boards.startItem(item.itemId);
+        const restarted = yield* getItem(item.itemId);
+        assert.strictEqual(restarted.status, "working");
+        assert.strictEqual(restarted.mergePriority, false);
+        assert.strictEqual(restarted.reviewInvalidatedThroughRound, 1);
+
+        const staleAfterClear = yield* Effect.flip(
           boards.acceptItem({ itemId: item.itemId, reviewId: review1.reviewId }),
         );
-        assert.strictEqual(rejected._tag, "VibeInvalidRequestError");
+        assert.strictEqual(staleAfterClear._tag, "VibeInvalidRequestError");
+        assert.include(staleAfterClear.detail, "Review round 1");
 
-        // Builder resolves the conflict in the worktree without running Round 2 yet;
-        // accepting without reviewId commits current worktree instead of rolling back to Round 1.
         const mergeAttempt = runGit(item.worktreePath, ["merge", "main"]);
         assert.notStrictEqual(mergeAttempt.exitCode, 0);
         NodeFS.writeFileSync(
@@ -12085,12 +12156,14 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           assert.strictEqual(reopened.status, "needs-you");
           assert.strictEqual(reopened.reviewInvalidatedThroughRound, 2);
 
-          // User retries recovery so it gets a fresh worktree and enters working.
-          yield* boards.retryItem(recovery.itemId, "front");
+          // User retries recovery at the end of the queue (clearing mergePriority) so it gets a
+          // fresh worktree and enters working, while still enforcing the deploy-error review cutoff.
+          yield* boards.retryItem(recovery.itemId, "end");
           yield* scheduler.drain;
           yield* scheduler.drain;
           const activeRecovery = yield* getItem(recovery.itemId);
           assert.strictEqual(activeRecovery.status, "working");
+          assert.strictEqual(activeRecovery.mergePriority, false);
           assert.ok(activeRecovery.worktreePath);
 
           // Both reviews from before/at the deploy error are rejected.
@@ -12295,6 +12368,145 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const stagedErr = yield* Effect.flip(boards.acceptItem({ itemId: activeItem.itemId }));
         assert.strictEqual(stagedErr._tag, "VibeInvalidRequestError");
         assert.include(stagedErr.detail, "Release");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "acceptItem rejects merging and mergePriority items across statuses without interrupting threads or modifying the worktree, and non-blocker Release Agent request_changes invalidates prior reviews",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "vibe-accept-merge-priority-"),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+          reuseChats: false,
+        });
+
+        const item = yield* startItem(world, "Merge priority rejection item");
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "round-1\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Engineering", grade: "A", findings: "Clean." },
+        ]);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Non-blocker Release Agent rejection (no git conflicts) must still set mergePriority=true
+        // AND invalidate prior reviews through reviewRound so Round 1 cannot become acceptable later.
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Missing edge-case test before landing.",
+          blocker: false,
+        });
+
+        const kicked = Option.getOrThrow(yield* store.getItem(item.itemId));
+        assert.strictEqual(kicked.status, "working");
+        assert.strictEqual(kicked.mergePriority, true);
+        assert.strictEqual(kicked.reviewInvalidatedThroughRound, 1);
+
+        // Leave an uncommitted edit in the worktree and verify acceptItem never modifies or commits
+        // it, nor interrupts any thread, for merging or mergePriority=true across all statuses.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "wip.txt"), "uncommitted\n");
+        const headBefore = git(item.worktreePath, "rev-parse", "HEAD");
+        const interruptsBefore = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+
+        const statesToReject: ReadonlyArray<{
+          readonly status: VibeItemRecord["status"];
+          readonly mergePriority: boolean;
+          readonly expectedSnippet: string;
+        }> = [
+          { status: "merging", mergePriority: false, expectedSnippet: "already merging" },
+          { status: "merging", mergePriority: true, expectedSnippet: "already merging" },
+          { status: "working", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          { status: "reviewing", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          {
+            status: "waiting-resource",
+            mergePriority: true,
+            expectedSnippet: "merge-priority blocker",
+          },
+          { status: "needs-you", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          { status: "queued", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+        ];
+
+        for (const state of statesToReject) {
+          yield* store.saveItem({
+            ...kicked,
+            status: state.status,
+            mergePriority: state.mergePriority,
+            attention:
+              state.status === "needs-you"
+                ? {
+                    kind: "review-cap",
+                    message: "Reached review cap.",
+                    at: "2026-12-10T10:30:00.000Z",
+                  }
+                : null,
+          });
+          for (const payload of [
+            { itemId: item.itemId },
+            { itemId: item.itemId, reviewId: review1.reviewId },
+          ]) {
+            const err = yield* Effect.flip(boards.acceptItem(payload));
+            assert.strictEqual(err._tag, "VibeInvalidRequestError");
+            assert.include(err.detail, state.expectedSnippet);
+          }
+        }
+
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBefore,
+        );
+        assert.strictEqual(git(item.worktreePath, "rev-parse", "HEAD"), headBefore);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(item.worktreePath, "wip.txt"), "utf8"),
+          "uncommitted\n",
+        );
+
+        // Once mergePriority is cleared (e.g. moved to queue and restarted), pre-rejection Round 1
+        // must STILL be rejected because reviewInvalidatedThroughRound was updated on rejection.
+        yield* store.saveItem({ ...kicked, status: "working", mergePriority: false });
+        const staleRoundErr = yield* Effect.flip(
+          boards.acceptItem({ itemId: item.itemId, reviewId: review1.reviewId }),
+        );
+        assert.strictEqual(staleRoundErr._tag, "VibeInvalidRequestError");
+        assert.include(staleRoundErr.detail, "Review round 1");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(
@@ -13318,6 +13530,386 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         ),
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "reclaims deleted sparse/flagged/conflicted orphaned worktrees cleanly and archives orphaned item, advisor, reviewer, and per-item release chats without touching shared release chats",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-orphan-cleanup-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      git(repo, "config", "--local", "extensions.worktreeConfig", "true");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "assets.bin"), "x".repeat(2048));
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const previousPolicy = process.env.T3CODE_VIBE_STORAGE;
+      const previousMinDisk = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduler = yield* VibeScheduler;
+        const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucketDir, { recursive: true });
+        const mainCommit = git(repo, "rev-parse", "main");
+        const ts = "2026-12-10T11:00:00.000Z";
+
+        const registerThread = (input: {
+          readonly threadId: ThreadId;
+          readonly title: string;
+          readonly worktreePath?: string | null;
+          readonly isSideChat?: boolean;
+          readonly sideChatParentThreadId?: ThreadId | null;
+          readonly archivedAt?: string | null;
+        }) =>
+          Effect.gen(function* () {
+            world.shells.set(input.threadId, {
+              id: input.threadId,
+              projectId,
+              title: input.title,
+              modelSelection: { provider: "codex", model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: input.worktreePath ?? null,
+              latestTurn: null,
+              createdAt: ts,
+              updatedAt: ts,
+              archivedAt: input.archivedAt ?? null,
+              session: null,
+              isSideChat: input.isSideChat === true,
+              sideChatParentThreadId: input.sideChatParentThreadId ?? null,
+              messageCount: 0,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+              pendingWork: null,
+            } as never);
+            yield* sql`
+              INSERT INTO projection_threads (
+                thread_id, project_id, title, worktree_path, created_at, updated_at,
+                archived_at, is_side_chat, side_chat_parent_thread_id
+              ) VALUES (
+                ${input.threadId}, ${projectId}, ${input.title}, ${input.worktreePath ?? null},
+                ${ts}, ${ts}, ${input.archivedAt ?? null}, ${input.isSideChat ? 1 : 0},
+                ${input.sideChatParentThreadId ?? null}
+              )
+            `;
+          });
+
+        // 1. Deleting an item with rotated worker, side-chat advisor/reviewer, and past per-item
+        // release threads archives ALL of them while preserving the shared project release thread.
+        const sharedRelease = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
+        const sharedReleaseEpoch = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}:e1`);
+        yield* registerThread({ threadId: sharedRelease, title: "Shared Release" });
+        yield* registerThread({ threadId: sharedReleaseEpoch, title: "Shared Release e1" });
+
+        const deletedItem = yield* boards.createItem({
+          projectId,
+          title: "Item with side chats",
+          description: "Test complete chat cleanup on delete",
+        });
+        const deletedWt = NodePath.join(bucketDir, "vibe-chat-cleanup");
+        git(repo, "worktree", "add", "-b", "vibe/chat-cleanup", deletedWt, "main");
+        const rotatedWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${deletedItem.itemId}:r1`,
+        );
+        const currentWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${deletedItem.itemId}:r2`,
+        );
+        const pastAdvisor = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${deletedItem.itemId}:round-1:abc`,
+        );
+        const reviewThread = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${deletedItem.itemId}:1:def`,
+        );
+        const perItemRelease = ThreadId.make(
+          `${VIBE_RELEASE_THREAD_ID_PREFIX}${deletedItem.itemId}:audit1`,
+        );
+        // Simulate an already-archived current worker whose advisor/reviewer side chats
+        // would previously be skipped by `archiveDeletedItemThreads`.
+        yield* registerThread({
+          threadId: rotatedWorker,
+          title: "Rotated worker",
+          worktreePath: deletedWt,
+        });
+        yield* registerThread({
+          threadId: currentWorker,
+          title: "Current worker",
+          worktreePath: deletedWt,
+          archivedAt: ts,
+        });
+        yield* registerThread({
+          threadId: pastAdvisor,
+          title: "Past advisor side chat",
+          worktreePath: deletedWt,
+          isSideChat: true,
+          sideChatParentThreadId: currentWorker,
+        });
+        yield* registerThread({
+          threadId: reviewThread,
+          title: "Reviewer side chat",
+          worktreePath: deletedWt,
+          isSideChat: true,
+          sideChatParentThreadId: currentWorker,
+        });
+        yield* registerThread({
+          threadId: perItemRelease,
+          title: "Per-item release audit",
+          worktreePath: deletedWt,
+        });
+
+        const storedDeleted = Option.getOrThrow(yield* store.getItem(deletedItem.itemId));
+        yield* store.saveItem({
+          ...storedDeleted,
+          status: "done",
+          workerThreadId: currentWorker,
+          advisorThreadId: null,
+          releaseThreadId: null,
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/chat-cleanup",
+          baseBranch: "main",
+          worktreePath: deletedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+
+        yield* boards.deleteItem(deletedItem.itemId);
+
+        for (const id of [rotatedWorker, pastAdvisor, reviewThread, perItemRelease]) {
+          assert.isNotNull(world.shells.get(id)?.archivedAt, `Expected ${id} to be archived`);
+        }
+        assert.isNull(world.shells.get(sharedRelease)?.archivedAt);
+        assert.isNull(world.shells.get(sharedReleaseEpoch)?.archivedAt);
+        assert.isFalse(NodeFS.existsSync(deletedWt));
+
+        // 2. Pre-existing unsettled orphaned Vibe chats pinning a deleted worktree are archived
+        // by runStorageMaintenance BEFORE worktree retirement, unpinning and reclaiming the worktree.
+        const pinnedItem = yield* boards.createItem({
+          projectId,
+          title: "Orphan pinned by unsettled chat",
+          description: "Unpinned on maintenance",
+        });
+        const pinnedWt = NodePath.join(bucketDir, "vibe-orphan-pinned");
+        git(repo, "worktree", "add", "-b", "vibe/orphan-pinned", pinnedWt, "main");
+        const storedPinned = Option.getOrThrow(yield* store.getItem(pinnedItem.itemId));
+        yield* store.saveItem({
+          ...storedPinned,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/orphan-pinned",
+          baseBranch: "main",
+          worktreePath: pinnedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        // Add a local file so deleteItem keeps the checkout in vibe_deleted_worktrees first.
+        NodeFS.writeFileSync(NodePath.join(pinnedWt, "temp.txt"), "keep");
+        yield* boards.deleteItem(pinnedItem.itemId);
+        NodeFS.unlinkSync(NodePath.join(pinnedWt, "temp.txt"));
+        // Insert an unsettled orphaned worker + side-chat advisor pointing at pinnedWt.
+        const staleOrphanWorker = ThreadId.make(
+          `${VIBE_WORKER_THREAD_ID_PREFIX}${pinnedItem.itemId}:late`,
+        );
+        const staleOrphanAdvisor = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${pinnedItem.itemId}:late:1`,
+        );
+        yield* registerThread({
+          threadId: staleOrphanWorker,
+          title: "Stale orphan worker",
+          worktreePath: pinnedWt,
+        });
+        yield* registerThread({
+          threadId: staleOrphanAdvisor,
+          title: "Stale orphan advisor",
+          worktreePath: pinnedWt,
+          isSideChat: true,
+          sideChatParentThreadId: staleOrphanWorker,
+        });
+        assert.isTrue((yield* store.listActiveThreadWorktreePaths()).has(pinnedWt));
+
+        yield* scheduler.runStorageMaintenance;
+        assert.isNotNull(world.shells.get(staleOrphanWorker)?.archivedAt);
+        assert.isNotNull(world.shells.get(staleOrphanAdvisor)?.archivedAt);
+        assert.isFalse(NodeFS.existsSync(pinnedWt));
+        assert.isNull(world.shells.get(sharedRelease)?.archivedAt);
+
+        // 3. Deleted sparsely-retained worktree restores its Vibe sparse journal and auto-cleans.
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "0";
+        process.env.T3CODE_VIBE_STORAGE = yield* encodeUnknownJson({
+          [projectId]: {
+            reserveBytes: 1,
+            sparse: { repository: repo, thresholdBytes: 1, drop: ["assets.bin"] },
+          },
+        }).pipe(Effect.orDie);
+        const sparseItem = yield* boards.createItem({
+          projectId,
+          title: "Sparse retained item",
+          description: "Retained sparse then deleted",
+        });
+        const sparseWt = NodePath.join(bucketDir, "vibe-sparse-orphan");
+        git(repo, "worktree", "add", "-b", "vibe/sparse-orphan", sparseWt, "main");
+        NodeFS.writeFileSync(NodePath.join(sparseWt, "keep.local"), "temporary dirty file");
+        const storedSparse = Option.getOrThrow(yield* store.getItem(sparseItem.itemId));
+        const sparseDone = {
+          ...storedSparse,
+          status: "done" as const,
+          workspaceKind: "worktree" as const,
+          repositoryRoot: repo,
+          branch: "vibe/sparse-orphan",
+          baseBranch: "main",
+          worktreePath: sparseWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        };
+        yield* store.saveItem(sparseDone);
+        const retainNotes = yield* boards.retireDoneWorktrees({
+          done: sparseDone,
+          autoDeployQueued: false,
+        });
+        assert.include(retainNotes.join(" "), "Retained sparse");
+        // Remove the temporary local file so only the Vibe sparse flags remain, then delete the item.
+        NodeFS.unlinkSync(NodePath.join(sparseWt, "keep.local"));
+        yield* boards.deleteItem(sparseItem.itemId);
+        assert.isFalse(NodeFS.existsSync(sparseWt));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+
+        // 4. Deleted worktree with manual assume-unchanged flags stays protected from auto-clean
+        // but surfaces in Storage & archive as discardable (state: "review") and discards cleanly.
+        const flaggedItem = yield* boards.createItem({
+          projectId,
+          title: "Flagged index orphan",
+          description: "Has assume-unchanged flag",
+        });
+        const flaggedWt = NodePath.join(bucketDir, "vibe-flagged-orphan");
+        git(repo, "worktree", "add", "-b", "vibe/flagged-orphan", flaggedWt, "main");
+        git(flaggedWt, "update-index", "--assume-unchanged", "base.txt");
+        NodeFS.writeFileSync(NodePath.join(flaggedWt, "base.txt"), "hidden edit\n");
+        const storedFlagged = Option.getOrThrow(yield* store.getItem(flaggedItem.itemId));
+        yield* store.saveItem({
+          ...storedFlagged,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/flagged-orphan",
+          baseBranch: "main",
+          worktreePath: flaggedWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        yield* boards.deleteItem(flaggedItem.itemId);
+        assert.isTrue(NodeFS.existsSync(flaggedWt));
+
+        const dryFlagged = yield* boards.cleanupStorage({
+          projectId,
+          dryRun: true,
+          measureUsage: true,
+        });
+        const flaggedDetail = dryFlagged.keptDetails?.find(
+          (entry) => entry.deletedItemId === flaggedItem.itemId,
+        );
+        assert.isDefined(flaggedDetail);
+        assert.isFalse(flaggedDetail?.removableCleanly);
+        assert.isTrue(flaggedDetail?.discardable);
+        assert.isDefined(flaggedDetail?.discardToken);
+        assert.include(flaggedDetail?.detail ?? "", "assume-unchanged");
+        assert.include(flaggedDetail?.dirtyFiles ?? [], "Assume-unchanged · base.txt");
+        const flaggedUsage = dryFlagged.usage?.find((row) => row.worktreePath === flaggedWt);
+        assert.strictEqual(flaggedUsage?.state, "review");
+
+        // Auto-clean must leave it untouched.
+        const autoFlagged = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(autoFlagged.removedWorktrees, 0);
+        assert.isTrue(NodeFS.existsSync(flaggedWt));
+
+        // Confirmed discard reclaims it cleanly.
+        const discardedFlagged = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [flaggedWt],
+          discardTokens: [flaggedDetail!.discardToken!],
+        });
+        assert.strictEqual(discardedFlagged.removedWorktrees, 1);
+        assert.isFalse(NodeFS.existsSync(flaggedWt));
+        assert.lengthOf(yield* store.listDeletedWorktrees(projectId), 0);
+
+        // 5. clearDone removes leftover disposable review worktrees alongside the item.
+        const reviewCleanupItem = yield* boards.createItem({
+          projectId,
+          title: "Done with leftover review wt",
+          description: "ClearDone review cleanup",
+        });
+        const itemWt = NodePath.join(bucketDir, "vibe-clear-review");
+        const reviewWt = NodePath.join(
+          bucketDir,
+          `vibe-review-${reviewCleanupItem.itemId
+            .toLowerCase()
+            .replace(/[^a-z0-9]/gu, "")
+            .slice(0, 8)}`,
+        );
+        git(repo, "worktree", "add", "-b", "vibe/clear-review", itemWt, "main");
+        git(repo, "worktree", "add", "--detach", reviewWt, "main");
+        const storedReviewCleanup = Option.getOrThrow(
+          yield* store.getItem(reviewCleanupItem.itemId),
+        );
+        yield* store.saveItem({
+          ...storedReviewCleanup,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/clear-review",
+          baseBranch: "main",
+          worktreePath: itemWt,
+          mergedCommit: mainCommit,
+          completedAt: ts,
+        });
+        yield* boards.clearDone({ projectId });
+        assert.isFalse(NodeFS.existsSync(itemWt));
+        assert.isFalse(NodeFS.existsSync(reviewWt));
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previousPolicy === undefined) delete process.env.T3CODE_VIBE_STORAGE;
+            else process.env.T3CODE_VIBE_STORAGE = previousPolicy;
+            if (previousMinDisk === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+            else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = previousMinDisk;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
         ),
       );
     },

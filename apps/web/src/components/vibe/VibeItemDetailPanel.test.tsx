@@ -3211,6 +3211,128 @@ describe("VibeItemDetailPanel review cards", () => {
       await deployPanel.unmount();
     }
   });
+
+  it("hides top-level and per-review Accept buttons for merging and mergePriority items across statuses", async () => {
+    fixture.acceptItem.mockClear();
+    const gradedReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Almost there." }],
+      reviewedCommit: "2222222222222222222222222222222222222222",
+    });
+
+    const cases: ReadonlyArray<Partial<VibeItem>> = [
+      { status: "merging", mergePriority: false },
+      { status: "merging", mergePriority: true },
+      { status: "working", mergePriority: true },
+      { status: "reviewing", mergePriority: true },
+      { status: "waiting-resource", mergePriority: true },
+      {
+        status: "needs-you",
+        mergePriority: true,
+        attention: {
+          kind: "review-cap",
+          message: "Reached limit.",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      },
+      { status: "queued", mergePriority: true },
+    ];
+
+    for (const overrides of cases) {
+      const panel = await renderPanel({
+        item: makeItem({ reviewRound: 2, ...overrides }),
+        reviews: [gradedReview],
+      });
+      try {
+        const allButtons = Array.from(
+          panel.container.querySelectorAll<HTMLButtonElement>("button"),
+        );
+        expect(
+          allButtons.some(
+            (btn) =>
+              btn.textContent?.includes("Accept Round") ||
+              btn.textContent?.includes("Accept as Done") ||
+              btn.textContent?.trim() === "Accept",
+          ),
+        ).toBe(false);
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
+
+  it("closes open top-level and per-review Accept confirmations if the item transitions into merging or mergePriority", async () => {
+    fixture.acceptItem.mockClear();
+    const gradedReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Almost there." }],
+      reviewedCommit: "2222222222222222222222222222222222222222",
+    });
+
+    for (const nextTransition of [
+      { status: "merging" as const, mergePriority: false },
+      { status: "working" as const, mergePriority: true },
+    ]) {
+      const eligibleItem = makeItem({
+        status: "working",
+        reviewRound: 2,
+        mergePriority: false,
+      });
+      const panel = await renderPanel({
+        item: eligibleItem,
+        reviews: [gradedReview],
+      });
+      try {
+        // 1. Open top-level Accept confirmation, then transition item -> dialog closes.
+        const topAccept = Array.from(
+          panel.container.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((btn) => btn.textContent?.includes("Accept Round 2"));
+        expect(topAccept).toBeDefined();
+        await act(async () => {
+          topAccept!.click();
+        });
+        expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(
+          "Accept Round 2",
+        );
+
+        await panel.rerender({
+          item: { ...eligibleItem, ...nextTransition },
+          reviews: [gradedReview],
+        });
+        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+        // 2. Restore eligibility, open per-review Accept confirmation, then transition -> dialog closes.
+        await panel.rerender({
+          item: eligibleItem,
+          reviews: [gradedReview],
+        });
+        const reviewsSection = findReviewsSection(panel.container);
+        const reviewAccept = Array.from(
+          reviewsSection.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((btn) => btn.textContent?.trim() === "Accept");
+        expect(reviewAccept).toBeDefined();
+        await act(async () => {
+          reviewAccept!.click();
+        });
+        expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain(
+          "Accept Round 2",
+        );
+
+        await panel.rerender({
+          item: { ...eligibleItem, ...nextTransition },
+          reviews: [gradedReview],
+        });
+        expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+        expect(fixture.acceptItem).not.toHaveBeenCalled();
+      } finally {
+        await panel.unmount();
+      }
+    }
+  });
 });
 
 describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () => {

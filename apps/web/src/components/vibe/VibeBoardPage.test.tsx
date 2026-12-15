@@ -22,6 +22,7 @@ import {
   type VibeItem,
   type VibeItemId,
   type VibeReleaseHistoryEntry,
+  type VibeReleaseId,
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
@@ -174,6 +175,13 @@ const fixture = vi.hoisted(() => ({
   ),
   getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  deployRelease: vi.fn(
+    async (
+      _args?: unknown,
+    ): Promise<{ _tag: "Success" } | { _tag: "Failure"; cause?: unknown }> => ({
+      _tag: "Success" as const,
+    }),
+  ),
   clearDone: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { deletedCount: 2 },
@@ -446,6 +454,7 @@ vi.mock("../../state/vibe", () => ({
     renameTag: { _tag: "renameTag" },
     autoTag: { _tag: "autoTag" },
     shipRelease: { _tag: "shipRelease" },
+    deployRelease: { _tag: "deployRelease" },
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
     steerItem: { _tag: "steerItem" },
@@ -473,6 +482,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
     if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
+    if (cmd?._tag === "deployRelease") return fixture.deployRelease;
     if (cmd?._tag === "clearDone") return fixture.clearDone;
     if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
     if (cmd?._tag === "updateProject") return fixture.updateProject;
@@ -585,11 +595,16 @@ function makeSnapshot(overrides: {
   readonly builder?: ModelSelection;
   readonly reviewer?: ModelSelection;
   readonly releaseApproval?: "auto" | "manual";
+  readonly deployMode?: "manual" | "auto";
+  readonly deployWorkflowFiles?: ReadonlyArray<string>;
+  readonly deployPrompt?: string | null;
   readonly usesWorktrees?: boolean;
   readonly reuseChats?: boolean;
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
   readonly reviews?: ReadonlyArray<VibeReview>;
+  readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly activeDeployCount?: number;
 }): VibeBoardSnapshot {
   return {
     board: {
@@ -608,9 +623,9 @@ function makeSnapshot(overrides: {
       deployQueuePolicy: "every" as const,
       autoDeploySettleMinutes: 0,
       preInstallDrainMinutes: 0,
-      deployMode: "manual",
-      deployWorkflowFiles: [],
-      deployPrompt: null,
+      deployMode: overrides.deployMode ?? "manual",
+      deployWorkflowFiles: [...(overrides.deployWorkflowFiles ?? [])],
+      deployPrompt: overrides.deployPrompt ?? null,
       deployModelSelection: null,
       autoDequeue: overrides.autoDequeue ?? true,
       keepWorktreeDefault: null,
@@ -622,7 +637,10 @@ function makeSnapshot(overrides: {
     items: [...(overrides.items ?? [])],
     reviews: [...(overrides.reviews ?? [])],
     notes: [],
-    recentReleases: [],
+    recentReleases: [...(overrides.recentReleases ?? [])],
+    ...(overrides.activeDeployCount !== undefined
+      ? { activeDeployCount: overrides.activeDeployCount }
+      : {}),
     usesWorktrees: overrides.usesWorktrees ?? false,
     baseBranch: "main",
     availableBranches: ["main"],
@@ -707,6 +725,8 @@ describe("VibeBoardPage", () => {
     }));
     fixture.interruptTurn.mockReset();
     fixture.interruptTurn.mockResolvedValue({ _tag: "Success" as const });
+    fixture.deployRelease.mockReset();
+    fixture.deployRelease.mockResolvedValue({ _tag: "Success" as const });
     fixture.createItem.mockReset();
     fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
     fixture.startProviderAccountSwitch.mockClear();
@@ -5718,6 +5738,141 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("lets the user inspect and discard an orphaned worktree with Git index flags instead of showing a dead end", async () => {
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const payload = args as
+        | {
+            readonly input?: {
+              readonly dryRun?: boolean;
+              readonly forceRemovePaths?: string[];
+              readonly discardTokens?: string[];
+            };
+          }
+        | undefined;
+      if (payload?.input?.forceRemovePaths?.length) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 1,
+            removedBranches: 1,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+            usage: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          freeBytes: 80 * 1024 ** 3,
+          usage: [
+            {
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              title: null,
+              bytes: 5 * 1024 ** 3,
+              state: "review" as const,
+            },
+          ],
+          keptDetails: [
+            {
+              itemId: null,
+              deletedItemId: "deleted-flagged",
+              deletedCheckoutId: "chk-flagged",
+              keepWorktree: false,
+              discardable: true,
+              discardToken: "token-flagged-1234",
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd",
+              branch: "vibe/flagged-orphan-1234abcd",
+              mergedCommit: null,
+              reason: "remove-failed" as const,
+              detail:
+                "Git index flags (assume-unchanged on 1 file) hide working-tree edits from automatic cleanup.",
+              removableCleanly: false,
+              dirtyFiles: ["Assume-unchanged · app.txt"],
+              dirtyFileCount: 1,
+            },
+          ],
+        },
+      };
+    });
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Storage & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("1 flagged file");
+      expect(dialog!.textContent).toContain("assume-unchanged on 1 file");
+      expect(dialog!.textContent).toContain("Assume-unchanged · app.txt");
+      expect(dialog!.textContent).toContain("Review");
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+
+      expect(dialog!.textContent).toContain(
+        "Git index flags, submodules, or unfinished Git metadata may hide local changes",
+      );
+
+      const confirmBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Confirm discard",
+      );
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          discardTokens: ["token-flagged-1234"],
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-flagged-orphan-1234abcd"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest.runIf(inBrowser).each([false, true])(
     "keeps mobile board controls grouped with long titles and active badges (host vitals and terminal: %s)",
     async (withVitals) => {
@@ -8741,4 +8896,650 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("blocks drag-to-Done, mobile Accept actions, and closes open Done-drop confirmation for merging and mergePriority items", async () => {
+    fixture.noopCommand.mockClear();
+
+    const priorityWorking: VibeItem = {
+      ...makeItem("item-priority-working", "working"),
+      title: "Priority working blocker",
+      mergePriority: true,
+    };
+    const priorityReviewing: VibeItem = {
+      ...makeItem("item-priority-reviewing", "reviewing"),
+      title: "Priority reviewing blocker",
+      mergePriority: true,
+    };
+    const priorityNeedsYou: VibeItem = {
+      ...makeItem("item-priority-needs-you", "needs-you"),
+      title: "Priority needs-you blocker",
+      mergePriority: true,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging ticket",
+      mergePriority: false,
+    };
+    const eligibleNeedsYou: VibeItem = {
+      ...makeItem("item-eligible-needs-you", "needs-you"),
+      title: "Eligible needs-you ticket",
+      mergePriority: false,
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const reviewForEligible: VibeReview = {
+      reviewId: "review-eligible-2" as VibeReview["reviewId"],
+      itemId: eligibleNeedsYou.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:eligible:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "Code", grade: "B+", findings: "Close." }],
+      summary: "Minor polish left.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        items: [
+          priorityWorking,
+          priorityReviewing,
+          priorityNeedsYou,
+          mergingItem,
+          eligibleNeedsYou,
+        ],
+        reviews: [reviewForEligible],
+      }),
+      usesWorktrees: true,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Active mergePriority items can only drag to Queue (not Done).
+      const workingHandle = container.querySelector(
+        'button[aria-label="Drag Priority working blocker to Queue"]',
+      );
+      expect(workingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority working blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      const reviewingHandle = container.querySelector(
+        'button[aria-label="Drag Priority reviewing blocker to Queue"]',
+      );
+      expect(reviewingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority reviewing blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      // Needs-you mergePriority item has no drag-to-Done handle and no mobile Accept action menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Priority needs-you blocker"]'),
+      ).toBeNull();
+
+      // Merging item has no drag handle or move/accept menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Currently merging ticket to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Currently merging ticket"]'),
+      ).toBeNull();
+
+      // Mobile actions menu on priorityWorking omits "Accept as Done…".
+      const priorityWorkingMenuBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Priority working blocker"]',
+      );
+      expect(priorityWorkingMenuBtn).not.toBeNull();
+      await act(async () => priorityWorkingMenuBtn!.click());
+      const menuLabels = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent ?? "");
+      expect(menuLabels.some((label) => label.includes("Stop & return to queue"))).toBe(true);
+      expect(menuLabels.some((label) => label.includes("Accept as Done"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+
+      // Open the Accept confirmation dialog for the eligible item, then transition it into
+      // mergePriority=true (and later status="merging") -> confirmation closes automatically.
+      for (const transition of [
+        { mergePriority: true },
+        { status: "merging" as const, mergePriority: false },
+      ]) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [eligibleNeedsYou],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        const eligibleMenuBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder or move Eligible needs-you ticket"]',
+        );
+        expect(eligibleMenuBtn).not.toBeNull();
+        await act(async () => eligibleMenuBtn!.click());
+        const acceptMenuItem = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes("Accept as Done"));
+        expect(acceptMenuItem).toBeDefined();
+        await act(async () => acceptMenuItem!.click());
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(true);
+
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...eligibleNeedsYou, ...transition }],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(false);
+      }
+
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows a compact Deploy button under the Done lane in manual deploy mode and deploys the newest release", async () => {
+    const makeRelease = (
+      overrides: Omit<Partial<VibeReleaseHistoryEntry>, "releaseId"> & {
+        readonly releaseId: string;
+      },
+    ): VibeReleaseHistoryEntry => {
+      const { releaseId, ...rest } = overrides;
+      return {
+        releaseId: releaseId as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1200",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped work"],
+        landedCommits: ["abc1234567890"],
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+        ...rest,
+      };
+    };
+
+    const olderPending = makeRelease({
+      releaseId: "rel-older",
+      releaseVersion: "v0.1.1199",
+      createdAt: "2026-12-14T09:00:00.000Z",
+      shippedAt: "2026-12-14T09:05:00.000Z",
+    });
+    const newestPending = makeRelease({
+      releaseId: "rel-newest",
+      releaseVersion: "v0.1.1200",
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+    });
+    const deployedEarlier = makeRelease({
+      releaseId: "rel-deployed",
+      releaseVersion: "v0.1.1198",
+      createdAt: "2026-12-14T08:00:00.000Z",
+      shippedAt: "2026-12-14T08:05:00.000Z",
+      deployStatus: "succeeded",
+    });
+
+    let resolveDeploy!: (value: { _tag: "Success" }) => void;
+    fixture.deployRelease.mockImplementationOnce(
+      () =>
+        new Promise<{ _tag: "Success" }>((resolve) => {
+          resolveDeploy = resolve;
+        }),
+    );
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployWorkflowFiles: ["scripts/deploy.sh"],
+        recentReleases: [newestPending, olderPending, deployedEarlier],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("Ready to deploy");
+      expect(banner?.textContent).toContain("v0.1.1200");
+      expect(banner?.textContent).toContain("(+1 earlier)");
+
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn).not.toBeNull();
+      expect(deployBtn?.textContent).toContain("Deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Deploy v0.1.1200");
+      // Compact control rule: never inflate visible button surfaces to 44px.
+      expect(deployBtn?.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+
+      // Clicking triggers deployRelease for the newest deployable release and shows in-flight state.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-newest" },
+      });
+      expect(deployBtn?.disabled).toBe(true);
+      expect(deployBtn?.getAttribute("aria-busy")).toBe("true");
+      expect(deployBtn?.textContent).toContain("Deploying…");
+
+      // Second click while in flight is ignored.
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+
+      // Resolve deploy and simulate live snapshot transition to active deployment.
+      await act(async () => {
+        resolveDeploy({ _tag: "Success" });
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            { ...newestPending, deployStatus: "queued" },
+            { ...olderPending, blockedByNewerDeploy: true },
+            deployedEarlier,
+          ],
+        }),
+      );
+      await render();
+
+      expect(container.querySelector('[data-slot="vibe-manual-deploy-banner"]')).toBeNull();
+      expect(container.textContent).toContain("1 active deployment");
+      expect(container.textContent).toContain("Open deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows approval copy when deployApprovalRequired is set and handles deploy errors gracefully", async () => {
+    const heldRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-approval" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1201",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Held release"],
+      landedCommits: ["def9876543210"],
+      createdAt: "2026-12-14T11:00:00.000Z",
+      shippedAt: "2026-12-14T11:05:00.000Z",
+      deployStatus: null,
+      deployApprovalRequired: true,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+    };
+
+    fixture.deployRelease.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Deploy runner offline")),
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        deployMode: "manual",
+        deployPrompt: "Deploy to production",
+        recentReleases: [heldRelease],
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    await render();
+    try {
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner?.textContent).toContain("Deploy approval");
+      expect(banner?.textContent).toContain("v0.1.1201");
+      const deployBtn = banner?.querySelector<HTMLButtonElement>("button");
+      expect(deployBtn?.textContent).toContain("Approve deploy");
+      expect(deployBtn?.getAttribute("aria-label")).toBe("Approve deploy v0.1.1201");
+
+      await act(async () => {
+        deployBtn!.click();
+      });
+      expect(fixture.deployRelease).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-approval" },
+      });
+      // Re-enabled after failure so the user can retry.
+      expect(deployBtn?.disabled).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("hides the Done lane manual Deploy button in auto mode, when unconfigured, when already deployed, or when no newer undeployed release exists", async () => {
+    const baseRelease = (
+      overrides: Partial<VibeReleaseHistoryEntry> = {},
+    ): VibeReleaseHistoryEntry => ({
+      releaseId: "rel-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v0.1.1202",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Feature"],
+      landedCommits: ["1122334455667"],
+      createdAt: "2026-12-14T10:00:00.000Z",
+      shippedAt: "2026-12-14T10:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      deployConfigured: true,
+      ...overrides,
+    });
+
+    const hiddenCases: ReadonlyArray<{
+      readonly label: string;
+      readonly snapshot: VibeBoardSnapshot;
+    }> = [
+      {
+        label: "auto deploy mode",
+        snapshot: makeSnapshot({
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease()],
+        }),
+      },
+      {
+        label: "deploy unconfigured",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: [],
+          deployPrompt: null,
+          recentReleases: [baseRelease({ deployConfigured: false })],
+        }),
+      },
+      {
+        label: "latest release already succeeded",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [
+            baseRelease({ releaseId: "rel-2" as VibeReleaseId, deployStatus: "succeeded" }),
+            baseRelease({
+              releaseId: "rel-1" as VibeReleaseId,
+              createdAt: "2026-12-14T09:00:00.000Z",
+              shippedAt: "2026-12-14T09:05:00.000Z",
+              deployStatus: null,
+            }),
+          ],
+        }),
+      },
+      {
+        label: "latest release superseded by deploy",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ supersededByDeploy: true })],
+        }),
+      },
+      {
+        label: "latest release already actively deploying",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [baseRelease({ deployStatus: "running" })],
+        }),
+      },
+      {
+        label: "no releases yet",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [],
+        }),
+      },
+      {
+        label: "only shipping release (not yet shipped)",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ status: "shipping", shippedAt: null })],
+        }),
+      },
+      {
+        label: "shipped release without commits or version",
+        snapshot: makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [baseRelease({ releaseVersion: null, landedCommits: [] })],
+        }),
+      },
+    ];
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      for (const testCase of hiddenCases) {
+        fixture.boardResult = AsyncResult.success(testCase.snapshot);
+        await render();
+        expect(
+          container.querySelector('[data-slot="vibe-manual-deploy-banner"]'),
+          `expected banner to be hidden for: ${testCase.label}`,
+        ).toBeNull();
+      }
+
+      // When an older release is active AND a strictly newer undeployed release lands, show both banners.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          activeDeployCount: 1,
+          recentReleases: [
+            baseRelease({
+              releaseId: "rel-newer" as VibeReleaseId,
+              releaseVersion: "v0.1.1203",
+              createdAt: "2026-12-14T11:00:00.000Z",
+              shippedAt: "2026-12-14T11:05:00.000Z",
+              deployStatus: null,
+            }),
+            baseRelease({
+              releaseId: "rel-active" as VibeReleaseId,
+              releaseVersion: "v0.1.1202",
+              createdAt: "2026-12-14T10:00:00.000Z",
+              shippedAt: "2026-12-14T10:05:00.000Z",
+              deployStatus: "running",
+            }),
+          ],
+        }),
+      );
+      await render();
+      expect(container.textContent).toContain("1 active deployment");
+      const banner = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-manual-deploy-banner"]',
+      );
+      expect(banner).not.toBeNull();
+      expect(banner?.textContent).toContain("v0.1.1203");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry renders the Done lane manual Deploy banner compactly without overflow across desktop/mobile and light/dark themes",
+    async () => {
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const pendingRelease: VibeReleaseHistoryEntry = {
+        releaseId: "rel-browser-1" as VibeReleaseId,
+        projectId: PROJECT_ID,
+        baseBranch: "main",
+        releaseVersion: "v0.1.1250",
+        status: "shipped",
+        autoApproved: true,
+        itemIds: ["item-1" as VibeItemId],
+        itemTitles: ["Shipped feature"],
+        landedCommits: ["abcdef1234567"],
+        createdAt: "2026-12-14T11:00:00.000Z",
+        shippedAt: "2026-12-14T11:05:00.000Z",
+        deployStatus: null,
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: null,
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+        deployConfigured: true,
+      };
+      const olderPending: VibeReleaseHistoryEntry = {
+        ...pendingRelease,
+        releaseId: "rel-browser-0" as VibeReleaseId,
+        releaseVersion: "v0.1.1249",
+        createdAt: "2026-12-14T10:00:00.000Z",
+        shippedAt: "2026-12-14T10:05:00.000Z",
+      };
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh"],
+          recentReleases: [pendingRelease, olderPending],
+        }),
+      );
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDarkClass = document.documentElement.classList.contains("dark");
+      try {
+        for (const theme of ["light", "dark"] as const) {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+
+          // Desktop width
+          await act(async () => page.viewport(1280, 800));
+          await render();
+          const desktopBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(desktopBanner).not.toBeNull();
+          const desktopBannerRect = desktopBanner.getBoundingClientRect();
+          const desktopParentRect = desktopBanner.parentElement!.getBoundingClientRect();
+          expect(desktopBannerRect.width).toBeGreaterThan(100);
+          expect(desktopBannerRect.height).toBeGreaterThan(24);
+          expect(desktopBannerRect.right).toBeLessThanOrEqual(desktopParentRect.right + 1);
+          expect(desktopBanner.scrollWidth).toBeLessThanOrEqual(desktopBanner.clientWidth + 1);
+
+          const desktopBtn = desktopBanner.querySelector<HTMLButtonElement>("button")!;
+          const desktopBtnRect = desktopBtn.getBoundingClientRect();
+          expect(desktopBtnRect.height).toBeGreaterThanOrEqual(22);
+          expect(desktopBtnRect.height).toBeLessThanOrEqual(32);
+          expect(desktopBtnRect.right).toBeLessThanOrEqual(desktopBannerRect.right + 1);
+
+          // Narrow mobile width
+          await act(async () => page.viewport(375, 760));
+          await render();
+          await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+          const mobileBanner = container.querySelector<HTMLElement>(
+            '[data-slot="vibe-manual-deploy-banner"]',
+          )!;
+          expect(mobileBanner).not.toBeNull();
+          const mobileBannerRect = mobileBanner.getBoundingClientRect();
+          const mobileParentRect = mobileBanner.parentElement!.getBoundingClientRect();
+          expect(mobileBannerRect.width).toBeGreaterThan(200);
+          expect(mobileBannerRect.right).toBeLessThanOrEqual(mobileParentRect.right + 1);
+          expect(mobileBanner.scrollWidth).toBeLessThanOrEqual(mobileBanner.clientWidth + 1);
+
+          const mobileBtn = mobileBanner.querySelector<HTMLButtonElement>("button")!;
+          const mobileBtnRect = mobileBtn.getBoundingClientRect();
+          expect(mobileBtnRect.height).toBeGreaterThanOrEqual(24);
+          expect(mobileBtnRect.height).toBeLessThanOrEqual(32);
+          expect(mobileBtnRect.right).toBeLessThanOrEqual(mobileBannerRect.right + 1);
+        }
+
+        // Keyboard activation on the Deploy button invokes deployRelease.
+        const deployBtn = container.querySelector<HTMLButtonElement>(
+          '[data-slot="vibe-manual-deploy-banner"] button',
+        )!;
+        deployBtn.focus();
+        await act(async () => userEvent.keyboard("{Enter}"));
+        expect(fixture.deployRelease).toHaveBeenCalledTimes(1);
+        expect(fixture.deployRelease).toHaveBeenCalledWith({
+          environmentId: ENV_ID,
+          input: { releaseId: "rel-browser-1" },
+        });
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDarkClass);
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

@@ -2124,6 +2124,212 @@ describe("cleanUpVibeItem", () => {
         expect(NodeFS.existsSync(otherRepoWt)).toBe(true);
       }),
   );
+
+  it.effect(
+    "allows benign Git admin metadata and missing index while keeping assume-unchanged, skip-worktree, and merge conflicts accurately diagnosed and discardable",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+
+        // 1. Benign Git admin entries (completed AUTO_MERGE/MERGE_MSG/SQUASH_MSG,
+        // fsmonitor--daemon, sharedindex.<hex>) must pass verification and auto-clean.
+        const benignWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/benign-admin",
+        });
+        const benignAdmin = git(benignWt, "rev-parse", "--absolute-git-dir");
+        write(benignAdmin, "AUTO_MERGE", "abc123\n");
+        write(benignAdmin, "MERGE_MSG", "Completed merge\n");
+        write(benignAdmin, "SQUASH_MSG", "Completed squash\n");
+        write(benignAdmin, `sharedindex.${"a".repeat(40)}`, "base");
+        NodeFS.mkdirSync(NodePath.join(benignAdmin, "fsmonitor--daemon"), { recursive: true });
+        const benignStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: benignWt,
+          branch: "vibe/benign-admin",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+        });
+        expect(benignStatus.removableCleanly).toBe(true);
+        const benignRemoved = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: benignWt,
+          branch: "vibe/benign-admin",
+          baseBranch: "main",
+        });
+        expect(benignRemoved.worktreeRemoved).toBe(true);
+        expect(benignRemoved.branchDeleted).toBe(true);
+
+        // 2. Missing admin/index (e.g. --no-checkout) must not falsely report index flags.
+        const noIndexWt = NodePath.join(scratch, "wt-no-index");
+        git(repo, "worktree", "add", "--no-checkout", "-b", "vibe/no-index", noIndexWt, "main");
+        const noIndexStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: noIndexWt,
+          branch: "vibe/no-index",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+        });
+        expect(noIndexStatus.detail).not.toContain("Git index flags");
+        git(repo, "worktree", "remove", "--force", noIndexWt);
+        git(repo, "branch", "-D", "vibe/no-index");
+
+        // 3. Unresolved merge conflict (M entries in ls-files -v + MERGE_HEAD) must NOT
+        // fail with an opaque index-flag listing error; it stays protected from auto-clean
+        // while surfacing conflicted files and issuing a verifiable discard token.
+        const conflictWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/merge-conflict",
+        });
+        write(conflictWt, "app.txt", "branch edit\n");
+        git(conflictWt, "add", "app.txt");
+        git(conflictWt, "commit", "-m", "branch conflict edit");
+        write(repo, "app.txt", "main edit\n");
+        git(repo, "add", "app.txt");
+        git(repo, "commit", "-m", "main conflict edit");
+        const mergeAttempt = runGit(conflictWt, ["merge", "main"]);
+        expect(mergeAttempt.exitCode).not.toBe(0);
+
+        const conflictStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: conflictWt,
+          branch: "vibe/merge-conflict",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+          ownerId: "item-conflict",
+        });
+        expect(conflictStatus.removableCleanly).toBe(false);
+        expect(conflictStatus.detail).toContain("unfinished Git operation");
+        expect(conflictStatus.detail).not.toContain("Git index flags");
+        expect(conflictStatus.dirtyFiles).toContain("app.txt");
+        expect(conflictStatus.discard?.token).toBeTruthy();
+
+        const autoConflict = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: conflictWt,
+          branch: "vibe/merge-conflict",
+          baseBranch: "main",
+        });
+        expect(autoConflict.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(conflictWt)).toBe(true);
+
+        const discardedConflict = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: conflictWt,
+          branch: "vibe/merge-conflict",
+          baseBranch: "main",
+          ownerId: "item-conflict",
+          discardTokens: new Set([conflictStatus.discard!.token]),
+        });
+        expect(discardedConflict.worktreeRemoved).toBe(true);
+        expect(discardedConflict.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(conflictWt)).toBe(false);
+
+        // 4. assume-unchanged and skip-worktree flags stay blocked from auto-clean, report
+        // accurate diagnostics + sample flagged paths, refuse discard when locked, and discard
+        // cleanly once unlocked and explicitly confirmed.
+        const flaggedWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/flagged-index",
+        });
+        git(flaggedWt, "update-index", "--assume-unchanged", "app.txt");
+        write(flaggedWt, "app.txt", "hidden local edit\n");
+
+        const flaggedStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: flaggedWt,
+          branch: "vibe/flagged-index",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+          ownerId: "item-flagged",
+        });
+        expect(flaggedStatus.removableCleanly).toBe(false);
+        expect(flaggedStatus.reason).toBe("remove-failed");
+        expect(flaggedStatus.detail).toContain("assume-unchanged");
+        expect(flaggedStatus.dirtyFiles).toContain("Assume-unchanged · app.txt");
+        expect(flaggedStatus.dirtyFileCount).toBe(1);
+        expect(flaggedStatus.discard?.token).toBeTruthy();
+
+        // Locking the worktree after inspection must invalidate the discard token and block removal.
+        git(repo, "worktree", "lock", flaggedWt);
+        const lockedAttempt = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: flaggedWt,
+          branch: "vibe/flagged-index",
+          baseBranch: "main",
+          ownerId: "item-flagged",
+          discardTokens: new Set([flaggedStatus.discard!.token]),
+        });
+        expect(lockedAttempt.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(flaggedWt)).toBe(true);
+        const lockedStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: flaggedWt,
+          branch: "vibe/flagged-index",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+          ownerId: "item-flagged",
+        });
+        expect(lockedStatus.discard).toBeUndefined();
+        expect(lockedStatus.detail).toContain("lock");
+
+        git(repo, "worktree", "unlock", flaggedWt);
+        const refreshedFlagged = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: flaggedWt,
+          branch: "vibe/flagged-index",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+          ownerId: "item-flagged",
+        });
+        expect(refreshedFlagged.discard?.token).toBeTruthy();
+        const discardedFlagged = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: flaggedWt,
+          branch: "vibe/flagged-index",
+          baseBranch: "main",
+          ownerId: "item-flagged",
+          discardTokens: new Set([refreshedFlagged.discard!.token]),
+        });
+        expect(discardedFlagged.worktreeRemoved).toBe(true);
+        expect(discardedFlagged.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(flaggedWt)).toBe(false);
+
+        // 5. Orphaned detached disposable review worktrees (`vibe-review-*`) are recognized as
+        // cleanly removable while active item prefixes remain protected.
+        const worktreesRoot = NodePath.join(scratch, "managed-review-orphans");
+        const bucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucket, { recursive: true });
+        const orphanReviewWt = NodePath.join(bucket, "vibe-review-11223344");
+        const activeReviewWt = NodePath.join(bucket, "vibe-review-55667788");
+        git(repo, "worktree", "add", "--detach", orphanReviewWt, "main");
+        git(repo, "worktree", "add", "--detach", activeReviewWt, "main");
+
+        const orphans = yield* inspectOrphanedVibeWorktrees(runner, {
+          root: repo,
+          worktreesDir: worktreesRoot,
+          baseBranch: "main",
+          trackedWorktreePaths: new Set([activeReviewWt]),
+        });
+        expect(orphans).toHaveLength(1);
+        expect(orphans[0]?.worktreePath).toBe(orphanReviewWt);
+        expect(orphans[0]?.removableCleanly).toBe(true);
+
+        const removedReview = yield* cleanUpOrphanedVibeWorktree(runner, {
+          root: repo,
+          worktree: orphanReviewWt,
+          branch: null,
+          baseBranch: "main",
+          stillInactive: Effect.succeed(true),
+        });
+        expect(removedReview.worktreeRemoved).toBe(true);
+        expect(NodeFS.existsSync(orphanReviewWt)).toBe(false);
+        expect(NodeFS.existsSync(activeReviewWt)).toBe(true);
+      }),
+  );
 });
 
 describe("inspectVibeItemChanges", () => {

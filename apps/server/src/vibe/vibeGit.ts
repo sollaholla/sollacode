@@ -2372,56 +2372,168 @@ export interface VibeItemCleanupResult {
   readonly notes: ReadonlyArray<string>;
 }
 
-// With -v -z only "H <path>\0" is an ordinary tracked entry. Lowercase
-// flags hide changes and S skips the worktree. Never buffer or decode paths.
-const ordinaryIndex = Effect.fn("vibeGit.ordinaryIndex")(function* (
+type IndexFlagInspection =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly kind: "flags";
+      readonly assumeUnchangedCount: number;
+      readonly skipWorktreeCount: number;
+      readonly flaggedCount: number;
+      readonly sampleFiles: ReadonlyArray<string>;
+      readonly detail: string;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: "incomplete";
+      readonly detail: string;
+    };
+
+const MAX_SAMPLE_PATH_BYTES = 512;
+
+// With -v -z, "H <path>\0" is an ordinary tracked entry and "M <path>\0" is an
+// unmerged entry (which `git status` surfaces prominently). Lowercase flags
+// hide working-tree changes (`assume-unchanged`) and "S" skips the worktree
+// (`skip-worktree` / sparse checkout). Never buffer normal paths; sample only a
+// small bounded prefix of flagged entries for diagnostics.
+const inspectIndexFlags = Effect.fn("vibeGit.inspectIndexFlags")(function* (
   git: VibeGitRunner,
   worktree: string,
-) {
-  let valid = true;
+): Effect.fn.Return<IndexFlagInspection, VibeGitError> {
+  let malformed = false;
   let offset = 0;
+  let recordTag = 0;
+  let capturing = false;
+  const currentPathBytes: Array<number> = [];
+  let assumeUnchangedCount = 0;
+  let skipWorktreeCount = 0;
+  const sampleFiles: Array<string> = [];
+
   const consumeStdout = (chunk: Uint8Array) => {
-    if (!valid) return;
+    if (malformed) return;
     for (const byte of chunk) {
       if (byte === 0) {
         if (offset < 3) {
-          valid = false;
+          malformed = true;
           return;
         }
+        if (recordTag === 0x53) {
+          skipWorktreeCount += 1;
+        } else if (recordTag >= 0x61 && recordTag <= 0x7a) {
+          assumeUnchangedCount += 1;
+        }
+        if (capturing) {
+          const decoded = Buffer.from(currentPathBytes).toString("utf8");
+          const prefix = recordTag === 0x53 ? "Skip-worktree · " : "Assume-unchanged · ";
+          sampleFiles.push(`${prefix}${decoded}`);
+        }
         offset = 0;
-      } else if ((offset === 0 && byte !== 0x48) || (offset === 1 && byte !== 0x20)) {
-        valid = false;
-        return;
+        recordTag = 0;
+        capturing = false;
+        currentPathBytes.length = 0;
+      } else if (offset === 0) {
+        recordTag = byte;
+        if (byte === 0x48 || byte === 0x4d) {
+          // 'H' (normal tracked) and 'M' (unmerged conflict, reported by git status)
+          capturing = false;
+        } else if (byte === 0x53 || (byte >= 0x61 && byte <= 0x7a)) {
+          // 'S' (skip-worktree) or lowercase (assume-unchanged)
+          capturing = sampleFiles.length < MAX_DIRTY_FILES_SAMPLE;
+          currentPathBytes.length = 0;
+        } else {
+          malformed = true;
+          return;
+        }
+        offset = 1;
+      } else if (offset === 1) {
+        if (byte !== 0x20) {
+          malformed = true;
+          return;
+        }
+        offset = 2;
       } else {
-        offset++;
+        if (capturing && currentPathBytes.length < MAX_SAMPLE_PATH_BYTES) {
+          currentPathBytes.push(byte);
+        }
+        offset += 1;
       }
     }
   };
-  const listing = yield* git.run(worktree, ["ls-files", "-v", "-z"], { consumeStdout });
-  return (
-    listing.stdout === "" &&
-    listing.exitCode === 0 &&
-    !listing.stdoutTruncated &&
-    !listing.stderr.trim() &&
-    valid &&
-    offset === 0
-  );
+  const listing = yield* git.run(worktree, ["ls-files", "-v", "-z"], {
+    env: { GIT_OPTIONAL_LOCKS: "0" },
+    consumeStdout,
+  });
+  if (
+    listing.stdout !== "" ||
+    listing.exitCode !== 0 ||
+    listing.stdoutTruncated ||
+    listing.stderr.trim() ||
+    malformed ||
+    offset !== 0
+  ) {
+    const failureDetail =
+      listing.exitCode !== 0 || listing.stderr.trim()
+        ? `Git index listing failed: ${brief(listing)}`
+        : "Git index listing was incomplete and could not be verified.";
+    return { ok: false, kind: "incomplete", detail: failureDetail };
+  }
+  const flaggedCount = assumeUnchangedCount + skipWorktreeCount;
+  if (flaggedCount > 0) {
+    const parts: Array<string> = [];
+    if (assumeUnchangedCount > 0) {
+      parts.push(
+        `assume-unchanged on ${assumeUnchangedCount} ${assumeUnchangedCount === 1 ? "file" : "files"}`,
+      );
+    }
+    if (skipWorktreeCount > 0) {
+      parts.push(
+        `skip-worktree (sparse checkout) on ${skipWorktreeCount} ${skipWorktreeCount === 1 ? "file" : "files"}`,
+      );
+    }
+    return {
+      ok: false,
+      kind: "flags",
+      assumeUnchangedCount,
+      skipWorktreeCount,
+      flaggedCount,
+      sampleFiles,
+      detail: `Git index flags (${parts.join(" and ")}) hide working-tree edits from automatic cleanup.`,
+    };
+  }
+  return { ok: true };
 });
 
 const checkoutIdentity = (worktree: string, admin: string) =>
   Effect.tryPromise(async () => {
-    const files = [
+    const requiredFiles = [
       NodePath.join(worktree, ".git"),
       NodePath.join(admin, "HEAD"),
-      NodePath.join(admin, "index"),
       NodePath.join(admin, "commondir"),
       NodePath.join(admin, "gitdir"),
     ];
     const directory = await NodeFSP.lstat(worktree, { bigint: true });
     if (!directory.isDirectory()) return null;
-    const stats = await Promise.all(files.map((file) => NodeFSP.lstat(file, { bigint: true })));
+    const stats = await Promise.all(
+      requiredFiles.map((file) => NodeFSP.lstat(file, { bigint: true })),
+    );
     if (stats.some((stat) => !stat.isFile())) return null;
-    return [directory, ...stats].map((stat) => `${stat.dev}:${stat.ino}:${stat.ctimeNs}`).join("/");
+    const indexPath = NodePath.join(admin, "index");
+    let indexToken: string;
+    try {
+      const indexStat = await NodeFSP.lstat(indexPath, { bigint: true });
+      if (!indexStat.isFile()) return null;
+      indexToken = `${indexStat.dev}:${indexStat.ino}:${indexStat.ctimeNs}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        indexToken = "missing";
+      } else {
+        return null;
+      }
+    }
+    return [
+      ...[directory, ...stats].map((stat) => `${stat.dev}:${stat.ino}:${stat.ctimeNs}`),
+      indexToken,
+    ].join("/");
   }).pipe(Effect.orElseSucceed(() => null));
 
 const adminFiles = new Set([
@@ -2434,26 +2546,117 @@ const adminFiles = new Set([
   "ORIG_HEAD",
 ]);
 
+const splitIndexFilePattern = /^sharedindex\.[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
+const activeOperationAdminEntries = new Set([
+  "MERGE_HEAD",
+  "MERGE_MODE",
+  "CHERRY_PICK_HEAD",
+  "REVERT_HEAD",
+  "BISECT_START",
+  "rebase-merge",
+  "rebase-apply",
+  "sequencer",
+]);
+
+const completedOperationHintFiles = new Set(["AUTO_MERGE", "MERGE_MSG", "SQUASH_MSG"]);
+
+type AdminDirectoryInspection =
+  | { readonly ok: true; readonly locked: false; readonly digest: string }
+  | { readonly ok: false; readonly locked: true; readonly detail: string; readonly digest: string }
+  | {
+      readonly ok: false;
+      readonly locked: false;
+      readonly detail: string;
+      readonly digest: string;
+    };
+
 // Git removes the entire linked admin directory, including files invisible
-// to status. Only allow ordinary worktree metadata and the HEAD reflog.
-// Leftover REBASE_HEAD is harmless once no rebase-merge/rebase-apply dir exists.
-async function ordinaryAdminDirectory(path: string) {
-  if (!(await NodeFSP.lstat(path)).isDirectory()) return false;
-  const entries = await NodeFSP.readdir(path, { withFileTypes: true });
+// to status. Only allow ordinary worktree metadata and the HEAD reflog for
+// automatic removal. Leftover REBASE_HEAD/AUTO_MERGE/MERGE_MSG/SQUASH_MSG are
+// harmless once no active merge/rebase/cherry-pick/bisect exists, as are Git's
+// split-index base (`sharedindex.<hash>`) and `fsmonitor--daemon` runtime dir.
+async function inspectAdminDirectory(path: string): Promise<AdminDirectoryInspection | null> {
+  if (!(await NodeFSP.lstat(path)).isDirectory()) return null;
+  const entries = (await NodeFSP.readdir(path, { withFileTypes: true })).toSorted((a, b) =>
+    a.name.localeCompare(b.name),
+  );
   const hasActiveRebase = entries.some(
     (entry) => entry.name === "rebase-merge" || entry.name === "rebase-apply",
   );
+  const hasActiveOperation =
+    hasActiveRebase || entries.some((entry) => activeOperationAdminEntries.has(entry.name));
+
+  let locked = false;
+  let hasSubmodules = false;
+  let hasUnfinishedOp = false;
+  let hasRecoveryOrUnknown = false;
+  const digestParts: Array<string> = [];
+
   for (const entry of entries) {
+    const entryPath = NodePath.join(path, entry.name);
+    const stat = await NodeFSP.lstat(entryPath, { bigint: true });
+    const kind = stat.isFile() ? "f" : stat.isDirectory() ? "d" : stat.isSymbolicLink() ? "l" : "o";
+    digestParts.push(`${entry.name}:${kind}:${stat.ino}:${stat.size}:${stat.mtimeNs}`);
+
+    if (entry.name === "locked" || entry.name.endsWith(".lock")) {
+      locked = true;
+      continue;
+    }
     if (entry.isFile() && adminFiles.has(entry.name)) continue;
     if (entry.isFile() && entry.name === "REBASE_HEAD" && !hasActiveRebase) continue;
-    if (!entry.isDirectory() || (entry.name !== "refs" && entry.name !== "logs")) return false;
-    const children = await NodeFSP.readdir(NodePath.join(path, entry.name), {
-      withFileTypes: true,
-    });
-    if (children.some((child) => entry.name !== "logs" || !child.isFile() || child.name !== "HEAD"))
-      return false;
+    if (entry.isFile() && completedOperationHintFiles.has(entry.name) && !hasActiveOperation)
+      continue;
+    if (entry.isFile() && splitIndexFilePattern.test(entry.name)) continue;
+    if (entry.isDirectory() && entry.name === "fsmonitor--daemon") continue;
+
+    if (entry.isDirectory() && (entry.name === "refs" || entry.name === "logs")) {
+      const children = (await NodeFSP.readdir(entryPath, { withFileTypes: true })).toSorted(
+        (a, b) => a.name.localeCompare(b.name),
+      );
+      digestParts.push(
+        `${entry.name}/[${children.map((c) => `${c.name}:${c.isFile() ? "f" : c.isDirectory() ? "d" : "o"}`).join(",")}]`,
+      );
+      if (children.some((child) => child.name.endsWith(".lock"))) {
+        locked = true;
+        continue;
+      }
+      if (
+        children.some((child) => entry.name !== "logs" || !child.isFile() || child.name !== "HEAD")
+      ) {
+        hasRecoveryOrUnknown = true;
+      }
+      continue;
+    }
+
+    if (entry.name === "modules") {
+      hasSubmodules = true;
+    } else if (activeOperationAdminEntries.has(entry.name)) {
+      hasUnfinishedOp = true;
+    } else {
+      hasRecoveryOrUnknown = true;
+    }
   }
-  return true;
+
+  const digest = NodeCrypto.createHash("sha256").update(digestParts.join("\0")).digest("hex");
+  if (locked) {
+    return {
+      ok: false,
+      locked: true,
+      detail:
+        "Worktree metadata contains a Git lock. Unlock it or wait for the active Git operation to finish.",
+      digest,
+    };
+  }
+  if (hasSubmodules || hasUnfinishedOp || hasRecoveryOrUnknown) {
+    const detail = hasSubmodules
+      ? "Worktree has initialized Git submodules that prevent automatic cleanup."
+      : hasUnfinishedOp
+        ? "Worktree has an unfinished Git operation (merge, rebase, cherry-pick, or bisect) that prevents automatic cleanup."
+        : "Worktree metadata contains recovery data or extra Git entries that prevent automatic cleanup.";
+    return { ok: false, locked: false, detail, digest };
+  }
+  return { ok: true, locked: false, digest };
 }
 
 interface RemovalGuard {
@@ -2630,6 +2833,8 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
     });
     let initialHead: string | undefined;
     let checkout: { admin: string; identity: string } | undefined;
+    let indexCheck: IndexFlagInspection = { ok: true };
+    let adminCheck: AdminDirectoryInspection | null = null;
     let unmerged = "";
     if (input.branch !== undefined) {
       const admin = yield* git.run(input.worktree, ["rev-parse", "--absolute-git-dir", "HEAD"]);
@@ -2650,17 +2855,21 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       // during the scan or ownership lookup, the earlier proof no longer applies.
       const identity = checkoutIdentity(input.worktree, path);
       const before = yield* identity;
-      if (!before || !(yield* ordinaryIndex(git, input.worktree))) {
-        return uncertain("Git index flags or an incomplete listing prevent verification.");
+      if (!before) {
+        return uncertain("Could not verify worktree metadata files.");
+      }
+      indexCheck = yield* inspectIndexFlags(git, input.worktree);
+      if (!indexCheck.ok && indexCheck.kind === "incomplete") {
+        return uncertain(indexCheck.detail);
       }
       checkout = { admin: path, identity: before };
       if (input.stillInactive && !(yield* input.stillInactive))
         return uncertain("Could not verify inactivity.");
-      const safe = yield* Effect.tryPromise(() => ordinaryAdminDirectory(path)).pipe(
-        Effect.orElseSucceed(() => false),
+      adminCheck = yield* Effect.tryPromise(() => inspectAdminDirectory(path)).pipe(
+        Effect.orElseSucceed(() => null),
       );
-      if (!safe)
-        return uncertain("Worktree metadata contains recovery data, a lock or an unknown entry.");
+      if (!adminCheck) return uncertain("Could not inspect worktree metadata.");
+      if (adminCheck.locked) return uncertain(adminCheck.detail);
       if ((yield* identity) !== before) return uncertain("Checkout changed during inspection.");
       const ref = yield* git.run(input.worktree, ["symbolic-ref", "--quiet", "HEAD"]);
       if (
@@ -2741,18 +2950,107 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       if (!checkout || !initialHead) return false;
       const { admin, identity } = checkout;
       if ((yield* checkoutIdentity(input.worktree, admin)) !== identity) return false;
-      if (
-        !(yield* Effect.tryPromise(() => ordinaryAdminDirectory(admin)).pipe(
-          Effect.orElseSucceed(() => false),
-        ))
-      )
-        return false;
+      const latestAdmin = yield* Effect.tryPromise(() => inspectAdminDirectory(admin)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (!latestAdmin?.ok) return false;
       const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
       if (head.exitCode !== 0 || head.stdoutTruncated || head.stdout.trim() !== initialHead)
         return false;
       return yield* statusMatches;
     });
     const dirtyLines = status.stdout.split(/\r?\n/u).filter((line) => line.length > 0);
+    if (!indexCheck.ok || (adminCheck !== null && !adminCheck.ok)) {
+      const flaggedFiles =
+        !indexCheck.ok && indexCheck.kind === "flags" ? indexCheck.sampleFiles : [];
+      const flaggedCount =
+        !indexCheck.ok && indexCheck.kind === "flags" ? indexCheck.flaggedCount : 0;
+      const ignored = dirtyLines.filter((line) => line.startsWith("!! ")).length;
+      const untracked = dirtyLines.filter((line) => line.startsWith("?? ")).length;
+      const edits = dirtyLines.length - ignored - untracked;
+      const counts = [
+        edits && `${edits} tracked ${edits === 1 ? "edit" : "edits"}`,
+        untracked && `${untracked} untracked`,
+        ignored && `${ignored} ignored`,
+      ].filter(Boolean);
+      const statusSample = dirtyLines
+        .slice(0, Math.max(0, MAX_DIRTY_FILES_SAMPLE - flaggedFiles.length))
+        .map((line) => {
+          const path = line.slice(3).trim();
+          return ignored > 0 && ignored < dirtyLines.length && line.startsWith("!! ")
+            ? `Ignored · ${path}`
+            : path;
+        })
+        .filter((entry) => entry.length > 0);
+      const dirtyFiles = [...flaggedFiles, ...statusSample].slice(0, MAX_DIRTY_FILES_SAMPLE);
+      const dirtyFileCount = dirtyLines.length + flaggedCount;
+      const detail = [
+        unmerged,
+        !indexCheck.ok ? indexCheck.detail : "",
+        adminCheck && !adminCheck.ok ? adminCheck.detail : "",
+        dirtyLines.length ? `Local files or directories (${counts.join(", ")}).` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      let discard: VibeWorktreeCleanupInspection["discard"];
+      let confirmDiscard: Effect.Effect<boolean, VibeGitError> | undefined;
+      if (
+        checkout &&
+        initialHead &&
+        adminCheck &&
+        !adminCheck.locked &&
+        input.requireMergedAncestor
+      ) {
+        if ((yield* checkoutIdentity(input.worktree, checkout.admin)) !== checkout.identity)
+          return uncertain("Checkout changed during inspection.");
+        const expectedDigest = adminCheck.digest;
+        const token = NodeCrypto.createHash("sha256")
+          .update(
+            [
+              input.ownerId,
+              input.root,
+              input.worktree,
+              input.branch,
+              input.baseBranch,
+              checkout.identity,
+              initialHead,
+              unmerged,
+              !indexCheck.ok ? indexCheck.detail : "",
+              expectedDigest,
+              status.stdout,
+            ].join("\0"),
+          )
+          .digest("hex");
+        discard = { token, head: initialHead };
+        const capturedCheckout = checkout;
+        const capturedHead = initialHead;
+        confirmDiscard = Effect.gen(function* () {
+          if (
+            (yield* checkoutIdentity(input.worktree, capturedCheckout.admin)) !==
+            capturedCheckout.identity
+          )
+            return false;
+          const latestAdmin = yield* Effect.tryPromise(() =>
+            inspectAdminDirectory(capturedCheckout.admin),
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (!latestAdmin || latestAdmin.locked || latestAdmin.digest !== expectedDigest)
+            return false;
+          const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
+          if (head.exitCode !== 0 || head.stdoutTruncated || head.stdout.trim() !== capturedHead)
+            return false;
+          return yield* statusMatches;
+        });
+      }
+      return {
+        removableCleanly: false,
+        reason: "remove-failed",
+        ...(discard && confirmDiscard ? { discard, confirm: confirmDiscard } : {}),
+        ...(ignored > 0 ? { ignoredFileCount: ignored } : {}),
+        detail,
+        dirtyFiles,
+        dirtyFileCount,
+      };
+    }
     const ignoredLines = dirtyLines.filter((line) => line.startsWith("!! "));
     const unstagedDeletionLines = dirtyLines.filter((line) => line.startsWith(" D "));
     const onlyIgnoredAndShippedDeletions =
@@ -3233,6 +3531,35 @@ export const inspectOrphanedVibeWorktrees = Effect.fn("inspectOrphanedVibeWorktr
       continue;
     }
 
+    // Disposable detached `vibe-review-*` worktrees whose owning item is no longer
+    // active/protected can always be reclaimed cleanly.
+    if (
+      repoOwnership.ownership === "this-repo" &&
+      branch === null &&
+      entry.name.startsWith("vibe-review-")
+    ) {
+      const headRes = yield* git
+        .run(candidate, ["rev-parse", "--verify", "--quiet", "HEAD"])
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+      const symRes = yield* git
+        .run(candidate, ["symbolic-ref", "--quiet", "HEAD"])
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+      if (headRes.exitCode === 0 && symRes.exitCode !== 0) {
+        details.push({
+          itemId: null,
+          discardable: false,
+          title: null,
+          worktreePath: candidate,
+          branch: null,
+          mergedCommit: null,
+          reason: null,
+          detail: "Orphaned disposable review worktree. Cleanup removes this automatically.",
+          removableCleanly: true,
+        });
+        continue;
+      }
+    }
+
     const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
       root: input.root,
       worktree: candidate,
@@ -3307,6 +3634,41 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
       worktreeRemoved: false,
       branchDeleted: false,
       notes: [`Could not remove empty directory at ${input.worktree}.`],
+    };
+  }
+  if (input.branch === null && NodePath.basename(input.worktree).startsWith("vibe-review-")) {
+    const confirmed = yield* guardedRemove(
+      input,
+      () =>
+        removeVibeReviewWorktree(git, {
+          repositoryRoot: input.root,
+          worktreePath: input.worktree,
+        }).pipe(Effect.as({ exitCode: 0, stdout: "", stderr: "" })),
+      Effect.gen(function* () {
+        const belongs = yield* isVibeWorktreeOfRepository(git, input.root, input.worktree).pipe(
+          Effect.orElseSucceed(() => false),
+        );
+        if (!belongs) return false;
+        const sym = yield* git
+          .run(input.worktree, ["symbolic-ref", "--quiet", "HEAD"])
+          .pipe(Effect.orElseSucceed(() => ({ exitCode: 0, stdout: "", stderr: "" })));
+        return sym.exitCode !== 0;
+      }),
+    );
+    if (!confirmed) {
+      return {
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: [
+          `Kept orphaned review worktree at ${input.worktree}: Activity or detached review state could not be verified.`,
+        ],
+      };
+    }
+    const stillExists = yield* pathExistsOnDisk(input.worktree);
+    return {
+      worktreeRemoved: !stillExists,
+      branchDeleted: false,
+      notes: stillExists ? [`Could not remove orphaned review worktree at ${input.worktree}.`] : [],
     };
   }
   if (!input.branch?.startsWith("vibe/")) {
