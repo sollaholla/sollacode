@@ -16,6 +16,7 @@ import {
   VERIFICATION_ONLY_TAG,
   evidencePrompt,
   releaseBlockers,
+  requiredForeignPlatforms,
   reviewBlockers,
   reviewRevision,
   reviewCriteria,
@@ -1152,5 +1153,268 @@ describe("owner-attested criteria", () => {
     const long = ownerAttestationMessage(many);
     expect(long.length).toBeLessThanOrEqual(1500);
     expect(long).toContain("or choose Send back to Builder or Accept as-is.");
+  });
+});
+
+describe("cross-platform reviewer verification veto", () => {
+  const receiptId = "a".repeat(32);
+  const localRunner: RunnerGate = {
+    available: true,
+    blockers: [],
+    provenReceipts: new Map<string, ProvenReceipt>([
+      [receiptId, { commandId: "adhoc-1", adHoc: true, criteria: ["C1"] }],
+    ]),
+  };
+  const winItem = {
+    title: "Fix Windows named job object lifetime",
+    description:
+      "## Acceptance\n- Unit tests and lint pass\n- Native job test passes on Windows 11",
+  };
+  const allWinItem = {
+    title: "processHost.native retained-session test fails on Windows",
+    description:
+      "Observed on a Windows 11 host.\n- stops both retained-session descendants after launcher exit",
+  };
+  const makeReview = (
+    brief: { title: string; description: string },
+    checks: VibeReviewEvidence["checks"],
+    overrides?: Partial<typeof round>,
+  ) => {
+    const r = { ...round, ...overrides };
+    return {
+      ...r,
+      evidence: {
+        revision: reviewRevision(brief, r),
+        checks,
+      },
+    };
+  };
+  const waivedCheck = (
+    criterion: string,
+    overrides?: Partial<VibeReviewEvidence["checks"][number]>,
+  ) => ({
+    criterion,
+    source: "reviewer" as const,
+    kind: "inspection" as const,
+    status: "waived" as const,
+    steps: "No Windows runner, remote SSH host, or attested CI is available from this macOS host",
+    result:
+      "Waived Windows execution after verifying C# compile, unit tests, and macOS native suite",
+    artifact: `receipt:${receiptId}`,
+    ...overrides,
+  });
+  const runnerPassCheck = (criterion: string) => ({
+    criterion,
+    source: "runner" as const,
+    kind: "execution" as const,
+    status: "passed" as const,
+    steps: "Ran local unit tests and lint via vibe_verification",
+    result: "All local checks passed",
+    artifact: `receipt:${receiptId}`,
+  });
+
+  it("allows waiving a Windows execution criterion on macOS when local runner checks pass", () => {
+    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
+      error: "unsupported: attested CI requires a Linux server",
+    });
+    try {
+      const mixed = makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")]);
+      expect(reviewBlockers(winItem, mixed, localRunner, "darwin")).toEqual([]);
+      expect(
+        releaseBlockers(winItem, { ...mixed, status: "passed" }, localRunner, "darwin"),
+      ).toEqual([]);
+
+      const allWin = makeReview(allWinItem, [waivedCheck("C1"), waivedCheck("C2")]);
+      expect(reviewBlockers(allWinItem, allWin, localRunner, "darwin")).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("allows waiving macOS or Linux criteria from another host OS", () => {
+    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
+      error: "unsupported: attested CI requires a Linux server",
+    });
+    try {
+      const macItem = {
+        title: "Fix Xcode iOS Simulator boot",
+        description: "## Acceptance\n- Boot simulator via simctl on macOS",
+      };
+      expect(
+        reviewBlockers(macItem, makeReview(macItem, [waivedCheck("C1")]), localRunner, "win32"),
+      ).toEqual([]);
+
+      const linuxItem = {
+        title: "Fix bubblewrap sandbox mount",
+        description: "## Acceptance\n- Verify bwrap isolation on Linux",
+      };
+      expect(
+        reviewBlockers(
+          linuxItem,
+          makeReview(linuxItem, [waivedCheck("C1")]),
+          localRunner,
+          "darwin",
+        ),
+      ).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("blocks waiving same-OS, platform-neutral, static/unit, or inspection criteria", () => {
+    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
+      error: "unsupported: attested CI requires a Linux server",
+    });
+    try {
+      // Same OS: Windows criterion on Windows host
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")]),
+          localRunner,
+          "win32",
+        ).join(" "),
+      ).toContain("cannot be waived on Windows");
+
+      // Host-runnable unit/lint criterion even inside a Windows-titled item
+      expect(requiredForeignPlatforms("Unit tests and lint pass", winItem, "darwin")).toEqual([]);
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [waivedCheck("C1"), waivedCheck("C2")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("C1 cannot be waived on macOS");
+
+      // Platform-neutral item
+      const neutral = {
+        title: "Fix button spacing",
+        description: "## Acceptance\n- Button renders with 8px gap",
+      };
+      expect(
+        reviewBlockers(
+          neutral,
+          makeReview(neutral, [waivedCheck("C1")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("does not require an unavailable foreign OS");
+
+      // Inspection-only criterion
+      const inspectionOnly = {
+        title: "Docs only: Windows guide",
+        description: "## Acceptance\n- [inspection] Update README for Windows",
+      };
+      expect(
+        reviewBlockers(
+          inspectionOnly,
+          makeReview(inspectionOnly, [waivedCheck("C1")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("non-execution (inspection) criterion");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("enforces local runner receipts, no attested CI, no failures, no code defects, and reviewer source", () => {
+    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
+      error: "unsupported: attested CI requires a Linux server",
+    });
+    try {
+      // Runner is available on host, but reviewer ran zero local checks
+      const emptyRunner: RunnerGate = {
+        available: true,
+        blockers: [],
+        provenReceipts: new Map(),
+      };
+      expect(
+        reviewBlockers(
+          allWinItem,
+          makeReview(allWinItem, [waivedCheck("C1"), waivedCheck("C2")]),
+          emptyRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("before running available local checks");
+
+      // Builder cannot waive
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2", { source: "builder" })]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("must come from reviewer");
+
+      // Missing explanation text
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2", { result: "n/a" })]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("must document why execution is unavailable");
+
+      // Another check failed
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [{ ...runnerPassCheck("C1"), status: "failed" }, waivedCheck("C2")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("while another check failed");
+
+      // Code defect or below-target grade
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")], {
+            grades: [{ discipline: "Engineering", grade: "A", findings: "[Major] Fix race" }],
+          }),
+          localRunner,
+          "darwin",
+        ).length,
+      ).toBeGreaterThan(0);
+
+      // Configured attested CI forbids waiving
+      read.mockReturnValue({ error: "missing or unreadable CI receipt bundle (check UTF-8)" });
+      expect(
+        reviewBlockers(
+          winItem,
+          makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("while attested CI is available");
+
+      // [owner] criteria can never be waived by a reviewer
+      read.mockReturnValue({ error: "unsupported: attested CI requires a Linux server" });
+      const ownerWin = {
+        title: "Windows GPU pass",
+        description: "## Acceptance\n- [owner] Verify rendering on Windows 11",
+      };
+      expect(
+        reviewBlockers(
+          ownerWin,
+          makeReview(ownerWin, [waivedCheck("C1")]),
+          localRunner,
+          "darwin",
+        ).join(" "),
+      ).toContain("Only the owner can attest it");
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("documents the cross-platform veto with the current host OS in evidencePrompt", () => {
+    const prompt = evidencePrompt(winItem, round, "darwin");
+    expect(prompt).toContain("Cross-platform veto (last resort)");
+    expect(prompt).toContain("this host (macOS)");
+    expect(prompt).toContain("status waived");
   });
 });

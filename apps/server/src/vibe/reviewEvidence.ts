@@ -2,6 +2,7 @@ import { readCi } from "./attestedCi.ts";
 import { reviewChoices } from "./reviewSubmission.ts";
 import { REVIEWER_POLICY } from "./reviewerPolicy.ts";
 import * as NodeCrypto from "node:crypto";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   VIBE_MAX_REVIEW_CHECKS,
   VIBE_OWNER_CRITERION_TEXT_MAX_LENGTH,
@@ -347,12 +348,74 @@ export function releaseBlockers(
   item: Brief,
   review: (Submission & Pick<VibeReviewRecord, "status">) | null,
   runner: RunnerGate = noRunnerGate,
+  hostPlatform: string = HostProcessPlatform.defaultValue(),
 ) {
   if (review && !review.workspaceFingerprint && !review.reviewedCommit)
     return ["No verifiable revision. Inspect the folder and accept manually."];
   return review?.status === "passed"
-    ? reviewBlockers(item, review, runner)
+    ? reviewBlockers(item, review, runner, hostPlatform)
     : ["No passing review for this revision"];
+}
+
+type HostPlatformFamily = "win32" | "darwin" | "linux";
+
+const PLATFORM_LABELS: Record<HostPlatformFamily, string> = {
+  win32: "Windows",
+  darwin: "macOS",
+  linux: "Linux",
+};
+
+const PLATFORM_PATTERNS: Record<HostPlatformFamily, RegExp> = {
+  win32:
+    /\b(?:windows(?:\s+(?:10|11|server|host|box|machine|runner|ci|only|native|wrapper|job|path|paths|long\s+paths?|tests?))?|win32|msbuild|powershell|pwsh\.exe|cmd\.exe|ntfs|max_path|ftk1011|nsis|winget|winrt|mxc|createprocessw|openjobobject|jobobject)\b/iu,
+  darwin:
+    /\b(?:macos|mac\s+os|os\s+x|darwin|xcode|xcodebuild|ios\s+simulator|simctl|cocoa|appkit|coreaudio|metal\s+shader|apple\s+silicon|seatbelt)\b/iu,
+  linux:
+    /\b(?:linux(?:\s+(?:only|host|server|runner|ci|native|kernel|sandbox))?|systemd|cgroups?|bubblewrap|bwrap|landlock|appimage|ubuntu|debian|fedora|rhel)\b/iu,
+};
+
+const HOST_RUNNABLE_STATIC_OR_UNIT =
+  /\b(?:lint|oxlint|eslint|fmt|format(?:ting)?|prettier|typecheck|tsc|tsgo|public[- ]safety|unit tests?)\b/iu;
+
+function normalizePlatformFamily(platform: string): HostPlatformFamily | null {
+  if (platform === "win32" || platform === "darwin" || platform === "linux") return platform;
+  return null;
+}
+
+function mentionedPlatforms(text: string): HostPlatformFamily[] {
+  const found: HostPlatformFamily[] = [];
+  for (const family of ["win32", "darwin", "linux"] as const) {
+    if (PLATFORM_PATTERNS[family].test(text)) found.push(family);
+  }
+  return found;
+}
+
+/**
+ * Returns foreign OS platform(s) that a criterion requires executing on when
+ * that OS differs from `hostPlatform`. Returns empty whenever the criterion
+ * targets the current host OS or is a generic host-runnable static/unit check.
+ */
+export function requiredForeignPlatforms(
+  criterionText: string,
+  item: Brief,
+  hostPlatform: string = HostProcessPlatform.defaultValue(),
+): HostPlatformFamily[] {
+  const host = normalizePlatformFamily(hostPlatform);
+  if (!host) return [];
+  const direct = mentionedPlatforms(criterionText);
+  const directForeign = direct.filter((family) => family !== host);
+  if (directForeign.length > 0) return directForeign;
+  if (direct.includes(host)) return [];
+  if (HOST_RUNNABLE_STATIC_OR_UNIT.test(criterionText)) return [];
+  const titlePlatforms = mentionedPlatforms(item.title);
+  const titleForeign = titlePlatforms.filter((family) => family !== host);
+  if (titleForeign.length > 0) return titleForeign;
+  const descPlatforms = mentionedPlatforms(item.description);
+  const descForeign = descPlatforms.filter((family) => family !== host);
+  if (descForeign.length > 0 && !descPlatforms.includes(host) && !titlePlatforms.includes(host)) {
+    return descForeign;
+  }
+  return [];
 }
 
 const graphicsScope =
@@ -374,7 +437,13 @@ const missing = (value: string) =>
  */
 export const VERIFICATION_ONLY_TAG = "[Blocker - verification only]";
 
-export function evidencePrompt(item: Brief, review: Round) {
+export function evidencePrompt(
+  item: Brief,
+  review: Round,
+  hostPlatform: string = HostProcessPlatform.defaultValue(),
+) {
+  const hostFamily = normalizePlatformFamily(hostPlatform);
+  const hostLabel = hostFamily ? PLATFORM_LABELS[hostFamily] : hostPlatform;
   return [
     REVIEWER_POLICY,
     "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
@@ -392,6 +461,7 @@ export function evidencePrompt(item: Brief, review: Round) {
     "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
+    `Cross-platform veto (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every runnable local vibe_verification check green (at least one passed local runner receipt when vibe_verification is available), and an execution criterion genuinely requires a different OS than this host (${hostLabel}) with no cross-platform runner, remote SSH host, or attested CI available, you may waive only that cross-platform criterion with source reviewer, kind inspection, status waived (explaining in steps and result why cross-platform execution is unavailable and citing the local runner receipts or static proof in artifact) and pass the review instead of blocking.`,
   ].join("\n");
 }
 
@@ -433,6 +503,7 @@ export function reviewBlockers(
   item: Brief,
   review: Submission,
   runner: RunnerGate = noRunnerGate,
+  hostPlatform: string = HostProcessPlatform.defaultValue(),
 ): string[] {
   const evidence = review.evidence;
   const criteria = reviewCriteria(item);
@@ -455,6 +526,11 @@ export function reviewBlockers(
   const ci = evidence.checks.some((c) => c.source === "attested-ci")
     ? inspectCi(item, review)
     : null;
+  const hasWaivedChecks = evidence.checks.some((c) => c.status === "waived");
+  const hasFailedChecks = evidence.checks.some((c) => c.status === "failed");
+  const ciAvailableForWaiver = hasWaivedChecks ? attestedCiAvailableFor(item, review) : false;
+  const hostFamily = normalizePlatformFamily(hostPlatform);
+  const hostLabel = hostFamily ? PLATFORM_LABELS[hostFamily] : hostPlatform;
   for (const check of evidence.checks) {
     if (ownerIds.has(check.criterion)) continue;
     const criterion = pending.get(check.criterion);
@@ -463,6 +539,35 @@ export function reviewBlockers(
       continue;
     }
     pending.delete(check.criterion);
+    if (check.status === "waived") {
+      const foreign = requiredForeignPlatforms(criterion.text, item, hostPlatform);
+      if (check.source !== "reviewer") {
+        issues.push(`${check.criterion} cross-platform waiver must come from reviewer`);
+      } else if (criterion.required !== "execution") {
+        issues.push(
+          `${check.criterion} is a non-execution (${criterion.required}) criterion and cannot use a cross-platform waiver`,
+        );
+      } else if (foreign.length === 0) {
+        issues.push(
+          `${check.criterion} cannot be waived on ${hostLabel}: criterion does not require an unavailable foreign OS`,
+        );
+      } else if (ciAvailableForWaiver) {
+        issues.push(
+          `${check.criterion} cannot be waived while attested CI is available on this server`,
+        );
+      } else if (hasFailedChecks) {
+        issues.push(`${check.criterion} cannot be waived while another check failed`);
+      } else if (runner.available === true && runner.provenReceipts.size === 0) {
+        issues.push(
+          `${check.criterion} cannot be waived before running available local checks via vibe_verification`,
+        );
+      } else if (missing(check.steps) || missing(check.result) || missing(check.artifact)) {
+        issues.push(
+          `${check.criterion} cross-platform waiver must document why execution is unavailable and cite local proof in steps, result and artifact`,
+        );
+      }
+      continue;
+    }
     // A receipt Solla proved for this commit is the other attested form of execution.
     if (check.source === "runner") {
       const receiptId = receiptIdOf(check.artifact);

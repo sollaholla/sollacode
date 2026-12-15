@@ -808,4 +808,23 @@ describe("vibeCheckLabel", () => {
       "C1 · Execution (unverified) · reviewer · passed",
     );
   });
+
+  it("labels cross-platform waived checks honestly without claiming execution", () => {
+    expect(
+      vibeCheckLabel({
+        criterion: "C2",
+        kind: "inspection",
+        source: "reviewer",
+        status: "waived",
+      }),
+    ).toBe("C2 · Cross-platform waived · reviewer · waived");
+    expect(
+      vibeCheckLabel({
+        criterion: "C3",
+        kind: "execution",
+        source: "reviewer",
+        status: "waived",
+      }),
+    ).toBe("C3 · Cross-platform waived · reviewer · waived");
+  });
 });
