@@ -209,7 +209,7 @@ The receipt records the commit and tree, snapshot kind, sandbox version and hash
 
 ## Active deployments
 
-The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled.
+The top of **Done** shows how many deployments are queued or running, even when the board is paused or filters hide all cards. Select **Open deployments** to go straight to **Release → Deploy**. Active deployments appear first, including retries of older releases. The banner disappears automatically when the last deployment succeeds, fails, or is cancelled. On worktree boards, the **Done** header also includes direct **Auto-merge** / **Manual release** and **Auto-deploy** / **Manual deploy** toggle chips alongside the target branch, matching the **Queue** header's **Auto-dequeue** / **Manual dequeue** toggle chip.
 
 When the board uses **manual deploy** mode with deployment configured and a newer shipped release lands, the top of **Done** also shows a compact **Ready to deploy** card with the release version and a direct **Deploy** button (or **Approve deploy** when approval is required). Selecting it queues that release's Deploy Agent directly and transitions into the active deployment status once started.
 

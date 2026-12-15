@@ -112,7 +112,10 @@ const fixture = vi.hoisted(() => ({
     vi.fn<
       (
         _args?: unknown,
-      ) => Promise<{ _tag: "Success"; value: VibeBoardSnapshot } | { _tag: "Failure" }>
+      ) => Promise<
+        | { _tag: "Success"; value: VibeBoardSnapshot }
+        | { _tag: "Failure"; cause?: Cause.Cause<unknown> }
+      >
     >(),
   renameTag: vi.fn(async () => ({ _tag: "Success" })),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
@@ -586,6 +589,7 @@ vi.mock("./VibeReleaseDialog", () => ({
 
 import { astraModel, expectedAstra } from "../../../test/vibeCodex";
 import { SidebarProvider } from "../ui/sidebar";
+import { toastManager } from "../ui/toast";
 import { TooltipProvider } from "../ui/tooltip";
 import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
 
@@ -639,6 +643,9 @@ function makeSnapshot(overrides: {
   readonly deployWorkflowFiles?: ReadonlyArray<string>;
   readonly deployPrompt?: string | null;
   readonly usesWorktrees?: boolean;
+  readonly repositoryRoot?: string;
+  readonly workspaceRoot?: string;
+  readonly deployWorkspaceRoot?: string;
   readonly reuseChats?: boolean;
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
@@ -683,6 +690,11 @@ function makeSnapshot(overrides: {
       ? { activeDeployCount: overrides.activeDeployCount }
       : {}),
     ...(overrides.steering !== undefined ? { steering: overrides.steering } : {}),
+    ...(overrides.repositoryRoot !== undefined ? { repositoryRoot: overrides.repositoryRoot } : {}),
+    ...(overrides.workspaceRoot !== undefined ? { workspaceRoot: overrides.workspaceRoot } : {}),
+    ...(overrides.deployWorkspaceRoot !== undefined
+      ? { deployWorkspaceRoot: overrides.deployWorkspaceRoot }
+      : {}),
     usesWorktrees: overrides.usesWorktrees ?? false,
     baseBranch: "main",
     availableBranches: ["main"],
@@ -4174,9 +4186,14 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("matches Queue lane Auto/Manual toggle styling and icons to the Done lane Auto-merge/Manual release toggle across desktop header and mobile controls", async () => {
+  it("matches Queue lane Auto-dequeue/Manual dequeue and Done lane Auto-deploy/Manual deploy toggles to Auto-merge/Manual release styling and icons across desktop header and mobile controls", async () => {
     fixture.boardResult = AsyncResult.success(
-      makeSnapshot({ usesWorktrees: true, autoDequeue: true, releaseApproval: "auto" }),
+      makeSnapshot({
+        usesWorktrees: true,
+        autoDequeue: true,
+        releaseApproval: "auto",
+        deployMode: "auto",
+      }),
     );
 
     const container = document.createElement("div");
@@ -4193,31 +4210,45 @@ describe("VibeBoardPage", () => {
     try {
       await render();
 
-      // Auto state: Queue lane header toggle matches Done lane Auto-merge toggle classes and icon.
+      // Auto state: Queue Auto-dequeue and Done Auto-deploy toggles match Done Auto-merge classes and icon.
       const queueAutoToggle = getQueueHeaderToggle();
       const doneAutoToggle = container.querySelector<HTMLButtonElement>(
         'button[role="switch"][aria-label="Toggle automatic merge"]',
       );
+      const deployAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
       expect(queueAutoToggle).not.toBeNull();
       expect(queueAutoToggle).toBeDefined();
       expect(doneAutoToggle).not.toBeNull();
+      expect(deployAutoToggle).not.toBeNull();
       expect(queueAutoToggle?.getAttribute("aria-checked")).toBe("true");
-      expect(queueAutoToggle?.textContent).toBe("Auto");
+      expect(queueAutoToggle?.textContent).toBe("Auto-dequeue");
       expect(queueAutoToggle?.className).toBe(doneAutoToggle?.className);
+      expect(deployAutoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(deployAutoToggle?.textContent).toBe("Auto-deploy");
+      expect(deployAutoToggle?.className).toBe(doneAutoToggle?.className);
       expect(queueAutoToggle?.className).toContain("h-5");
       expect(queueAutoToggle?.className).toContain("gap-1");
       expect(queueAutoToggle?.className).toContain("rounded-full");
+      expect(queueAutoToggle?.className).toContain("whitespace-nowrap");
       expect(queueAutoToggle?.className).not.toContain("min-h-11");
       expect(queueAutoToggle?.className).not.toContain("h-11");
 
       const queueAutoIcon = queueAutoToggle?.querySelector("svg");
       const doneAutoIcon = doneAutoToggle?.querySelector("svg");
+      const deployAutoIcon = deployAutoToggle?.querySelector("svg");
       expect(queueAutoIcon).not.toBeNull();
       expect(doneAutoIcon).not.toBeNull();
+      expect(deployAutoIcon).not.toBeNull();
       expect(queueAutoIcon?.getAttribute("aria-hidden")).toBe("true");
       expect(queueAutoIcon?.getAttribute("class")).toContain("size-2.5");
       expect(queueAutoIcon?.getAttribute("class")).toContain("shrink-0");
       expect(queueAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
+      expect(deployAutoIcon?.getAttribute("aria-hidden")).toBe("true");
+      expect(deployAutoIcon?.getAttribute("class")).toContain("size-2.5");
+      expect(deployAutoIcon?.getAttribute("class")).toContain("shrink-0");
+      expect(deployAutoIcon?.innerHTML).toBe(doneAutoIcon?.innerHTML);
 
       await act(async () => {
         queueAutoToggle?.click();
@@ -4242,7 +4273,7 @@ describe("VibeBoardPage", () => {
       );
       expect(mobileToolsAutoToggle).not.toBeNull();
       expect(mobileToolsAutoToggle?.getAttribute("aria-checked")).toBe("true");
-      expect(mobileToolsAutoToggle?.textContent).toBe("Queue: Auto");
+      expect(mobileToolsAutoToggle?.textContent).toBe("Auto-dequeue");
       expect(mobileToolsAutoToggle?.className).toContain("border-emerald-500/35");
       expect(mobileToolsAutoToggle?.className).toContain("bg-emerald-500/12");
       expect(mobileToolsAutoToggle?.className).not.toContain("amber-");
@@ -4257,7 +4288,7 @@ describe("VibeBoardPage", () => {
       expect(mobileDrawerAutoSwitch?.getAttribute("aria-checked")).toBe("true");
       const mobileDrawerAutoPill =
         mobileDrawerAutoSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
-      expect(mobileDrawerAutoPill?.textContent).toBe("Auto");
+      expect(mobileDrawerAutoPill?.textContent).toBe("Auto-dequeue");
       expect(mobileDrawerAutoPill?.className).toContain("h-5");
       expect(mobileDrawerAutoPill?.className).toContain("gap-1");
       expect(mobileDrawerAutoPill?.className).toContain("border-emerald-500/35");
@@ -4265,10 +4296,15 @@ describe("VibeBoardPage", () => {
       expect(mobileDrawerAutoPill?.className).not.toContain("amber-");
       expect(mobileDrawerAutoPill?.querySelector("svg")?.innerHTML).toBe(doneAutoIcon?.innerHTML);
 
-      // Manual state: Queue lane header toggle matches Done lane Manual release toggle neutral chrome & PlayIcon.
+      // Manual state: Queue Manual dequeue and Done Manual deploy match Manual release neutral chrome & PlayIcon.
       fixture.updateBoard.mockClear();
       fixture.boardResult = AsyncResult.success(
-        makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+        makeSnapshot({
+          usesWorktrees: true,
+          autoDequeue: false,
+          releaseApproval: "manual",
+          deployMode: "manual",
+        }),
       );
       await render();
 
@@ -4276,11 +4312,18 @@ describe("VibeBoardPage", () => {
       const doneManualToggle = container.querySelector<HTMLButtonElement>(
         'button[role="switch"][aria-label="Toggle automatic merge"]',
       );
+      const deployManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
       expect(queueManualToggle).toBeDefined();
       expect(doneManualToggle).not.toBeNull();
+      expect(deployManualToggle).not.toBeNull();
       expect(queueManualToggle?.getAttribute("aria-checked")).toBe("false");
-      expect(queueManualToggle?.textContent).toBe("Manual");
+      expect(queueManualToggle?.textContent).toBe("Manual dequeue");
       expect(queueManualToggle?.className).toBe(doneManualToggle?.className);
+      expect(deployManualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(deployManualToggle?.textContent).toBe("Manual deploy");
+      expect(deployManualToggle?.className).toBe(doneManualToggle?.className);
       expect(queueManualToggle?.className).toContain("border-border/80");
       expect(queueManualToggle?.className).toContain("bg-background/70");
       expect(queueManualToggle?.className).toContain("text-muted-foreground");
@@ -4288,13 +4331,16 @@ describe("VibeBoardPage", () => {
 
       const queueManualIcon = queueManualToggle?.querySelector("svg");
       const doneManualIcon = doneManualToggle?.querySelector("svg");
+      const deployManualIcon = deployManualToggle?.querySelector("svg");
       expect(queueManualIcon).not.toBeNull();
       expect(doneManualIcon).not.toBeNull();
+      expect(deployManualIcon).not.toBeNull();
       expect(queueManualIcon?.getAttribute("aria-hidden")).toBe("true");
       expect(queueManualIcon?.getAttribute("class")).toContain("size-2.5");
       expect(queueManualIcon?.getAttribute("class")).toContain("shrink-0");
       expect(queueManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
       expect(queueManualIcon?.innerHTML).not.toBe(doneAutoIcon?.innerHTML);
+      expect(deployManualIcon?.innerHTML).toBe(doneManualIcon?.innerHTML);
 
       await act(async () => {
         queueManualToggle?.click();
@@ -4308,7 +4354,7 @@ describe("VibeBoardPage", () => {
         '#vibe-board-mobile-tools button[role="switch"][aria-label="Toggle automatic dequeue"]',
       );
       expect(mobileToolsManualToggle?.getAttribute("aria-checked")).toBe("false");
-      expect(mobileToolsManualToggle?.textContent).toBe("Queue: Manual");
+      expect(mobileToolsManualToggle?.textContent).toBe("Manual dequeue");
       expect(mobileToolsManualToggle?.className).toContain("border-border/80");
       expect(mobileToolsManualToggle?.className).toContain("bg-background/70");
       expect(mobileToolsManualToggle?.className).toContain("text-muted-foreground");
@@ -4323,7 +4369,7 @@ describe("VibeBoardPage", () => {
       expect(mobileDrawerManualSwitch?.getAttribute("aria-checked")).toBe("false");
       const mobileDrawerManualPill =
         mobileDrawerManualSwitch?.querySelector<HTMLSpanElement>("span.rounded-full");
-      expect(mobileDrawerManualPill?.textContent).toBe("Manual");
+      expect(mobileDrawerManualPill?.textContent).toBe("Manual dequeue");
       expect(mobileDrawerManualPill?.className).toContain("border-border/80");
       expect(mobileDrawerManualPill?.className).toContain("bg-background/70");
       expect(mobileDrawerManualPill?.className).toContain("text-muted-foreground");
@@ -4332,6 +4378,180 @@ describe("VibeBoardPage", () => {
         doneManualIcon?.innerHTML,
       );
     } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("toggles Done column Auto-deploy chip via updateBoard, handles workspace mismatch, failure toast, and non-worktree hiding", async () => {
+    const repoRoot = "/Users/me/acme";
+    const otherDeployRoot = "/Users/me/acme-deploy";
+    fixture.updateBoard.mockClear();
+    const toastSpy = vi.spyOn(toastManager, "add");
+
+    let resolveToggle!: (value: { _tag: "Success"; value: VibeBoardSnapshot }) => void;
+    const manualSnapshot = makeSnapshot({
+      usesWorktrees: true,
+      deployMode: "manual",
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      repositoryRoot: repoRoot,
+      workspaceRoot: repoRoot,
+      deployWorkspaceRoot: repoRoot,
+    });
+    const autoSnapshot = makeSnapshot({
+      usesWorktrees: true,
+      deployMode: "auto",
+      deployWorkflowFiles: ["scripts/deploy.sh"],
+      repositoryRoot: repoRoot,
+      workspaceRoot: repoRoot,
+      deployWorkspaceRoot: repoRoot,
+    });
+    fixture.boardResult = AsyncResult.success(manualSnapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+      const deployToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(deployToggle).not.toBeNull();
+      expect(deployToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(deployToggle?.textContent).toBe("Manual deploy");
+      expect(deployToggle?.disabled).toBe(false);
+
+      // Clicking while in flight guards against double submits and forwards expectedWorkspaceRoot.
+      fixture.updateBoard.mockImplementationOnce(
+        () =>
+          new Promise<{ _tag: "Success"; value: VibeBoardSnapshot }>((resolve) => {
+            resolveToggle = resolve;
+          }),
+      );
+      await act(async () => {
+        deployToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "auto",
+          expectedWorkspaceRoot: repoRoot,
+        },
+      });
+      expect(deployToggle?.disabled).toBe(true);
+      await act(async () => {
+        deployToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveToggle({ _tag: "Success", value: autoSnapshot });
+      });
+
+      // Switch to auto snapshot and toggle back to manual.
+      fixture.updateBoard.mockClear();
+      fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: manualSnapshot });
+      fixture.boardResult = AsyncResult.success(autoSnapshot);
+      await render();
+
+      const autoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(autoToggle?.getAttribute("aria-checked")).toBe("true");
+      expect(autoToggle?.textContent).toBe("Auto-deploy");
+      await act(async () => {
+        autoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "manual",
+          expectedWorkspaceRoot: repoRoot,
+        },
+      });
+
+      // Failed update surfaces an error toast instead of failing silently.
+      fixture.updateBoard.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("Deploy directory changed")),
+      });
+      await act(async () => {
+        autoToggle?.click();
+      });
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Could not update deploy mode",
+          description: "Deploy directory changed",
+        }),
+      );
+
+      // Deploy directory mismatch: Manual deploy is disabled with explanatory title; Auto-deploy shows inactive amber state and can still be turned off.
+      fixture.updateBoard.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          deployMode: "manual",
+          repositoryRoot: repoRoot,
+          workspaceRoot: repoRoot,
+          deployWorkspaceRoot: otherDeployRoot,
+        }),
+      );
+      await render();
+      const mismatchManualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(mismatchManualToggle?.disabled).toBe(true);
+      expect(mismatchManualToggle?.getAttribute("title")).toContain(
+        "deployment directory matches the Release repository",
+      );
+      await act(async () => {
+        mismatchManualToggle?.click();
+      });
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          usesWorktrees: true,
+          deployMode: "auto",
+          repositoryRoot: repoRoot,
+          workspaceRoot: repoRoot,
+          deployWorkspaceRoot: otherDeployRoot,
+        }),
+      );
+      await render();
+      const mismatchAutoToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic deploy"]',
+      );
+      expect(mismatchAutoToggle?.disabled).toBe(false);
+      expect(mismatchAutoToggle?.className).toContain("amber-");
+      fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: manualSnapshot });
+      await act(async () => {
+        mismatchAutoToggle?.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "manual",
+          expectedWorkspaceRoot: otherDeployRoot,
+        },
+      });
+
+      // Non-worktree board hides Done merge/deploy controls cleanly.
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: false, deployMode: "manual" }),
+      );
+      await render();
+      expect(
+        container.querySelector('button[role="switch"][aria-label="Toggle automatic deploy"]'),
+      ).toBeNull();
+    } finally {
+      toastSpy.mockRestore();
       await unmount();
       container.remove();
     }
@@ -9960,7 +10180,7 @@ describe("VibeBoardPage", () => {
   );
 
   defineTest.runIf(inBrowser)(
-    "browser geometry verifies Queue Auto/Manual toggle matches Done Auto-merge/Manual release toggle in light/dark themes and stays compact on mobile",
+    "browser geometry verifies Queue Auto-dequeue and Done Auto-merge / Auto-deploy toggles match in light/dark themes and stay compact without overflow or overlap across desktop and mobile",
     async () => {
       const { page } = await import("vite-plus/test/browser");
       await import("../../index.css");
@@ -9972,6 +10192,46 @@ describe("VibeBoardPage", () => {
       const hadDarkClass = document.documentElement.classList.contains("dark");
       document.documentElement.classList.add("no-transitions");
 
+      const assertHeaderControlsClean = (header: HTMLElement, contextLabel: string) => {
+        const headerRect = header.getBoundingClientRect();
+        expect(headerRect.width, `${contextLabel}: header visible`).toBeGreaterThan(0);
+        expect(
+          header.scrollWidth,
+          `${contextLabel}: header must not overflow horizontally`,
+        ).toBeLessThanOrEqual(header.clientWidth + 1);
+
+        const buttons = [...header.querySelectorAll<HTMLButtonElement>("button")].filter((btn) => {
+          const rect = btn.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+        expect(buttons.length, `${contextLabel}: visible buttons`).toBeGreaterThan(0);
+        for (let i = 0; i < buttons.length; i += 1) {
+          const btn = buttons[i]!;
+          const rect = btn.getBoundingClientRect();
+          expect(rect.left, `${contextLabel}: button inside header left`).toBeGreaterThanOrEqual(
+            headerRect.left - 0.5,
+          );
+          expect(rect.right, `${contextLabel}: button inside header right`).toBeLessThanOrEqual(
+            headerRect.right + 0.5,
+          );
+          expect(
+            rect.height,
+            `${contextLabel}: button stays compact (not bloated)`,
+          ).toBeLessThanOrEqual(26);
+          for (let j = i + 1; j < buttons.length; j += 1) {
+            const otherRect = buttons[j]!.getBoundingClientRect();
+            const overlapX =
+              Math.min(rect.right, otherRect.right) - Math.max(rect.left, otherRect.left);
+            const overlapY =
+              Math.min(rect.bottom, otherRect.bottom) - Math.max(rect.top, otherRect.top);
+            expect(
+              Math.min(overlapX, overlapY),
+              `${contextLabel}: buttons must not overlap`,
+            ).toBeLessThanOrEqual(0);
+          }
+        }
+      };
+
       try {
         for (const theme of ["light", "dark"] as const) {
           document.documentElement.classList.toggle("dark", theme === "dark");
@@ -9982,48 +10242,124 @@ describe("VibeBoardPage", () => {
                 usesWorktrees: true,
                 autoDequeue: isAuto,
                 releaseApproval: isAuto ? "auto" : "manual",
+                deployMode: isAuto ? "auto" : "manual",
               }),
             );
-            await act(async () => page.viewport(1280, 800));
-            await render();
 
-            const queueToggle = [
-              ...container.querySelectorAll<HTMLButtonElement>(
+            for (const width of [768, 1280, 1600] as const) {
+              await act(async () => page.viewport(width, 800));
+              await render();
+
+              const queueHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-queue-column-header"]',
+              )!;
+              const doneHeader = container.querySelector<HTMLElement>(
+                '[data-slot="vibe-done-column-header"]',
+              )!;
+              assertHeaderControlsClean(queueHeader, `${theme} desktop ${width}px queue ${isAuto}`);
+              assertHeaderControlsClean(doneHeader, `${theme} desktop ${width}px done ${isAuto}`);
+
+              const queueToggle = queueHeader.querySelector<HTMLButtonElement>(
                 'button[role="switch"][aria-label="Toggle automatic dequeue"]',
-              ),
-            ].find((button) => button.closest("#vibe-board-mobile-tools") === null)!;
-            const doneToggle = container.querySelector<HTMLButtonElement>(
-              'button[role="switch"][aria-label="Toggle automatic merge"]',
-            )!;
-            expect(queueToggle).toBeDefined();
-            expect(doneToggle).not.toBeNull();
+              )!;
+              const mergeToggle = doneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic merge"]',
+              )!;
+              const deployToggle = doneHeader.querySelector<HTMLButtonElement>(
+                'button[role="switch"][aria-label="Toggle automatic deploy"]',
+              )!;
+              expect(queueToggle).not.toBeNull();
+              expect(mergeToggle).not.toBeNull();
+              expect(deployToggle).not.toBeNull();
 
-            const queueRect = queueToggle.getBoundingClientRect();
-            const doneRect = doneToggle.getBoundingClientRect();
-            expect(Math.abs(queueRect.height - 20)).toBeLessThanOrEqual(0.5);
-            expect(Math.abs(queueRect.height - doneRect.height)).toBeLessThanOrEqual(0.5);
+              const queueRect = queueToggle.getBoundingClientRect();
+              const mergeRect = mergeToggle.getBoundingClientRect();
+              const deployRect = deployToggle.getBoundingClientRect();
+              expect(Math.abs(queueRect.height - 20)).toBeLessThanOrEqual(0.5);
+              expect(Math.abs(queueRect.height - mergeRect.height)).toBeLessThanOrEqual(0.5);
+              expect(Math.abs(deployRect.height - mergeRect.height)).toBeLessThanOrEqual(0.5);
 
-            const queueStyle = getComputedStyle(queueToggle);
-            const doneStyle = getComputedStyle(doneToggle);
-            expect(queueStyle.backgroundColor).toBe(doneStyle.backgroundColor);
-            expect(queueStyle.borderTopColor).toBe(doneStyle.borderTopColor);
-            expect(queueStyle.color).toBe(doneStyle.color);
-            expect(queueStyle.borderRadius).toBe(doneStyle.borderRadius);
-            expect(queueStyle.columnGap).toBe(doneStyle.columnGap);
+              const queueStyle = getComputedStyle(queueToggle);
+              const mergeStyle = getComputedStyle(mergeToggle);
+              const deployStyle = getComputedStyle(deployToggle);
+              for (const style of [queueStyle, deployStyle]) {
+                expect(style.backgroundColor).toBe(mergeStyle.backgroundColor);
+                expect(style.borderTopColor).toBe(mergeStyle.borderTopColor);
+                expect(style.color).toBe(mergeStyle.color);
+                expect(style.borderRadius).toBe(mergeStyle.borderRadius);
+                expect(style.columnGap).toBe(mergeStyle.columnGap);
+              }
 
-            const queueIconRect = queueToggle.querySelector("svg")!.getBoundingClientRect();
-            const doneIconRect = doneToggle.querySelector("svg")!.getBoundingClientRect();
-            expect(Math.abs(queueIconRect.width - 10)).toBeLessThanOrEqual(0.5);
-            expect(Math.abs(queueIconRect.width - doneIconRect.width)).toBeLessThanOrEqual(0.5);
-            expect(Math.abs(queueIconRect.height - doneIconRect.height)).toBeLessThanOrEqual(0.5);
+              const mergeIconRect = mergeToggle.querySelector("svg")!.getBoundingClientRect();
+              for (const toggle of [queueToggle, deployToggle]) {
+                const iconRect = toggle.querySelector("svg")!.getBoundingClientRect();
+                expect(Math.abs(iconRect.width - 10)).toBeLessThanOrEqual(0.5);
+                expect(Math.abs(iconRect.width - mergeIconRect.width)).toBeLessThanOrEqual(0.5);
+                expect(Math.abs(iconRect.height - mergeIconRect.height)).toBeLessThanOrEqual(0.5);
+              }
+            }
           }
 
-          // Narrow mobile viewport: verify More tools drawer toggle & settings drawer pill stay compact.
+          // Keyboard activation (Enter / Space) on the Done Auto-deploy switch triggers updateBoard.
+          if (theme === "dark") {
+            fixture.updateBoard.mockClear();
+            const deploySwitch = container.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic deploy"]',
+            )!;
+            await act(async () => {
+              deploySwitch.focus();
+            });
+            expect(document.activeElement).toBe(deploySwitch);
+            const { userEvent } = await import("vite-plus/test/browser");
+            await act(async () => {
+              await userEvent.keyboard("{Space}");
+            });
+            expect(fixture.updateBoard).toHaveBeenCalledWith({
+              environmentId: ENV_ID,
+              input: { projectId: PROJECT_ID, deployMode: "auto" },
+            });
+          }
+
+          // Narrow mobile viewports: verify Queue & Done tab headers, More tools drawer toggle & settings drawer pill stay compact and non-overlapping.
           fixture.boardResult = AsyncResult.success(
-            makeSnapshot({ usesWorktrees: true, autoDequeue: false, releaseApproval: "manual" }),
+            makeSnapshot({
+              usesWorktrees: true,
+              autoDequeue: false,
+              releaseApproval: "manual",
+              deployMode: "manual",
+            }),
           );
-          await act(async () => page.viewport(390, 844));
-          await render();
+          for (const width of [320, 390] as const) {
+            await act(async () => page.viewport(width, 844));
+            await render();
+
+            await act(async () => page.getByRole("tab", { name: /^Queue/ }).click());
+            const mobileQueueHeader = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-queue-column-header"]',
+            )!;
+            assertHeaderControlsClean(mobileQueueHeader, `${theme} mobile ${width}px queue`);
+            const mobileQueueSwitch = mobileQueueHeader.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic dequeue"]',
+            )!;
+            expect(
+              Math.abs(mobileQueueSwitch.getBoundingClientRect().height - 20),
+            ).toBeLessThanOrEqual(0.5);
+
+            await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+            const mobileDoneHeader = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-done-column-header"]',
+            )!;
+            assertHeaderControlsClean(mobileDoneHeader, `${theme} mobile ${width}px done`);
+            const mobileDeploySwitch = mobileDoneHeader.querySelector<HTMLButtonElement>(
+              'button[role="switch"][aria-label="Toggle automatic deploy"]',
+            )!;
+            expect(
+              Math.abs(mobileDeploySwitch.getBoundingClientRect().height - 20),
+            ).toBeLessThanOrEqual(0.5);
+
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width + 1);
+          }
+
           if (!container.querySelector("#vibe-board-mobile-tools")) {
             await act(async () => {
               container

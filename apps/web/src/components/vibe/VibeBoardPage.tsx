@@ -58,6 +58,7 @@ import {
   type ThreadId,
   type UploadChatImageAttachment,
   type VibeBoard,
+  type VibeDeployMode,
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
@@ -88,6 +89,7 @@ import {
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
   hasUnacknowledgedDeployFailure,
+  hasVibeDeployConfig,
   isActiveDeploy,
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
@@ -330,17 +332,23 @@ const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   "[&_svg:not([class*='text-'])]:text-current [&_svg:not([class*='opacity-'])]:opacity-100",
 );
 const VIBE_LANE_MODE_PILL_BASE_CLASS =
-  "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors";
+  "inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] font-medium transition-colors";
 const VIBE_LANE_MODE_PILL_AUTO_CLASS =
   "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+const VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS =
+  "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300";
 const VIBE_LANE_MODE_PILL_MANUAL_CLASS = "border-border/80 bg-background/70 text-muted-foreground";
 const VIBE_LANE_MODE_TOGGLE_BASE_CLASS = cn(
   VIBE_LANE_MODE_PILL_BASE_CLASS,
-  "focus-visible:outline-2 focus-visible:outline-ring",
+  "relative focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
 );
 const VIBE_LANE_MODE_TOGGLE_AUTO_CLASS = cn(
   VIBE_LANE_MODE_PILL_AUTO_CLASS,
   "hover:bg-emerald-500/20",
+);
+const VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS = cn(
+  VIBE_LANE_MODE_PILL_AUTO_INACTIVE_CLASS,
+  "hover:bg-amber-500/20",
 );
 const VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS = cn(
   VIBE_LANE_MODE_PILL_MANUAL_CLASS,
@@ -2033,6 +2041,7 @@ export function VibeBoardPage({
   const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
   const [clearingDone, setClearingDone] = useState(false);
   const [cleaningStorage, setCleaningStorage] = useState(false);
+  const [updatingDeployMode, setUpdatingDeployMode] = useState(false);
   const [inspectingStorage, setInspectingStorage] = useState(false);
   const [storageInspection, setStorageInspection] = useState<
     | (StorageUsage & {
@@ -3853,6 +3862,30 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
+  const deployMode: VibeDeployMode = board?.deployMode ?? "manual";
+  const deployConfigured = hasVibeDeployConfig({
+    deployWorkflowFiles: board?.deployWorkflowFiles,
+    deployPrompt: board?.deployPrompt,
+  });
+  const deployWorkspaceMismatch = Boolean(
+    deployModelRoot &&
+    snapshot?.repositoryRoot &&
+    !sameVibeWorkspacePath(deployModelRoot, snapshot.repositoryRoot),
+  );
+  const canAutoDeploy = snapshot?.usesWorktrees === true && !deployWorkspaceMismatch;
+  const autoDeployInactive = deployMode === "auto" && !canAutoDeploy;
+  const deployToggleDisabled = updatingDeployMode || (deployMode === "manual" && !canAutoDeploy);
+  const deployModeTooltip = autoDeployInactive
+    ? "Auto-deploy is inactive because the deployment directory differs from the Release repository. Click to switch to Manual deploy."
+    : !canAutoDeploy
+      ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
+      : deployMode === "auto"
+        ? deployConfigured
+          ? "Auto-deploy is on: shipped releases automatically launch the Deploy Agent. Click for manual deploy."
+          : "Auto-deploy is on: shipped releases automatically launch the Deploy Agent once deploy instructions are configured in Release → Deploy. Click for manual deploy."
+        : deployConfigured
+          ? "Manual deploy: shipped releases wait until you click Deploy. Click to enable auto-deploy."
+          : "Manual deploy: shipped releases wait until you deploy them on demand. Configure deploy instructions in Release → Deploy or click to enable auto-deploy.";
   const isPriorityMergeBlocker =
     blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
@@ -3902,6 +3935,43 @@ export function VibeBoardPage({
       input: { projectId, autoDequeue: true },
     });
   }, [environmentId, projectId, updateBoard]);
+
+  const handleToggleDeployMode = useCallback(async () => {
+    if (updatingDeployMode) return;
+    const nextMode: VibeDeployMode = deployMode === "auto" ? "manual" : "auto";
+    if (nextMode === "auto" && !canAutoDeploy) return;
+    setUpdatingDeployMode(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: {
+          projectId,
+          deployMode: nextMode,
+          ...(deployModelRoot ? { expectedWorkspaceRoot: deployModelRoot } : {}),
+        },
+      });
+      if (result?._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update deploy mode",
+          description: redactSensitiveTextInline(
+            failure instanceof Error ? failure.message : String(failure),
+          ),
+        });
+      }
+    } finally {
+      setUpdatingDeployMode(false);
+    }
+  }, [
+    canAutoDeploy,
+    deployMode,
+    deployModelRoot,
+    environmentId,
+    projectId,
+    updateBoard,
+    updatingDeployMode,
+  ]);
 
   async function handleReorderQueuedItem(activeId: VibeItemId, beforeItemId: VibeItemId | null) {
     const currentDisplayedIds = columns.queued.map((item) => item.itemId);
@@ -5438,7 +5508,7 @@ export function VibeBoardPage({
                       aria-hidden="true"
                     />
                   )}
-                  <span>Queue: {autoDequeue ? "Auto" : "Manual"}</span>
+                  <span>{autoDequeue ? "Auto-dequeue" : "Manual dequeue"}</span>
                 </Button>
               </div>
 
@@ -5548,7 +5618,7 @@ export function VibeBoardPage({
                   }
                   className="col-span-2 flex h-9 items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-3 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                 >
-                  <span className="font-medium text-foreground">Auto-dequeue queue</span>
+                  <span className="font-medium text-foreground">Queue dequeue</span>
                   <span
                     className={cn(
                       VIBE_LANE_MODE_PILL_BASE_CLASS,
@@ -5562,7 +5632,7 @@ export function VibeBoardPage({
                     ) : (
                       <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
                     )}
-                    {autoDequeue ? "Auto" : "Manual"}
+                    {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
                   </span>
                 </button>
               </div>
@@ -6337,9 +6407,12 @@ export function VibeBoardPage({
                         : "Drop here to move back to Queue"
                     }
                     header={
-                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                        <div className="flex items-center gap-2">
-                          <span className="size-2 rounded-full bg-muted-foreground/60" />
+                      <div
+                        data-slot="vibe-queue-column-header"
+                        className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5"
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
+                          <span className="size-2 shrink-0 rounded-full bg-muted-foreground/60" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Queue
                           </span>
@@ -6357,7 +6430,7 @@ export function VibeBoardPage({
                             </span>
                           ) : null}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                           <Tooltip>
                             <TooltipTrigger
                               render={
@@ -6386,7 +6459,7 @@ export function VibeBoardPage({
                               ) : (
                                 <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
                               )}
-                              {autoDequeue ? "Auto" : "Manual"}
+                              {autoDequeue ? "Auto-dequeue" : "Manual dequeue"}
                             </TooltipTrigger>
                             <TooltipPopup>
                               {autoDequeue
@@ -6402,7 +6475,7 @@ export function VibeBoardPage({
                                   size="icon-xs"
                                   variant="ghost"
                                   aria-label="Add item to queue"
-                                  className="text-muted-foreground hover:text-foreground"
+                                  className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
                                   onClick={() => setCreateOpen(true)}
                                 />
                               }
@@ -6432,7 +6505,7 @@ export function VibeBoardPage({
                           }
                           className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
                         >
-                          Auto
+                          Auto-dequeue
                         </button>
                       </div>
                     ) : null}
@@ -6918,8 +6991,14 @@ export function VibeBoardPage({
                     panelProps={columnPanelProps("done")}
                     draggingAcceptableItem={draggingAcceptableItem}
                     header={
-                      <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
-                        <div className="flex min-w-0 items-center gap-2">
+                      <div
+                        data-slot="vibe-done-column-header"
+                        className={cn(
+                          "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border/70 px-3 py-1.5 md:px-3.5 md:py-2.5",
+                          !(snapshot?.usesWorktrees && board) && "hidden md:flex",
+                        )}
+                      >
+                        <div className="hidden min-w-0 items-center gap-2 md:flex">
                           <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
                           <span className="text-xs font-semibold tracking-tight text-foreground">
                             Done
@@ -6929,7 +7008,7 @@ export function VibeBoardPage({
                           </span>
                         </div>
                         {snapshot?.usesWorktrees && board ? (
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                             <Tooltip>
                               <TooltipTrigger
                                 render={
@@ -6970,11 +7049,42 @@ export function VibeBoardPage({
                                   : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
                               </TooltipPopup>
                             </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={deployMode === "auto"}
+                                    aria-label="Toggle automatic deploy"
+                                    disabled={deployToggleDisabled}
+                                    title={deployToggleDisabled ? deployModeTooltip : undefined}
+                                    onClick={() => void handleToggleDeployMode()}
+                                    className={cn(
+                                      VIBE_LANE_MODE_TOGGLE_BASE_CLASS,
+                                      autoDeployInactive
+                                        ? VIBE_LANE_MODE_TOGGLE_AUTO_INACTIVE_CLASS
+                                        : deployMode === "auto"
+                                          ? VIBE_LANE_MODE_TOGGLE_AUTO_CLASS
+                                          : VIBE_LANE_MODE_TOGGLE_MANUAL_CLASS,
+                                    )}
+                                  />
+                                }
+                              >
+                                {deployMode === "auto" ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {deployMode === "auto" ? "Auto-deploy" : "Manual deploy"}
+                              </TooltipTrigger>
+                              <TooltipPopup>{deployModeTooltip}</TooltipPopup>
+                            </Tooltip>
                             <button
                               type="button"
                               onClick={() => openReleaseDialog("current")}
                               title="Configure target merge branch and ship Release"
-                              className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                              className="relative inline-flex h-5 max-w-[7rem] shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
                             >
                               <GitBranchIcon className="size-2.5 shrink-0" />
                               <span className="truncate">
