@@ -7,6 +7,7 @@ import {
   formatVibeNextRunLabel,
   formatVibeScheduleCadence,
   getVibeItemSchedulePresentation,
+  localDateTimeInputToUtcIso,
   vibeScheduleToDraft,
 } from "./vibeSchedule.ts";
 
@@ -122,5 +123,52 @@ describe("client-runtime vibeSchedule helpers", () => {
     expect(pausedQueued.isPaused).toBe(true);
     expect(pausedQueued.isFutureHeld).toBe(true);
     expect(pausedQueued.badgeLabel).toBe("Weekly · Paused");
+  });
+
+  it("keeps once and interval datetime fields isolated across mode transitions", () => {
+    const defaultDraft = createDefaultVibeScheduleDraft(nowMs, "UTC");
+    expect(defaultDraft.onceDateTimeLocal).toBe("2026-12-15T15:00");
+    expect(defaultDraft.intervalStartAtLocal).toBe("");
+
+    // Switching default draft to Interval + 15m leaves startAt unset (runs after 15m, not at 15:00)
+    const interval15m = draftToVibeSchedule(
+      { ...defaultDraft, mode: "interval", everyMinutes: "15" },
+      nowIso,
+    );
+    expect(interval15m.ok).toBe(true);
+    if (interval15m.ok) {
+      expect(interval15m.schedule).toEqual({
+        kind: "interval",
+        everyMinutes: 15,
+        timezone: "UTC",
+      });
+      expect(interval15m.nextRunAt).toBe("2026-12-15T14:15:00.000Z");
+    }
+
+    // Editing an existing unanchored Interval and switching to One-time stays valid with default future time
+    const existingIntervalDraft = vibeScheduleToDraft(
+      { kind: "interval", everyMinutes: 30, timezone: "UTC" },
+      nowMs,
+      "UTC",
+    );
+    expect(existingIntervalDraft.intervalStartAtLocal).toBe("");
+    expect(existingIntervalDraft.onceDateTimeLocal).toBe("2026-12-15T15:00");
+
+    const switchedToOnce = draftToVibeSchedule({ ...existingIntervalDraft, mode: "once" }, nowIso);
+    expect(switchedToOnce.ok).toBe(true);
+    if (switchedToOnce.ok) {
+      expect(switchedToOnce.schedule).toEqual({
+        kind: "once",
+        runAt: iso("2026-12-15T15:00:00.000Z"),
+        timezone: "UTC",
+      });
+    }
+  });
+
+  it("rejects non-existent calendar dates instead of rolling them over", () => {
+    expect(localDateTimeInputToUtcIso("2026-02-31T09:00", "UTC")).toBeNull();
+    expect(localDateTimeInputToUtcIso("2026-02-29T09:00", "UTC")).toBeNull();
+    expect(localDateTimeInputToUtcIso("2026-04-31T09:00", "UTC")).toBeNull();
+    expect(localDateTimeInputToUtcIso("2028-02-29T09:00", "UTC")).toBe("2028-02-29T09:00:00.000Z");
   });
 });

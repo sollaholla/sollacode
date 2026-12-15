@@ -75,9 +75,9 @@ const makeLayer = (world: TestWorld, databasePath?: string) => {
         snapshotSequence: 0,
         projects: [],
         threads: [...world.shells.values()],
+        updatedAt: "2026-01-01T00:00:00.000Z",
       }),
     getThreadDetailById: () => Effect.succeed(Option.none()),
-    getRecentProjects: () => Effect.succeed([]),
   });
 
   const engine = Layer.mock(OrchestrationEngineService)({
@@ -122,7 +122,6 @@ const makeLayer = (world: TestWorld, databasePath?: string) => {
                 startedAt: command.createdAt,
                 completedAt: null,
                 assistantMessageId: null,
-                sourceProposedPlan: null,
               },
               session: {
                 threadId: command.threadId,

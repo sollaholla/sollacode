@@ -174,8 +174,8 @@ export function VibeScheduleEditor({
               id={`${idPrefix}-once-dt`}
               type="datetime-local"
               disabled={disabled}
-              value={draft.dateTimeLocal}
-              onChange={(event) => onChange({ ...draft, dateTimeLocal: event.target.value })}
+              value={draft.onceDateTimeLocal}
+              onChange={(event) => onChange({ ...draft, onceDateTimeLocal: event.target.value })}
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             />
           </div>
@@ -195,7 +195,7 @@ export function VibeScheduleEditor({
                 onClick={() =>
                   onChange({
                     ...draft,
-                    dateTimeLocal: quickFutureDateTimeLocal(nowMs, draft.timezone, preset.id),
+                    onceDateTimeLocal: quickFutureDateTimeLocal(nowMs, draft.timezone, preset.id),
                   })
                 }
                 className="rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-indigo-500/45 hover:text-foreground"
@@ -263,8 +263,8 @@ export function VibeScheduleEditor({
               id={`${idPrefix}-interval-start`}
               type="datetime-local"
               disabled={disabled}
-              value={draft.dateTimeLocal}
-              onChange={(event) => onChange({ ...draft, dateTimeLocal: event.target.value })}
+              value={draft.intervalStartAtLocal}
+              onChange={(event) => onChange({ ...draft, intervalStartAtLocal: event.target.value })}
               className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             />
           </div>

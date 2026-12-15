@@ -2965,7 +2965,11 @@ export function VibeItemDetailPanel({
                           ) : null}
                         </span>
                       ) : (
-                        <span>One-time schedule completed.</span>
+                        <span>
+                          {item.status === "done"
+                            ? "One-time schedule completed."
+                            : "One-time schedule triggered (in progress)."}
+                        </span>
                       )}
                       {scheduleInfo.lastTriggeredLabel ? (
                         <span>Last triggered: {scheduleInfo.lastTriggeredLabel}</span>

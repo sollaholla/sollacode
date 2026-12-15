@@ -21,8 +21,10 @@ export type VibeScheduleDraftMode = "none" | "once" | "interval" | "daily" | "we
 
 export interface VibeScheduleDraft {
   readonly mode: VibeScheduleDraftMode;
-  /** Local wall-clock `YYYY-MM-DDTHH:mm` in `timezone` (used by `once` and optional `interval` anchor). */
-  readonly dateTimeLocal: string;
+  /** Local wall-clock `YYYY-MM-DDTHH:mm` in `timezone` (required when `mode === "once"`). */
+  readonly onceDateTimeLocal: string;
+  /** Optional local wall-clock `YYYY-MM-DDTHH:mm` in `timezone` (anchor when `mode === "interval"`). */
+  readonly intervalStartAtLocal: string;
   /** Interval length in minutes as a controlled form string. */
   readonly everyMinutes: string;
   /** Local wall-clock `HH:mm` in `timezone` (used by `daily` and `weekly`). */
@@ -103,6 +105,20 @@ export function utcIsoToLocalDateTimeInput(iso: string, timezone: string): strin
   return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}T${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
+function daysInGregorianMonth(year: number, month: number): number {
+  switch (month) {
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    case 2:
+      return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+    default:
+      return 31;
+  }
+}
+
 /** Parses a `YYYY-MM-DDTHH:mm` input string in `timezone` into canonical UTC ISO. */
 export function localDateTimeInputToUtcIso(value: string, timezone: string): IsoDateTime | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?$/u.exec(value.trim());
@@ -112,7 +128,16 @@ export function localDateTimeInputToUtcIso(value: string, timezone: string): Iso
   const day = Number.parseInt(match[3]!, 10);
   const hour = Number.parseInt(match[4]!, 10);
   const minute = Number.parseInt(match[5]!, 10);
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInGregorianMonth(year, month) ||
+    hour > 23 ||
+    minute > 59
+  ) {
+    return null;
+  }
   const safeTz = isValidIanaTimezone(timezone) ? timezone : "UTC";
   const utcMs = zonedWallClockToUtcMs({ year, month, day, hour, minute }, safeTz, {
     snapForwardOnGap: true,
@@ -132,7 +157,8 @@ export function createDefaultVibeScheduleDraft(
   const nowParts = getZonedDateParts(nowMs, safeTz);
   return {
     mode: "none",
-    dateTimeLocal: utcIsoToLocalDateTimeInput(defaultIso, safeTz),
+    onceDateTimeLocal: utcIsoToLocalDateTimeInput(defaultIso, safeTz),
+    intervalStartAtLocal: "",
     everyMinutes: "60",
     timeLocal: "09:00",
     weekdays: [nowParts.weekday as VibeScheduleWeekday],
@@ -159,7 +185,7 @@ export function vibeScheduleToDraft(
       return {
         ...base,
         mode: "once",
-        dateTimeLocal: utcIsoToLocalDateTimeInput(schedule.runAt, tz) || base.dateTimeLocal,
+        onceDateTimeLocal: utcIsoToLocalDateTimeInput(schedule.runAt, tz) || base.onceDateTimeLocal,
         timezone: tz,
         enabled,
       };
@@ -168,7 +194,9 @@ export function vibeScheduleToDraft(
         ...base,
         mode: "interval",
         everyMinutes: String(schedule.everyMinutes),
-        dateTimeLocal: schedule.startAt ? utcIsoToLocalDateTimeInput(schedule.startAt, tz) : "",
+        intervalStartAtLocal: schedule.startAt
+          ? utcIsoToLocalDateTimeInput(schedule.startAt, tz)
+          : "",
         timezone: tz,
         enabled,
       };
@@ -233,7 +261,7 @@ export function draftToVibeSchedule(
   let rawSchedule: VibeItemSchedule;
   switch (draft.mode) {
     case "once": {
-      const runAt = localDateTimeInputToUtcIso(draft.dateTimeLocal, tz);
+      const runAt = localDateTimeInputToUtcIso(draft.onceDateTimeLocal, tz);
       if (runAt === null) {
         return { ok: false, error: "Choose a valid date and time." };
       }
@@ -246,8 +274,8 @@ export function draftToVibeSchedule(
         return { ok: false, error: "Enter a repeat interval of at least 1 minute." };
       }
       let startAt: IsoDateTime | undefined;
-      if (draft.dateTimeLocal.trim().length > 0) {
-        const parsed = localDateTimeInputToUtcIso(draft.dateTimeLocal, tz);
+      if (draft.intervalStartAtLocal.trim().length > 0) {
+        const parsed = localDateTimeInputToUtcIso(draft.intervalStartAtLocal, tz);
         if (parsed === null) {
           return { ok: false, error: "Optional first-run date/time is invalid." };
         }

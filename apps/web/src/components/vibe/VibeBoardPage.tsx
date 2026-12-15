@@ -2573,16 +2573,20 @@ export function VibeBoardPage({
   );
   useEffect(() => clearAttachmentFeedbackTimer, [clearAttachmentFeedbackTimer]);
   useEffect(() => {
-    if (!createOpen) {
-      setKeepChoice(undefined);
-      setMobileModelControlsExpanded(false);
-      setMobileManualMetaExpanded(false);
-      setCreateDragOver(false);
-      createDragDepthRef.current = 0;
-      clearAttachmentFeedbackTimer();
-      setAttachmentFeedbackState(null);
-      setAttachmentStatusMessage("");
+    if (createOpen) {
+      setNewScheduleDraft((prev) =>
+        prev.mode === "none" ? createDefaultVibeScheduleDraft(Date.now()) : prev,
+      );
+      return;
     }
+    setKeepChoice(undefined);
+    setMobileModelControlsExpanded(false);
+    setMobileManualMetaExpanded(false);
+    setCreateDragOver(false);
+    createDragDepthRef.current = 0;
+    clearAttachmentFeedbackTimer();
+    setAttachmentFeedbackState(null);
+    setAttachmentStatusMessage("");
   }, [createOpen, clearAttachmentFeedbackTimer, setAttachmentFeedbackState]);
   const projectKeep = snapshot?.board.keepWorktreeDefault;
   const canChooseRetention = snapshot?.usesWorktrees && projectKeep !== undefined;
@@ -8531,13 +8535,14 @@ export function VibeBoardPage({
                       data-slot="vibe-create-schedule-toggle"
                       aria-expanded={newScheduleOpen}
                       onClick={() => {
-                        setNewScheduleOpen((prev) => {
-                          const next = !prev;
-                          if (next && newScheduleDraft.mode === "none") {
-                            setNewScheduleDraft((current) => ({ ...current, mode: "once" }));
-                          }
-                          return next;
-                        });
+                        const nextOpen = !newScheduleOpen;
+                        setNewScheduleOpen(nextOpen);
+                        if (nextOpen && newScheduleDraft.mode === "none") {
+                          setNewScheduleDraft({
+                            ...createDefaultVibeScheduleDraft(Date.now()),
+                            mode: "once",
+                          });
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                     >
