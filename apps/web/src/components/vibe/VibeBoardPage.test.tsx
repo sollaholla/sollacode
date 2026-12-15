@@ -8741,4 +8741,184 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("blocks drag-to-Done, mobile Accept actions, and closes open Done-drop confirmation for merging and mergePriority items", async () => {
+    fixture.noopCommand.mockClear();
+
+    const priorityWorking: VibeItem = {
+      ...makeItem("item-priority-working", "working"),
+      title: "Priority working blocker",
+      mergePriority: true,
+    };
+    const priorityReviewing: VibeItem = {
+      ...makeItem("item-priority-reviewing", "reviewing"),
+      title: "Priority reviewing blocker",
+      mergePriority: true,
+    };
+    const priorityNeedsYou: VibeItem = {
+      ...makeItem("item-priority-needs-you", "needs-you"),
+      title: "Priority needs-you blocker",
+      mergePriority: true,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging ticket",
+      mergePriority: false,
+    };
+    const eligibleNeedsYou: VibeItem = {
+      ...makeItem("item-eligible-needs-you", "needs-you"),
+      title: "Eligible needs-you ticket",
+      mergePriority: false,
+      reviewRound: 2,
+      attention: {
+        kind: "review-cap",
+        message: "Reached limit.",
+        at: "2026-12-10T11:30:00.000Z",
+      },
+    };
+    const reviewForEligible: VibeReview = {
+      reviewId: "review-eligible-2" as VibeReview["reviewId"],
+      itemId: eligibleNeedsYou.itemId,
+      round: 2,
+      reviewerThreadId: "vibe-review:eligible:2" as ThreadId,
+      status: "failed",
+      targetGrade: "A",
+      grades: [{ discipline: "Code", grade: "B+", findings: "Close." }],
+      summary: "Minor polish left.",
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+      createdAt: "2026-12-10T11:20:00.000Z",
+      completedAt: "2026-12-10T11:25:00.000Z",
+    };
+
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({
+        items: [
+          priorityWorking,
+          priorityReviewing,
+          priorityNeedsYou,
+          mergingItem,
+          eligibleNeedsYou,
+        ],
+        reviews: [reviewForEligible],
+      }),
+      usesWorktrees: true,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Active mergePriority items can only drag to Queue (not Done).
+      const workingHandle = container.querySelector(
+        'button[aria-label="Drag Priority working blocker to Queue"]',
+      );
+      expect(workingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority working blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      const reviewingHandle = container.querySelector(
+        'button[aria-label="Drag Priority reviewing blocker to Queue"]',
+      );
+      expect(reviewingHandle).not.toBeNull();
+      expect(
+        container.querySelector(
+          'button[aria-label="Drag Priority reviewing blocker to Queue or Done"]',
+        ),
+      ).toBeNull();
+
+      // Needs-you mergePriority item has no drag-to-Done handle and no mobile Accept action menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Priority needs-you blocker to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Priority needs-you blocker"]'),
+      ).toBeNull();
+
+      // Merging item has no drag handle or move/accept menu.
+      expect(
+        container.querySelector('button[aria-label="Drag Currently merging ticket to Done"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Reorder or move Currently merging ticket"]'),
+      ).toBeNull();
+
+      // Mobile actions menu on priorityWorking omits "Accept as Done…".
+      const priorityWorkingMenuBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Priority working blocker"]',
+      );
+      expect(priorityWorkingMenuBtn).not.toBeNull();
+      await act(async () => priorityWorkingMenuBtn!.click());
+      const menuLabels = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).map((el) => el.textContent ?? "");
+      expect(menuLabels.some((label) => label.includes("Stop & return to queue"))).toBe(true);
+      expect(menuLabels.some((label) => label.includes("Accept as Done"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+
+      // Open the Accept confirmation dialog for the eligible item, then transition it into
+      // mergePriority=true (and later status="merging") -> confirmation closes automatically.
+      for (const transition of [
+        { mergePriority: true },
+        { status: "merging" as const, mergePriority: false },
+      ]) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [eligibleNeedsYou],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        const eligibleMenuBtn = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Reorder or move Eligible needs-you ticket"]',
+        );
+        expect(eligibleMenuBtn).not.toBeNull();
+        await act(async () => eligibleMenuBtn!.click());
+        const acceptMenuItem = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.includes("Accept as Done"));
+        expect(acceptMenuItem).toBeDefined();
+        await act(async () => acceptMenuItem!.click());
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(true);
+
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...eligibleNeedsYou, ...transition }],
+            reviews: [reviewForEligible],
+          }),
+          usesWorktrees: true,
+        });
+        await render();
+
+        expect(
+          Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((el) =>
+            el.textContent?.includes("Accept Round 2"),
+          ),
+        ).toBe(false);
+      }
+
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

@@ -3684,14 +3684,37 @@ describe("VibeScheduler deploy failure recovery", () => {
           if (order !== "accept then ship") {
             const auditing = yield* getItem(item.itemId);
             assert.ok(auditing.releaseThreadId);
+            // Approve the audit while main advances with a conflicting edit so fast-forward
+            // routes the item back to Builder (mergePriority=false) with the release still open.
+            NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, "feature.txt"), "main-edit\n");
+            assert.strictEqual(runGit(world.workspaceRoot, ["add", "feature.txt"]).exitCode, 0);
+            assert.strictEqual(
+              runGit(world.workspaceRoot, ["commit", "-m", "main conflict"]).exitCode,
+              0,
+            );
             yield* boards.submitReleaseDecision({
               threadId: auditing.releaseThreadId,
-              verdict: "request_changes",
-              summary: "Revise the feature.",
+              verdict: "approve",
+              summary: "Looks ready.",
             });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(item.itemId)).mergePriority, false);
+            assert.notStrictEqual(runGit(item.worktreePath, ["merge", "main"]).exitCode, 0);
+            NodeFS.writeFileSync(
+              NodePath.join(item.worktreePath, "feature.txt"),
+              "main-edit + feature\n",
+            );
+            assert.strictEqual(runGit(item.worktreePath, ["add", "feature.txt"]).exitCode, 0);
+            assert.strictEqual(runGit(item.worktreePath, ["commit", "--no-edit"]).exitCode, 0);
+            const postConflictReview = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, postConflictReview, [
+              { discipline: "Engineering", grade: "B+", findings: "Minor polish left." },
+            ]);
             yield* TestClock.adjust(1000);
             yield* boards.acceptItem({
               itemId: item.itemId,
+              reviewId: postConflictReview.reviewId,
               shipImmediately: order === "ship then accept",
             });
             if (order === "ship then stage and reship") {
@@ -3715,6 +3738,7 @@ describe("VibeScheduler deploy failure recovery", () => {
             [shipped.releaseId],
           );
           const ready = yield* getItem(item.itemId);
+          assert.strictEqual(ready.status, "merging");
           assert.ok(ready.releaseThreadId);
           yield* boards.submitReleaseDecision({
             threadId: ready.releaseThreadId,
@@ -11985,7 +12009,24 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.ok(auditing.releaseThreadId);
         assert.strictEqual(auditing.reviewInvalidatedThroughRound, 1);
 
-        // Release Agent kicks it back with request_changes.
+        // Accepting while merging (default or explicit reviewId) is rejected before interrupting.
+        const interruptsBeforeMerging = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        for (const payload of [
+          { itemId: item.itemId },
+          { itemId: item.itemId, reviewId: review1.reviewId },
+        ]) {
+          const mergingErr = yield* Effect.flip(boards.acceptItem(payload));
+          assert.strictEqual(mergingErr._tag, "VibeInvalidRequestError");
+          assert.include(mergingErr.detail, "already merging");
+        }
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBeforeMerging,
+        );
+
+        // Release Agent kicks it back with request_changes -> sets mergePriority=true and cutoff=1.
         yield* boards.submitReleaseDecision({
           threadId: auditing.releaseThreadId,
           verdict: "request_changes",
@@ -11996,16 +12037,46 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
 
         const kickedBack = yield* getItem(item.itemId);
         assert.strictEqual(kickedBack.status, "working");
+        assert.strictEqual(kickedBack.mergePriority, true);
         assert.strictEqual(kickedBack.reviewInvalidatedThroughRound, 1);
 
-        // Explicit accept of Round 1 is rejected.
-        const rejected = yield* Effect.flip(
+        // Both explicit Round 1 and default accept are rejected while mergePriority=true without
+        // interrupting any thread or touching the worktree.
+        const interruptsBeforePriority = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        const headBeforePriority = git(item.worktreePath, "rev-parse", "HEAD");
+        for (const payload of [
+          { itemId: item.itemId, reviewId: review1.reviewId },
+          { itemId: item.itemId },
+        ]) {
+          const rejected = yield* Effect.flip(boards.acceptItem(payload));
+          assert.strictEqual(rejected._tag, "VibeInvalidRequestError");
+          assert.include(rejected.detail, "merge-priority blocker");
+        }
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBeforePriority,
+        );
+        assert.strictEqual(git(item.worktreePath, "rev-parse", "HEAD"), headBeforePriority);
+
+        // Even after moving the item back to Queue (clearing mergePriority) and restarting it,
+        // reviewInvalidatedThroughRound still blocks pre-conflict Round 1, while accepting without
+        // reviewId commits the conflict-resolved worktree instead of rolling back to Round 1.
+        yield* boards.moveItem({ itemId: item.itemId, beforeItemId: null });
+        yield* boards.updateBoard({ projectId, status: "running" });
+        yield* boards.startItem(item.itemId);
+        const restarted = yield* getItem(item.itemId);
+        assert.strictEqual(restarted.status, "working");
+        assert.strictEqual(restarted.mergePriority, false);
+        assert.strictEqual(restarted.reviewInvalidatedThroughRound, 1);
+
+        const staleAfterClear = yield* Effect.flip(
           boards.acceptItem({ itemId: item.itemId, reviewId: review1.reviewId }),
         );
-        assert.strictEqual(rejected._tag, "VibeInvalidRequestError");
+        assert.strictEqual(staleAfterClear._tag, "VibeInvalidRequestError");
+        assert.include(staleAfterClear.detail, "Review round 1");
 
-        // Builder resolves the conflict in the worktree without running Round 2 yet;
-        // accepting without reviewId commits current worktree instead of rolling back to Round 1.
         const mergeAttempt = runGit(item.worktreePath, ["merge", "main"]);
         assert.notStrictEqual(mergeAttempt.exitCode, 0);
         NodeFS.writeFileSync(
@@ -12085,12 +12156,14 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
           assert.strictEqual(reopened.status, "needs-you");
           assert.strictEqual(reopened.reviewInvalidatedThroughRound, 2);
 
-          // User retries recovery so it gets a fresh worktree and enters working.
-          yield* boards.retryItem(recovery.itemId, "front");
+          // User retries recovery at the end of the queue (clearing mergePriority) so it gets a
+          // fresh worktree and enters working, while still enforcing the deploy-error review cutoff.
+          yield* boards.retryItem(recovery.itemId, "end");
           yield* scheduler.drain;
           yield* scheduler.drain;
           const activeRecovery = yield* getItem(recovery.itemId);
           assert.strictEqual(activeRecovery.status, "working");
+          assert.strictEqual(activeRecovery.mergePriority, false);
           assert.ok(activeRecovery.worktreePath);
 
           // Both reviews from before/at the deploy error are rejected.
@@ -12295,6 +12368,145 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         const stagedErr = yield* Effect.flip(boards.acceptItem({ itemId: activeItem.itemId }));
         assert.strictEqual(stagedErr._tag, "VibeInvalidRequestError");
         assert.include(stagedErr.detail, "Release");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "acceptItem rejects merging and mergePriority items across statuses without interrupting threads or modifying the worktree, and non-blocker Release Agent request_changes invalidates prior reviews",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "vibe-accept-merge-priority-"),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+          reuseChats: false,
+        });
+
+        const item = yield* startItem(world, "Merge priority rejection item");
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "round-1\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Engineering", grade: "A", findings: "Clean." },
+        ]);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Non-blocker Release Agent rejection (no git conflicts) must still set mergePriority=true
+        // AND invalidate prior reviews through reviewRound so Round 1 cannot become acceptable later.
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Missing edge-case test before landing.",
+          blocker: false,
+        });
+
+        const kicked = Option.getOrThrow(yield* store.getItem(item.itemId));
+        assert.strictEqual(kicked.status, "working");
+        assert.strictEqual(kicked.mergePriority, true);
+        assert.strictEqual(kicked.reviewInvalidatedThroughRound, 1);
+
+        // Leave an uncommitted edit in the worktree and verify acceptItem never modifies or commits
+        // it, nor interrupts any thread, for merging or mergePriority=true across all statuses.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "wip.txt"), "uncommitted\n");
+        const headBefore = git(item.worktreePath, "rev-parse", "HEAD");
+        const interruptsBefore = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+
+        const statesToReject: ReadonlyArray<{
+          readonly status: VibeItemRecord["status"];
+          readonly mergePriority: boolean;
+          readonly expectedSnippet: string;
+        }> = [
+          { status: "merging", mergePriority: false, expectedSnippet: "already merging" },
+          { status: "merging", mergePriority: true, expectedSnippet: "already merging" },
+          { status: "working", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          { status: "reviewing", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          {
+            status: "waiting-resource",
+            mergePriority: true,
+            expectedSnippet: "merge-priority blocker",
+          },
+          { status: "needs-you", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+          { status: "queued", mergePriority: true, expectedSnippet: "merge-priority blocker" },
+        ];
+
+        for (const state of statesToReject) {
+          yield* store.saveItem({
+            ...kicked,
+            status: state.status,
+            mergePriority: state.mergePriority,
+            attention:
+              state.status === "needs-you"
+                ? {
+                    kind: "review-cap",
+                    message: "Reached review cap.",
+                    at: "2026-12-10T10:30:00.000Z",
+                  }
+                : null,
+          });
+          for (const payload of [
+            { itemId: item.itemId },
+            { itemId: item.itemId, reviewId: review1.reviewId },
+          ]) {
+            const err = yield* Effect.flip(boards.acceptItem(payload));
+            assert.strictEqual(err._tag, "VibeInvalidRequestError");
+            assert.include(err.detail, state.expectedSnippet);
+          }
+        }
+
+        assert.strictEqual(
+          world.commands.filter((command) => command.type === "thread.turn.interrupt").length,
+          interruptsBefore,
+        );
+        assert.strictEqual(git(item.worktreePath, "rev-parse", "HEAD"), headBefore);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(item.worktreePath, "wip.txt"), "utf8"),
+          "uncommitted\n",
+        );
+
+        // Once mergePriority is cleared (e.g. moved to queue and restarted), pre-rejection Round 1
+        // must STILL be rejected because reviewInvalidatedThroughRound was updated on rejection.
+        yield* store.saveItem({ ...kicked, status: "working", mergePriority: false });
+        const staleRoundErr = yield* Effect.flip(
+          boards.acceptItem({ itemId: item.itemId, reviewId: review1.reviewId }),
+        );
+        assert.strictEqual(staleRoundErr._tag, "VibeInvalidRequestError");
+        assert.include(staleRoundErr.detail, "Review round 1");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(

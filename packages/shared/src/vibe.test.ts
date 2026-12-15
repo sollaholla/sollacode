@@ -685,6 +685,29 @@ describe("Vibe review accept cutoff", () => {
     expect(isVibeReviewAcceptable(item, r3)).toBe(false);
     expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBe(r1);
   });
+
+  it("disallows accepting any review round while an item is merging or has mergePriority", () => {
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "passed" });
+
+    for (const blockedItem of [
+      { reviewInvalidatedThroughRound: null, status: "merging" as const, mergePriority: false },
+      { reviewInvalidatedThroughRound: null, status: "merging" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "working" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "reviewing" as const, mergePriority: true },
+      {
+        reviewInvalidatedThroughRound: null,
+        status: "waiting-resource" as const,
+        mergePriority: true,
+      },
+      { reviewInvalidatedThroughRound: null, status: "needs-you" as const, mergePriority: true },
+      { reviewInvalidatedThroughRound: null, status: "queued" as const, mergePriority: true },
+    ]) {
+      expect(isVibeReviewAcceptable(blockedItem, r1)).toBe(false);
+      expect(isVibeReviewAcceptable(blockedItem, r2)).toBe(false);
+      expect(latestAcceptableVibeReview(blockedItem, [r1, r2])).toBeNull();
+    }
+  });
 });
 
 describe("Vibe item accept gating and outcome descriptions", () => {
@@ -697,6 +720,7 @@ describe("Vibe item accept gating and outcome descriptions", () => {
     workspaceKind: "worktree" as const,
     branch: "vibe/demo",
     baseBranch: "main",
+    mergePriority: false,
   };
 
   it("gates ineligible statuses, error states, and holds consistently", () => {
@@ -756,9 +780,41 @@ describe("Vibe item accept gating and outcome descriptions", () => {
           at: "2026-12-10T10:00:00.000Z",
         },
       },
+      { ...baseItem, status: "working" as const, mergePriority: true },
+      { ...baseItem, status: "reviewing" as const, mergePriority: true },
+      { ...baseItem, status: "waiting-resource" as const, mergePriority: true },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        mergePriority: true,
+        attention: {
+          kind: "review-cap" as const,
+          message: "Reached limit",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      { ...baseItem, status: "queued" as const, mergePriority: true },
     ]) {
       expect(canAcceptVibeItem(ineligible)).toBe(false);
       expect(getVibeItemAcceptIneligibilityReason(ineligible)).toBeTruthy();
+    }
+
+    expect(getVibeItemAcceptIneligibilityReason({ ...baseItem, status: "merging" })).toContain(
+      "already merging",
+    );
+    for (const status of [
+      "working",
+      "reviewing",
+      "waiting-resource",
+      "needs-you",
+      "queued",
+    ] as const) {
+      const reason = getVibeItemAcceptIneligibilityReason({
+        ...baseItem,
+        status,
+        mergePriority: true,
+      });
+      expect(reason).toContain("merge-priority blocker");
     }
 
     expect(isVibeItemAcceptHeld(baseItem, "Blocker active")).toBe(true);

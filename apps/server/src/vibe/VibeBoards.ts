@@ -8308,7 +8308,6 @@ export const make = Effect.gen(function* () {
           blocker,
         });
 
-        const invalidatedByConflictOrBlocker = item.releaseConflictFiles.length > 0 || blocker;
         const kickedBack: VibeItemRecord = {
           ...item,
           ...CLEARED_REVIEW_FIELDS,
@@ -8316,9 +8315,7 @@ export const make = Effect.gen(function* () {
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
-          ...(invalidatedByConflictOrBlocker
-            ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item) }
-            : {}),
+          reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item),
           releaseApprovedAt: null,
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
