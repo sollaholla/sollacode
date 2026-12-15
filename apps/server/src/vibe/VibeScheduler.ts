@@ -523,6 +523,8 @@ export const make = Effect.gen(function* () {
   const inFlightItems = yield* Ref.make(new Set<VibeItemId>());
   /** Releases whose deploy step fiber is still running, mapped to their project. */
   const inFlightDeploys = yield* Ref.make(new Map<VibeReleaseId, ProjectId>());
+  /** Non-item drain phases whose fiber is still running after a timeout. */
+  const inFlightPhases = yield* Ref.make(new Set<"needs-you" | "claim" | "settle">());
 
   const mergeLockKeys = (
     projectId: ProjectId,
@@ -6827,6 +6829,20 @@ export const make = Effect.gen(function* () {
               return null;
             }
             if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
+            const activeProjectDeploys = yield* store
+              .listActiveDeploys()
+              .pipe(Effect.mapError(storeFailure("checking running deploys")));
+            if (
+              activeProjectDeploys.some(
+                (entry) =>
+                  entry.projectId === release.projectId &&
+                  entry.releaseId !== release.releaseId &&
+                  entry.deployStatus === "running" &&
+                  entry.deployThreadId !== null,
+              )
+            ) {
+              return null;
+            }
             if (
               latest.deployNotBefore &&
               (yield* Clock.currentTimeMillis) < Date.parse(latest.deployNotBefore)
@@ -7122,41 +7138,52 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const admitted = yield* input.tryAcquire;
         if (!admitted) return;
-        const startedAtMs = yield* Clock.currentTimeMillis;
-        const clearStep = yield* boards.beginSchedulerStep({ ...input.step, startedAtMs });
-        let detached = false;
-        const done = yield* Deferred.make<void>();
-        const fiber = yield* Effect.forkDetach(
-          restore(input.effect).pipe(
-            Effect.ensuring(
-              input.release.pipe(
-                Effect.andThen(clearStep),
-                Effect.andThen(Deferred.succeed(done, undefined)),
-                Effect.andThen(Effect.suspend(() => (detached ? boards.wake : Effect.void))),
+        let clearStep: Effect.Effect<void> = Effect.void;
+        let handedOff = false;
+        return yield* Effect.gen(function* () {
+          const startedAtMs = yield* Clock.currentTimeMillis;
+          clearStep = yield* boards.beginSchedulerStep({ ...input.step, startedAtMs });
+          let detached = false;
+          const done = yield* Deferred.make<void>();
+          const fiber = yield* Effect.forkDetach(
+            restore(input.effect).pipe(
+              Effect.ensuring(
+                input.release.pipe(
+                  Effect.andThen(clearStep),
+                  Effect.andThen(Deferred.succeed(done, undefined)),
+                  Effect.andThen(Effect.suspend(() => (detached ? boards.wake : Effect.void))),
+                ),
               ),
             ),
-          ),
-          { startImmediately: true },
-        );
-        const completed = yield* restore(
-          Deferred.await(done).pipe(
-            Effect.timeoutOption(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS)),
-          ),
-        ).pipe(
-          Effect.onInterrupt(() =>
-            Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
-              Effect.andThen(Effect.yieldNow),
-              Effect.andThen(Effect.yieldNow),
-              Effect.asVoid,
+            { startImmediately: true },
+          );
+          handedOff = true;
+          const completed = yield* restore(
+            Deferred.await(done).pipe(
+              Effect.timeoutOption(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS)),
+            ),
+          ).pipe(
+            Effect.onInterrupt(() =>
+              Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
+                Effect.andThen(Effect.yieldNow),
+                Effect.andThen(Effect.yieldNow),
+                Effect.asVoid,
+              ),
+            ),
+          );
+          if (Option.isSome(completed) || (yield* Deferred.isDone(done))) return;
+          detached = true;
+          yield* Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
+            Effect.asVoid,
+          );
+          yield* restore(input.onTimeout).pipe(Effect.ignoreCause({ log: true }));
+        }).pipe(
+          Effect.ensuring(
+            Effect.suspend(() =>
+              handedOff ? Effect.void : clearStep.pipe(Effect.andThen(input.release)),
             ),
           ),
         );
-        if (Option.isSome(completed) || (yield* Deferred.isDone(done))) return;
-        detached = true;
-        yield* Effect.forkDetach(Fiber.interrupt(fiber), { startImmediately: true }).pipe(
-          Effect.asVoid,
-        );
-        yield* restore(input.onTimeout).pipe(Effect.ignoreCause({ log: true }));
       }),
     );
 
@@ -7200,6 +7227,11 @@ export const make = Effect.gen(function* () {
       step: { phase: "deploy", releaseId: release.releaseId },
       tryAcquire: Ref.modify(inFlightDeploys, (active) => {
         if (active.has(release.releaseId)) return [false, active] as const;
+        // Serialize deploy steps per project so a detached queued deploy cannot
+        // race another queued deploy on the same project in the same or next pass.
+        for (const projectId of active.values()) {
+          if (projectId === release.projectId) return [false, active] as const;
+        }
         const next = new Map(active);
         next.set(release.releaseId, release.projectId);
         return [true, next] as const;
@@ -7211,10 +7243,38 @@ export const make = Effect.gen(function* () {
         return next;
       }),
       effect: stepDeploy(release, runningDeployProjects),
-      onTimeout: Effect.logWarning("vibe.scheduler.deploy-step-timed-out", {
-        releaseId: release.releaseId,
-        projectId: release.projectId,
-        deployStatus: release.deployStatus ?? "none",
+      onTimeout: Effect.sync(() => {
+        runningDeployProjects.add(release.projectId);
+      }).pipe(
+        Effect.andThen(
+          Effect.logWarning("vibe.scheduler.deploy-step-timed-out", {
+            releaseId: release.releaseId,
+            projectId: release.projectId,
+            deployStatus: release.deployStatus ?? "none",
+            timeoutMs: VIBE_SCHEDULER_STEP_TIMEOUT_MS,
+          }),
+        ),
+      ),
+    });
+
+  const stepPhaseNow = (phase: "needs-you" | "claim" | "settle", effect: Effect.Effect<void>) =>
+    runIsolatedStep({
+      step: { phase },
+      tryAcquire: Ref.modify(inFlightPhases, (active) => {
+        if (active.has(phase)) return [false, active] as const;
+        const next = new Set(active);
+        next.add(phase);
+        return [true, next] as const;
+      }),
+      release: Ref.update(inFlightPhases, (active) => {
+        if (!active.has(phase)) return active;
+        const next = new Set(active);
+        next.delete(phase);
+        return next;
+      }),
+      effect,
+      onTimeout: Effect.logWarning("vibe.scheduler.phase-timed-out", {
+        phase,
         timeoutMs: VIBE_SCHEDULER_STEP_TIMEOUT_MS,
       }),
     });
@@ -7267,10 +7327,10 @@ export const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
     yield* refreshRestartImpactFile;
-    yield* inStep({ phase: "needs-you" }, reconcileNeedsYou);
+    yield* stepPhaseNow("needs-you", reconcileNeedsYou);
     const active = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of active) yield* stepItemNow(item);
-    yield* inStep({ phase: "claim" }, claim);
+    yield* stepPhaseNow("claim", claim.pipe(Effect.ignoreCause({ log: true })));
     // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* inStep({ phase: "load" }, store.listActiveItems());
     for (const item of claimed) {
@@ -7312,7 +7372,7 @@ export const make = Effect.gen(function* () {
     for (const itemId of releaseMissingThreadRecoveries.keys()) {
       if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
     }
-    yield* inStep({ phase: "settle" }, settleRemainingDoneThreads);
+    yield* stepPhaseNow("settle", settleRemainingDoneThreads);
   }).pipe(
     // Explicit drains and the wake loop must not set up the same newly claimed chat twice.
     Semaphore.withPermits(drainLock, 1),

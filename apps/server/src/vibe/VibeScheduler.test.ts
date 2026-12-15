@@ -19,6 +19,7 @@ import {
   ThreadId,
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_RELEASE_THREAD_ID_PREFIX,
@@ -14418,6 +14419,128 @@ describe("scheduler stall", () => {
           assert.isTrue(
             itemANotes.some((entry) => entry.text.includes("Scheduler step timed out")),
           );
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.effect(
+    "serializes queued deploys on the same project in the same pass when the first deploy detaches on timeout",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, deployQueuePolicy: "newest" });
+
+          // Create a second branch so two queued deploys on the same project have distinct
+          // scopes and both return "ready" from queuedDeployOrder.
+          assert.strictEqual(
+            runGit(world.workspaceRoot, ["branch", "release-b", "main"]).exitCode,
+            0,
+          );
+
+          const release1Id = VibeReleaseId.make("stall-deploy-1");
+          const release2Id = VibeReleaseId.make("stall-deploy-2");
+          const t1 = DateTime.formatIso(yield* DateTime.now);
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: release1Id,
+              projectId,
+              baseBranch: "main",
+              releaseVersion: "v1.0.0" as NonNullable<
+                ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+              >,
+              status: "shipped",
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: t1,
+              shippedAt: t1,
+            }),
+          );
+          yield* TestClock.adjust(Duration.seconds(1));
+          const t2 = DateTime.formatIso(yield* DateTime.now);
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: release2Id,
+              projectId,
+              baseBranch: "release-b",
+              releaseVersion: "v1.0.1" as NonNullable<
+                ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+              >,
+              status: "shipped",
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: t2,
+              shippedAt: t2,
+            }),
+          );
+          yield* boards.deployRelease({ releaseId: release1Id });
+          yield* boards.deployRelease({ releaseId: release2Id });
+
+          // Stall release1 uninterruptibly inside pinDeploy (before thread.create and before
+          // runningDeployProjects.add) so the deploy detaches mid-pass.
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+          let stalledOnce = false;
+          world.onGitExecute = ({ args }) =>
+            Effect.gen(function* () {
+              if (
+                !stalledOnce &&
+                args[0] === "rev-parse" &&
+                args.includes("refs/heads/main^{commit}")
+              ) {
+                stalledOnce = true;
+                yield* Deferred.succeed(entered, undefined);
+                yield* Effect.uninterruptible(Deferred.await(release));
+              }
+            });
+
+          // Pass 1: release1 detaches at VIBE_SCHEDULER_STEP_TIMEOUT_MS; release2 MUST NOT
+          // launch concurrently in the same pass while release1's detached fiber is still running.
+          const pass1 = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(entered);
+          yield* TestClock.adjust(Duration.millis(VIBE_SCHEDULER_STEP_TIMEOUT_MS));
+          yield* Fiber.join(pass1);
+
+          const deployCreates = () =>
+            world.commands.filter(
+              (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+                cmd.type === "thread.create" && isVibeDeployThreadId(cmd.threadId),
+            );
+          assert.lengthOf(
+            deployCreates().filter((cmd) =>
+              cmd.threadId.startsWith(`${VIBE_DEPLOY_THREAD_ID_PREFIX}${release2Id}:`),
+            ),
+            0,
+            "second queued deploy on the same project must not start in the same pass",
+          );
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(release2Id)).deployStatus,
+            "queued",
+          );
+
+          // A second drain while release1 is still stuck must also keep release2 queued.
+          yield* scheduler.drain;
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getRelease(release2Id)).deployStatus,
+            "queued",
+          );
+
+          // Release release1's stuck fiber; once it unwinds, the next drain runs at most one deploy at a time.
+          yield* Deferred.succeed(release, undefined);
+          for (let i = 0; i < 6; i++) yield* Effect.yieldNow;
+          assert.isNull(yield* boards.schedulerStall);
+
+          yield* scheduler.drain;
+          const activeAfter = yield* store.listActiveDeploys();
+          const runningAfter = activeAfter.filter((entry) => entry.deployStatus === "running");
+          assert.strictEqual(runningAfter.length, 1);
         }).pipe(Effect.scoped),
       ),
   );

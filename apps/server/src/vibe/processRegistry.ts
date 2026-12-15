@@ -520,11 +520,22 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
           }),
         );
         yield* Effect.acquireUseRelease(
-          Effect.tryPromise(() =>
-            prepareProcessSession(thread, token, (phase, pid, birth) =>
-              run(admit(thread, token, phase, pid, birth)),
-            ),
-          ).pipe(
+          Effect.tryPromise({
+            try: async (signal) => {
+              const prepared = await prepareProcessSession(thread, token, (phase, pid, birth) =>
+                run(admit(thread, token, phase, pid, birth)),
+              );
+              if (signal.aborted) {
+                prepared.close();
+                throw new Error("Timed out opening Vibe launch gate");
+              }
+              return prepared;
+            },
+            catch: (cause) =>
+              new VibeProcessError({
+                detail: cause instanceof Error ? cause.message : String(cause),
+              }),
+          }).pipe(
             Effect.timeoutOrElse({
               duration: Duration.millis(VIBE_PROCESS_IO_TIMEOUT_MS),
               orElse: () =>
