@@ -283,6 +283,14 @@
       "types": "./src/state/server.ts",
       "default": "./src/state/server.ts"
     },
+    "./state/shared-backend": {
+      "types": "./src/state/sharedBackend.ts",
+      "default": "./src/state/sharedBackend.ts"
+    },
+    "./state/shared-backend-selectors": {
+      "types": "./src/state/sharedBackendSelectors.ts",
+      "default": "./src/state/sharedBackendSelectors.ts"
+    },
     "./state/session": {
       "types": "./src/state/session.ts",
       "default": "./src/state/session.ts"

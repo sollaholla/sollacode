@@ -1,5 +1,6 @@
 import {
   AGENT_BUILDER_THREAD_ID,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   ORCHESTRATOR_THREAD_ID,
@@ -10,6 +11,7 @@ import {
   TurnId,
   type OrchestrationThreadActivity,
   type ServerConfig,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -856,6 +858,98 @@ describe("findUsageLockedSwitchTargets", () => {
       ["moved-working", "working"],
       ["moved-paused", "paused"],
       ["still-claude-3", "idle"],
+    ]);
+  });
+
+  it("routes bulk usage-locked switches to each environment's Shared Backend model on supporting providers", () => {
+    const agyId = ProviderInstanceId.make("antigravity");
+    const codexId = ProviderInstanceId.make("codex");
+    const sharedProvider = (models: ReadonlyArray<string>): ServerProvider => ({
+      ...makeProvider(agyId, "antigravity", models),
+      runtimeCapabilities: {
+        taskStop: true,
+        textGeneration: true,
+        threadRollback: true,
+        threadFork: true,
+        modelSwitchRequiresNewThread: false,
+        sharedBackend: true,
+      },
+    });
+    const localConfig: ServerConfig = {
+      ...makeConfig(macEnv, "Studio Mac", [
+        makeProvider(codexId, "codex", ["gpt-5"]),
+        sharedProvider(["gemini-default", "gemini-local-shared"]),
+      ]),
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        chatMode: "shared-backend",
+        sharedBackend: {
+          ...DEFAULT_SERVER_SETTINGS.sharedBackend,
+          instances: {
+            [agyId]: {
+              modelSelection: { instanceId: agyId, model: "gemini-local-shared" },
+            },
+          },
+        },
+      },
+    };
+    const remoteConfig: ServerConfig = {
+      ...makeConfig(pcEnv, "Studio PC", [
+        makeProvider(codexId, "codex", ["gpt-5"]),
+        sharedProvider(["gemini-default", "gemini-remote-shared"]),
+      ]),
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        chatMode: "shared-backend",
+        sharedBackend: {
+          ...DEFAULT_SERVER_SETTINGS.sharedBackend,
+          instances: {
+            [agyId]: {
+              modelSelection: { instanceId: agyId, model: "gemini-remote-shared" },
+            },
+          },
+        },
+      },
+    };
+    const pausedCodex = (env: EnvironmentId, id: string) =>
+      makeShell(env, id, {
+        modelSelection: { instanceId: codexId, model: "gpt-5" },
+        session: {
+          threadId: ThreadId.make(id),
+          status: "error",
+          providerName: "codex",
+          providerInstanceId: codexId,
+          runtimeMode: "full-access",
+          activeTurnId: null,
+          lastError: "You've hit your usage limit",
+          updatedAt: "2026-12-09T20:55:00.000Z",
+        },
+      });
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      targetSelection: { instanceId: agyId, model: "gemini-default" },
+      threads: [
+        pausedCodex(macEnv, "current"),
+        pausedCodex(macEnv, "local-paused"),
+        pausedCodex(pcEnv, "remote-paused"),
+      ],
+      configsByEnvironment: new Map([
+        [macEnv, localConfig],
+        [pcEnv, remoteConfig],
+      ]),
+    });
+
+    expect(
+      targets.map((target) => [
+        target.environmentId,
+        target.thread.id,
+        target.targetSelection.model,
+      ]),
+    ).toEqual([
+      [macEnv, ThreadId.make("local-paused"), "gemini-local-shared"],
+      [pcEnv, ThreadId.make("remote-paused"), "gemini-remote-shared"],
     ]);
   });
 });
