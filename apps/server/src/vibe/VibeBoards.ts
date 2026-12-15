@@ -198,6 +198,7 @@ import {
   type VibeActivationBlockerInfo,
   type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
+import { EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import {
   computeInitialVibeNextRunAt,
   computeNextVibeRunAt,
@@ -1240,9 +1241,7 @@ const describeItemModelSelection = (selection: ModelSelection | null): string =>
   if (selection === null) return "board default";
   const effort = selection.options?.find(
     (option) =>
-      (option.id === "reasoningEffort" ||
-        option.id === "effort" ||
-        option.id === "thinkingLevel") &&
+      (EFFORT_OPTION_DESCRIPTOR_IDS.includes(option.id) || option.id === "thinkingLevel") &&
       typeof option.value === "string" &&
       option.value.trim().length > 0,
   );
@@ -1261,7 +1260,7 @@ const sameNullableModelSelection = (
   const rightOptions = right.options ?? [];
   if (leftOptions.length !== rightOptions.length) return false;
   const sortKey = (entry: { readonly id: string; readonly value: unknown }) =>
-    `${entry.id}=${String(entry.value)}`;
+    `${entry.id}=${JSON.stringify(entry.value)}`;
   const leftSorted = leftOptions.map(sortKey).toSorted();
   const rightSorted = rightOptions.map(sortKey).toSorted();
   return leftSorted.every((value, index) => value === rightSorted[index]);
@@ -4856,6 +4855,30 @@ export const make = Effect.gen(function* () {
               text: revivedNotice,
             });
           } else {
+            const board = yield* ensureBoard(item.projectId);
+            const prevEffectiveBuilder = item.builderModelSelection ?? board.modelSelection;
+            const nextEffectiveBuilder = next.builderModelSelection ?? board.modelSelection;
+            const prevEffectiveReviewer =
+              item.reviewerModelSelection ?? board.reviewerModelSelection ?? prevEffectiveBuilder;
+            const nextEffectiveReviewer =
+              next.reviewerModelSelection ?? board.reviewerModelSelection ?? nextEffectiveBuilder;
+            const prevEffectiveAdvisor =
+              item.advisorModelSelection ?? board.advisorModelSelection ?? null;
+            const nextEffectiveAdvisor =
+              next.advisorModelSelection ?? board.advisorModelSelection ?? null;
+            const effectiveBuilderChanged = !sameNullableModelSelection(
+              prevEffectiveBuilder,
+              nextEffectiveBuilder,
+            );
+            const effectiveReviewerChanged = !sameNullableModelSelection(
+              prevEffectiveReviewer,
+              nextEffectiveReviewer,
+            );
+            const effectiveAdvisorChanged = !sameNullableModelSelection(
+              prevEffectiveAdvisor,
+              nextEffectiveAdvisor,
+            );
+
             const roleParts: Array<string> = [];
             if (builderModelChanged) {
               roleParts.push(
@@ -4875,20 +4898,22 @@ export const make = Effect.gen(function* () {
             let timingSuffix = ".";
             if (item.status === "working") {
               if (item.advisorThreadId !== null) {
-                timingSuffix = advisorModelChanged
-                  ? "; syncing active advisor chat."
-                  : "; applies on the next builder or review turn.";
+                timingSuffix = effectiveAdvisorChanged
+                  ? "; switching active advisor immediately."
+                  : effectiveBuilderChanged
+                    ? "; applies when the builder starts."
+                    : "; applies on the next review round.";
               } else {
-                timingSuffix = builderModelChanged
-                  ? "; syncing active builder chat (applies on active/next turn)."
-                  : "; applies on the next review or advisor round.";
+                timingSuffix = effectiveBuilderChanged
+                  ? "; switching active builder immediately."
+                  : builderModelChanged
+                    ? "; active builder already uses this model."
+                    : "; applies on the next review or advisor round.";
               }
             } else if (item.status === "reviewing") {
-              timingSuffix =
-                reviewerModelChanged ||
-                (builderModelChanged && (next.reviewerModelSelection ?? null) === null)
-                  ? "; syncing active reviewer chat."
-                  : "; applies on the next builder or advisor turn.";
+              timingSuffix = effectiveReviewerChanged
+                ? "; switching active reviewer immediately."
+                : "; applies on the next builder or advisor turn.";
             }
             yield* addNote({
               item: next,

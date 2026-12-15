@@ -11,12 +11,15 @@ import {
 import {
   buildVibeTicketRoleModelPatch,
   buildVibeTicketRoleResetAllPatch,
+  diffVibeTicketRoleModelDraft,
   formatVibeTicketRoleSourceTag,
   formatVibeTicketRoleUpdateTiming,
+  mergeVibeTicketRoleModelDraft,
   resolveVibeTicketRoleModels,
   summarizeVibeTicketModelChip,
   VIBE_TICKET_MODEL_ROLES,
   VIBE_TICKET_ROLE_LABELS,
+  vibeTicketRoleFieldName,
   type VibeTicketBoardRoleDefaults,
   type VibeTicketModelRole,
   type VibeTicketRoleModelOverrides,
@@ -26,12 +29,14 @@ import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/sha
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   AlertTriangleIcon,
+  CheckIcon,
   ChevronDownIcon,
   CompassIcon,
   HammerIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  Undo2Icon,
 } from "lucide-react";
 import {
   useCallback,
@@ -160,19 +165,25 @@ function roleAccentClass(role: VibeTicketModelRole): string {
 function VibeTicketRoleRow({
   itemTitle,
   state,
+  isDirty,
   fallbackPickerSelection,
   config,
   disabled,
   onSelectModel,
   onResetRole,
+  onApplyRole,
+  onRevertRole,
 }: {
   readonly itemTitle: string;
   readonly state: VibeTicketRoleModelState;
+  readonly isDirty: boolean;
   readonly fallbackPickerSelection: ModelSelection;
   readonly config: VibeItemRoleModelConfig;
   readonly disabled: boolean;
   readonly onSelectModel: (role: VibeTicketModelRole, next: ModelSelection) => void;
   readonly onResetRole: (role: VibeTicketModelRole) => void;
+  readonly onApplyRole: (role: VibeTicketModelRole) => void;
+  readonly onRevertRole: (role: VibeTicketModelRole) => void;
 }) {
   const roleLabel = VIBE_TICKET_ROLE_LABELS[state.role];
   const isAdvisorOff = state.role === "advisor" && state.effective === null;
@@ -206,14 +217,17 @@ function VibeTicketRoleRow({
       data-slot="vibe-ticket-role-row"
       data-role={state.role}
       data-overridden={state.isOverridden ? "true" : "false"}
+      data-dirty={isDirty ? "true" : "false"}
       className={cn(
         "flex min-w-0 flex-col gap-1.5 rounded-lg border px-2.5 py-2 transition-colors",
-        state.isOverridden
-          ? "border-primary/35 bg-primary/[0.04]"
-          : "border-border/70 bg-background/60",
+        isDirty
+          ? "border-primary/55 bg-primary/[0.04] ring-1 ring-primary/20"
+          : state.isOverridden
+            ? "border-primary/35 bg-primary/[0.04]"
+            : "border-border/70 bg-background/60",
       )}
     >
-      <div className="flex min-w-0 items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             className={cn(
@@ -236,7 +250,35 @@ function VibeTicketRoleRow({
             {sourceTag}
           </span>
         </div>
-        {state.isOverridden ? (
+        {isDirty ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={disabled}
+              aria-label={`Revert ${roleLabel} changes`}
+              title={`Revert ${roleLabel} changes`}
+              className="h-5.5 shrink-0 gap-1 px-1.5 text-[10px] text-muted-foreground hover:text-foreground"
+              onClick={() => onRevertRole(state.role)}
+            >
+              <Undo2Icon className="size-2.5" aria-hidden="true" />
+              Revert
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              disabled={disabled}
+              aria-label={`Apply ${roleLabel} changes`}
+              title={`Apply ${roleLabel} changes`}
+              className="h-5.5 shrink-0 gap-1 px-1.5 text-[10px]"
+              onClick={() => onApplyRole(state.role)}
+            >
+              <CheckIcon className="size-2.5" aria-hidden="true" />
+              Apply
+            </Button>
+          </div>
+        ) : state.isOverridden ? (
           <Button
             type="button"
             size="xs"
@@ -330,11 +372,10 @@ export function VibeItemRoleModelChip({
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pendingOverrides, setPendingOverrides] =
-    useState<Partial<VibeTicketRoleModelOverrides> | null>(null);
+  const [draftOverrides, setDraftOverrides] = useState<Partial<VibeTicketRoleModelOverrides>>({});
   const mountedRef = useRef(true);
   const activeItemIdRef = useRef(item.itemId);
-  const saveChainRef = useRef(Promise.resolve());
+  const savingRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -345,44 +386,53 @@ export function VibeItemRoleModelChip({
 
   useEffect(() => {
     activeItemIdRef.current = item.itemId;
+    savingRef.current = false;
     setOpen(false);
     setSaving(false);
     setError(null);
-    setPendingOverrides(null);
+    setDraftOverrides({});
   }, [item.itemId]);
 
-  const effectiveItemOverrides = useMemo<Partial<VibeTicketRoleModelOverrides>>(
+  const savedItemOverrides = useMemo<VibeTicketRoleModelOverrides>(
     () => ({
-      builderModelSelection:
-        pendingOverrides && "builderModelSelection" in pendingOverrides
-          ? (pendingOverrides.builderModelSelection ?? null)
-          : (item.builderModelSelection ?? null),
-      reviewerModelSelection:
-        pendingOverrides && "reviewerModelSelection" in pendingOverrides
-          ? (pendingOverrides.reviewerModelSelection ?? null)
-          : (item.reviewerModelSelection ?? null),
-      advisorModelSelection:
-        pendingOverrides && "advisorModelSelection" in pendingOverrides
-          ? (pendingOverrides.advisorModelSelection ?? null)
-          : (item.advisorModelSelection ?? null),
+      builderModelSelection: item.builderModelSelection ?? null,
+      reviewerModelSelection: item.reviewerModelSelection ?? null,
+      advisorModelSelection: item.advisorModelSelection ?? null,
     }),
-    [
-      item.advisorModelSelection,
-      item.builderModelSelection,
-      item.reviewerModelSelection,
-      pendingOverrides,
-    ],
+    [item.advisorModelSelection, item.builderModelSelection, item.reviewerModelSelection],
   );
 
-  const resolved = useMemo(
+  const committedResolved = useMemo(
     () =>
       resolveVibeTicketRoleModels({
-        item: effectiveItemOverrides,
+        item: savedItemOverrides,
         boardDefaults: config.boardDefaults,
         projectDefault: config.projectDefaultSelection,
       }),
-    [config.boardDefaults, config.projectDefaultSelection, effectiveItemOverrides],
+    [config.boardDefaults, config.projectDefaultSelection, savedItemOverrides],
   );
+
+  const draftItemOverrides = useMemo(
+    () => mergeVibeTicketRoleModelDraft(savedItemOverrides, draftOverrides),
+    [draftOverrides, savedItemOverrides],
+  );
+
+  const draftResolved = useMemo(
+    () =>
+      resolveVibeTicketRoleModels({
+        item: draftItemOverrides,
+        boardDefaults: config.boardDefaults,
+        projectDefault: config.projectDefaultSelection,
+      }),
+    [config.boardDefaults, config.projectDefaultSelection, draftItemOverrides],
+  );
+
+  const draftDiff = useMemo(
+    () => diffVibeTicketRoleModelDraft(savedItemOverrides, draftOverrides),
+    [draftOverrides, savedItemOverrides],
+  );
+
+  const dirtyRoleSet = useMemo(() => new Set(draftDiff.dirtyRoles), [draftDiff.dirtyRoles]);
 
   const enabledInstancesPerDriver = useMemo(() => {
     const counts = new Map<string, number>();
@@ -396,7 +446,7 @@ export function VibeItemRoleModelChip({
   const summary = useMemo(
     () =>
       summarizeVibeTicketModelChip({
-        resolved,
+        resolved: committedResolved,
         formatModel: (selection, options) =>
           formatTicketCompactModel(selection, config.instanceEntries, options),
         shouldShowInstanceForRole: (state) => {
@@ -416,7 +466,7 @@ export function VibeItemRoleModelChip({
           return state.isOverridden && (enabledInstancesPerDriver.get(entry.driverKind) ?? 0) > 1;
         },
       }),
-    [config.instanceEntries, enabledInstancesPerDriver, resolved],
+    [committedResolved, config.instanceEntries, enabledInstancesPerDriver],
   );
 
   const primaryEntry = useMemo(
@@ -430,7 +480,7 @@ export function VibeItemRoleModelChip({
   );
 
   const fallbackPickerSelection = useMemo<ModelSelection>(() => {
-    if (resolved.builder.effective) return resolved.builder.effective;
+    if (draftResolved.builder.effective) return draftResolved.builder.effective;
     if (config.projectDefaultSelection) return config.projectDefaultSelection;
     const firstEntry = config.instanceEntries.find((entry) => entry.enabled);
     if (firstEntry) {
@@ -438,57 +488,108 @@ export function VibeItemRoleModelChip({
       return createModelSelection(firstEntry.instanceId, firstModel);
     }
     return NO_PROVIDER_MODEL_SELECTION;
-  }, [config.instanceEntries, config.projectDefaultSelection, resolved.builder.effective]);
+  }, [config.instanceEntries, config.projectDefaultSelection, draftResolved.builder.effective]);
 
-  const applyPatch = useCallback(
-    (patch: Partial<VibeTicketRoleModelOverrides>) => {
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen && !savingRef.current) {
+      setDraftOverrides({});
+      setError(null);
+    }
+  }, []);
+
+  const commitPatch = useCallback(
+    async (
+      patch: Partial<VibeTicketRoleModelOverrides>,
+      rolesToClear: ReadonlyArray<VibeTicketModelRole>,
+    ) => {
+      if (savingRef.current || rolesToClear.length === 0) return;
       const targetItemId = item.itemId;
+      savingRef.current = true;
       setError(null);
       setSaving(true);
-      setPendingOverrides((prev) => ({ ...prev, ...patch }));
-      saveChainRef.current = saveChainRef.current.then(async () => {
-        let outcome: VibeItemRoleModelUpdateOutcome;
-        try {
-          outcome = await config.onUpdateRoleModels(targetItemId, patch);
-        } catch (caught) {
-          outcome = {
-            ok: false,
-            error:
-              caught instanceof Error && caught.message.trim().length > 0
-                ? caught.message
-                : "Could not save role model overrides.",
-          };
+      let outcome: VibeItemRoleModelUpdateOutcome;
+      try {
+        outcome = await config.onUpdateRoleModels(targetItemId, patch);
+      } catch (caught) {
+        outcome = {
+          ok: false,
+          error:
+            caught instanceof Error && caught.message.trim().length > 0
+              ? caught.message
+              : "Could not save role model overrides.",
+        };
+      }
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
+        return;
+      }
+      savingRef.current = false;
+      setSaving(false);
+      if (!outcome.ok) {
+        setError(outcome.error || "Could not save role model overrides.");
+        return;
+      }
+      setDraftOverrides((prev) => {
+        const next: {
+          builderModelSelection?: ModelSelection | null;
+          reviewerModelSelection?: ModelSelection | null;
+          advisorModelSelection?: ModelSelection | null;
+        } = { ...prev };
+        for (const role of rolesToClear) {
+          delete next[vibeTicketRoleFieldName(role)];
         }
-        if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
-          return;
-        }
-        setSaving(false);
-        setPendingOverrides(null);
-        if (!outcome.ok) {
-          setError(outcome.error || "Could not save role model overrides.");
-        }
+        return next;
       });
     },
     [config, item.itemId],
   );
 
-  const handleSelectModel = useCallback(
-    (role: VibeTicketModelRole, next: ModelSelection) => {
-      applyPatch(buildVibeTicketRoleModelPatch(role, next));
-    },
-    [applyPatch],
-  );
+  const handleSelectModel = useCallback((role: VibeTicketModelRole, next: ModelSelection) => {
+    setError(null);
+    setDraftOverrides((prev) => ({ ...prev, ...buildVibeTicketRoleModelPatch(role, next) }));
+  }, []);
 
-  const handleResetRole = useCallback(
-    (role: VibeTicketModelRole) => {
-      applyPatch(buildVibeTicketRoleModelPatch(role, null));
-    },
-    [applyPatch],
-  );
+  const handleResetRole = useCallback((role: VibeTicketModelRole) => {
+    setError(null);
+    setDraftOverrides((prev) => ({ ...prev, ...buildVibeTicketRoleModelPatch(role, null) }));
+  }, []);
 
   const handleResetAll = useCallback(() => {
-    applyPatch(buildVibeTicketRoleResetAllPatch());
-  }, [applyPatch]);
+    setError(null);
+    setDraftOverrides(buildVibeTicketRoleResetAllPatch());
+  }, []);
+
+  const handleRevertRole = useCallback((role: VibeTicketModelRole) => {
+    setError(null);
+    setDraftOverrides((prev) => {
+      const next: {
+        builderModelSelection?: ModelSelection | null;
+        reviewerModelSelection?: ModelSelection | null;
+        advisorModelSelection?: ModelSelection | null;
+      } = { ...prev };
+      delete next[vibeTicketRoleFieldName(role)];
+      return next;
+    });
+  }, []);
+
+  const handleRevertAll = useCallback(() => {
+    setError(null);
+    setDraftOverrides({});
+  }, []);
+
+  const handleApplyRole = useCallback(
+    (role: VibeTicketModelRole) => {
+      if (!dirtyRoleSet.has(role)) return;
+      const field = vibeTicketRoleFieldName(role);
+      void commitPatch({ [field]: draftDiff.patch[field] ?? null }, [role]);
+    },
+    [commitPatch, dirtyRoleSet, draftDiff.patch],
+  );
+
+  const handleApplyAll = useCallback(() => {
+    if (!draftDiff.isDirty) return;
+    void commitPatch(draftDiff.patch, draftDiff.dirtyRoles);
+  }, [commitPatch, draftDiff.dirtyRoles, draftDiff.isDirty, draftDiff.patch]);
 
   const timingNote = formatVibeTicketRoleUpdateTiming(item.status, item.attention?.kind);
   const isCard = variant === "card";
@@ -544,9 +645,10 @@ export function VibeItemRoleModelChip({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="text-xs font-semibold text-foreground">Role models</span>
-            {summary.hasOverrides ? (
+            {draftResolved.hasOverrides ? (
               <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">
-                {summary.overrideCount} {summary.overrideCount === 1 ? "override" : "overrides"}
+                {draftResolved.overrideCount}{" "}
+                {draftResolved.overrideCount === 1 ? "override" : "overrides"}
               </span>
             ) : (
               <span className="rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
@@ -555,10 +657,10 @@ export function VibeItemRoleModelChip({
             )}
           </div>
           <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-            Override provider, account, model, or effort for this ticket.
+            Override provider, account, model, or effort for this ticket. Select Apply to commit.
           </p>
         </div>
-        {summary.hasOverrides ? (
+        {draftResolved.hasOverrides ? (
           <Button
             type="button"
             size="xs"
@@ -598,15 +700,65 @@ export function VibeItemRoleModelChip({
           <VibeTicketRoleRow
             key={role}
             itemTitle={item.title}
-            state={resolved[role]}
+            state={draftResolved[role]}
+            isDirty={dirtyRoleSet.has(role)}
             fallbackPickerSelection={fallbackPickerSelection}
             config={config}
             disabled={saving || Boolean(disabled)}
             onSelectModel={handleSelectModel}
             onResetRole={handleResetRole}
+            onApplyRole={handleApplyRole}
+            onRevertRole={handleRevertRole}
           />
         ))}
       </div>
+
+      {draftDiff.isDirty ? (
+        <div
+          data-slot="vibe-ticket-role-models-actions"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/10 px-2.5 py-1.5 text-xs"
+        >
+          <span className="font-medium text-foreground">
+            {draftDiff.dirtyCount === 1
+              ? "1 role modified"
+              : `${draftDiff.dirtyCount} roles modified`}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={saving || disabled}
+              aria-label="Revert unsaved role model changes"
+              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={handleRevertAll}
+            >
+              <Undo2Icon className="size-3" aria-hidden="true" />
+              Revert
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              disabled={saving || disabled}
+              data-slot="vibe-ticket-role-models-apply"
+              aria-label={
+                draftDiff.dirtyCount > 1
+                  ? "Apply all role model changes"
+                  : "Apply role model changes"
+              }
+              className="h-6 px-2.5 text-[11px]"
+              onClick={handleApplyAll}
+            >
+              {saving ? (
+                <Spinner className="size-3" />
+              ) : (
+                <CheckIcon className="size-3" aria-hidden="true" />
+              )}
+              {draftDiff.dirtyCount > 1 ? "Apply all" : "Apply"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -629,12 +781,12 @@ export function VibeItemRoleModelChip({
           onMouseDown={stopSurfacePropagation}
           onClick={(event) => {
             event.stopPropagation();
-            setOpen(true);
+            handleOpenChange(true);
           }}
         >
           {triggerInner}
         </Button>
-        <Sheet open={open} onOpenChange={setOpen}>
+        <Sheet open={open} onOpenChange={handleOpenChange}>
           <SheetPopup
             side="bottom"
             className="max-h-[85dvh] rounded-t-2xl"
@@ -656,7 +808,7 @@ export function VibeItemRoleModelChip({
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         render={
           <Button
