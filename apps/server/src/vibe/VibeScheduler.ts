@@ -1245,12 +1245,18 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     kind: VibeAttentionKind,
     message: string,
-    options?: { readonly invalidateReviews?: boolean; readonly builderAttempt?: boolean },
+    options?: {
+      readonly invalidateReviews?: boolean;
+      readonly builderAttempt?: boolean;
+      readonly reviewId?: VibeReviewId;
+    },
   ) =>
     Effect.gen(function* () {
       const saved = yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status) &&
-        (!options?.builderAttempt || sameBuilderAttempt(current, item))
+        (!options?.builderAttempt || sameBuilderAttempt(current, item)) &&
+        (options?.reviewId === undefined ||
+          (current.status === "reviewing" && current.activeReviewId === options.reviewId))
           ? {
               ...current,
               status: "needs-you",
@@ -3847,7 +3853,7 @@ export const make = Effect.gen(function* () {
               const resumeText =
                 "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line.";
               const saved = yield* patchItem(item, (latest, now) =>
-                latest.status === "working" && latest.workerThreadId === item.workerThreadId
+                sameBuilderAttempt(latest, item)
                   ? {
                       ...latest,
                       promptMessageId: resumeMessageId,
@@ -4727,6 +4733,66 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => false));
   });
 
+  /**
+   * Atomically invalidates an active running review and moves its item to `needs-you`
+   * inside one lock+transaction, guarding on `status === "reviewing"` and matching
+   * `activeReviewId` so a concurrent `steerItem` returning the item to `working` can
+   * never be clobbered by a stale `stepReviewing` failure path.
+   */
+  const closeReviewToNeedsYou = Effect.fn("VibeScheduler.closeReviewToNeedsYou")(function* (input: {
+    readonly item: VibeItemRecord;
+    readonly review: VibeReviewRecord;
+    readonly kind: VibeAttentionKind;
+    readonly message: string;
+    readonly clearActiveReview?: boolean;
+    readonly bumpReviewRoundLimit?: boolean;
+    readonly requireUngraded?: boolean;
+  }) {
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(input.item.itemId));
+            if (
+              current?.status !== "reviewing" ||
+              current.activeReviewId !== input.review.reviewId
+            ) {
+              return null;
+            }
+            const latestReview = Option.getOrNull(yield* store.getReview(input.review.reviewId));
+            if (latestReview?.status !== "running") return null;
+            if (input.requireUngraded && latestReview.grades.length > 0) return null;
+            const now = yield* nowIso;
+            yield* store.saveReview({
+              ...latestReview,
+              status: "invalid",
+              completedAt: now,
+            });
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              reviewAcknowledgment: null,
+              ...(input.clearActiveReview ? { activeReviewId: null } : {}),
+              ...(input.bumpReviewRoundLimit && current.reviewRoundLimit > 0
+                ? { reviewRoundLimit: current.reviewRoundLimit + 1 }
+                : {}),
+              attention: { kind: input.kind, message: input.message, at: now },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("closing review to needs-you")));
+    if (saved !== null) {
+      yield* cleanupReviewWorktree(input.item);
+      yield* note(saved, `Needs you: ${input.message}`);
+      yield* boards.changed(input.item.projectId);
+    }
+    return saved;
+  });
+
   const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const reviewOption =
@@ -4788,10 +4854,12 @@ export const make = Effect.gen(function* () {
           const modelSelection =
             reviewerModel ?? (Option.isSome(workerShell) ? workerShell.value.modelSelection : null);
           if (modelSelection === null) {
-            const closed = yield* closeReview(review, "invalid", item);
-            if (closed !== null) {
-              yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
-            }
+            yield* closeReviewToNeedsYou({
+              item,
+              review,
+              kind: "setup-failed",
+              message: "There is no model to run the reviewer.",
+            });
             return;
           }
           const reuseAsSideChat =
@@ -4854,16 +4922,15 @@ export const make = Effect.gen(function* () {
               created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
           }
           if (created._tag === "Failure" || Option.isNone(createdShell)) {
-            const closed = yield* closeReview(review, "invalid", item);
-            if (closed !== null) {
-              yield* needsYou(
-                item,
-                "setup-failed",
+            yield* closeReviewToNeedsYou({
+              item,
+              review,
+              kind: "setup-failed",
+              message:
                 created._tag === "Failure"
                   ? `Could not open the reviewer's chat: ${created.failure.message}`
                   : "The reviewer's chat was not active after creation.",
-              );
-            }
+            });
             return;
           }
           if (!(yield* isReviewStillActive(item.itemId, review.reviewId))) {
@@ -5008,15 +5075,16 @@ export const make = Effect.gen(function* () {
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
-          yield* closeReview(review, "invalid", item);
           // A reviewer fault: retrying keeps the worker's chat and starts a fresh review.
-          yield* needsYou(
+          yield* closeReviewToNeedsYou({
             item,
-            "review-not-submitted",
-            reviewerState === "archived"
-              ? "The reviewer's chat was archived before it submitted grades."
-              : "The reviewer's chat was deleted before it submitted grades.",
-          );
+            review,
+            kind: "review-not-submitted",
+            message:
+              reviewerState === "archived"
+                ? "The reviewer's chat was archived before it submitted grades."
+                : "The reviewer's chat was deleted before it submitted grades.",
+          });
           return;
         }
         case "not-started": {
@@ -5104,41 +5172,25 @@ export const make = Effect.gen(function* () {
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
             if (isUsageLockedError(lastError)) {
-              yield* closeReview(review, "invalid", item);
-              yield* patchItem(item, (latest, now) =>
-                latest.status === "reviewing"
-                  ? {
-                      ...latest,
-                      activeReviewId: null,
-                      reviewRoundLimit: latest.reviewRoundLimit + 1,
-                      updatedAt: now,
-                    }
-                  : null,
-              );
-              yield* needsYou(
+              yield* closeReviewToNeedsYou({
                 item,
-                "usage-limit",
-                `Reviewer paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Reviewer model or account to resume.`,
-              );
+                review,
+                kind: "usage-limit",
+                message: `Reviewer paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Reviewer model or account to resume.`,
+                clearActiveReview: true,
+                bumpReviewRoundLimit: true,
+              });
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
-            yield* closeReview(review, "invalid", item);
-            yield* patchItem(item, (latest, now) =>
-              latest.status === "reviewing"
-                ? {
-                    ...latest,
-                    activeReviewId: null,
-                    reviewRoundLimit: latest.reviewRoundLimit + 1,
-                    updatedAt: now,
-                  }
-                : null,
-            );
-            yield* needsYou(
+            yield* closeReviewToNeedsYou({
               item,
-              "turn-failed",
-              `Reviewer turn failed${lastError ? `: ${lastError}` : "."}`,
-            );
+              review,
+              kind: "turn-failed",
+              message: `Reviewer turn failed${lastError ? `: ${lastError}` : "."}`,
+              clearActiveReview: true,
+              bumpReviewRoundLimit: true,
+            });
             return;
           }
           const interrupted = observed.state === "interrupted";
@@ -5223,16 +5275,14 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.ignoreCause({ log: true }));
             return;
           }
-          const closed = yield* patchReview(review, (current, now) =>
-            current.grades.length > 0 ? null : { ...current, status: "invalid", completedAt: now },
-          );
           // Grades that landed since this pass read the review are finished next pass.
-          if (closed === null) return;
-          yield* needsYou(
+          yield* closeReviewToNeedsYou({
             item,
-            "review-not-submitted",
-            "The reviewer stopped without submitting grades, even after a reminder.",
-          );
+            review,
+            kind: "review-not-submitted",
+            message: "The reviewer stopped without submitting grades, even after a reminder.",
+            requireUngraded: true,
+          });
           return;
         }
       }

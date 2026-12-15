@@ -6708,10 +6708,13 @@ export const make = Effect.gen(function* () {
             text: `Queued steer: ${clip(message, VIBE_NOTE_MAX_LENGTH - 16)}`,
           });
           return {
-            item: toVibeItem(next),
-            delivery: "queued",
-            threadId: null,
-          } satisfies VibeItemSteerResult;
+            result: {
+              item: toVibeItem(next),
+              delivery: "queued",
+              threadId: null,
+            } satisfies VibeItemSteerResult,
+            cleanupReviewWorktreeItem: null as VibeItemRecord | null,
+          };
         }
 
         if (Option.isNone(engine)) {
@@ -6831,8 +6834,9 @@ export const make = Effect.gen(function* () {
           promptAttempts: 0,
         };
         let nextItem = item;
+        let cleanupReviewWorktreeItem: VibeItemRecord | null = null;
         if (roleLabel === "builder" && item.status === "reviewing") {
-          const { next, reviewerThreadIdToInterrupt } = yield* store
+          const { next, reviewerThreadIdToInterrupt, invalidated } = yield* store
             .withTransaction(
               Effect.gen(function* () {
                 const abandoned = yield* abandonActiveReview(
@@ -6858,11 +6862,15 @@ export const make = Effect.gen(function* () {
                 return {
                   next,
                   reviewerThreadIdToInterrupt: abandoned.reviewerThreadId,
+                  invalidated: abandoned.invalidated,
                 };
               }),
             )
             .pipe(Effect.mapError(storeFailure("returning the item to work after steering")));
           nextItem = next;
+          if (invalidated) {
+            cleanupReviewWorktreeItem = next;
+          }
           if (reviewerThreadIdToInterrupt !== null) {
             const reviewerShell = yield* projections
               .getThreadShellById(reviewerThreadIdToInterrupt)
@@ -6934,17 +6942,26 @@ export const make = Effect.gen(function* () {
           text: `Steered ${roleLabel}: ${clip(message, VIBE_NOTE_MAX_LENGTH - 20)}`,
         });
         return {
-          item: toVibeItem(nextItem),
-          delivery: "thread",
-          threadId: targetThreadId,
-        } satisfies VibeItemSteerResult;
+          result: {
+            item: toVibeItem(nextItem),
+            delivery: "thread",
+            threadId: targetThreadId,
+          } satisfies VibeItemSteerResult,
+          cleanupReviewWorktreeItem,
+        };
       }),
     ).pipe(
-      Effect.tap((result) =>
+      Effect.tap(({ cleanupReviewWorktreeItem }) =>
+        cleanupReviewWorktreeItem !== null
+          ? cleanUpItemReviewWorktreeBestEffort(cleanupReviewWorktreeItem)
+          : Effect.void,
+      ),
+      Effect.tap(({ result }) =>
         result.delivery === "thread"
           ? finishChange(result.item.projectId)
           : changed(result.item.projectId),
       ),
+      Effect.map(({ result }) => result),
     );
 
   const acceptItem: VibeBoardsShape["acceptItem"] = (input) =>

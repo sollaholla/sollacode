@@ -18507,6 +18507,123 @@ describe("inline item steering (steerItem)", () => {
   );
 
   it.effect(
+    "does not let a concurrent stepReviewing error transition clobber a steered working item into needs-you",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const item = yield* startItem(world, "Race steer with stepReviewing error");
+          assert.ok(item.workerThreadId);
+
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          assert.ok(review.workspaceFingerprint);
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "error",
+          });
+          const revShell = world.shells.get(review.reviewerThreadId)!;
+          world.shells.set(review.reviewerThreadId, {
+            ...revShell,
+            session: {
+              threadId: review.reviewerThreadId,
+              status: "error",
+              providerName: "mock",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: "Usage limit reached",
+              updatedAt: "2026-12-15T10:00:00.000Z",
+            } as never,
+          });
+
+          // Prime settleSeen for the reviewer's errored turn, then pause during
+          // stepReviewing's unlocked workspaceFingerprint git I/O before its error branch runs.
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1));
+
+          const enteredFingerprint = yield* Deferred.make<void>();
+          const releaseFingerprint = yield* Deferred.make<void>();
+          let pausedOnce = false;
+          world.onGitExecute = () =>
+            !pausedOnce
+              ? Effect.gen(function* () {
+                  pausedOnce = true;
+                  yield* Deferred.succeed(enteredFingerprint, undefined);
+                  yield* Deferred.await(releaseFingerprint);
+                })
+              : Effect.void;
+
+          const drainFiber = yield* Effect.forkChild(scheduler.drain);
+          yield* Deferred.await(enteredFingerprint);
+
+          // Steer concurrently while stepReviewing is in unlocked git I/O: item returns to working.
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Keep working and add retry metrics.",
+          });
+          assert.strictEqual(steered.item.status, "working");
+
+          yield* Deferred.succeed(releaseFingerprint, undefined);
+          yield* Fiber.join(drainFiber);
+          world.onGitExecute = undefined;
+
+          // stepReviewing's stale error path must NOT overwrite the steered working item into needs-you.
+          const afterRace = yield* getItem(item.itemId);
+          assert.strictEqual(afterRace.status, "working");
+          assert.isNull(afterRace.attention);
+          assert.isNull(afterRace.activeReviewId);
+        }),
+      ),
+  );
+
+  it.effect(
+    "does not let a concurrent stepReviewing setup-failed transition clobber a steered working item into needs-you",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Race steer with stepReviewing setup-failed");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Ready for review." });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "completed",
+        });
+        yield* drainSettled; // status -> reviewing, reviewer chat not yet created
+
+        const reviewing = yield* getItem(item.itemId);
+        assert.strictEqual(reviewing.status, "reviewing");
+
+        // Simulate createChat leaving no active reviewer shell (triggering the setup-failed
+        // path) while steerItem concurrently returns the item to working.
+        world.onThreadCreate = (threadId) =>
+          Effect.gen(function* () {
+            world.onThreadCreate = undefined;
+            world.shells.delete(threadId);
+            const steered = yield* boards.steerItem({
+              itemId: item.itemId,
+              message: "Also cover empty payloads before review.",
+            });
+            assert.strictEqual(steered.item.status, "working");
+          }).pipe(Effect.orDie);
+
+        yield* scheduler.drain;
+
+        // stepReviewing's setup-failed closeReviewToNeedsYou must see the item is no longer
+        // reviewing that round and leave the steered builder working.
+        const afterRace = yield* getItem(item.itemId);
+        assert.strictEqual(afterRace.status, "working");
+        assert.isNull(afterRace.attention);
+        assert.isNull(afterRace.activeReviewId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
     "persists steering notes on queued items without a worker thread and delivers them on start",
     () => {
       const world = newWorld();
