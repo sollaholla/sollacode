@@ -36,11 +36,13 @@ import {
   resolveDesktopBackendPid,
   resolveDesktopHealthUrl,
   resolveDesktopRuntimePids,
+  resolveExistingAncestorDir,
   resolveForbidVersionDowngrade,
   resolveLocalMacReleaseFormat,
   resolveMacBuildArch,
   resolveMinDiskHeadroomBytes,
   resolvePinnedDeployCommit,
+  resolvePinnedDesktopCacheDir,
   resolvePinnedWorktreeParentDir,
   resolveReleaseArtifactPath,
   resolveRequireCleanCheckout,
@@ -1697,6 +1699,62 @@ describe("build-install-desktop-release", () => {
         }),
       ).rejects.toThrow("simulated install failure");
       expect(NodeFS.readdirSync(worktreeParentDir)).toEqual([]);
+      // Calling cleanup a second time (e.g., before spawnDetached and again in finally) is idempotent.
+      expect(() => prepared.cleanup()).not.toThrow();
+    } finally {
+      NodeFS.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("probes the nearest existing ancestor for non-existent T3CODE_DEPLOY_WORKTREE_PARENT without creating it and resolves relative desktop cache dirs against repoRoot", async () => {
+    const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-wt-ancestor-"));
+    try {
+      const existingDir = NodePath.join(tempRoot, "existing");
+      NodeFS.mkdirSync(existingDir, { recursive: true });
+      expect(resolveExistingAncestorDir(existingDir)).toBe(NodePath.resolve(existingDir));
+
+      const notYetCreated = NodePath.join(existingDir, "nested", "worktrees", "pinned");
+      const probed = resolveExistingAncestorDir(notYetCreated);
+      expect(probed).toBe(NodePath.resolve(existingDir));
+      // Read-only preflight must not create the configured parent directory early.
+      expect(NodeFS.existsSync(NodePath.join(existingDir, "nested"))).toBe(false);
+      await expect(
+        assertSufficientReleaseDiskHeadroom({
+          targets: [{ label: "pinned worktree parent", path: probed }],
+          minBytes: 0,
+        }),
+      ).resolves.toEqual({ reclaimedBytes: 0 });
+
+      const blockingFile = NodePath.join(tempRoot, "not-a-dir");
+      NodeFS.writeFileSync(blockingFile, "file");
+      expect(() => resolveExistingAncestorDir(NodePath.join(blockingFile, "child"))).toThrow(
+        /not a directory/,
+      );
+
+      expect(
+        resolvePinnedDesktopCacheDir({ repoRoot: "/repo", configuredCacheDir: undefined }),
+      ).toBe(NodePath.join("/repo", ".solla-cache", "desktop-build"));
+      expect(resolvePinnedDesktopCacheDir({ repoRoot: "/repo", configuredCacheDir: "  " })).toBe(
+        NodePath.join("/repo", ".solla-cache", "desktop-build"),
+      );
+      expect(
+        resolvePinnedDesktopCacheDir({ repoRoot: "/repo", configuredCacheDir: ".custom-cache" }),
+      ).toBe(NodePath.resolve("/repo", ".custom-cache"));
+      expect(
+        resolvePinnedDesktopCacheDir({ repoRoot: "/repo", configuredCacheDir: "/var/cache/solla" }),
+      ).toBe("/var/cache/solla");
+
+      // Verify buildAndInstallDesktopRelease cleans up the detached worktree before preflight & spawnDetached.
+      const source = NodeFS.readFileSync(
+        NodeURL.fileURLToPath(new URL("./build-install-desktop-release.ts", import.meta.url)),
+        "utf8",
+      );
+      const cleanupIdx = source.indexOf("preparedWorktree?.cleanup();");
+      const preflightIdx = source.indexOf('"--mode", "preflight"');
+      const spawnIdx = source.indexOf("await spawnDetached(");
+      expect(cleanupIdx).toBeGreaterThan(-1);
+      expect(preflightIdx).toBeGreaterThan(cleanupIdx);
+      expect(spawnIdx).toBeGreaterThan(preflightIdx);
     } finally {
       NodeFS.rmSync(tempRoot, { recursive: true, force: true });
     }

@@ -138,6 +138,46 @@ export function resolvePinnedWorktreeParentDir(
   return platform === "darwin" ? "/tmp" : tmpdir;
 }
 
+/**
+ * Resolves the nearest existing ancestor directory for a path that may be
+ * auto-created later (such as `T3CODE_DEPLOY_WORKTREE_PARENT`), so read-only
+ * `statfs` headroom checks inspect the destination volume without mutating disk.
+ */
+export function resolveExistingAncestorDir(targetPath: string): string {
+  const resolvedTarget = NodePath.resolve(targetPath);
+  let current = resolvedTarget;
+  while (true) {
+    if (NodeFS.existsSync(current)) {
+      if (!NodeFS.statSync(current).isDirectory()) {
+        throw new Error(
+          `Pinned worktree parent ${resolvedTarget} cannot be created because ${current} is not a directory.`,
+        );
+      }
+      return current;
+    }
+    const parent = NodePath.dirname(current);
+    if (parent === current) {
+      return current;
+    }
+    current = parent;
+  }
+}
+
+/**
+ * Resolves `T3CODE_DESKTOP_CACHE_DIR` against `repoRoot` when building inside an
+ * ephemeral detached worktree so workspace-relative cache paths survive teardown.
+ */
+export function resolvePinnedDesktopCacheDir(input: {
+  readonly repoRoot: string;
+  readonly configuredCacheDir: string | undefined;
+}): string {
+  const configured = input.configuredCacheDir?.trim();
+  if (configured) {
+    return NodePath.resolve(input.repoRoot, configured);
+  }
+  return NodePath.join(input.repoRoot, ".solla-cache", "desktop-build");
+}
+
 export interface GitRunResult {
   readonly status: number;
   readonly stdout: string;
@@ -1496,12 +1536,15 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   const pinnedWorktreeParentDir = pinnedCommit
     ? resolvePinnedWorktreeParentDir(process.env.T3CODE_DEPLOY_WORKTREE_PARENT)
     : undefined;
+  const pinnedWorktreeDiskProbeDir = pinnedWorktreeParentDir
+    ? resolveExistingAncestorDir(pinnedWorktreeParentDir)
+    : undefined;
   const settingsPath = resolveStorageSettingsPath(process.env.T3CODE_HOME);
   const diskHeadroomTargets: ReadonlyArray<DiskHeadroomTarget> = [
     { label: "repository", path: repoRoot },
     { label: "staging tmpdir", path: NodeOS.tmpdir() },
-    ...(pinnedWorktreeParentDir
-      ? [{ label: "pinned worktree parent", path: pinnedWorktreeParentDir }]
+    ...(pinnedWorktreeDiskProbeDir
+      ? [{ label: "pinned worktree parent", path: pinnedWorktreeDiskProbeDir }]
       : []),
     { label: "install target", path: NodePath.dirname(appPath) },
   ];
@@ -1555,9 +1598,12 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
       ]
         .filter((entry): entry is string => Boolean(entry))
         .join(NodePath.delimiter),
-      ...(preparedWorktree && !baseBuildEnvironment.T3CODE_DESKTOP_CACHE_DIR?.trim()
+      ...(preparedWorktree
         ? {
-            T3CODE_DESKTOP_CACHE_DIR: NodePath.join(repoRoot, ".solla-cache", "desktop-build"),
+            T3CODE_DESKTOP_CACHE_DIR: resolvePinnedDesktopCacheDir({
+              repoRoot,
+              configuredCacheDir: baseBuildEnvironment.T3CODE_DESKTOP_CACHE_DIR,
+            }),
           }
         : {}),
     };
@@ -1613,12 +1659,18 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
         }
         const macBuildSeconds = ((performance.now() - macBuildStartMs) / 1000).toFixed(2);
 
+        // Tear down the temporary detached worktree before preflight and
+        // spawnDetached so cleanup frees peak disk space ahead of app staging
+        // and never races the detached installer's 3-second shutdown timer.
+        // The outer finally block keeps the idempotent cleanup() for error paths.
+        preparedWorktree?.cleanup();
+
         const preflightStartMs = performance.now();
         process.stdout.write("Verifying the release bundle before installation...\n");
         await runCommand(
           "/bin/zsh",
           [installerPath, "--mode", "preflight", "--artifact", artifactPath, "--target", appPath],
-          { cwd: buildRoot, env: buildEnvironment, stdio: "inherit" },
+          { cwd: repoRoot, env: buildEnvironment, stdio: "inherit" },
         );
         const preflightSeconds = ((performance.now() - preflightStartMs) / 1000).toFixed(2);
         process.stdout.write(

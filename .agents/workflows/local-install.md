@@ -120,7 +120,7 @@ Error handling:
 
 Once `scripts/build-install-desktop-release.ts` prints `Release install scheduled`:
 
-- Do **not** call `vibe_submit_deploy_result` yet — the detached installer still needs ~10–25 seconds to extract the zip, verify signatures, shut down the old Solla Code app, swap `/Applications/Solla Code.app`, and relaunch.
+- Do **not** call `vibe_submit_deploy_result` yet — the detached installer still needs ~10–25 seconds to stage the release bundle, verify signatures, shut down the old Solla Code app, swap `/Applications/Solla Code.app`, and relaunch.
 - Wait up to 60 seconds for the scheduled shutdown to interrupt this turn so Vibe resumes you inside the newly launched Solla Code:
   ```bash
   for _ in $(seq 1 30); do sleep 2; done

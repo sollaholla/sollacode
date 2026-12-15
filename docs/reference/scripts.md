@@ -125,8 +125,9 @@ Automated deploys can also enable these opt-in preflight guards:
 - `T3CODE_DEPLOY_COMMIT=<commit-sha>`: builds and installs that exact immutable Git commit from a
   short-path temporary detached worktree while leaving the current workspace branch, `HEAD`, and
   uncommitted local changes untouched (reusing the workspace's `release/` outputs, `.solla-cache`,
-  and matching native prebuilds, and removing the temporary worktree automatically). Rejects moving
-  branch/ref names.
+  and matching native prebuilds, and removing the temporary worktree before launching the detached
+  installer). Rejects moving branch/ref names. Set `T3CODE_DEPLOY_WORKTREE_PARENT=<dir>` to override
+  the temporary worktree parent directory (defaults to `/tmp` on macOS and `os.tmpdir()` elsewhere).
 - `T3CODE_REQUIRED_ANCESTOR_COMMITS=<sha1,sha2>`: verifies every listed commit SHA is an ancestor
   of `T3CODE_DEPLOY_COMMIT` (or `HEAD` when unpinned) before building.
 - `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees (or verifies the isolated
