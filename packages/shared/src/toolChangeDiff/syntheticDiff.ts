@@ -39,11 +39,229 @@ type DiffOp = {
   readonly line: string;
 };
 
+interface PatienceAnchor {
+  readonly oldIdx: number;
+  readonly newIdx: number;
+}
+
+const MAX_PATIENCE_DEPTH = 4;
+
+/**
+ * Finds the longest strictly-increasing subsequence of lines that occur
+ * uniquely in both `oldLines` and `newLines` (Patience diff anchoring).
+ * Runs in O(N log N) time and O(N) memory so multi-hunk edits separated by
+ * thousands of unchanged lines produce exact minimal hunks and line counts.
+ */
+function findUniqueAnchors(
+  oldLines: ReadonlyArray<string>,
+  newLines: ReadonlyArray<string>,
+): PatienceAnchor[] {
+  const oldPos = new Map<string, number>();
+  for (let i = 0; i < oldLines.length; i += 1) {
+    const line = oldLines[i]!;
+    oldPos.set(line, oldPos.has(line) ? -1 : i);
+  }
+  const newPos = new Map<string, number>();
+  for (let j = 0; j < newLines.length; j += 1) {
+    const line = newLines[j]!;
+    const prevOld = oldPos.get(line);
+    if (prevOld === undefined || prevOld === -1) continue;
+    newPos.set(line, newPos.has(line) ? -1 : j);
+  }
+  const candidates: PatienceAnchor[] = [];
+  for (let i = 0; i < oldLines.length; i += 1) {
+    const line = oldLines[i]!;
+    if (oldPos.get(line) !== i) continue;
+    const j = newPos.get(line);
+    if (j !== undefined && j >= 0) {
+      candidates.push({ oldIdx: i, newIdx: j });
+    }
+  }
+  if (candidates.length === 0) return [];
+
+  const tailIndices: number[] = [];
+  const prevIndex = new Int32Array(candidates.length).fill(-1);
+  for (let k = 0; k < candidates.length; k += 1) {
+    const target = candidates[k]!.newIdx;
+    let lo = 0;
+    let hi = tailIndices.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (candidates[tailIndices[mid]!]!.newIdx < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0) prevIndex[k] = tailIndices[lo - 1]!;
+    tailIndices[lo] = k;
+  }
+
+  const anchors: PatienceAnchor[] = [];
+  let cursor = tailIndices.length > 0 ? tailIndices[tailIndices.length - 1]! : -1;
+  while (cursor >= 0) {
+    anchors.push(candidates[cursor]!);
+    cursor = prevIndex[cursor]!;
+  }
+  anchors.reverse();
+  return anchors;
+}
+
+interface DiffAccumulator {
+  readonly ops: DiffOp[];
+  truncated: boolean;
+  extraAdditions: number;
+  extraDeletions: number;
+}
+
+function appendMiddleDiff(
+  rawOld: ReadonlyArray<string>,
+  rawNew: ReadonlyArray<string>,
+  maxSyntheticDiffLines: number,
+  acc: DiffAccumulator,
+  depth: number,
+  allowSuffixStrip: boolean,
+): void {
+  let prefix = 0;
+  const minLen = Math.min(rawOld.length, rawNew.length);
+  while (prefix < minLen && rawOld[prefix] === rawNew[prefix]) {
+    prefix += 1;
+  }
+
+  let suffix = 0;
+  if (allowSuffixStrip) {
+    while (
+      suffix < minLen - prefix &&
+      rawOld[rawOld.length - 1 - suffix] === rawNew[rawNew.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+  }
+
+  for (let i = 0; i < prefix; i += 1) {
+    acc.ops.push({ kind: "keep", line: rawOld[i]! });
+  }
+
+  const midOld = rawOld.slice(prefix, rawOld.length - suffix);
+  const midNew = rawNew.slice(prefix, rawNew.length - suffix);
+
+  if (midOld.length === 0) {
+    const kept =
+      midNew.length > maxSyntheticDiffLines
+        ? ((acc.truncated = true), midNew.slice(0, maxSyntheticDiffLines))
+        : midNew;
+    acc.extraAdditions += midNew.length - kept.length;
+    for (const line of kept) acc.ops.push({ kind: "add", line });
+  } else if (midNew.length === 0) {
+    const kept =
+      midOld.length > maxSyntheticDiffLines
+        ? ((acc.truncated = true), midOld.slice(0, maxSyntheticDiffLines))
+        : midOld;
+    acc.extraDeletions += midOld.length - kept.length;
+    for (const line of kept) acc.ops.push({ kind: "del", line });
+  } else if (
+    midOld.length <= maxSyntheticDiffLines &&
+    midNew.length <= maxSyntheticDiffLines &&
+    midOld.length * midNew.length <= MAX_LCS_CELLS
+  ) {
+    const m = midOld.length;
+    const n = midNew.length;
+    const width = n + 1;
+    const dp = new Uint32Array((m + 1) * width);
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const rowOffset = i * width;
+      const nextRowOffset = (i + 1) * width;
+      const oldLine = midOld[i]!;
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (oldLine === midNew[j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1;
+        } else {
+          const down = dp[nextRowOffset + j]!;
+          const right = dp[rowOffset + j + 1]!;
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        acc.ops.push({ kind: "keep", line: midOld[i]! });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * width + j]! >= dp[i * width + (j + 1)]!) {
+        acc.ops.push({ kind: "del", line: midOld[i]! });
+        i += 1;
+      } else {
+        acc.ops.push({ kind: "add", line: midNew[j]! });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      acc.ops.push({ kind: "del", line: midOld[i]! });
+      i += 1;
+    }
+    while (j < n) {
+      acc.ops.push({ kind: "add", line: midNew[j]! });
+      j += 1;
+    }
+  } else {
+    const anchors = depth < MAX_PATIENCE_DEPTH ? findUniqueAnchors(midOld, midNew) : [];
+    if (anchors.length > 0) {
+      let oldCursor = 0;
+      let newCursor = 0;
+      for (const anchor of anchors) {
+        if (anchor.oldIdx > oldCursor || anchor.newIdx > newCursor) {
+          appendMiddleDiff(
+            midOld.slice(oldCursor, anchor.oldIdx),
+            midNew.slice(newCursor, anchor.newIdx),
+            maxSyntheticDiffLines,
+            acc,
+            depth + 1,
+            true,
+          );
+        }
+        acc.ops.push({ kind: "keep", line: midOld[anchor.oldIdx]! });
+        oldCursor = anchor.oldIdx + 1;
+        newCursor = anchor.newIdx + 1;
+      }
+      if (oldCursor < midOld.length || newCursor < midNew.length) {
+        appendMiddleDiff(
+          midOld.slice(oldCursor),
+          midNew.slice(newCursor),
+          maxSyntheticDiffLines,
+          acc,
+          depth + 1,
+          allowSuffixStrip,
+        );
+      }
+    } else {
+      const keptOld =
+        midOld.length > maxSyntheticDiffLines
+          ? ((acc.truncated = true), midOld.slice(0, maxSyntheticDiffLines))
+          : midOld;
+      const keptNew =
+        midNew.length > maxSyntheticDiffLines
+          ? ((acc.truncated = true), midNew.slice(0, maxSyntheticDiffLines))
+          : midNew;
+      acc.extraDeletions += midOld.length - keptOld.length;
+      acc.extraAdditions += midNew.length - keptNew.length;
+      for (const line of keptOld) acc.ops.push({ kind: "del", line });
+      for (const line of keptNew) acc.ops.push({ kind: "add", line });
+    }
+  }
+
+  const trailingStart = rawOld.length - suffix;
+  for (let i = trailingStart; i < rawOld.length; i += 1) {
+    acc.ops.push({ kind: "keep", line: rawOld[i]! });
+  }
+}
+
 /**
  * Computes line-level diff ops after stripping common prefix/suffix first so
  * full-file ACP edits past line 600 still produce exact minimal hunks with
- * accurate line offsets, while bounding the rendered middle region and
- * preserving exact total addition/deletion counts for large edits.
+ * accurate line offsets, while using Patience unique-line anchoring for wide
+ * multi-hunk edits so unchanged middle spans are never miscounted as `+N -N`.
  */
 function diffBoundedLines(
   oldLines: ReadonlyArray<string>,
@@ -68,7 +286,8 @@ function diffBoundedLines(
   let suffix = 0;
   // When either side was truncated at MAX_FULL_FILE_SPLIT_LINES, trailing
   // elements are not the real end of the file so skip suffix stripping.
-  if (omittedOldLines === 0 && omittedNewLines === 0) {
+  const allowSuffixStrip = omittedOldLines === 0 && omittedNewLines === 0;
+  if (allowSuffixStrip) {
     while (
       suffix < minLen - prefix &&
       oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
@@ -94,88 +313,32 @@ function diffBoundedLines(
     };
   }
 
-  let truncated = omittedOldLines > 0 || omittedNewLines > 0;
-  const midOld =
-    rawMidOld.length > maxSyntheticDiffLines
-      ? ((truncated = true), rawMidOld.slice(0, maxSyntheticDiffLines))
-      : rawMidOld;
-  const midNew =
-    rawMidNew.length > maxSyntheticDiffLines
-      ? ((truncated = true), rawMidNew.slice(0, maxSyntheticDiffLines))
-      : rawMidNew;
-  const extraDeletions = rawMidOld.length - midOld.length + omittedOldLines;
-  const extraAdditions = rawMidNew.length - midNew.length + omittedNewLines;
-
   const leadingContextStart = Math.max(0, prefix - CONTEXT_LINES);
   const trailingContextCount = Math.min(suffix, CONTEXT_LINES);
   const trailingContextStart = oldLines.length - suffix;
 
-  const ops: DiffOp[] = [];
+  const acc: DiffAccumulator = {
+    ops: [],
+    truncated: omittedOldLines > 0 || omittedNewLines > 0,
+    extraAdditions: omittedNewLines,
+    extraDeletions: omittedOldLines,
+  };
   for (let i = leadingContextStart; i < prefix; i += 1) {
-    ops.push({ kind: "keep", line: oldLines[i]! });
+    acc.ops.push({ kind: "keep", line: oldLines[i]! });
   }
 
-  if (midOld.length === 0) {
-    for (const line of midNew) ops.push({ kind: "add", line });
-  } else if (midNew.length === 0) {
-    for (const line of midOld) ops.push({ kind: "del", line });
-  } else if (midOld.length * midNew.length <= MAX_LCS_CELLS) {
-    const m = midOld.length;
-    const n = midNew.length;
-    const width = n + 1;
-    const dp = new Uint32Array((m + 1) * width);
-    for (let i = m - 1; i >= 0; i -= 1) {
-      const rowOffset = i * width;
-      const nextRowOffset = (i + 1) * width;
-      const oldLine = midOld[i]!;
-      for (let j = n - 1; j >= 0; j -= 1) {
-        if (oldLine === midNew[j]) {
-          dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1;
-        } else {
-          const down = dp[nextRowOffset + j]!;
-          const right = dp[rowOffset + j + 1]!;
-          dp[rowOffset + j] = down >= right ? down : right;
-        }
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (midOld[i] === midNew[j]) {
-        ops.push({ kind: "keep", line: midOld[i]! });
-        i += 1;
-        j += 1;
-      } else if (dp[(i + 1) * width + j]! >= dp[i * width + (j + 1)]!) {
-        ops.push({ kind: "del", line: midOld[i]! });
-        i += 1;
-      } else {
-        ops.push({ kind: "add", line: midNew[j]! });
-        j += 1;
-      }
-    }
-    while (i < m) {
-      ops.push({ kind: "del", line: midOld[i]! });
-      i += 1;
-    }
-    while (j < n) {
-      ops.push({ kind: "add", line: midNew[j]! });
-      j += 1;
-    }
-  } else {
-    for (const line of midOld) ops.push({ kind: "del", line });
-    for (const line of midNew) ops.push({ kind: "add", line });
-  }
+  appendMiddleDiff(rawMidOld, rawMidNew, maxSyntheticDiffLines, acc, 0, allowSuffixStrip);
 
   for (let i = trailingContextStart; i < trailingContextStart + trailingContextCount; i += 1) {
-    ops.push({ kind: "keep", line: oldLines[i]! });
+    acc.ops.push({ kind: "keep", line: oldLines[i]! });
   }
 
   return {
-    ops,
+    ops: acc.ops,
     startLineOffset: baseLineOffset + leadingContextStart,
-    truncated,
-    extraAdditions,
-    extraDeletions,
+    truncated: acc.truncated,
+    extraAdditions: acc.extraAdditions,
+    extraDeletions: acc.extraDeletions,
   };
 }
 

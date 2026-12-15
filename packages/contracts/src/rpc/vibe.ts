@@ -20,6 +20,8 @@ import {
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  VibeItemAttestInput,
+  VibeItemAttestResult,
   DurableJobInput,
   DurableJobSnapshot,
   VibeItemDetailResult,
@@ -132,6 +134,17 @@ export const WsVibeItemRequeueRpc = Rpc.make(WS_METHODS.vibeItemRequeue, {
 export const WsVibeItemAcceptRpc = Rpc.make(WS_METHODS.vibeItemAccept, {
   payload: VibeItemAcceptInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+/**
+ * The owner attests one `[owner]` acceptance criterion with a note on what they
+ * ran and saw. Once every owner criterion is attested for the reviewed commit,
+ * the item continues from its passed review.
+ */
+export const WsVibeItemAttestRpc = Rpc.make(WS_METHODS.vibeItemAttest, {
+  payload: VibeItemAttestInput,
+  success: VibeItemAttestResult,
   error: VibeRpcError,
 });
 

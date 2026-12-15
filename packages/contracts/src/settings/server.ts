@@ -189,6 +189,12 @@ export const ServerSettings = Schema.Struct({
    */
   passkeyApprovalRequired: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   keepVibeWorktrees: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Optional secondary directory (for example on an external APFS, ext4, or NTFS drive)
+   * used for new Vibe worktrees when primary worktree volume headroom is low.
+   * Leave empty to use only the default worktrees directory.
+   */
+  backupWorktreesDir: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   automaticStorageCleanupEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -379,6 +385,7 @@ export const ServerSettingsPatch = Schema.Struct({
   remoteElevationApproval: Schema.optionalKey(Schema.Boolean),
   passkeyApprovalRequired: Schema.optionalKey(Schema.Boolean),
   keepVibeWorktrees: Schema.optionalKey(Schema.Boolean),
+  backupWorktreesDir: Schema.optionalKey(TrimmedString),
   automaticStorageCleanupEnabled: Schema.optionalKey(Schema.Boolean),
   attachmentRetentionHours: Schema.optionalKey(AttachmentRetentionHours),
   autoCompactionThresholdPercentage: Schema.optionalKey(AutoCompactionThresholdPercentage),

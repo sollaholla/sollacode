@@ -272,6 +272,7 @@ export const WS_METHODS = {
   vibeItemRetry: "vibe.item.retry",
   vibeItemRequeue: "vibe.item.requeue",
   vibeItemAccept: "vibe.item.accept",
+  vibeItemAttest: "vibe.item.attest",
   vibeItemStart: "vibe.item.start",
   vibeItemImages: "vibe.item.images",
   vibeDurableJobs: "vibe.durableJobs",

@@ -413,7 +413,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     return yield* new VibeToolError({
       threadId,
       detail:
-        "Vibe worker chats cannot manage the board workflow, accept items, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
     });
   }
 
@@ -702,6 +702,31 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ? `Accepted "${item.title}" (${item.status}). ${holdNote}`
           : `Accepted "${item.title}" (${item.status}).`,
         item,
+      };
+    }
+    case "attest_criterion": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (!input.attestCriterion || !input.attestNote) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "attest_criterion needs attestCriterion (for example C3) and the owner's attestNote.",
+        });
+      }
+      const result = yield* boards
+        .attestCriterion(
+          { itemId, criterion: input.attestCriterion, note: input.attestNote },
+          `Owner via chat ${threadId}`,
+          threadId,
+        )
+        .pipe(Effect.mapError(mapErr));
+      const waiting = result.ownerCriteria.filter((entry) => entry.attestation === null);
+      return {
+        action: input.action,
+        detail: waiting.length
+          ? `Attested ${input.attestCriterion} on "${result.item.title}". Still waiting on ${waiting.map((entry) => entry.criterion).join(", ")}.`
+          : `Attested ${input.attestCriterion}. Every owner criterion on "${result.item.title}" is attested; it continues from its passed review.`,
+        item: result.item,
       };
     }
     case "update_board": {

@@ -163,6 +163,11 @@ describe("RPC authorization scopes", () => {
     expect(serverSettingsPatchRequiresTerminalScope({ agentModeAnswers: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ agentModeAutoShip: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ startChatsInAgentMode: true })).toBe(true);
+    expect(
+      serverSettingsPatchRequiresTerminalScope({
+        backupWorktreesDir: "/Volumes/ExternalSSD/solla-worktrees",
+      }),
+    ).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ threadModelPolicies: {} })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ archivedThreadAutoDelete: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ attachmentRetentionHours: 24 })).toBe(true);

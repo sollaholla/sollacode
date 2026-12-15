@@ -2903,8 +2903,10 @@ describe("VibeItemDetailPanel review cards", () => {
         ),
       ).toBe(true);
 
-      // Round 1 (summary-only, no grades): expandable, collapsed initially, shows summary when toggled.
+      // Round 1 (summary-only, no grades): expandable, collapsed initially, shows interrupted label and summary when toggled.
       const summaryOnlyCard = cards[1]!;
+      expect(summaryOnlyCard.textContent).toContain("Round 1 · interrupted (not counted)");
+      expect(summaryOnlyCard.textContent).not.toContain("· invalid");
       const summaryToggle =
         summaryOnlyCard.querySelector<HTMLButtonElement>("button[aria-expanded]");
       expect(summaryToggle?.getAttribute("aria-expanded")).toBe("false");

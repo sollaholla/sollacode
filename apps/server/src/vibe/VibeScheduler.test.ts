@@ -238,12 +238,14 @@ const gitLayer = (real: boolean, worktreesDir?: string, beforeStatus?: Effect.Ef
       }),
     createWorktree: (input) =>
       Effect.sync(() => {
-        const path = NodePath.join(
-          worktreesDir
-            ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
-            : NodePath.dirname(input.cwd),
-          `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
-        );
+        const path =
+          input.path ??
+          NodePath.join(
+            worktreesDir
+              ? NodePath.join(worktreesDir, NodePath.basename(input.cwd))
+              : NodePath.dirname(input.cwd),
+            `${worktreesDir ? "" : "wt-"}${String(input.newRefName).replace(/\//gu, "-")}`,
+          );
         const result = runGit(input.cwd, [
           "worktree",
           "add",
@@ -15966,5 +15968,509 @@ describe("review loop stops", () => {
         assert.strictEqual(afterDeploy.keptWorktreeCount, 1);
       }).pipe(Effect.provide(makeLayer(world)));
     },
+  );
+
+  it.effect(
+    "manages, inspects, and cleans up worktrees and orphans located under backupWorktreesDir",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-backup-wt-")),
+      );
+      const repo = NodePath.join(scratch, "acme");
+      const stateDir = NodePath.join(scratch, "state");
+      const primaryWorktreesDir = NodePath.join(scratch, "primary-worktrees");
+      const backupWorktreesDir = NodePath.join(scratch, "backup-worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(stateDir, { recursive: true });
+      NodeFS.mkdirSync(primaryWorktreesDir, { recursive: true });
+      NodeFS.mkdirSync(backupWorktreesDir, { recursive: true });
+
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "hello\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir: NodePath.join(stateDir, "attachments"),
+        worktreesDir: primaryWorktreesDir,
+        stateDir,
+        baseDir: scratch,
+      } as never);
+      const testSettings = Layer.mock(ServerSettingsService)({
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          backupWorktreesDir,
+        }),
+      });
+      const layer = makeLayer(world, { realGit: true, worktreesDir: primaryWorktreesDir }).pipe(
+        Layer.provideMerge(testServerConfig),
+        Layer.provideMerge(testSettings),
+      );
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Backup drive worktree",
+          description: "Lives on backupWorktreesDir and should clean up cleanly.",
+        });
+        const branch = `vibe/backup-drive-worktree-${item.itemId.slice(0, 8)}`;
+        const backupCheckout = NodePath.join(
+          backupWorktreesDir,
+          "acme",
+          branch.replaceAll("/", "-"),
+        );
+        NodeFS.mkdirSync(NodePath.dirname(backupCheckout), { recursive: true });
+        git(repo, "worktree", "add", "-b", branch, backupCheckout, "main");
+        const headSha = git(repo, "rev-parse", "main");
+        const saved = Option.getOrThrow(yield* store.getItem(item.itemId));
+        yield* store.saveItem({
+          ...saved,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch,
+          baseBranch: "main",
+          worktreePath: backupCheckout,
+          mergedCommit: headSha,
+          completedAt: "2026-12-10T12:00:00.000Z",
+        });
+
+        // Also place a clean orphan directory in backupWorktreesDir to prove orphan scanning covers both roots.
+        const backupOrphan = NodePath.join(backupWorktreesDir, "acme", "vibe-stale-empty-12345678");
+        NodeFS.mkdirSync(backupOrphan, { recursive: true });
+
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.keptWorktreeCount, 2);
+
+        const dry = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dry.cleanRemovableCount, 2);
+
+        const cleaned = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(cleaned.removedWorktrees, 2);
+        assert.isFalse(NodeFS.existsSync(backupCheckout));
+        assert.isFalse(NodeFS.existsSync(backupOrphan));
+      }).pipe(
+        Effect.provide(layer),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "defaults new boards to 10 maxReviewRounds and preserves reviewRoundLimit when a priority merge blocker preempts an active review",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.board.maxReviewRounds, 10);
+
+        const blocker = yield* boards.createItem({
+          projectId,
+          title: "Merge blocker item",
+          description: "Needs rebase first.",
+        });
+        const peer = yield* boards.createItem({
+          projectId,
+          title: "Peer item in review",
+          description: "Should not lose a review round when preempted.",
+        });
+        const blockerRecord = Option.getOrThrow(yield* store.getItem(blocker.itemId));
+        const releaseThreadId = ThreadId.make(`vibe-release:${blocker.itemId}:1`);
+        yield* store.saveItem({
+          ...blockerRecord,
+          status: "merging",
+          releaseThreadId,
+        });
+        const peerRecord = Option.getOrThrow(yield* store.getItem(peer.itemId));
+        const reviewId = VibeReviewId.make("rev-preempted-1");
+        yield* store.insertReview({
+          reviewId,
+          itemId: peer.itemId,
+          round: 2,
+          status: "running",
+          reviewerThreadId: ThreadId.make(`vibe-review:${peer.itemId}`),
+          promptMessageId: MessageId.make("msg-rev-preempted"),
+          promptDispatchedAt: "2026-12-10T12:00:00.000Z",
+          promptAttempts: 1,
+          nudgedAt: null,
+          targetGrade: "A+",
+          grades: [],
+          summary: null,
+          reviewedCommit: null,
+          workspaceFingerprint: null,
+          evidence: null,
+          createdAt: "2026-12-10T12:00:00.000Z",
+          completedAt: null,
+        });
+        yield* store.saveItem({
+          ...peerRecord,
+          status: "reviewing",
+          reviewRound: 2,
+          reviewRoundLimit: 10,
+          activeReviewId: reviewId,
+        });
+
+        yield* boards.submitReleaseDecision({
+          threadId: releaseThreadId,
+          verdict: "request_changes",
+          summary: "Branch has merge conflicts with main.",
+          blocker: true,
+        });
+
+        const pausedPeer = Option.getOrThrow(yield* store.getItem(peer.itemId));
+        assert.strictEqual(pausedPeer.status, "queued");
+        assert.strictEqual(pausedPeer.reviewRoundLimit, 11);
+        const abandonedReview = Option.getOrThrow(yield* store.getReview(reviewId));
+        assert.strictEqual(abandonedReview.status, "invalid");
+        assert.include(abandonedReview.summary ?? "", "Merge blocker item");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+});
+
+describe("owner-attested criteria", () => {
+  const ownerBrief = [
+    "## Acceptance",
+    "- [inspection] Inspect the loader source",
+    "- [owner] The level renders correctly in the engine on a GPU machine",
+    "- [owner-attested] Frame pacing feels right on the target hardware",
+  ].join("\n");
+
+  const withOwnerRepo = <A, E, R>(run: (world: World, repo: string) => Effect.Effect<A, E, R>) => {
+    const world = newWorld();
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-owner-"));
+    const repo = NodePath.join(scratch, "repo");
+    makeRepository(repo);
+    world.workspaceRoot = repo;
+    return run(world, repo).pipe(
+      Effect.provide(makeLayer(world, { realGit: true })),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  };
+
+  /** The Builder's commit in the item's worktree. */
+  const commitWork = (worktree: string, content: string) => {
+    NodeFS.writeFileSync(NodePath.join(worktree, "app.txt"), content);
+    for (const args of [
+      ["add", "."],
+      ["commit", "-m", content],
+    ]) {
+      const result = runGit(worktree, args);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+    }
+    return runGit(worktree, ["rev-parse", "HEAD"]).stdout.trim();
+  };
+
+  /** A passing review that leaves the owner criteria out, as the reviewer is told to. */
+  const passWithoutOwnerChecks = (
+    world: World,
+    review: { readonly reviewerThreadId: ThreadId; readonly promptMessageId: string },
+  ) =>
+    Effect.gen(function* () {
+      const evidence = yield* passingEvidence(review.reviewerThreadId);
+      yield* (yield* VibeBoards).submitReview({
+        threadId: review.reviewerThreadId,
+        grades: passingGrades,
+        evidence: { ...evidence, checks: evidence.checks.filter((c) => c.criterion === "C1") },
+        summary: "C2 and C3 await owner attestation.",
+      });
+      yield* settleTurn(world, {
+        threadId: review.reviewerThreadId,
+        messageId: review.promptMessageId,
+        state: "completed",
+      });
+      yield* drainSettled;
+    });
+
+  const startOwnerItem = (world: World) =>
+    Effect.gen(function* () {
+      const item = yield* startItem(world, "Fix level streaming");
+      yield* (yield* VibeStore).saveItem({
+        ...(yield* getItem(item.itemId)),
+        description: ownerBrief,
+      });
+      assert.ok(item.worktreePath);
+      return { ...item, worktreePath: item.worktreePath };
+    });
+
+  const reviewsOf = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const reviews = yield* (yield* VibeStore).listItemReviews(itemId);
+      return reviews.map((review) => [review.round, review.status] as const);
+    });
+
+  it.effect("goes to Needs you once after a single passing review and starts no other round", () =>
+    withOwnerRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        const item = yield* startOwnerItem(world);
+        const commitX = commitWork(item.worktreePath, "streamed");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const starts = turnStarts(world).length;
+
+        // Citing a check against an owner criterion is refused at submission, with the reason.
+        const evidence = yield* passingEvidence(review.reviewerThreadId);
+        const refused = yield* boards
+          .submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            evidence,
+            summary: "Checked everything.",
+          })
+          .pipe(Effect.flip);
+        assert.include(
+          refused.message,
+          "C2 is an [owner] criterion. Only the owner can attest it, so a reviewer check cannot satisfy it",
+        );
+        assert.include(refused.message, "C3 is an [owner] criterion");
+
+        yield* passWithoutOwnerChecks(world, review);
+        const parked = yield* getItem(item.itemId);
+        assert.strictEqual(parked.status, "needs-you");
+        assert.strictEqual(parked.attention?.kind, "owner-attestation");
+        assert.include(parked.attention?.message ?? "", "C2 ([owner] The level renders");
+        assert.include(parked.attention?.message ?? "", "C3 ([owner-attested] Frame pacing");
+        assert.isNull(parked.activeReviewId);
+
+        // The loop leaves it there: no Builder prompt, no second review.
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* drainSettled;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "needs-you");
+        assert.strictEqual(turnStarts(world).length, starts);
+        assert.deepStrictEqual(yield* reviewsOf(item.itemId), [[1, "passed"]]);
+
+        const detail = yield* boards.itemDetail(item.itemId);
+        assert.deepStrictEqual(
+          detail.ownerCriteria?.map((entry) => [entry.criterion, entry.attestation]),
+          [
+            ["C2", null],
+            ["C3", null],
+          ],
+        );
+
+        // Vibe role chats cannot attest, even through the board service.
+        const fromWorker = yield* boards
+          .attestCriterion(
+            { itemId: item.itemId, criterion: "C2", note: "Looks fine to me." },
+            "Builder",
+            parked.workerThreadId!,
+          )
+          .pipe(Effect.flip);
+        assert.include(fromWorker.message, "cannot attest owner criteria");
+        const fromReviewer = yield* boards
+          .attestCriterion(
+            { itemId: item.itemId, criterion: "C2", note: "Looks fine to me." },
+            "Reviewer",
+            review.reviewerThreadId,
+          )
+          .pipe(Effect.flip);
+        assert.include(fromReviewer.message, "cannot attest owner criteria");
+        // Only owner criteria take an attestation.
+        const notOwner = yield* boards
+          .attestCriterion({ itemId: item.itemId, criterion: "C1", note: "Read it." }, "Owner")
+          .pipe(Effect.flip);
+        assert.include(notOwner.message, "C1 is not an [owner] criterion");
+
+        const first = yield* boards.attestCriterion(
+          { itemId: item.itemId, criterion: "C2", note: "Ran the level on my GPU box; no holes." },
+          "Owner (Studio Mac, session 1234abcd)",
+        );
+        assert.strictEqual(first.item.status, "needs-you");
+        assert.strictEqual(first.ownerCriteria[0]?.attestation?.commit, commitX);
+        assert.isNull(first.ownerCriteria[1]?.attestation ?? null);
+        const twice = yield* boards
+          .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Again." }, "Owner")
+          .pipe(Effect.flip);
+        assert.include(twice.message, "already attested");
+
+        const last = yield* boards.attestCriterion(
+          { itemId: item.itemId, criterion: "C3", note: "Played 10 minutes at 60 fps on target." },
+          "Owner (Studio Mac, session 1234abcd)",
+        );
+        assert.strictEqual(last.item.status, "reviewing");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.ok(done.mergedCommit);
+        assert.strictEqual(turnStarts(world).length, starts, "no Builder or Review round ran");
+
+        const [saved] = yield* (yield* VibeStore).listItemReviews(item.itemId);
+        assert.deepStrictEqual(
+          saved?.evidence?.ownerAttestations?.map((entry) => [
+            entry.criterion,
+            entry.commit,
+            entry.attestedBy,
+            entry.note,
+          ]),
+          [
+            [
+              "C2",
+              commitX,
+              "Owner (Studio Mac, session 1234abcd)",
+              "Ran the level on my GPU box; no holes.",
+            ],
+            [
+              "C3",
+              commitX,
+              "Owner (Studio Mac, session 1234abcd)",
+              "Played 10 minutes at 60 fps on target.",
+            ],
+          ],
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps an attestation on the same commit and clears it on a new Builder commit", () =>
+    withOwnerRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        const item = yield* startOwnerItem(world);
+        const commitX = commitWork(item.worktreePath, "streamed");
+        yield* passWithoutOwnerChecks(world, yield* handInAndOpenReview(world, item.itemId));
+        yield* boards.attestCriterion(
+          { itemId: item.itemId, criterion: "C2", note: "Renders on my GPU box." },
+          "Owner",
+        );
+
+        // The owner sends it back. The Builder hands in without a new commit:
+        // the round-2 review is on X again, so C2 stays attested.
+        yield* boards.retryItem(item.itemId, "front");
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const resumed = yield* getItem(item.itemId);
+        assert.include(resumed.resumeNote ?? lastTurnStart(world).message.text, "[owner] criteria");
+        yield* passWithoutOwnerChecks(world, yield* handInAndOpenReview(world, item.itemId));
+        const sameCommit = yield* boards.itemDetail(item.itemId);
+        assert.strictEqual((yield* getItem(item.itemId)).attention?.kind, "owner-attestation");
+        assert.deepStrictEqual(
+          sameCommit.ownerCriteria?.map((entry) => [entry.criterion, entry.attestation?.commit]),
+          [
+            ["C2", commitX],
+            ["C3", undefined],
+          ],
+        );
+
+        // A new Builder commit Y clears it: both criteria need the owner again.
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const commitY = commitWork(item.worktreePath, "streamed faster");
+        assert.notStrictEqual(commitY, commitX);
+        yield* passWithoutOwnerChecks(world, yield* handInAndOpenReview(world, item.itemId));
+        const parked = yield* getItem(item.itemId);
+        assert.strictEqual(parked.attention?.kind, "owner-attestation");
+        assert.include(parked.attention?.message ?? "", "C2 (");
+        const cleared = yield* boards.itemDetail(item.itemId);
+        assert.deepStrictEqual(
+          cleared.ownerCriteria?.map((entry) => entry.attestation),
+          [null, null],
+        );
+        assert.deepStrictEqual(yield* reviewsOf(item.itemId), [
+          [1, "passed"],
+          [2, "passed"],
+          [3, "passed"],
+        ]);
+
+        // An attestation is refused once the checkout moves past the reviewed commit.
+        commitWork(item.worktreePath, "unreviewed edit");
+        const moved = yield* boards
+          .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+          .pipe(Effect.flip);
+        assert.include(moved.message, `no longer the reviewed revision ${commitY.slice(0, 12)}`);
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps owner-attestation parked when the Builder chat is active and refuses dirty worktree edits",
+    () =>
+      withOwnerRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+          const item = yield* startOwnerItem(world);
+          const commitX = commitWork(item.worktreePath, "streamed");
+          yield* passWithoutOwnerChecks(world, yield* handInAndOpenReview(world, item.itemId));
+          const parked = yield* getItem(item.itemId);
+          assert.strictEqual(parked.status, "needs-you");
+          assert.strictEqual(parked.attention?.kind, "owner-attestation");
+          assert.ok(parked.workerThreadId);
+          const starts = turnStarts(world).length;
+
+          // An active Builder turn (for example, the owner asking how to launch the manual check)
+          // must not clear owner-attestation or kick off another Builder/Review round.
+          resumeBuilderChat(world, parked.workerThreadId);
+          const scheduler = yield* VibeScheduler;
+          yield* scheduler.drain;
+          yield* drainSettled;
+          const stillParked = yield* getItem(item.itemId);
+          assert.strictEqual(stillParked.status, "needs-you");
+          assert.strictEqual(stillParked.attention?.kind, "owner-attestation");
+          assert.strictEqual(turnStarts(world).length, starts);
+          assert.deepStrictEqual(yield* reviewsOf(item.itemId), [[1, "passed"]]);
+
+          // Uncommitted tracked, staged, or untracked edits on the reviewed HEAD diverge from
+          // the reviewed snapshot and must be refused without saving an attestation.
+          const trackedPath = NodePath.join(item.worktreePath, "app.txt");
+          NodeFS.writeFileSync(trackedPath, "dirty tracked edit");
+          const dirtyTracked = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyTracked.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          assert.strictEqual(runGit(item.worktreePath, ["add", "app.txt"]).exitCode, 0);
+          const dirtyStaged = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyStaged.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          assert.strictEqual(runGit(item.worktreePath, ["reset", "--hard", "HEAD"]).exitCode, 0);
+          const untrackedPath = NodePath.join(item.worktreePath, "stray.tmp");
+          NodeFS.writeFileSync(untrackedPath, "untracked");
+          const dirtyUntracked = yield* boards
+            .attestCriterion({ itemId: item.itemId, criterion: "C2", note: "Renders." }, "Owner")
+            .pipe(Effect.flip);
+          assert.include(
+            dirtyUntracked.message,
+            `no longer the reviewed revision ${commitX.slice(0, 12)}`,
+          );
+
+          // Restoring the clean reviewed snapshot allows attestation to proceed cleanly.
+          NodeFS.unlinkSync(untrackedPath);
+          const ok = yield* boards.attestCriterion(
+            { itemId: item.itemId, criterion: "C2", note: "Verified on clean checkout." },
+            "Owner",
+          );
+          assert.strictEqual(ok.ownerCriteria[0]?.attestation?.commit, commitX);
+        }),
+      ),
   );
 });

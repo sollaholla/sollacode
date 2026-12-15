@@ -4,8 +4,15 @@ import { VibeSubmitReviewInput } from "../mcp/toolkits/vibe/types.ts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import * as attestedCi from "./attestedCi.ts";
 import {
+  attachCi,
   attestedCiAvailableFor,
+  carriedOwnerAttestations,
   classifyVerificationOnlyFailure,
+  outstandingOwnerCriteria,
+  ownerAttestationMessage,
+  ownerCriteriaStatus,
+  ownerCriterionCitations,
+  ownerCriterionDigest,
   VERIFICATION_ONLY_TAG,
   evidencePrompt,
   releaseBlockers,
@@ -902,5 +909,248 @@ describe("verification-only findings as reviewers write them", () => {
     } finally {
       read.mockRestore();
     }
+  });
+});
+
+const decodeSubmitReview = Schema.decodeUnknownSync(VibeSubmitReviewInput);
+
+describe("owner-attested criteria", () => {
+  const brief = {
+    title: "Ship the level streaming fix",
+    description: [
+      "## Acceptance",
+      "- [execution] Unit tests pass",
+      "- [inspection] Read the loader source",
+      "- [owner] The level renders correctly in the engine on a GPU machine",
+    ].join("\n"),
+  };
+  const receiptId = "0123456789abcdef0123456789abcdef";
+  const gateWith = (criteria: ReadonlyArray<string>): RunnerGate => ({
+    provenReceipts: new Map([[receiptId, { commandId: "unit-tests", adHoc: false, criteria }]]),
+    blockers: [],
+  });
+  const proven = gateWith(["C1"]);
+  const testing = [{ discipline: "Testing", grade: "A+" as const, findings: "" }];
+  const runnerCheck = {
+    criterion: "C1",
+    source: "runner" as const,
+    kind: "execution" as const,
+    status: "passed" as const,
+    steps: "vibe_verification run unit-tests",
+    result: "Ran 12 tests, OK",
+    artifact: `receipt:${receiptId}`,
+  };
+  const inspectionCheck = {
+    criterion: "C2",
+    source: "reviewer" as const,
+    kind: "inspection" as const,
+    status: "passed" as const,
+    steps: "Read src/loader.ts",
+    result: "Streams chunks in order",
+    artifact: "src/loader.ts:12",
+  };
+  const review = (extra: Partial<VibeReviewEvidence> = {}, commit = round.reviewedCommit) => {
+    const reviewed = { ...round, reviewedCommit: commit, grades: testing };
+    return {
+      ...reviewed,
+      evidence: {
+        revision: reviewRevision(brief, reviewed),
+        checks: [runnerCheck, inspectionCheck],
+        ...extra,
+      },
+    };
+  };
+  const attestation = (commit: string, text = reviewCriteria(brief)[2]!.text) => ({
+    criterion: "C3",
+    textSha256: ownerCriterionDigest(text),
+    commit,
+    attestedBy: "Owner (Studio Mac, session 1234abcd)",
+    attestedAt: "2026-12-14T10:00:00.000Z",
+    note: "Ran the level on my GPU machine; it renders with no missing chunks.",
+  });
+
+  it("classifies only the explicit [owner] and [owner-attested] markers as owner", () => {
+    const kinds = (lines: string[]) =>
+      reviewCriteria({ title: "Brief", description: ["## Acceptance", ...lines].join("\n") }).map(
+        (criterion) => criterion.required,
+      );
+    expect(
+      kinds([
+        "- [owner] The level renders in the engine",
+        "- [Owner-Attested] Frame pacing feels right on hardware",
+        "- [OWNER] [execution] Visual check of the boss fight",
+        "- [execution] [owner] Visual check with combined leading markers",
+        "- [inspection] [owner-attested] Visual check overrides leading inspection tag",
+        "- [owner]: Colon-delimited marker on the criterion line",
+      ]),
+    ).toEqual(["owner", "owner", "owner", "owner", "owner", "owner"]);
+    // Wording alone or quoting `[owner]` in prose never makes a criterion the owner's.
+    expect(
+      kinds([
+        "- The owner verifies the level renders in the engine",
+        "- Owner-attested: the level renders",
+        "- owner attestation of the boss fight",
+        "- [inspection] Read the owner guide",
+        "- [execution] `reviewCriteria` classifies `[owner]` and `[owner-attested]` lines as `owner`, and never infers `owner` from wording alone.",
+        "- [inspection] Inspect the `[owner]` section in the documentation",
+        "- [inspection] docs/user/vibe.md explains the `[owner]` marker and the attest flow.",
+        "- [execution] Rejects checks cited against [owner] criteria",
+        "- Verify `[owner]` handling in unit tests",
+      ]),
+    ).toEqual([
+      "execution",
+      "execution",
+      "execution",
+      "inspection",
+      "execution",
+      "inspection",
+      "execution",
+      "execution",
+      "execution",
+    ]);
+    // The marker belongs on the criterion line; a heading does not pass it down.
+    expect(kinds(["### [owner] Visual checks", "- Unit tests pass"])).toEqual(["execution"]);
+  });
+
+  it("lists owner criteria as awaiting attestation and tells the reviewer not to grade them", () => {
+    const prompt = evidencePrompt(brief, round);
+    expect(prompt).toContain(
+      "C3 [awaiting owner attestation] [owner] The level renders correctly in the engine on a GPU machine",
+    );
+    expect(prompt).not.toContain("[requires owner]");
+    expect(prompt).toContain("Do not submit an evidence.checks entry for them");
+    expect(prompt).toContain("Leave them out of every grade, Testing included");
+    expect(evidencePrompt(item, round)).not.toContain("awaiting owner attestation");
+  });
+
+  it("grades the other criteria as usual and leaves the owner criterion outstanding", () => {
+    expect(reviewBlockers(brief, review(), proven)).toEqual([]);
+    expect(outstandingOwnerCriteria(brief, review())).toEqual(["C3"]);
+    // Other criteria are still enforced.
+    expect(
+      reviewBlockers(brief, review({ checks: [inspectionCheck] }), proven).join(" "),
+    ).toContain("C1 has no result");
+    // An owner criterion never lowers the grade gate by itself, but a low grade still blocks.
+    expect(
+      reviewBlockers(
+        brief,
+        { ...review(), grades: [{ discipline: "Testing", grade: "B+", findings: "" }] },
+        proven,
+      ),
+    ).toContain("Discipline grades are missing or below target");
+  });
+
+  it("still reviews an item whose criteria are all owner", () => {
+    const allOwner = {
+      title: "Visual pass",
+      description:
+        "## Acceptance\n- [owner] Looks right in the engine\n- [owner-attested] Audio in sync",
+    };
+    const reviewed = {
+      ...round,
+      grades: testing,
+      evidence: { revision: reviewRevision(allOwner, round), checks: [] },
+    };
+    expect(reviewBlockers(allOwner, reviewed)).toEqual([]);
+    expect(outstandingOwnerCriteria(allOwner, reviewed)).toEqual(["C1", "C2"]);
+    // Attestation never stands in for review: stale or missing evidence and findings still block.
+    expect(reviewBlockers(allOwner, { ...reviewed, evidence: null })).not.toEqual([]);
+    expect(
+      reviewBlockers(allOwner, {
+        ...reviewed,
+        grades: [{ discipline: "Code", grade: "A+", findings: "[Major] Leaks the handle" }],
+      }),
+    ).toContain("Code has unresolved findings");
+  });
+
+  it("rejects a reviewer, runner or attested-CI check cited against an owner criterion", () => {
+    const cited = [
+      { ...inspectionCheck, criterion: "C3" },
+      { ...runnerCheck, criterion: "C3" },
+      { ...runnerCheck, criterion: "C3", source: "attested-ci" as const, artifact: "sha256:x" },
+    ];
+    // Even a runner receipt whose criteria explicitly includes C3 cannot satisfy an [owner] criterion.
+    const c3BoundGate = gateWith(["C1", "C3"]);
+    for (const check of cited) {
+      const withCheck = review({ checks: [runnerCheck, inspectionCheck, check] });
+      const reason = `C3 is an [owner] criterion. Only the owner can attest it, so a ${check.source} check cannot satisfy it`;
+      expect(ownerCriterionCitations(brief, withCheck.evidence)[0]).toContain(reason);
+      // At submission (the review gate) ...
+      for (const gate of [proven, c3BoundGate]) {
+        expect(reviewBlockers(brief, withCheck, gate).join(" ")).toContain(reason);
+        // ... and again at release, even with the owner's own attestation on file.
+        const attested = review({
+          checks: [runnerCheck, inspectionCheck, check],
+          ownerAttestations: [attestation(round.reviewedCommit)],
+        });
+        expect(
+          releaseBlockers(brief, { ...attested, status: "passed" as const }, gate).join(" "),
+        ).toContain(reason);
+      }
+    }
+  });
+
+  it("binds an attestation to the reviewed commit and the criterion's wording", () => {
+    const onX = review({ ownerAttestations: [attestation("abc")] });
+    expect(outstandingOwnerCriteria(brief, onX)).toEqual([]);
+    expect(ownerCriteriaStatus(brief, onX)[0]?.attestation?.note).toContain("GPU machine");
+    // A new Builder commit Y: the same attestation no longer holds.
+    const onY = review({ ownerAttestations: [attestation("abc")] }, "def");
+    expect(outstandingOwnerCriteria(brief, onY)).toEqual(["C3"]);
+    // A reworded criterion needs attesting again.
+    expect(
+      outstandingOwnerCriteria(
+        brief,
+        review({ ownerAttestations: [attestation("abc", "[owner] Something else")] }),
+      ),
+    ).toEqual(["C3"]);
+    // A folder item without Git binds to its checkout fingerprint.
+    const folder = { ...onX, reviewedCommit: null, evidence: { ...onX.evidence } };
+    expect(outstandingOwnerCriteria(brief, folder)).toEqual(["C3"]);
+    expect(
+      outstandingOwnerCriteria(brief, {
+        ...folder,
+        evidence: { ...folder.evidence, ownerAttestations: [attestation("snapshot")] },
+      }),
+    ).toEqual([]);
+    // With no known revision nothing can be attested.
+    expect(outstandingOwnerCriteria(brief, { ...folder, workspaceFingerprint: null })).toEqual([
+      "C3",
+    ]);
+  });
+
+  it("carries attestations from earlier rounds only on the same commit", () => {
+    const earlier = [
+      { evidence: { ...review().evidence, ownerAttestations: [attestation("abc")] } },
+    ];
+    expect(carriedOwnerAttestations(brief, review(), earlier)).toEqual([attestation("abc")]);
+    expect(carriedOwnerAttestations(brief, review({}, "def"), earlier)).toEqual([]);
+  });
+
+  it("never lets a reviewer submission carry an owner attestation", () => {
+    const submitted = { ...review().evidence, ownerAttestations: [attestation("abc")] };
+    expect(attachCi(brief, round, submitted)).not.toHaveProperty("ownerAttestations");
+    const decoded = decodeSubmitReview({
+      grades: testing,
+      summary: "Reviewed",
+      evidence: submitted,
+    });
+    expect(decoded.evidence).not.toHaveProperty("ownerAttestations");
+  });
+
+  it("names the outstanding criteria in the Needs-you message", () => {
+    const message = ownerAttestationMessage(ownerCriteriaStatus(brief, review()));
+    expect(message).toContain(
+      "Review passed. Only owner-attested criteria remain: C3 ([owner] The level renders",
+    );
+    expect(message).toContain("Attest each one from this item");
+    const many = Array.from({ length: 40 }, (_, i) => ({
+      criterion: `C${i + 1}`,
+      text: "x".repeat(200),
+      attestation: null,
+    }));
+    const long = ownerAttestationMessage(many);
+    expect(long.length).toBeLessThanOrEqual(1500);
+    expect(long).toContain("or choose Send back to Builder or Accept as-is.");
   });
 });

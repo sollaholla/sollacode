@@ -10,6 +10,7 @@ import { useState } from "react";
 
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
 import { Button } from "../../ui/button";
+import { DraftInput } from "../../ui/draft-input";
 import {
   NumberField,
   NumberFieldDecrement,
@@ -147,6 +148,33 @@ export function GeneralStorageSection() {
               checked={settings.keepVibeWorktrees}
               onCheckedChange={(checked) => updateSettings({ keepVibeWorktrees: checked })}
               aria-label="Keep Vibe worktrees by default"
+            />
+          }
+        />
+
+        <SettingsRow
+          title="Backup worktrees folder"
+          description="Optional folder on another mounted drive (APFS, ext4, or NTFS — not ExFAT/FAT32) used for new Vibe worktrees when primary disk headroom is low. Leave empty to use only the default folder."
+          resetAction={
+            settings.backupWorktreesDir !== DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir ? (
+              <SettingResetButton
+                label="backup worktrees folder"
+                onClick={() =>
+                  updateSettings({
+                    backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <DraftInput
+              className="w-full sm:w-72"
+              value={settings.backupWorktreesDir}
+              onCommit={(next) => updateSettings({ backupWorktreesDir: next })}
+              placeholder="/Volumes/ExternalSSD/solla-worktrees"
+              spellCheck={false}
+              aria-label="Backup worktrees folder"
             />
           }
         />
