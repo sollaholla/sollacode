@@ -69,7 +69,7 @@ export function ownsProcessSession(thread: string) {
 export function ownedCommand(command: ResolvedSpawnCommand, env: NodeJS.ProcessEnv) {
   const session = sessions.get(env.SOLLA_THREAD_ID ?? "");
   for (const key of Object.keys(env)) {
-    if (/^SOLLA_(?:JOB(?:_FILE|_ARGS)?|GATE_(?:PORT|KEY|GRANT))$/iu.test(key)) delete env[key];
+    if (/^SOLLA_(?:JOB(?:_FILE|_ARGS)?|GATE_(?:PORT|KEY|GRANT)|KEEP)$/iu.test(key)) delete env[key];
   }
   if (!session) return command;
   const { token, gate } = session;

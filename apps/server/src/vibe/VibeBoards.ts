@@ -289,6 +289,9 @@ const ITEM_IMAGES_LIMIT = 200;
 /** Queue positions closer than this are renumbered before inserting between them. */
 const MIN_POSITION_GAP = 1e-6;
 const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
+/** Bound drain-reachable orchestration dispatches and filesystem probes inside VibeBoards. */
+const VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS = 30_000;
+const VIBE_BOARDS_FS_TIMEOUT_MS = 15_000;
 
 const deployFailureReasons = {
   build: "The release build failed.",
@@ -442,9 +445,9 @@ export interface VibeBoardsShape {
   }) => Effect.Effect<void, VibeError>;
 
   readonly snapshot: (projectId: ProjectId) => Effect.Effect<VibeBoardSnapshot, VibeError>;
-  /** Records the scheduler step now running, or `null` between steps. */
-  readonly setSchedulerStep: (step: VibeSchedulerStep | null) => Effect.Effect<void>;
-  /** The running scheduler step once it has outlived `VIBE_SCHEDULER_STALL_MS`, else `null`. */
+  /** Registers a running scheduler step and returns an effect that clears only this registration. */
+  readonly beginSchedulerStep: (step: VibeSchedulerStep) => Effect.Effect<Effect.Effect<void>>;
+  /** The oldest running scheduler step once it has outlived `VIBE_SCHEDULER_STALL_MS`, else `null`. */
   readonly schedulerStall: Effect.Effect<VibeSchedulerStall | null>;
   readonly overview: Effect.Effect<VibeOverview, VibeError>;
   readonly boardStream: (projectId: ProjectId) => Stream.Stream<VibeBoardStreamItem, VibeError>;
@@ -1324,7 +1327,11 @@ export const make = Effect.gen(function* () {
         threadId,
         worktreePath: null,
       })
-      .pipe(Effect.asVoid, Effect.ignoreCause({ log: false }));
+      .pipe(
+        Effect.timeoutOption(Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS)),
+        Effect.asVoid,
+        Effect.ignoreCause({ log: false }),
+      );
   };
 
   const archiveDeletedItemThreads = (
@@ -1552,7 +1559,10 @@ export const make = Effect.gen(function* () {
         if (configured === "invalid") sparseNote = "Invalid owner storage policy.";
         const journal = yield* Effect.tryPromise(() =>
           readJournal(journalPath(stateDir, item.itemId, worktree)),
-        ).pipe(Effect.orElseSucceed(() => "invalid" as const));
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => "invalid" as const),
+        );
         if (options?.recoverOnly && (!journal || journal === "invalid")) return kept;
         // Removal still refuses any index with skip-worktree entries.
         if (journal === "invalid") sparseNote = "Unreadable sparse recovery journal.";
@@ -1611,7 +1621,10 @@ export const make = Effect.gen(function* () {
           () => true,
           () => false,
         ),
-      ).pipe(Effect.orElseSucceed(() => true));
+      ).pipe(
+        Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => true),
+      );
       if (!worktreeExists) {
         yield* git.run(root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
         if ("checkoutId" in item) {
@@ -1717,19 +1730,44 @@ export const make = Effect.gen(function* () {
   const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
   const takeWake = Queue.take(wakeQueue);
 
-  const schedulerStep = yield* Ref.make<VibeSchedulerStep | null>(null);
-  const setSchedulerStep: VibeBoardsShape["setSchedulerStep"] = (step) =>
-    Ref.set(schedulerStep, step);
+  const activeSchedulerSteps = yield* Ref.make(new Map<symbol, VibeSchedulerStep>());
+  const beginSchedulerStep: VibeBoardsShape["beginSchedulerStep"] = (step) =>
+    Effect.sync(() => Symbol("vibe-scheduler-step")).pipe(
+      Effect.flatMap((token) =>
+        Ref.update(activeSchedulerSteps, (steps) => {
+          const next = new Map(steps);
+          next.set(token, step);
+          return next;
+        }).pipe(
+          Effect.as(
+            Ref.update(activeSchedulerSteps, (steps) => {
+              if (!steps.has(token)) return steps;
+              const next = new Map(steps);
+              next.delete(token);
+              return next;
+            }),
+          ),
+        ),
+      ),
+    );
   const schedulerStall: VibeBoardsShape["schedulerStall"] = Effect.gen(function* () {
-    const step = yield* Ref.get(schedulerStep);
-    if (step === null) return null;
-    if ((yield* Clock.currentTimeMillis) - step.startedAtMs <= VIBE_SCHEDULER_STALL_MS) return null;
+    const steps = yield* Ref.get(activeSchedulerSteps);
+    if (steps.size === 0) return null;
+    const now = yield* Clock.currentTimeMillis;
+    let oldest: VibeSchedulerStep | null = null;
+    for (const step of steps.values()) {
+      if (now - step.startedAtMs <= VIBE_SCHEDULER_STALL_MS) continue;
+      if (oldest === null || step.startedAtMs < oldest.startedAtMs) {
+        oldest = step;
+      }
+    }
+    if (oldest === null) return null;
     return {
-      since: DateTime.formatIso(DateTime.makeUnsafe(step.startedAtMs)),
-      phase: step.phase,
-      ...(step.itemId ? { itemId: step.itemId } : {}),
-      ...(step.itemStatus ? { itemStatus: step.itemStatus } : {}),
-      ...(step.releaseId ? { releaseId: step.releaseId } : {}),
+      since: DateTime.formatIso(DateTime.makeUnsafe(oldest.startedAtMs)),
+      phase: oldest.phase,
+      ...(oldest.itemId ? { itemId: oldest.itemId } : {}),
+      ...(oldest.itemStatus ? { itemStatus: oldest.itemStatus } : {}),
+      ...(oldest.releaseId ? { releaseId: oldest.releaseId } : {}),
     };
   });
 
@@ -4000,17 +4038,30 @@ export const make = Effect.gen(function* () {
           detail: "The release turn cannot be interrupted here.",
         });
       }
-      yield* engine.value.dispatch({
-        type: "thread.turn.interrupt",
-        commandId: CommandId.make(
-          request
-            ? `vibe-cancel-release:${request.pauseId}:${request.turnId ?? "pending"}`
-            : `vibe-interrupt:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
-        ),
-        threadId,
-        ...(request?.turnId ? { turnId: request.turnId } : {}),
-        createdAt: yield* nowIso,
-      });
+      yield* engine.value
+        .dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.make(
+            request
+              ? `vibe-cancel-release:${request.pauseId}:${request.turnId ?? "pending"}`
+              : `vibe-interrupt:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+          ),
+          threadId,
+          ...(request?.turnId ? { turnId: request.turnId } : {}),
+          createdAt: yield* nowIso,
+        })
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS),
+            orElse: () =>
+              Effect.fail(
+                new VibeOperationError({
+                  operation: "Interrupting the thread turn",
+                  detail: `Orchestration dispatch timed out after ${Math.round(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS / 1000)}s.`,
+                }),
+              ),
+          }),
+        );
     });
 
   const interruptThreadIfRunning = (threadId: ThreadId) =>
@@ -6139,7 +6190,10 @@ export const make = Effect.gen(function* () {
         recoveryChecked = true;
         const pending = yield* Effect.tryPromise(() =>
           pendingSparseItems(serverConfig.value.stateDir),
-        ).pipe(Effect.orElseSucceed(() => []));
+        ).pipe(
+          Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => []),
+        );
         for (const id of pending) {
           const found = yield* store
             .getItem(VibeItemId.make(id))
@@ -6226,7 +6280,10 @@ export const make = Effect.gen(function* () {
                 return (
                   nowMs - Math.max(stat.mtimeMs, stat.birthtimeMs) >= ORPHAN_AUTO_REAP_MIN_AGE_MS
                 );
-              }).pipe(Effect.orElseSucceed(() => false));
+              }).pipe(
+                Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+                Effect.orElseSucceed(() => false),
+              );
               if (!settled) continue;
             }
             if (orphanAttempts >= 12) break;
@@ -8942,7 +8999,7 @@ export const make = Effect.gen(function* () {
 
   return {
     withLock,
-    setSchedulerStep,
+    beginSchedulerStep,
     schedulerStall,
     changed,
     wake,

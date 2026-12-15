@@ -340,8 +340,9 @@ it("forgets finished jobs beyond the newest 200 per project and never an active 
 });
 
 it("joins a named Windows job before executing any command without breakaway", () => {
-  const env: NodeJS.ProcessEnv = {};
+  const env: NodeJS.ProcessEnv = { SOLLA_KEEP: "stale" };
   const cmd = windowsJobCommand({ command: "tool.exe", args: ["a b"], shell: false }, env);
+  expect(env.SOLLA_KEEP).toBeUndefined();
   const script = Buffer.from(cmd.args.at(-1)!, "base64").toString("utf16le");
   expect(script).toContain("Local\\SollaVibe-");
   // Set before anything loads a module, or the host appends a CLIXML progress
@@ -355,6 +356,8 @@ it("joins a named Windows job before executing any command without breakaway", (
   expect(script).not.toMatch(/breakaway/iu);
   // Every wrapper argument is a plain token, so the Windows hop can pass them verbatim.
   expect(cmd.args.every((arg) => /^[A-Za-z0-9+/=-]+$/u.test(arg))).toBe(true);
+  // Stay well below Windows' 32,767-character CreateProcessW command line limit.
+  expect(cmd.command.length + cmd.args.join(" ").length + 4).toBeLessThan(32767);
 });
 
 it("keeps a running job when a process scan fails", async () => {

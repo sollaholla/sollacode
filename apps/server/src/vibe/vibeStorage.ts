@@ -13,6 +13,7 @@ import {
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
@@ -312,6 +313,14 @@ export const probeWorktreeRootUsable = (
               : "Backup worktrees folder is unavailable.",
         });
       }),
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(15),
+        orElse: () =>
+          Effect.succeed<WorktreeRootProbeResult>({
+            usable: false,
+            reason: "Backup worktrees folder probe timed out.",
+          }),
+      }),
     );
   });
 
@@ -339,7 +348,10 @@ export const listExistingManagedWorktreesDirs = (
       if (!mount.ok) return false;
       const stat = await NodeFSP.stat(backup);
       return stat.isDirectory();
-    }).pipe(Effect.orElseSucceed(() => false));
+    }).pipe(
+      Effect.timeout(Duration.seconds(15)),
+      Effect.orElseSucceed(() => false),
+    );
     return mountedAndPresent ? [primaryWorktreesDir, backup] : [primaryWorktreesDir];
   });
 
@@ -469,7 +481,10 @@ export const destinationFreeBytes = (directory: string) =>
     const stats = await NodeFSP.statfs(path);
     const free = stats.bavail * stats.bsize;
     return Number.isFinite(free) && free >= 0 && stats.bsize > 0 ? free : null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    Effect.timeout(Duration.seconds(15)),
+    Effect.orElseSucceed(() => null),
+  );
 
 // Leave room to finish writes and avoid restarting a large build as soon as it stops.
 export function builderDiskPause(free: number | null, reserve: number, running: boolean) {
