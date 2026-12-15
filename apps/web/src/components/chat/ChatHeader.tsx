@@ -1,13 +1,23 @@
 import {
+  isVibeReadOnlyThreadId,
   type EnvironmentId,
   type EditorId,
+  type ProjectId,
   type ProjectScript,
   type ResolvedKeybindingsConfig,
   type ThreadId,
 } from "@t3tools/contracts";
+import { resolveVibeThreadRole } from "@t3tools/shared/vibe";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { Link } from "@tanstack/react-router";
 import { isElectron } from "~/env";
-import { EllipsisIcon, MessageSquareIcon, MonitorSmartphoneIcon, SearchIcon } from "lucide-react";
+import {
+  EllipsisIcon,
+  KanbanSquareIcon,
+  MessageSquareIcon,
+  MonitorSmartphoneIcon,
+  SearchIcon,
+} from "lucide-react";
 import { memo, useState } from "react";
 import GitActionsControl from "../GitActionsControl";
 import { type DraftId } from "~/composerDraftStore";
@@ -40,6 +50,7 @@ import {
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
+  activeProjectId?: ProjectId | undefined;
   draftId?: DraftId;
   activeThreadTitle: string;
   activeProjectName: string | undefined;
@@ -107,6 +118,7 @@ export function shouldShowOpenInPicker(input: {
 export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
+  activeProjectId,
   draftId,
   activeThreadTitle,
   activeProjectName,
@@ -147,6 +159,9 @@ export const ChatHeader = memo(function ChatHeader({
       primaryEnvironmentId,
       isDesktopClient: isElectron,
     });
+  const vibeThreadRole = resolveVibeThreadRole(activeThreadId);
+  const isVibeReadOnly = isVibeReadOnlyThreadId(activeThreadId);
+  const vibeBoardTo = activeProjectId ? "/vibe/$environmentId/$projectId" : "/vibe";
   return (
     <div className="@container/header-actions flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
       <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-3">
@@ -218,6 +233,25 @@ export const ChatHeader = memo(function ChatHeader({
           </span>
         ) : null}
         <ThreadTitle title={activeThreadTitle} />
+        {vibeThreadRole ? (
+          <Link
+            to={vibeBoardTo as never}
+            {...(activeProjectId
+              ? {
+                  params: {
+                    environmentId: activeThreadEnvironmentId,
+                    projectId: activeProjectId,
+                  } as never,
+                }
+              : {})}
+            data-slot="vibe-thread-board-link"
+            aria-label={`Back to Vibe board (${vibeThreadRole.label})`}
+            className="relative inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+          >
+            <KanbanSquareIcon className="size-3 shrink-0" aria-hidden="true" />
+            <span>{vibeThreadRole.shortLabel}</span>
+          </Link>
+        ) : null}
       </div>
       <div
         data-chat-header-actions
@@ -284,7 +318,7 @@ export const ChatHeader = memo(function ChatHeader({
             </Tooltip>
           </span>
         ) : null}
-        {activeProjectScripts && !projectReadOnly && (
+        {activeProjectScripts && !projectReadOnly && !isVibeReadOnly && (
           <div className="inline-flex">
             <ProjectScriptsControlForProject
               environmentId={activeThreadEnvironmentId}
@@ -313,7 +347,7 @@ export const ChatHeader = memo(function ChatHeader({
             openInCwd={openInCwd}
           />
         )}
-        {activeProjectName && !projectReadOnly && (
+        {activeProjectName && !projectReadOnly && !isVibeReadOnly && (
           <GitActionsControl
             gitCwd={gitCwd}
             activeThreadRef={scopeThreadRef(activeThreadEnvironmentId, activeThreadId)}

@@ -35,9 +35,12 @@ import {
   hasUnacknowledgedDeployFailure,
   isActiveDeploy,
   hasVibeDeployConfig,
+  resolveVibeItemWorkflowChats,
+  resolveVibeReleaseItemChats,
   resolveVibeReleaseLegacyFallbackScope,
   sameVibeWorkspacePath,
   validateVibeDeployWorkflowPath,
+  type VibeWorkflowChatEntry,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -67,6 +70,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { useIsMobile } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import {
   getCustomModelOptionsByInstance,
@@ -80,6 +84,7 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
+import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
@@ -203,23 +208,27 @@ function ReleaseItemCard({
   item,
   workspaceRoot,
   tagStyles,
+  workflowChats,
   selectable,
   selected,
   onToggleSelected,
   busy,
   onShipSingle,
   onReject,
+  onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly item: VibeReleasePreviewItem;
   readonly workspaceRoot?: string | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly workflowChats?: ReadonlyArray<VibeWorkflowChatEntry> | undefined;
   readonly selectable: boolean;
   readonly selected: boolean;
   readonly onToggleSelected?: (() => void) | undefined;
   readonly busy: boolean;
   readonly onShipSingle?: (() => void) | undefined;
   readonly onReject?: ((feedback: string) => Promise<void>) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(selectable);
   const [showDiff, setShowDiff] = useState(false);
@@ -349,6 +358,17 @@ function ReleaseItemCard({
               -{item.totalDeletions}
             </span>
           </div>
+
+          {workflowChats && workflowChats.length > 0 && (!selectable || expanded) ? (
+            <div className="mt-2">
+              <VibeWorkflowChatStrip
+                environmentId={environmentId}
+                chats={workflowChats}
+                onOpenThread={onOpenThread}
+                ariaLabel={`Workflow chats for ${item.title}`}
+              />
+            </div>
+          ) : null}
 
           {expanded ? (
             <div className="mt-3 flex flex-col gap-3 border-t border-border/60 pt-3">
@@ -885,6 +905,9 @@ export function VibeReleaseDialog({
   readonly onShowAccountSwitch?: (() => void) | undefined;
 }) {
   const idPrefix = useId();
+  const isMobile = useIsMobile();
+  const [mobileDeploySettingsExpanded, setMobileDeploySettingsExpanded] = useState(false);
+  const [mobileReleaseSettingsExpanded, setMobileReleaseSettingsExpanded] = useState(false);
   const currentTabId = `${idPrefix}-tab-current`;
   const deployTabId = `${idPrefix}-tab-deploy`;
   const historyTabId = `${idPrefix}-tab-history`;
@@ -1762,6 +1785,35 @@ export function VibeReleaseDialog({
     return buildLatestActiveDeployByScope(recentReleases, legacyFallbackScope);
   }, [recentReleases, legacyFallbackScope]);
 
+  const snapshotItemsById = useMemo(
+    () => new Map((repositorySnapshot?.items ?? []).map((entry) => [entry.itemId, entry])),
+    [repositorySnapshot?.items],
+  );
+  const snapshotReviewsByItemId = useMemo(() => {
+    const map = new Map<VibeItemId, Array<VibeBoardSnapshot["reviews"][number]>>();
+    for (const review of repositorySnapshot?.reviews ?? []) {
+      const list = map.get(review.itemId) ?? [];
+      list.push(review);
+      map.set(review.itemId, list);
+    }
+    return map;
+  }, [repositorySnapshot?.reviews]);
+  const openThreadFromRelease = onOpenThread
+    ? (threadId: ThreadId) => {
+        onOpenChange(false);
+        onOpenThread(threadId);
+      }
+    : undefined;
+  const resolveItemChats = (itemId: VibeItemId) => {
+    const boardItem = snapshotItemsById.get(itemId);
+    if (!boardItem) return [];
+    return resolveVibeItemWorkflowChats({
+      item: boardItem,
+      reviews: snapshotReviewsByItemId.get(itemId),
+      recentReleases,
+    }).chats;
+  };
+
   const renderRelease = (
     entry: VibeReleaseHistoryEntry,
     pageFallback?: {
@@ -1789,6 +1841,10 @@ export function VibeReleaseDialog({
       entry.deployStatus === "failed" &&
       entry.deployError === null &&
       entry.deploySummary === null;
+    const releaseChats = resolveVibeReleaseItemChats({
+      itemIds: entry.itemIds,
+      itemsById: snapshotItemsById,
+    });
     return (
       <ReleaseHistoryRow
         key={entry.releaseId}
@@ -1798,6 +1854,7 @@ export function VibeReleaseDialog({
         supersededByDeploy={supersededByDeploy}
         blockedByNewerDeploy={blockedByNewerDeploy}
         busy={busy}
+        releaseChats={releaseChats}
         afterRemovalFocus={() => tabButtonRefs.current[tab]}
         onViewDetails={
           historyReleaseId === undefined && isStrippedSummary
@@ -1817,14 +1874,7 @@ export function VibeReleaseDialog({
         onAcknowledgeDeployFailure={
           supportsHistoryPaging ? handleAcknowledgeDeployFailure : undefined
         }
-        onOpenThread={
-          onOpenThread
-            ? (threadId) => {
-                onOpenChange(false);
-                onOpenThread(threadId);
-              }
-            : undefined
-        }
+        onOpenThread={openThreadFromRelease}
       />
     );
   };
@@ -2120,474 +2170,504 @@ export function VibeReleaseDialog({
                 aria-label="Deploy settings"
                 className="flex flex-col gap-3"
               >
-                <TabSectionHeading title="Deploy settings" />
-
-                <div className="grid grid-cols-1 gap-3.5 rounded-2xl border border-border/75 bg-muted/25 p-3.5 sm:grid-cols-2">
-                  <AutomationModeControl
-                    legend="Deploy mode"
-                    groupAriaLabel="Deploy trigger mode"
-                    value={effectiveDeployMode}
-                    autoLabel={
-                      effectiveDeployMode === "auto" && !canAutoDeploy
-                        ? "Auto-deploy (inactive)"
-                        : "Auto-deploy"
-                    }
-                    manualLabel="Manual deploy"
-                    autoTitle={
-                      !canAutoDeploy
-                        ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
-                        : "Automatically launch the Deploy Agent after a release ships."
-                    }
-                    manualTitle="Trigger workspace or release deployments manually on demand."
-                    autoDisabled={!canAutoDeploy}
-                    autoInactive={effectiveDeployMode === "auto" && !canAutoDeploy}
-                    busy={busy}
-                    description={
-                      !canAutoDeploy
-                        ? "Auto-deploy takes effect when this directory matches the Release repository. You can still deploy this workspace on demand."
-                        : effectiveDeployMode === "auto"
-                          ? "Approving a release also approves its deploy instructions. Switching to Manual deploy or clearing instructions stops pending auto-deploys while the release is still Shipping."
-                          : "Run Deploy workspace on demand, or deploy a specific shipped release from History."
-                    }
-                    onChange={(mode) => void saveDeploySettings({ deployMode: mode })}
-                  />
-
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Deploy Agent model
-                      </span>
-                      {explicitDeployModelSelection ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleSaveDeployModel(null)}
-                          className="rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          Reset to Release model
-                        </button>
-                      ) : null}
-                    </div>
-                    {effectiveDeploySelection && instanceEntries && envProviders ? (
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <ProviderModelPicker
-                          environmentId={environmentId}
-                          activeInstanceId={effectiveDeploySelection.instanceId}
-                          model={effectiveDeploySelection.model}
-                          lockedProvider={null}
-                          instanceEntries={instanceEntries}
-                          modelOptionsByInstance={deployModelOptionsByInstance}
-                          triggerVariant="outline"
-                          triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                          triggerAriaLabel="Deploy Agent model"
-                          onSwitchProviderAccount={onSwitchDeployProviderAccount}
-                          onInstanceModelChange={(
-                            instanceId: ProviderInstanceId,
-                            model: string,
-                          ) => {
-                            const nextSelection = selectAppModelWithHighEffort(
-                              effectiveDeploySelection,
-                              createModelSelection(instanceId, model),
-                              envProviders,
-                            );
-                            void handleSaveDeployModel(nextSelection);
-                          }}
-                        />
-                        <TraitsPicker
-                          provider={
-                            activeDeployEntry?.driverKind ?? ProviderDriverKind.make("codex")
-                          }
-                          models={activeDeployEntry?.models ?? []}
-                          model={effectiveDeploySelection.model}
-                          prompt=""
-                          onPromptChange={() => {}}
-                          modelOptions={effectiveDeploySelection.options}
-                          allowPromptInjectedEffort={false}
-                          triggerVariant="outline"
-                          triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                          onModelOptionsChange={(nextOptions) => {
-                            void handleSaveDeployModel(
-                              createModelSelection(
-                                effectiveDeploySelection.instanceId,
-                                effectiveDeploySelection.model,
-                                nextOptions,
-                              ),
-                            );
-                          }}
-                        />
-                        {onSwitchDeployProviderAccount ? (
-                          <ProviderAccountSwitcher
-                            providers={envProviders}
-                            activeInstanceId={effectiveDeploySelection.instanceId}
-                            activeSwitch={activeAccountSwitch ?? null}
-                            activeModel={effectiveDeploySelection.model}
-                            environmentId={environmentId}
-                            side="bottom"
-                            triggerLabel="Deploy Agent provider account"
-                            onSwitchUser={onSwitchDeployProviderAccount}
-                            onUseAccount={(instanceId, model) => {
-                              const nextSelection = selectAppModelWithHighEffort(
-                                effectiveDeploySelection,
-                                createModelSelection(instanceId, model),
-                                envProviders,
-                              );
-                              void handleSaveDeployModel(nextSelection);
-                            }}
-                            {...(onSignInAccount ? { onSignInAccount } : {})}
-                            {...(onAddDeployAccount
-                              ? {
-                                  addingAccount: addingAccount === true,
-                                  onAddAccount: () =>
-                                    onAddDeployAccount(effectiveDeploySelection.model),
-                                }
-                              : {})}
-                            selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                            {...(onRemoveAccount ? { onRemoveAccount } : {})}
-                            {...(onManageAccounts ? { onManageAccounts } : {})}
-                            {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
-                          />
-                        ) : null}
-                      </div>
-                    ) : (
-                      <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
-                        Matches Release Agent model
-                      </div>
-                    )}
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      Saved for this deployment directory.
-                    </p>
-                  </div>
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <label className="flex flex-col gap-1.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Deploy queue
-                      </span>
-                      <select
-                        className="h-8 rounded-lg border border-border bg-background px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring"
-                        disabled={busy || !deployRoot}
-                        value={queuePolicy}
-                        onChange={(event) =>
-                          void saveDeploySettings({
-                            deployQueuePolicy:
-                              event.currentTarget.value === "newest" ? "newest" : "every",
-                          })
-                        }
-                      >
-                        <option value="every">Every release</option>
-                        <option value="newest">Newest only</option>
-                      </select>
-                    </label>
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      {queuePolicy === "newest"
-                        ? "Pin the Git commit at dispatch. If deployment fails, older queued releases for this target need approval."
-                        : "If a newer deploy fails, older queued releases can still run."}
-                    </p>
-                  </div>
-                  {queuePolicy === "newest" ? (
-                    <form
-                      key={`${deployRoot}:${settleMinutes}`}
-                      className="flex min-w-0 flex-col gap-1.5"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const minutes = Number(new FormData(event.currentTarget).get("minutes"));
-                        if (
-                          Number.isInteger(minutes) &&
-                          minutes >= 0 &&
-                          minutes <= 240 &&
-                          minutes !== settleMinutes
-                        )
-                          void saveDeploySettings({ autoDeploySettleMinutes: minutes });
-                      }}
-                    >
-                      <label
-                        className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-                        htmlFor={settleInputId}
-                      >
-                        Auto-deploy delay (minutes)
-                      </label>
-                      <div className="flex gap-2">
-                        <Input
-                          id={settleInputId}
-                          name="minutes"
-                          type="number"
-                          min={0}
-                          max={240}
-                          step={1}
-                          required
-                          defaultValue={settleMinutes}
-                          disabled={busy || !deployRoot}
-                          className="h-8 min-w-0 flex-1 text-xs"
-                        />
-                        <Button
-                          type="submit"
-                          variant="outline"
-                          className="h-8 px-3 text-xs"
-                          disabled={busy || !deployRoot}
-                        >
-                          Save delay
-                        </Button>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        Wait 0–240 minutes after shipping for newer releases. Manual deploys start
-                        without this delay.
-                      </p>
-                    </form>
-                  ) : null}
-                  <form
-                    key={`${deployRoot}:drain:${drainMinutes}`}
-                    className="flex min-w-0 flex-col gap-1.5"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const minutes = Number(new FormData(event.currentTarget).get("minutes"));
-                      if (
-                        Number.isInteger(minutes) &&
-                        minutes >= 0 &&
-                        minutes <= VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES &&
-                        minutes !== drainMinutes
-                      )
-                        void saveDeploySettings({ preInstallDrainMinutes: minutes });
-                    }}
+                {isMobile && deployConfigured ? (
+                  <button
+                    type="button"
+                    aria-expanded={mobileDeploySettingsExpanded}
+                    onClick={() => setMobileDeploySettingsExpanded((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-border/75 bg-muted/25 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <label
-                      className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-                      htmlFor={drainInputId}
-                    >
-                      Pre-install wait (minutes)
-                    </label>
-                    <div className="flex gap-2">
-                      <Input
-                        id={drainInputId}
-                        name="minutes"
-                        type="number"
-                        min={0}
-                        max={VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES}
-                        step={1}
-                        required
-                        defaultValue={drainMinutes}
-                        disabled={busy || !deployRoot}
-                        aria-describedby={drainHelpId}
-                        className="h-8 min-w-0 flex-1 text-xs"
-                      />
-                      <Button
-                        type="submit"
-                        variant="outline"
-                        className="h-8 px-3 text-xs"
-                        disabled={busy || !deployRoot}
-                      >
-                        Save wait
-                      </Button>
-                    </div>
-                    <p
-                      id={drainHelpId}
-                      className="text-[11px] leading-relaxed text-muted-foreground"
-                    >
-                      {drainMinutes > 0
-                        ? `Before a deploy restarts Solla, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 installs at once.`
-                        : `Off: deploys install at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
-                    </p>
-                  </form>
-                </div>
-
-                {/* Workflow files + custom prompt */}
-                <div className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-muted/25 p-3.5">
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                      <label
-                        htmlFor={workflowInputId}
-                        className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-                      >
-                        Workflow file(s)
-                      </label>
-                      <span className="text-[10px] text-muted-foreground">
-                        Workspace-relative paths executed in order
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {mobileDeploySettingsExpanded ? (
+                        <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span>Deploy settings</span>
+                      <span className="truncate text-[11px] font-normal text-muted-foreground">
+                        · {effectiveDeployMode === "auto" ? "Auto-deploy" : "Manual"}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Input
-                        id={workflowInputId}
-                        value={workflowFileInput}
-                        onChange={(event) => {
-                          setWorkflowFileInput(event.target.value);
-                          if (workflowFileError) setWorkflowFileError(null);
-                        }}
-                        placeholder="e.g. .github/workflows/deploy.yml or scripts/deploy.sh"
-                        aria-invalid={workflowFileError !== null}
-                        aria-describedby={workflowFileError ? workflowErrorId : undefined}
-                        className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:text-xs pointer-coarse:text-base"
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            handleAddWorkflowFile();
-                          }
-                        }}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {mobileDeploySettingsExpanded ? "Hide" : "Configure"}
+                    </span>
+                  </button>
+                ) : (
+                  <TabSectionHeading title="Deploy settings" />
+                )}
+
+                {!isMobile || !deployConfigured || mobileDeploySettingsExpanded ? (
+                  <>
+                    <div className="grid grid-cols-1 gap-3.5 rounded-2xl border border-border/75 bg-muted/25 p-3.5 sm:grid-cols-2">
+                      <AutomationModeControl
+                        legend="Deploy mode"
+                        groupAriaLabel="Deploy trigger mode"
+                        value={effectiveDeployMode}
+                        autoLabel={
+                          effectiveDeployMode === "auto" && !canAutoDeploy
+                            ? "Auto-deploy (inactive)"
+                            : "Auto-deploy"
+                        }
+                        manualLabel="Manual deploy"
+                        autoTitle={
+                          !canAutoDeploy
+                            ? "Auto-deploy takes effect when the deployment directory matches the Release repository."
+                            : "Automatically launch the Deploy Agent after a release ships."
+                        }
+                        manualTitle="Trigger workspace or release deployments manually on demand."
+                        autoDisabled={!canAutoDeploy}
+                        autoInactive={effectiveDeployMode === "auto" && !canAutoDeploy}
+                        busy={busy}
+                        description={
+                          !canAutoDeploy
+                            ? "Auto-deploy takes effect when this directory matches the Release repository. You can still deploy this workspace on demand."
+                            : effectiveDeployMode === "auto"
+                              ? "Approving a release also approves its deploy instructions. Switching to Manual deploy or clearing instructions stops pending auto-deploys while the release is still Shipping."
+                              : "Run Deploy workspace on demand, or deploy a specific shipped release from History."
+                        }
+                        onChange={(mode) => void saveDeploySettings({ deployMode: mode })}
                       />
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={busy || workflowFileInput.trim().length === 0}
-                        className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
-                        onClick={handleAddWorkflowFile}
-                      >
-                        <PlusIcon className="size-3" />
-                        Add
-                      </Button>
-                    </div>
-                    {workflowFileError ? (
-                      <p
-                        id={workflowErrorId}
-                        role="alert"
-                        className="text-[11px] text-rose-600 dark:text-rose-400"
-                      >
-                        {workflowFileError}
-                      </p>
-                    ) : null}
-                    {draftWorkflowFiles.length > 0 ? (
-                      <ol className="flex flex-col gap-1 pt-0.5">
-                        {draftWorkflowFiles.map((filePath, index) => (
-                          <li
-                            key={filePath}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-background/70 px-2 py-1 font-mono text-[11px] text-foreground"
-                          >
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-muted/80 font-sans text-[10px] font-semibold tabular-nums text-muted-foreground">
-                                {index + 1}
-                              </span>
-                              <FileCode2Icon
-                                className="size-3 shrink-0 text-muted-foreground"
-                                aria-hidden="true"
-                              />
-                              <span className="truncate">{filePath}</span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              {draftWorkflowFiles.length > 1 ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={index === 0}
-                                    aria-label={`Move ${filePath} up`}
-                                    onClick={() => handleMoveWorkflowFile(index, -1)}
-                                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
-                                  >
-                                    <ArrowUpIcon className="size-3" aria-hidden="true" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={index === draftWorkflowFiles.length - 1}
-                                    aria-label={`Move ${filePath} down`}
-                                    onClick={() => handleMoveWorkflowFile(index, 1)}
-                                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
-                                  >
-                                    <ArrowDownIcon className="size-3" aria-hidden="true" />
-                                  </button>
-                                </>
-                              ) : null}
-                              <button
-                                type="button"
-                                aria-label={`Remove ${filePath}`}
-                                onClick={() =>
-                                  setDraftWorkflowFiles((prev) =>
-                                    prev.filter((entry) => entry !== filePath),
-                                  )
-                                }
-                                className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                <XIcon className="size-3" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ol>
-                    ) : null}
-                  </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label
-                      htmlFor={deployPromptId}
-                      className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Custom deploy prompt
-                    </label>
-                    <Textarea
-                      id={deployPromptId}
-                      value={draftDeployPrompt}
-                      onChange={(event) => setDraftDeployPrompt(event.target.value)}
-                      placeholder="Optional instructions for the Deploy Agent (e.g. build artifacts, run migrations, smoke-test staging, publish release)…"
-                      className="min-h-24 text-base sm:text-xs pointer-coarse:text-base"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
-                    {deployConfigured ||
-                    explicitDeployModelSelection !== null ||
-                    effectiveDeployMode === "auto" ? (
-                      clearDeployRoot && sameVibeWorkspacePath(clearDeployRoot, deployRoot) ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                            Clear all deploy settings?
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Deploy Agent model
                           </span>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="destructive"
-                            disabled={busy}
-                            onClick={() => void handleClearDeployConfig()}
+                          {explicitDeployModelSelection ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleSaveDeployModel(null)}
+                              className="rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              Reset to Release model
+                            </button>
+                          ) : null}
+                        </div>
+                        {effectiveDeploySelection && instanceEntries && envProviders ? (
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <ProviderModelPicker
+                              environmentId={environmentId}
+                              activeInstanceId={effectiveDeploySelection.instanceId}
+                              model={effectiveDeploySelection.model}
+                              lockedProvider={null}
+                              instanceEntries={instanceEntries}
+                              modelOptionsByInstance={deployModelOptionsByInstance}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                              triggerAriaLabel="Deploy Agent model"
+                              onSwitchProviderAccount={onSwitchDeployProviderAccount}
+                              onInstanceModelChange={(
+                                instanceId: ProviderInstanceId,
+                                model: string,
+                              ) => {
+                                const nextSelection = selectAppModelWithHighEffort(
+                                  effectiveDeploySelection,
+                                  createModelSelection(instanceId, model),
+                                  envProviders,
+                                );
+                                void handleSaveDeployModel(nextSelection);
+                              }}
+                            />
+                            <TraitsPicker
+                              provider={
+                                activeDeployEntry?.driverKind ?? ProviderDriverKind.make("codex")
+                              }
+                              models={activeDeployEntry?.models ?? []}
+                              model={effectiveDeploySelection.model}
+                              prompt=""
+                              onPromptChange={() => {}}
+                              modelOptions={effectiveDeploySelection.options}
+                              allowPromptInjectedEffort={false}
+                              triggerVariant="outline"
+                              triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                              onModelOptionsChange={(nextOptions) => {
+                                void handleSaveDeployModel(
+                                  createModelSelection(
+                                    effectiveDeploySelection.instanceId,
+                                    effectiveDeploySelection.model,
+                                    nextOptions,
+                                  ),
+                                );
+                              }}
+                            />
+                            {onSwitchDeployProviderAccount ? (
+                              <ProviderAccountSwitcher
+                                providers={envProviders}
+                                activeInstanceId={effectiveDeploySelection.instanceId}
+                                activeSwitch={activeAccountSwitch ?? null}
+                                activeModel={effectiveDeploySelection.model}
+                                environmentId={environmentId}
+                                side="bottom"
+                                triggerLabel="Deploy Agent provider account"
+                                onSwitchUser={onSwitchDeployProviderAccount}
+                                onUseAccount={(instanceId, model) => {
+                                  const nextSelection = selectAppModelWithHighEffort(
+                                    effectiveDeploySelection,
+                                    createModelSelection(instanceId, model),
+                                    envProviders,
+                                  );
+                                  void handleSaveDeployModel(nextSelection);
+                                }}
+                                {...(onSignInAccount ? { onSignInAccount } : {})}
+                                {...(onAddDeployAccount
+                                  ? {
+                                      addingAccount: addingAccount === true,
+                                      onAddAccount: () =>
+                                        onAddDeployAccount(effectiveDeploySelection.model),
+                                    }
+                                  : {})}
+                                selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                                {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                                {...(onManageAccounts ? { onManageAccounts } : {})}
+                                {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                              />
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
+                            Matches Release Agent model
+                          </div>
+                        )}
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          Saved for this deployment directory.
+                        </p>
+                      </div>
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <label className="flex flex-col gap-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Deploy queue
+                          </span>
+                          <select
+                            className="h-8 rounded-lg border border-border bg-background px-2 text-xs focus-visible:ring-2 focus-visible:ring-ring"
+                            disabled={busy || !deployRoot}
+                            value={queuePolicy}
+                            onChange={(event) =>
+                              void saveDeploySettings({
+                                deployQueuePolicy:
+                                  event.currentTarget.value === "newest" ? "newest" : "every",
+                              })
+                            }
                           >
-                            Confirm clear
-                          </Button>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => setClearDeployRoot(undefined)}
+                            <option value="every">Every release</option>
+                            <option value="newest">Newest only</option>
+                          </select>
+                        </label>
+                        <p className="text-[11px] leading-relaxed text-muted-foreground">
+                          {queuePolicy === "newest"
+                            ? "Pin the Git commit at dispatch. If deployment fails, older queued releases for this target need approval."
+                            : "If a newer deploy fails, older queued releases can still run."}
+                        </p>
+                      </div>
+                      {queuePolicy === "newest" ? (
+                        <form
+                          key={`${deployRoot}:${settleMinutes}`}
+                          className="flex min-w-0 flex-col gap-1.5"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const minutes = Number(
+                              new FormData(event.currentTarget).get("minutes"),
+                            );
+                            if (
+                              Number.isInteger(minutes) &&
+                              minutes >= 0 &&
+                              minutes <= 240 &&
+                              minutes !== settleMinutes
+                            )
+                              void saveDeploySettings({ autoDeploySettleMinutes: minutes });
+                          }}
+                        >
+                          <label
+                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                            htmlFor={settleInputId}
                           >
-                            Cancel
+                            Auto-deploy delay (minutes)
+                          </label>
+                          <div className="flex gap-2">
+                            <Input
+                              id={settleInputId}
+                              name="minutes"
+                              type="number"
+                              min={0}
+                              max={240}
+                              step={1}
+                              required
+                              defaultValue={settleMinutes}
+                              disabled={busy || !deployRoot}
+                              className="h-8 min-w-0 flex-1 text-xs"
+                            />
+                            <Button
+                              type="submit"
+                              variant="outline"
+                              className="h-8 px-3 text-xs"
+                              disabled={busy || !deployRoot}
+                            >
+                              Save delay
+                            </Button>
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                            Wait 0–240 minutes after shipping for newer releases. Manual deploys
+                            start without this delay.
+                          </p>
+                        </form>
+                      ) : null}
+                      <form
+                        key={`${deployRoot}:drain:${drainMinutes}`}
+                        className="flex min-w-0 flex-col gap-1.5"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const minutes = Number(new FormData(event.currentTarget).get("minutes"));
+                          if (
+                            Number.isInteger(minutes) &&
+                            minutes >= 0 &&
+                            minutes <= VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES &&
+                            minutes !== drainMinutes
+                          )
+                            void saveDeploySettings({ preInstallDrainMinutes: minutes });
+                        }}
+                      >
+                        <label
+                          className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          htmlFor={drainInputId}
+                        >
+                          Pre-install wait (minutes)
+                        </label>
+                        <div className="flex gap-2">
+                          <Input
+                            id={drainInputId}
+                            name="minutes"
+                            type="number"
+                            min={0}
+                            max={VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES}
+                            step={1}
+                            required
+                            defaultValue={drainMinutes}
+                            disabled={busy || !deployRoot}
+                            aria-describedby={drainHelpId}
+                            className="h-8 min-w-0 flex-1 text-xs"
+                          />
+                          <Button
+                            type="submit"
+                            variant="outline"
+                            className="h-8 px-3 text-xs"
+                            disabled={busy || !deployRoot}
+                          >
+                            Save wait
                           </Button>
                         </div>
-                      ) : (
+                        <p
+                          id={drainHelpId}
+                          className="text-[11px] leading-relaxed text-muted-foreground"
+                        >
+                          {drainMinutes > 0
+                            ? `Before a deploy restarts Solla, wait up to ${drainMinutes} min for Vibe background tasks and detached worker processes on this computer to finish. Their chats are told to finish or park. 0 installs at once.`
+                            : `Off: deploys install at once. Running Vibe work is still listed in the deploy summary. Set 1–${VIBE_MAX_PRE_INSTALL_DRAIN_MINUTES} to wait for it first.`}
+                        </p>
+                      </form>
+                    </div>
+
+                    {/* Workflow files + custom prompt */}
+                    <div className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-muted/25 p-3.5">
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                          <label
+                            htmlFor={workflowInputId}
+                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            Workflow file(s)
+                          </label>
+                          <span className="text-[10px] text-muted-foreground">
+                            Workspace-relative paths executed in order
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            id={workflowInputId}
+                            value={workflowFileInput}
+                            onChange={(event) => {
+                              setWorkflowFileInput(event.target.value);
+                              if (workflowFileError) setWorkflowFileError(null);
+                            }}
+                            placeholder="e.g. .github/workflows/deploy.yml or scripts/deploy.sh"
+                            aria-invalid={workflowFileError !== null}
+                            aria-describedby={workflowFileError ? workflowErrorId : undefined}
+                            className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:text-xs pointer-coarse:text-base"
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                handleAddWorkflowFile();
+                              }
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            disabled={busy || workflowFileInput.trim().length === 0}
+                            className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
+                            onClick={handleAddWorkflowFile}
+                          >
+                            <PlusIcon className="size-3" />
+                            Add
+                          </Button>
+                        </div>
+                        {workflowFileError ? (
+                          <p
+                            id={workflowErrorId}
+                            role="alert"
+                            className="text-[11px] text-rose-600 dark:text-rose-400"
+                          >
+                            {workflowFileError}
+                          </p>
+                        ) : null}
+                        {draftWorkflowFiles.length > 0 ? (
+                          <ol className="flex flex-col gap-1 pt-0.5">
+                            {draftWorkflowFiles.map((filePath, index) => (
+                              <li
+                                key={filePath}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-background/70 px-2 py-1 font-mono text-[11px] text-foreground"
+                              >
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-muted/80 font-sans text-[10px] font-semibold tabular-nums text-muted-foreground">
+                                    {index + 1}
+                                  </span>
+                                  <FileCode2Icon
+                                    className="size-3 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{filePath}</span>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  {draftWorkflowFiles.length > 1 ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={index === 0}
+                                        aria-label={`Move ${filePath} up`}
+                                        onClick={() => handleMoveWorkflowFile(index, -1)}
+                                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
+                                      >
+                                        <ArrowUpIcon className="size-3" aria-hidden="true" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={index === draftWorkflowFiles.length - 1}
+                                        aria-label={`Move ${filePath} down`}
+                                        onClick={() => handleMoveWorkflowFile(index, 1)}
+                                        className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
+                                      >
+                                        <ArrowDownIcon className="size-3" aria-hidden="true" />
+                                      </button>
+                                    </>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${filePath}`}
+                                    onClick={() =>
+                                      setDraftWorkflowFiles((prev) =>
+                                        prev.filter((entry) => entry !== filePath),
+                                      )
+                                    }
+                                    className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    <XIcon className="size-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </li>
+                            ))}
+                          </ol>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label
+                          htmlFor={deployPromptId}
+                          className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                        >
+                          Custom deploy prompt
+                        </label>
+                        <Textarea
+                          id={deployPromptId}
+                          value={draftDeployPrompt}
+                          onChange={(event) => setDraftDeployPrompt(event.target.value)}
+                          placeholder="Optional instructions for the Deploy Agent (e.g. build artifacts, run migrations, smoke-test staging, publish release)…"
+                          className="min-h-24 text-base sm:text-xs pointer-coarse:text-base"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        {deployConfigured ||
+                        explicitDeployModelSelection !== null ||
+                        effectiveDeployMode === "auto" ? (
+                          clearDeployRoot && sameVibeWorkspacePath(clearDeployRoot, deployRoot) ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                                Clear all deploy settings?
+                              </span>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="destructive"
+                                disabled={busy}
+                                onClick={() => void handleClearDeployConfig()}
+                              >
+                                Confirm clear
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => setClearDeployRoot(undefined)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => setClearDeployRoot(deployRoot)}
+                              className="text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
+                            >
+                              <Trash2Icon className="size-3" />
+                              Clear deploy config
+                            </Button>
+                          )
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground">
+                            Add at least one workflow file or custom prompt to enable deployment.
+                          </span>
+                        )}
                         <Button
                           type="button"
                           size="xs"
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() => setClearDeployRoot(deployRoot)}
-                          className="text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
+                          disabled={busy || !deployInstructionsDirty}
+                          onClick={() => void handleSaveDeployInstructions()}
                         >
-                          <Trash2Icon className="size-3" />
-                          Clear deploy config
+                          Save deploy instructions
                         </Button>
-                      )
-                    ) : (
-                      <span className="text-[11px] text-muted-foreground">
-                        Add at least one workflow file or custom prompt to enable deployment.
-                      </span>
-                    )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      disabled={busy || !deployInstructionsDirty}
-                      onClick={() => void handleSaveDeployInstructions()}
-                    >
-                      Save deploy instructions
-                    </Button>
-                  </div>
-                </div>
+                      </div>
+                    </div>
 
-                <VibeRepositoryPicker
-                  environmentId={environmentId}
-                  projectRoot={workspaceRoot}
-                  projectTitle={projectTitle}
-                  purpose="deploy-workspace"
-                  gitRepoPath={repository?.deployWorkspacePath ?? null}
-                  repositoryRoot={deployRoot ?? null}
-                  baseBranch={null}
-                  reason="Choose a directory for workspace deployments."
-                  suggestions={[]}
-                  stagedElsewhere={0}
-                  busy={checkingRepository || busy}
-                  onSelect={(path) => selectWorkspace(path, "deploy")}
-                />
+                    <VibeRepositoryPicker
+                      environmentId={environmentId}
+                      projectRoot={workspaceRoot}
+                      projectTitle={projectTitle}
+                      purpose="deploy-workspace"
+                      gitRepoPath={repository?.deployWorkspacePath ?? null}
+                      repositoryRoot={deployRoot ?? null}
+                      baseBranch={null}
+                      reason="Choose a directory for workspace deployments."
+                      suggestions={[]}
+                      stagedElsewhere={0}
+                      busy={checkingRepository || busy}
+                      onSelect={(path) => selectWorkspace(path, "deploy")}
+                    />
+                  </>
+                ) : null}
               </section>
 
               {/* Shipped releases deploy status & manual trigger */}
@@ -2753,9 +2833,11 @@ export function VibeReleaseDialog({
                             item.repositoryRoot ?? preview.repositoryRoot ?? workspaceRoot
                           }
                           tagStyles={tagStyles}
+                          workflowChats={resolveItemChats(item.itemId)}
                           selectable={false}
                           selected={false}
                           busy={busy}
+                          onOpenThread={openThreadFromRelease}
                         />
                       ))}
                     </section>
@@ -2808,6 +2890,7 @@ export function VibeReleaseDialog({
                             item.repositoryRoot ?? preview.repositoryRoot ?? workspaceRoot
                           }
                           tagStyles={tagStyles}
+                          workflowChats={resolveItemChats(item.itemId)}
                           selectable
                           selected={selectedIds.has(item.itemId)}
                           onToggleSelected={() => {
@@ -2821,6 +2904,7 @@ export function VibeReleaseDialog({
                           busy={busy}
                           onShipSingle={() => void handleShip([item.itemId])}
                           onReject={(feedback) => handleReject(item.itemId, feedback)}
+                          onOpenThread={openThreadFromRelease}
                         />
                       ))}
                     </section>
@@ -2847,284 +2931,331 @@ export function VibeReleaseDialog({
                 aria-label="Release settings"
                 className="flex flex-col gap-3"
               >
-                {preview && canRelease ? <TabSectionHeading title="Release settings" /> : null}
                 {preview && canRelease ? (
-                  <div className="grid grid-cols-1 gap-3.5 rounded-2xl border border-border/75 bg-muted/25 p-3.5 sm:grid-cols-2">
-                    <AutomationModeControl
-                      legend="Release mode"
-                      groupAriaLabel="Release approval mode"
-                      value={effectiveApproval}
-                      autoLabel="Auto-merge"
-                      manualLabel="Manual release"
-                      autoTitle="Default: passed worktree items enter the Release workflow automatically."
-                      manualTitle="Hold passed worktree items in Release until you approve and ship them."
-                      busy={busy}
-                      description={
-                        effectiveApproval === "auto"
-                          ? "Passed worktree items automatically enter the Release workflow and merge into your target branch."
-                          : "Passed worktree items stay staged here on their worktrees until you approve and ship them."
-                      }
-                      onChange={(mode) => void handleToggleApproval(mode)}
-                    />
-
-                    {/* Release Agent model + audit toggle */}
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          Release Agent
+                  isMobile && (stagedItems.length > 0 || shippingItems.length > 0) ? (
+                    <button
+                      type="button"
+                      aria-expanded={mobileReleaseSettingsExpanded}
+                      onClick={() => setMobileReleaseSettingsExpanded((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-border/75 bg-muted/25 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {mobileReleaseSettingsExpanded ? (
+                          <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        )}
+                        <span>Release settings</span>
+                        <span className="truncate text-[11px] font-normal text-muted-foreground">
+                          · {effectiveApproval === "auto" ? "Auto-merge" : "Manual"}
+                          {effectiveTargetBranch
+                            ? ` · ${redactSensitiveTextInline(effectiveTargetBranch)}`
+                            : ""}
                         </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={effectiveAutoReleaseReview}
-                          disabled={busy}
-                          onClick={() =>
-                            void handleToggleReleaseReview(!effectiveAutoReleaseReview)
-                          }
-                          className={cn(
-                            "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            effectiveAutoReleaseReview
-                              ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                              : "border-border bg-muted text-muted-foreground",
-                          )}
-                        >
-                          {effectiveAutoReleaseReview ? "Audit On" : "Direct Merge"}
-                        </button>
-                      </div>
-                      {effectiveAutoReleaseReview &&
-                      effectiveReleaseSelection &&
-                      instanceEntries &&
-                      envProviders ? (
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <ProviderModelPicker
-                            environmentId={environmentId}
-                            activeInstanceId={effectiveReleaseSelection.instanceId}
-                            model={effectiveReleaseSelection.model}
-                            lockedProvider={null}
-                            instanceEntries={instanceEntries}
-                            modelOptionsByInstance={releaseModelOptionsByInstance}
-                            triggerVariant="outline"
-                            triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                            triggerAriaLabel="Release Agent model"
-                            onSwitchProviderAccount={onSwitchReleaseProviderAccount}
-                            onInstanceModelChange={(
-                              instanceId: ProviderInstanceId,
-                              model: string,
-                            ) => {
-                              const nextSelection = selectAppModelWithHighEffort(
-                                effectiveReleaseSelection,
-                                createModelSelection(instanceId, model),
-                                envProviders,
-                              );
-                              void handleSaveReleaseModel(nextSelection);
-                            }}
-                          />
-                          <TraitsPicker
-                            provider={
-                              activeReleaseEntry?.driverKind ?? ProviderDriverKind.make("codex")
-                            }
-                            models={activeReleaseEntry?.models ?? []}
-                            model={effectiveReleaseSelection.model}
-                            prompt=""
-                            onPromptChange={() => {}}
-                            modelOptions={effectiveReleaseSelection.options}
-                            allowPromptInjectedEffort={false}
-                            triggerVariant="outline"
-                            triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
-                            onModelOptionsChange={(nextOptions) => {
-                              void handleSaveReleaseModel(
-                                createModelSelection(
-                                  effectiveReleaseSelection.instanceId,
-                                  effectiveReleaseSelection.model,
-                                  nextOptions,
-                                ),
-                              );
-                            }}
-                          />
-                          {onSwitchReleaseProviderAccount ? (
-                            <ProviderAccountSwitcher
-                              providers={envProviders}
-                              activeInstanceId={effectiveReleaseSelection.instanceId}
-                              activeSwitch={activeAccountSwitch ?? null}
-                              activeModel={effectiveReleaseSelection.model}
-                              environmentId={environmentId}
-                              side="bottom"
-                              triggerLabel="Release Agent provider account"
-                              onSwitchUser={onSwitchReleaseProviderAccount}
-                              onUseAccount={(instanceId, model) => {
-                                const nextSelection = selectAppModelWithHighEffort(
-                                  effectiveReleaseSelection,
-                                  createModelSelection(instanceId, model),
-                                  envProviders,
-                                );
-                                void handleSaveReleaseModel(nextSelection);
-                              }}
-                              {...(onSignInAccount ? { onSignInAccount } : {})}
-                              {...(onAddReleaseAccount
-                                ? {
-                                    addingAccount: addingAccount === true,
-                                    onAddAccount: () =>
-                                      onAddReleaseAccount(effectiveReleaseSelection.model),
-                                  }
-                                : {})}
-                              selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
-                              {...(onRemoveAccount ? { onRemoveAccount } : {})}
-                              {...(onManageAccounts ? { onManageAccounts } : {})}
-                              {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
-                            />
-                          ) : null}
-                        </div>
-                      ) : (
-                        <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
-                          {effectiveAutoReleaseReview
-                            ? "Matches Reviewer model"
-                            : "Direct git merge (skips Release Agent audit)"}
-                        </div>
-                      )}
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        {effectiveAutoReleaseReview
-                          ? "Audits merges, checks conflicts, and assigns the release version."
-                          : "Merges directly into the target branch without an extra audit pass."}
-                      </p>
-                    </div>
-
-                    {/* Target merge branch selector */}
-                    <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Merge target branch
                       </span>
-                      {customBranchMode ? (
-                        <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
-                          <Input
-                            value={customBranchInput}
-                            onChange={(event) => setCustomBranchInput(event.target.value)}
-                            aria-label="Custom target merge branch"
-                            placeholder="e.g. dev or release/v2"
-                            className="min-w-44 flex-1 font-mono text-base sm:h-8 sm:min-w-0 sm:text-xs pointer-coarse:text-base"
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter" && customBranchInput.trim().length > 0) {
-                                event.preventDefault();
-                                void handleSaveTargetBranch(customBranchInput.trim());
-                              } else if (event.key === "Escape") {
-                                setCustomBranchMode(false);
-                              }
-                            }}
-                          />
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              type="button"
-                              size="xs"
-                              disabled={busy || customBranchInput.trim().length === 0}
-                              className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
-                              onClick={() => void handleSaveTargetBranch(customBranchInput.trim())}
-                            >
-                              Use
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
-                              onClick={() => setCustomBranchMode(false)}
-                            >
-                              Cancel
-                            </Button>
-                          </div>
-                        </div>
-                      ) : (
-                        <Select
-                          value={effectiveTargetBranch ?? ""}
-                          onValueChange={(value) => {
-                            if (value === CUSTOM_BRANCH_VALUE) {
-                              setCustomBranchInput(effectiveTargetBranch ?? "");
-                              setCustomBranchMode(true);
-                              return;
-                            }
-                            if (value) {
-                              void handleSaveTargetBranch(
-                                value === preview.baseBranch ? null : value,
-                              );
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            size="sm"
-                            aria-label="Target merge branch"
-                            className="h-9 w-full font-mono text-xs sm:h-8"
-                          >
-                            <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                              <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
-                              <span className="truncate">
-                                {redactSensitiveTextInline(
-                                  effectiveTargetBranch ?? "Shared folder",
-                                )}
-                              </span>
-                              {effectiveTargetBranch &&
-                              !availableBranches.includes(effectiveTargetBranch) ? (
-                                <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
-                                  new
-                                </span>
-                              ) : null}
-                            </span>
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {availableBranches.map((branch) => (
-                              <SelectItem key={branch} value={branch}>
-                                {redactSensitiveTextInline(branch)}
-                                {branch === preview.baseBranch ? " (current)" : ""}
-                              </SelectItem>
-                            ))}
-                            {effectiveTargetBranch &&
-                            !availableBranches.includes(effectiveTargetBranch) ? (
-                              <SelectItem value={effectiveTargetBranch}>
-                                {redactSensitiveTextInline(effectiveTargetBranch)} (will be created)
-                              </SelectItem>
-                            ) : null}
-                            <SelectItem value={CUSTOM_BRANCH_VALUE}>Other / new branch…</SelectItem>
-                          </SelectPopup>
-                        </Select>
-                      )}
-                    </div>
-
-                    {/* Optional release version override */}
-                    <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
-                      <label
-                        htmlFor={versionInputId}
-                        className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
-                      >
-                        Version:
-                      </label>
-                      <Input
-                        id={versionInputId}
-                        size="sm"
-                        value={versionInput}
-                        onChange={(event) => setVersionInput(event.target.value)}
-                        placeholder="Auto (agent decides)"
-                        className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:w-48 sm:flex-none sm:text-xs pointer-coarse:text-base sm:pointer-coarse:w-60"
-                      />
-                    </div>
-                  </div>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {mobileReleaseSettingsExpanded ? "Hide" : "Configure"}
+                      </span>
+                    </button>
+                  ) : (
+                    <TabSectionHeading title="Release settings" />
+                  )
                 ) : null}
+                {!isMobile ||
+                (stagedItems.length === 0 && shippingItems.length === 0) ||
+                !preview ||
+                !canRelease ||
+                mobileReleaseSettingsExpanded ? (
+                  <>
+                    {preview && canRelease ? (
+                      <div className="grid grid-cols-1 gap-3.5 rounded-2xl border border-border/75 bg-muted/25 p-3.5 sm:grid-cols-2">
+                        <AutomationModeControl
+                          legend="Release mode"
+                          groupAriaLabel="Release approval mode"
+                          value={effectiveApproval}
+                          autoLabel="Auto-merge"
+                          manualLabel="Manual release"
+                          autoTitle="Default: passed worktree items enter the Release workflow automatically."
+                          manualTitle="Hold passed worktree items in Release until you approve and ship them."
+                          busy={busy}
+                          description={
+                            effectiveApproval === "auto"
+                              ? "Passed worktree items automatically enter the Release workflow and merge into your target branch."
+                              : "Passed worktree items stay staged here on their worktrees until you approve and ship them."
+                          }
+                          onChange={(mode) => void handleToggleApproval(mode)}
+                        />
 
-                {open ? (
-                  <VibeRepositoryPicker
-                    key="git-repository-picker"
-                    environmentId={environmentId}
-                    projectRoot={workspaceRoot}
-                    projectTitle={projectTitle}
-                    gitRepoPath={repository?.gitRepoPath ?? null}
-                    repositoryRoot={repository?.repositoryRoot ?? null}
-                    baseBranch={repository?.baseBranch ?? null}
-                    reason={repository?.gitDetectionReason ?? null}
-                    suggestions={[
-                      ...new Set([...(preview?.repositorySuggestions ?? []), ...suggestions]),
-                    ].filter((path) => !sameVibeWorkspacePath(path, repository?.repositoryRoot))}
-                    stagedElsewhere={
-                      previewMatchesUpdate ? (preview?.stagedInOtherRepositories ?? 0) : 0
-                    }
-                    busy={checkingRepository || busy}
-                    onSelect={(path) => selectWorkspace(path, "git")}
-                  />
+                        {/* Release Agent model + audit toggle */}
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                              Release Agent
+                            </span>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={effectiveAutoReleaseReview}
+                              disabled={busy}
+                              onClick={() =>
+                                void handleToggleReleaseReview(!effectiveAutoReleaseReview)
+                              }
+                              className={cn(
+                                "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                effectiveAutoReleaseReview
+                                  ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                  : "border-border bg-muted text-muted-foreground",
+                              )}
+                            >
+                              {effectiveAutoReleaseReview ? "Audit On" : "Direct Merge"}
+                            </button>
+                          </div>
+                          {effectiveAutoReleaseReview &&
+                          effectiveReleaseSelection &&
+                          instanceEntries &&
+                          envProviders ? (
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <ProviderModelPicker
+                                environmentId={environmentId}
+                                activeInstanceId={effectiveReleaseSelection.instanceId}
+                                model={effectiveReleaseSelection.model}
+                                lockedProvider={null}
+                                instanceEntries={instanceEntries}
+                                modelOptionsByInstance={releaseModelOptionsByInstance}
+                                triggerVariant="outline"
+                                triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                triggerAriaLabel="Release Agent model"
+                                onSwitchProviderAccount={onSwitchReleaseProviderAccount}
+                                onInstanceModelChange={(
+                                  instanceId: ProviderInstanceId,
+                                  model: string,
+                                ) => {
+                                  const nextSelection = selectAppModelWithHighEffort(
+                                    effectiveReleaseSelection,
+                                    createModelSelection(instanceId, model),
+                                    envProviders,
+                                  );
+                                  void handleSaveReleaseModel(nextSelection);
+                                }}
+                              />
+                              <TraitsPicker
+                                provider={
+                                  activeReleaseEntry?.driverKind ?? ProviderDriverKind.make("codex")
+                                }
+                                models={activeReleaseEntry?.models ?? []}
+                                model={effectiveReleaseSelection.model}
+                                prompt=""
+                                onPromptChange={() => {}}
+                                modelOptions={effectiveReleaseSelection.options}
+                                allowPromptInjectedEffort={false}
+                                triggerVariant="outline"
+                                triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
+                                onModelOptionsChange={(nextOptions) => {
+                                  void handleSaveReleaseModel(
+                                    createModelSelection(
+                                      effectiveReleaseSelection.instanceId,
+                                      effectiveReleaseSelection.model,
+                                      nextOptions,
+                                    ),
+                                  );
+                                }}
+                              />
+                              {onSwitchReleaseProviderAccount ? (
+                                <ProviderAccountSwitcher
+                                  providers={envProviders}
+                                  activeInstanceId={effectiveReleaseSelection.instanceId}
+                                  activeSwitch={activeAccountSwitch ?? null}
+                                  activeModel={effectiveReleaseSelection.model}
+                                  environmentId={environmentId}
+                                  side="bottom"
+                                  triggerLabel="Release Agent provider account"
+                                  onSwitchUser={onSwitchReleaseProviderAccount}
+                                  onUseAccount={(instanceId, model) => {
+                                    const nextSelection = selectAppModelWithHighEffort(
+                                      effectiveReleaseSelection,
+                                      createModelSelection(instanceId, model),
+                                      envProviders,
+                                    );
+                                    void handleSaveReleaseModel(nextSelection);
+                                  }}
+                                  {...(onSignInAccount ? { onSignInAccount } : {})}
+                                  {...(onAddReleaseAccount
+                                    ? {
+                                        addingAccount: addingAccount === true,
+                                        onAddAccount: () =>
+                                          onAddReleaseAccount(effectiveReleaseSelection.model),
+                                      }
+                                    : {})}
+                                  selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                                  {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                                  {...(onManageAccounts ? { onManageAccounts } : {})}
+                                  {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                                />
+                              ) : null}
+                            </div>
+                          ) : (
+                            <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
+                              {effectiveAutoReleaseReview
+                                ? "Matches Reviewer model"
+                                : "Direct git merge (skips Release Agent audit)"}
+                            </div>
+                          )}
+                          <p className="text-[11px] leading-relaxed text-muted-foreground">
+                            {effectiveAutoReleaseReview
+                              ? "Audits merges, checks conflicts, and assigns the release version."
+                              : "Merges directly into the target branch without an extra audit pass."}
+                          </p>
+                        </div>
+
+                        {/* Target merge branch selector */}
+                        <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Merge target branch
+                          </span>
+                          {customBranchMode ? (
+                            <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
+                              <Input
+                                value={customBranchInput}
+                                onChange={(event) => setCustomBranchInput(event.target.value)}
+                                aria-label="Custom target merge branch"
+                                placeholder="e.g. dev or release/v2"
+                                className="min-w-44 flex-1 font-mono text-base sm:h-8 sm:min-w-0 sm:text-xs pointer-coarse:text-base"
+                                onKeyDown={(event) => {
+                                  if (
+                                    event.key === "Enter" &&
+                                    customBranchInput.trim().length > 0
+                                  ) {
+                                    event.preventDefault();
+                                    void handleSaveTargetBranch(customBranchInput.trim());
+                                  } else if (event.key === "Escape") {
+                                    setCustomBranchMode(false);
+                                  }
+                                }}
+                              />
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  disabled={busy || customBranchInput.trim().length === 0}
+                                  className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
+                                  onClick={() =>
+                                    void handleSaveTargetBranch(customBranchInput.trim())
+                                  }
+                                >
+                                  Use
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="ghost"
+                                  className="h-9 shrink-0 px-3 sm:h-8 sm:px-2.5"
+                                  onClick={() => setCustomBranchMode(false)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <Select
+                              value={effectiveTargetBranch ?? ""}
+                              onValueChange={(value) => {
+                                if (value === CUSTOM_BRANCH_VALUE) {
+                                  setCustomBranchInput(effectiveTargetBranch ?? "");
+                                  setCustomBranchMode(true);
+                                  return;
+                                }
+                                if (value) {
+                                  void handleSaveTargetBranch(
+                                    value === preview.baseBranch ? null : value,
+                                  );
+                                }
+                              }}
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                aria-label="Target merge branch"
+                                className="h-9 w-full font-mono text-xs sm:h-8"
+                              >
+                                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                                  <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
+                                  <span className="truncate">
+                                    {redactSensitiveTextInline(
+                                      effectiveTargetBranch ?? "Shared folder",
+                                    )}
+                                  </span>
+                                  {effectiveTargetBranch &&
+                                  !availableBranches.includes(effectiveTargetBranch) ? (
+                                    <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                                      new
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </SelectTrigger>
+                              <SelectPopup>
+                                {availableBranches.map((branch) => (
+                                  <SelectItem key={branch} value={branch}>
+                                    {redactSensitiveTextInline(branch)}
+                                    {branch === preview.baseBranch ? " (current)" : ""}
+                                  </SelectItem>
+                                ))}
+                                {effectiveTargetBranch &&
+                                !availableBranches.includes(effectiveTargetBranch) ? (
+                                  <SelectItem value={effectiveTargetBranch}>
+                                    {redactSensitiveTextInline(effectiveTargetBranch)} (will be
+                                    created)
+                                  </SelectItem>
+                                ) : null}
+                                <SelectItem value={CUSTOM_BRANCH_VALUE}>
+                                  Other / new branch…
+                                </SelectItem>
+                              </SelectPopup>
+                            </Select>
+                          )}
+                        </div>
+
+                        {/* Optional release version override */}
+                        <div className="flex flex-col gap-1.5 border-t border-border/50 pt-3">
+                          <label
+                            htmlFor={versionInputId}
+                            className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            Version:
+                          </label>
+                          <Input
+                            id={versionInputId}
+                            size="sm"
+                            value={versionInput}
+                            onChange={(event) => setVersionInput(event.target.value)}
+                            placeholder="Auto (agent decides)"
+                            className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:w-48 sm:flex-none sm:text-xs pointer-coarse:text-base sm:pointer-coarse:w-60"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {open ? (
+                      <VibeRepositoryPicker
+                        key="git-repository-picker"
+                        environmentId={environmentId}
+                        projectRoot={workspaceRoot}
+                        projectTitle={projectTitle}
+                        gitRepoPath={repository?.gitRepoPath ?? null}
+                        repositoryRoot={repository?.repositoryRoot ?? null}
+                        baseBranch={repository?.baseBranch ?? null}
+                        reason={repository?.gitDetectionReason ?? null}
+                        suggestions={[
+                          ...new Set([...(preview?.repositorySuggestions ?? []), ...suggestions]),
+                        ].filter(
+                          (path) => !sameVibeWorkspacePath(path, repository?.repositoryRoot),
+                        )}
+                        stagedElsewhere={
+                          previewMatchesUpdate ? (preview?.stagedInOtherRepositories ?? 0) : 0
+                        }
+                        busy={checkingRepository || busy}
+                        onSelect={(path) => selectWorkspace(path, "git")}
+                      />
+                    ) : null}
+                  </>
                 ) : null}
               </section>
             </div>

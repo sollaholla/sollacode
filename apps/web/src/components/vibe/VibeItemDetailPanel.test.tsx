@@ -252,6 +252,8 @@ async function renderPanel({
   onEnableAutoDequeue,
   tagStyles,
   allowedTags,
+  recentReleases,
+  mobileLayoutOverride,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
@@ -275,6 +277,8 @@ async function renderPanel({
   readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
+  readonly recentReleases?: ComponentProps<typeof VibeItemDetailPanel>["recentReleases"];
+  readonly mobileLayoutOverride?: boolean;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -310,6 +314,8 @@ async function renderPanel({
             onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
+            recentReleases={recentReleases}
+            mobileLayoutOverride={mobileLayoutOverride}
           />
         </TooltipProvider>,
       );
@@ -3280,6 +3286,7 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(chatLinks.map((el) => el.textContent?.trim())).toEqual([
         "Builder chat",
         "Advisor chat",
+        "Review chat R3",
       ]);
       for (const link of chatLinks) {
         expectUnifiedCompactButtonControl(link);
@@ -3663,6 +3670,75 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, replaceItemId: activeId },
       });
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("surfaces all workflow chats (Builder, Advisor, Review, Release, Deploy) at the top and collapses suggested tags on mobile", async () => {
+    const review = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      reviewerThreadId: "vibe-review:round-2" as ThreadId,
+      status: "passed",
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "done",
+        workerThreadId: "vibe-item:builder-1" as ThreadId,
+        advisorThreadId: "vibe-advisor:advisor-1" as ThreadId,
+        releaseThreadId: "vibe-release:release-1" as ThreadId,
+        reviewRound: 2,
+      }),
+      reviews: [review],
+      recentReleases: [
+        {
+          releaseId: "release-1" as never,
+          projectId: PROJECT_ID,
+          baseBranch: "main",
+          releaseVersion: "v1.2.0",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [ITEM_ID],
+          itemTitles: ["Test item"],
+          landedCommits: ["abcdef12"],
+          createdAt: "2026-12-10T10:00:00.000Z",
+          shippedAt: "2026-12-10T10:05:00.000Z",
+          deployStatus: "succeeded",
+          deployThreadId: "vibe-deploy:deploy-1" as ThreadId,
+          deploySummary: "Deployed cleanly.",
+          deployError: null,
+          deployStartedAt: "2026-12-10T10:06:00.000Z",
+          deployCompletedAt: "2026-12-10T10:08:00.000Z",
+          deployFailureAcknowledgedAt: null,
+        },
+      ],
+      mobileLayoutOverride: true,
+    });
+    try {
+      const dialog =
+        document.body.querySelector<HTMLElement>('[data-vibe-detail-panel=""]') ?? container;
+      const chatsGroup = dialog.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Agent chats"]',
+      );
+      expect(chatsGroup).not.toBeNull();
+      const chatLinks = Array.from(chatsGroup!.querySelectorAll<HTMLAnchorElement>("a"));
+      expect(chatLinks.map((link) => link.textContent?.trim())).toEqual([
+        "Builder chat",
+        "Advisor chat",
+        "Review chat R2",
+        "Release chat",
+        "Deploy chat",
+      ]);
+
+      // Suggested tags are collapsed behind progressive disclosure on mobile.
+      expect(dialog.querySelector('[role="group"][aria-label="Curated tags"]')).toBeNull();
+      const browseTagsBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("Browse suggested tags"),
+      );
+      expect(browseTagsBtn).toBeDefined();
+      await act(async () => browseTagsBtn!.click());
+      expect(dialog.querySelector('[role="group"][aria-label="Curated tags"]')).not.toBeNull();
     } finally {
       await unmount();
     }

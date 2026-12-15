@@ -2505,6 +2505,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           "Waiting for 2 running Vibe jobs before installing (up to 30 min)",
         );
         expect(drain()?.textContent).toContain("detached process Unity.exe (48213)");
+        const deploySettingsToggle = Array.from(
+          document.querySelectorAll<HTMLButtonElement>(
+            '[data-slot="deploy-settings"] > button[aria-expanded]',
+          ),
+        )[0];
+        if (deploySettingsToggle?.getAttribute("aria-expanded") === "false") {
+          await act(async () => deploySettingsToggle.click());
+        }
         const wait = document.querySelector<HTMLInputElement>('input[id$="-drain-minutes"]')!;
         expect(wait.value).toBe("30");
         expect(
@@ -2516,15 +2524,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
             document.documentElement.classList.toggle("dark", dark);
             for (const width of [320, 390, 768, 1280]) {
               await act(async () => page.viewport(width, 900));
+              const mobileToggle = document.querySelector<HTMLButtonElement>(
+                '[data-slot="deploy-settings"] > button[aria-expanded="false"]',
+              );
+              if (mobileToggle) {
+                await act(async () => mobileToggle.click());
+              }
               const block = drain()!.parentElement!;
               expect(block.scrollWidth).toBeLessThanOrEqual(block.clientWidth);
-              const form = wait.form!;
+              const waitInput = document.querySelector<HTMLInputElement>(
+                'input[id$="-drain-minutes"]',
+              )!;
+              const form = waitInput.form!;
               expect(form.scrollWidth).toBeLessThanOrEqual(form.clientWidth);
               // The shared Input sizes both minute fields alike, 44px on phones.
               const delay = document.querySelector<HTMLInputElement>(
                 'input[id$="-settle-minutes"]',
               )!;
-              expect(wait.getBoundingClientRect().height).toBe(
+              expect(waitInput.getBoundingClientRect().height).toBe(
                 delay.getBoundingClientRect().height,
               );
             }
@@ -3041,6 +3058,175 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(historyPanel.textContent).toContain("Changes requested");
       expect(historyPanel.textContent).toContain("Fix auth race");
       expect(historyPanel.textContent).not.toContain("Shipping…");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("surfaces direct Builder, Review, and Release chat actions on shipping items and release history entries", async () => {
+    const shippingItemId = "item-shipping-1" as VibeItemId;
+    const basePreview = makePreview("Reviewed cleanly.");
+    const shippingPreviewItem = {
+      ...basePreview.stagedItems[0]!,
+      itemId: shippingItemId,
+      title: "Ship mobile header declutter",
+      status: "merging" as const,
+    };
+    fixture.previewResult = AsyncResult.success({
+      ...basePreview,
+      stagedItems: [],
+      shippingItems: [shippingPreviewItem],
+      releaseApproval: "auto",
+      deployMode: "manual",
+    });
+
+    const snapshotWithThreads = {
+      board: {
+        projectId: PROJECT_ID,
+        status: "running" as const,
+        maxConcurrentAgents: 2,
+        targetGrade: "A" as const,
+        maxReviewRounds: 10,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "auto" as const,
+        targetBranch: "main",
+        autoReleaseReview: true,
+        deployQueuePolicy: "every" as const,
+        autoDeploySettleMinutes: 0,
+        preInstallDrainMinutes: 0,
+        deployMode: "manual" as const,
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        createdAt: "2026-12-10T09:00:00.000Z",
+        updatedAt: "2026-12-10T09:00:00.000Z",
+      },
+      usesWorktrees: true,
+      baseBranch: "main",
+      availableBranches: ["main"],
+      repositoryRoot: "/Users/me/acme",
+      workspaceRoot: "/Users/me/acme",
+      items: [
+        {
+          itemId: shippingItemId,
+          projectId: PROJECT_ID,
+          title: "Ship mobile header declutter",
+          description: "Declutter header",
+          status: "merging" as const,
+          position: 0,
+          workerThreadId: "vibe-item:builder-ship" as ThreadId,
+          advisorThreadId: null,
+          workspaceKind: "worktree" as const,
+          branch: "vibe/mobile-declutter",
+          baseBranch: "main",
+          worktreePath: "/Users/me/acme-wt",
+          reviewRound: 1,
+          reviewRoundLimit: 10,
+          submittedSummary: "Done",
+          attention: null,
+          mergedCommit: null,
+          releaseThreadId: "vibe-release:ship-1" as ThreadId,
+          releaseDecision: null,
+          releaseSummary: null,
+          releaseVersion: null,
+          mergePriority: false,
+          createdAt: "2026-12-10T09:00:00.000Z",
+          updatedAt: "2026-12-10T09:30:00.000Z",
+          startedAt: "2026-12-10T09:05:00.000Z",
+          completedAt: null,
+        },
+      ],
+      notes: [],
+      reviews: [
+        {
+          reviewId: "rev-ship-1" as never,
+          itemId: shippingItemId,
+          round: 1,
+          reviewerThreadId: "vibe-review:ship-1" as ThreadId,
+          status: "passed" as const,
+          targetGrade: "A" as const,
+          grades: [{ discipline: "UI", grade: "A+" as const, findings: "Clean." }],
+          summary: "Clean.",
+          reviewedCommit: "abcdef12",
+          createdAt: "2026-12-10T09:15:00.000Z",
+          completedAt: "2026-12-10T09:20:00.000Z",
+        },
+      ],
+      recentReleases: [],
+    };
+
+    const openedThreads: ThreadId[] = [];
+    const onOpenChange = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={onOpenChange}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              repositorySnapshot={snapshotWithThreads}
+              releaseApproval="auto"
+              deployMode="manual"
+              initialTab="current"
+              recentReleases={[
+                {
+                  ...FAILED_RELEASE,
+                  releaseId: "rel-with-chat" as VibeReleaseId,
+                  status: "shipped",
+                  itemIds: [shippingItemId],
+                  itemTitles: ["Ship mobile header declutter"],
+                },
+              ]}
+              onOpenThread={(threadId) => openedThreads.push(threadId)}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const chatGroup = document.body.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Workflow chats for Ship mobile header declutter"]',
+      );
+      expect(chatGroup).not.toBeNull();
+      const buttons = Array.from(chatGroup!.querySelectorAll<HTMLButtonElement>("button"));
+      expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+        "Builder chat",
+        "Review chat R1",
+        "Release chat",
+        "Deploy chat",
+      ]);
+
+      await act(async () => {
+        buttons.find((b) => b.textContent?.includes("Release chat"))!.click();
+      });
+      expect(openedThreads).toEqual(["vibe-release:ship-1"]);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // Switch to History tab and verify direct Release chat link sits alongside Deploy chat.
+      const historyTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes("History"))!;
+      await act(async () => historyTab.click());
+      const releaseHistoryChatBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Open Release chat");
+      expect(releaseHistoryChatBtn).toBeDefined();
+      await act(async () => releaseHistoryChatBtn!.click());
+      expect(openedThreads).toEqual(["vibe-release:ship-1", "vibe-release:ship-1"]);
     } finally {
       await act(async () => {
         root.unmount();

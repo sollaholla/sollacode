@@ -1,9 +1,11 @@
 import {
+  ThreadId,
   VIBE_DEFAULT_TAGS,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_MAX_ALLOWED_TAGS,
   VibeItemId,
+  VibeReleaseId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -39,7 +41,10 @@ import {
   normalizeVibePathForCompare,
   normalizeVibeReleaseBranch,
   resolveVibeAllowedTags,
+  resolveVibeItemWorkflowChats,
+  resolveVibeReleaseItemChats,
   resolveVibeReleaseLegacyFallbackScope,
+  resolveVibeThreadRole,
   sameVibeWorkspacePath,
   validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
@@ -826,5 +831,163 @@ describe("vibeCheckLabel", () => {
         status: "waived",
       }),
     ).toBe("C3 · Cross-platform waived · reviewer · waived");
+  });
+});
+
+describe("resolveVibeThreadRole", () => {
+  it("resolves plain workflow role labels from Vibe thread ID prefixes", () => {
+    expect(resolveVibeThreadRole("vibe-item:abc")).toEqual({
+      role: "builder",
+      label: "Builder chat",
+      shortLabel: "Builder",
+    });
+    expect(resolveVibeThreadRole("vibe-advisor:abc")).toEqual({
+      role: "advisor",
+      label: "Advisor chat",
+      shortLabel: "Advisor",
+    });
+    expect(resolveVibeThreadRole("vibe-review:abc")).toEqual({
+      role: "reviewer",
+      label: "Review chat",
+      shortLabel: "Review",
+    });
+    expect(resolveVibeThreadRole("vibe-release:abc")).toEqual({
+      role: "release",
+      label: "Release chat",
+      shortLabel: "Release",
+    });
+    expect(resolveVibeThreadRole("vibe-deploy:abc")).toEqual({
+      role: "deploy",
+      label: "Deploy chat",
+      shortLabel: "Deploy",
+    });
+    expect(resolveVibeThreadRole("vibe-intake:abc")?.shortLabel).toBe("Auto-route");
+    expect(resolveVibeThreadRole("vibe-tag:abc")?.shortLabel).toBe("Auto-tag");
+    expect(resolveVibeThreadRole("regular-thread-1")).toBeNull();
+    expect(resolveVibeThreadRole(null)).toBeNull();
+  });
+});
+
+describe("resolveVibeItemWorkflowChats", () => {
+  const itemId = VibeItemId.make("item-1");
+  const baseItem = {
+    itemId,
+    status: "working" as const,
+    workerThreadId: ThreadId.make("vibe-item:1"),
+    advisorThreadId: null,
+    releaseThreadId: null,
+    attention: null,
+  };
+
+  it("returns all workflow chats in stage order and selects primary chat by status", () => {
+    const result = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "reviewing",
+        advisorThreadId: ThreadId.make("vibe-advisor:1"),
+        releaseThreadId: ThreadId.make("vibe-release:1"),
+      },
+      reviews: [
+        { round: 1, reviewerThreadId: ThreadId.make("vibe-review:r1"), status: "failed" },
+        { round: 2, reviewerThreadId: ThreadId.make("vibe-review:r2"), status: "running" },
+      ],
+      recentReleases: [
+        {
+          releaseId: VibeReleaseId.make("rel-1"),
+          itemIds: [itemId],
+          deployThreadId: ThreadId.make("vibe-deploy:1"),
+          deployStatus: "succeeded",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          shippedAt: "2026-12-10T00:05:00.000Z",
+        },
+      ],
+    });
+
+    expect(result.chats.map((c) => [c.role, c.threadId, c.detail, c.active])).toEqual([
+      ["builder", "vibe-item:1", undefined, false],
+      ["advisor", "vibe-advisor:1", undefined, false],
+      ["reviewer", "vibe-review:r2", "R2", true],
+      ["release", "vibe-release:1", undefined, false],
+      ["deploy", "vibe-deploy:1", undefined, false],
+    ]);
+    expect(result.primaryChat?.role).toBe("reviewer");
+    expect(result.primaryChat?.threadId).toBe("vibe-review:r2");
+  });
+
+  it("prioritizes Release chat when merging or merge-blocked and Deploy chat on active/failed deploy", () => {
+    const merging = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "merging",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+      },
+    });
+    expect(merging.primaryChat?.role).toBe("release");
+    expect(merging.primaryChat?.active).toBe(true);
+
+    const mergeBlocked = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "needs-you",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+        attention: {
+          kind: "merge-blocked",
+          message: "Merge blocked",
+          at: "2026-12-10T00:00:00.000Z",
+        },
+      },
+    });
+    expect(mergeBlocked.primaryChat?.role).toBe("release");
+
+    const doneFailedDeploy = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "done",
+        releaseThreadId: ThreadId.make("vibe-release:2"),
+      },
+      recentReleases: [
+        {
+          releaseId: VibeReleaseId.make("rel-2"),
+          itemIds: [itemId],
+          deployThreadId: ThreadId.make("vibe-deploy:2"),
+          deployStatus: "failed",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          shippedAt: "2026-12-10T00:05:00.000Z",
+        },
+      ],
+    });
+    expect(doneFailedDeploy.primaryChat?.role).toBe("deploy");
+  });
+
+  it("omits deploy recovery chat while capacityHold is active and deduplicates threads", () => {
+    const held = resolveVibeItemWorkflowChats({
+      item: {
+        ...baseItem,
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: VibeReleaseId.make("rel-3"),
+          targetBranch: "main",
+          deployThreadId: ThreadId.make("vibe-deploy:held"),
+          failedAt: "2026-12-10T00:00:00.000Z",
+          manual: true,
+          capacityHold: true,
+        },
+      },
+    });
+    expect(held.chats.map((c) => c.role)).toEqual(["builder"]);
+  });
+
+  it("resolves unique release chats for release history entries", () => {
+    const item2 = VibeItemId.make("item-2");
+    const itemsById = new Map([
+      [itemId, { itemId, title: "Fix header", releaseThreadId: ThreadId.make("vibe-release:1") }],
+      [
+        item2,
+        { itemId: item2, title: "Fix cards", releaseThreadId: ThreadId.make("vibe-release:1") },
+      ],
+    ]);
+    expect(resolveVibeReleaseItemChats({ itemIds: [itemId, item2], itemsById })).toEqual([
+      { itemId, itemTitle: "Fix header", releaseThreadId: "vibe-release:1" },
+    ]);
   });
 });

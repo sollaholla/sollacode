@@ -75,6 +75,7 @@ export function ChatViewHeader({
       <ChatHeader
         activeThreadEnvironmentId={activeThread.environmentId}
         activeThreadId={activeThread.id}
+        activeProjectId={activeProject?.id}
         {...(routeKind === "draft" && draftId ? { draftId } : {})}
         activeThreadTitle={activeThread.title}
         activeProjectName={activeProject?.title}

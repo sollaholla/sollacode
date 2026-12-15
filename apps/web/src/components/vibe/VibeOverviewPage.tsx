@@ -296,7 +296,7 @@ function VibeProjectCard({
       {series.length > 0 ? (
         <MiniTokenSparkline series={series} />
       ) : (
-        <div className="flex h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground">
+        <div className="hidden h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground sm:flex">
           No token activity in the last 30 days
         </div>
       )}
@@ -364,7 +364,17 @@ function VibeProjectCard({
         </div>
       </div>
 
-      {board && board.counts.needsYou > 0 ? (
+      {board && (board.deployFailures?.length ?? 0) > 0 ? (
+        <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-800 dark:text-rose-200">
+          <AlertCircleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 truncate">
+            {board.deployFailures!.length === 1
+              ? "1 deploy failed"
+              : `${board.deployFailures!.length} deploys failed`}
+            {board.counts.needsYou > 0 ? ` · ${board.counts.needsYou} needs you` : ""}
+          </span>
+        </div>
+      ) : board && board.counts.needsYou > 0 ? (
         <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
           <AlertCircleIcon className="size-3.5 shrink-0" />
           <span>

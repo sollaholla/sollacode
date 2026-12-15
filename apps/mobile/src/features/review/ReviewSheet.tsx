@@ -559,6 +559,13 @@ export function ReviewSheet(props: ReviewSheetProps) {
       });
     }
 
+    if (gitMenuAvailable) {
+      actions.push({
+        id: "git",
+        title: "Git actions",
+      });
+    }
+
     // The Android native diff surface has no pull-to-refresh, so refresh
     // stays a menu action there (iOS refreshes via pull-to-refresh instead).
     actions.push({
@@ -569,17 +576,22 @@ export function ReviewSheet(props: ReviewSheetProps) {
       },
     });
     return actions;
-  }, [sectionMenu, selectedSection]);
+  }, [gitMenuAvailable, sectionMenu, selectedSection]);
   const handleAndroidSectionMenuAction = useCallback(
     (event: { nativeEvent: { event: string } }) => {
       const id = event.nativeEvent.event;
       if (id === "refresh") {
         void refreshSelectedSection();
+      } else if (id === "git") {
+        navigation.navigate("GitOverview", {
+          environmentId: String(environmentId),
+          threadId: String(threadId),
+        });
       } else if (id.startsWith("section:")) {
         selectSection(id.slice("section:".length));
       }
     },
-    [refreshSelectedSection, selectSection],
+    [environmentId, navigation, refreshSelectedSection, selectSection, threadId],
   );
   const handleRetryEnvironment = useCallback(() => {
     void retryEnvironment(environmentId);
@@ -595,9 +607,11 @@ export function ReviewSheet(props: ReviewSheetProps) {
     });
   }, [environmentId, navigation, threadId]);
   const androidHeaderSubtitle = [
-    selectedSection?.title,
     headerDiffSummary.additions,
     headerDiffSummary.deletions,
+    pendingReviewCommentCount > 0
+      ? `${pendingReviewCommentCount} comment${pendingReviewCommentCount === 1 ? "" : "s"}`
+      : null,
   ]
     .filter((part): part is string => Boolean(part))
     .join(" · ");
@@ -663,7 +677,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
 
       {isAndroid ? (
         <AndroidScreenHeader
-          title="Review changes"
+          title={headerTitleText}
           subtitle={androidHeaderSubtitle || "Select a diff"}
           onBack={handleReturnToThread}
           trailing={
@@ -710,6 +724,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
               currentBranch={selectedThread.branch ?? null}
               gitStatus={gitStatusQuery.data}
               gitOperationLabel={gitState.gitOperationLabel}
+              hideReviewAction
               onPull={gitActions.onPullSelectedThreadBranch}
               onRunAction={gitActions.onRunSelectedThreadGitAction}
             />

@@ -146,6 +146,7 @@ export function VibeTagFilterBar({
   const desktopFilterRef = useRef<HTMLDivElement>(null);
   const standaloneToggleRef = useRef<HTMLButtonElement>(null);
   const [uncontrolledDesktopOpen, setUncontrolledDesktopOpen] = useState(false);
+  const [mobileEditTags, setMobileEditTags] = useState(false);
   const isDesktopControlled = desktopOpen !== undefined;
   const isDesktopOpen = isDesktopControlled ? desktopOpen : uncontrolledDesktopOpen;
   const setDesktopOpen = (next: boolean) => {
@@ -430,6 +431,7 @@ export function VibeTagFilterBar({
   const renderPriorityPill = (entry: (typeof counts.priorityEntries)[number], inPopup: boolean) => {
     const { key, count, presentation } = entry;
     const selected = filter.priorities.has(key);
+    const showEditButton = !inPopup || mobileEditTags;
     return (
       <div
         key={`priority:${key}`}
@@ -445,7 +447,8 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => togglePriority(key)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            "inline-flex min-w-0 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            showEditButton ? "rounded-l-full pl-2.5 pr-1.5" : "rounded-full px-2.5",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -456,27 +459,29 @@ export function VibeTagFilterBar({
             {count}
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={`Edit ${presentation.label} tag`}
-          onClick={(event) =>
-            openEditor(event.currentTarget, {
-              kind: "priority",
-              key,
-              currentLabel: presentation.label,
-              defaultLabel: VIBE_PRIORITY_META[key].label,
-              currentColor: presentation.color,
-            })
-          }
-          className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
-            inPopup
-              ? "py-1 opacity-60 hover:opacity-100"
-              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
-          )}
-        >
-          <PencilIcon className="size-2.5" aria-hidden="true" />
-        </button>
+        {showEditButton ? (
+          <button
+            type="button"
+            aria-label={`Edit ${presentation.label} tag`}
+            onClick={(event) =>
+              openEditor(event.currentTarget, {
+                kind: "priority",
+                key,
+                currentLabel: presentation.label,
+                defaultLabel: VIBE_PRIORITY_META[key].label,
+                currentColor: presentation.color,
+              })
+            }
+            className={cn(
+              "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+              inPopup
+                ? "py-1 opacity-60 hover:opacity-100"
+                : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
+            )}
+          >
+            <PencilIcon className="size-2.5" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
     );
   };
@@ -484,6 +489,7 @@ export function VibeTagFilterBar({
   const renderTypePill = (entry: (typeof counts.typeEntries)[number], inPopup: boolean) => {
     const { key, count, presentation } = entry;
     const selected = filter.types.has(key);
+    const showEditButton = !inPopup || mobileEditTags;
     return (
       <div
         key={`type:${key}`}
@@ -499,7 +505,8 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => toggleType(key)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            "inline-flex min-w-0 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            showEditButton ? "rounded-l-full pl-2.5 pr-1.5" : "rounded-full px-2.5",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -510,27 +517,29 @@ export function VibeTagFilterBar({
             {count}
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={`Edit ${presentation.label} tag`}
-          onClick={(event) =>
-            openEditor(event.currentTarget, {
-              kind: "type",
-              key,
-              currentLabel: presentation.label,
-              defaultLabel: VIBE_ITEM_TYPE_META[key].label,
-              currentColor: presentation.color,
-            })
-          }
-          className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
-            inPopup
-              ? "py-1 opacity-60 hover:opacity-100"
-              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
-          )}
-        >
-          <PencilIcon className="size-2.5" aria-hidden="true" />
-        </button>
+        {showEditButton ? (
+          <button
+            type="button"
+            aria-label={`Edit ${presentation.label} tag`}
+            onClick={(event) =>
+              openEditor(event.currentTarget, {
+                kind: "type",
+                key,
+                currentLabel: presentation.label,
+                defaultLabel: VIBE_ITEM_TYPE_META[key].label,
+                currentColor: presentation.color,
+              })
+            }
+            className={cn(
+              "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+              inPopup
+                ? "py-1 opacity-60 hover:opacity-100"
+                : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
+            )}
+          >
+            <PencilIcon className="size-2.5" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
     );
   };
@@ -545,6 +554,7 @@ export function VibeTagFilterBar({
     const isLegacy = !allowedTagSet.has(lower);
     const collapsedOnDesktop =
       !inPopup && !desktopShowAll && index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !selected;
+    const showEditButton = !inPopup || mobileEditTags;
     return (
       <div
         key={`tag:${lower}`}
@@ -562,7 +572,8 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => toggleCustomTag(lower)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            "inline-flex min-w-0 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            showEditButton ? "rounded-l-full pl-2.5 pr-1.5" : "rounded-full px-2.5",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -578,27 +589,29 @@ export function VibeTagFilterBar({
             {count}
           </span>
         </button>
-        <button
-          type="button"
-          aria-label={`Edit ${display} tag`}
-          onClick={(event) =>
-            openEditor(event.currentTarget, {
-              kind: "tag",
-              key: lower,
-              originalTag: display,
-              currentLabel: display,
-              currentColor: presentation.color,
-            })
-          }
-          className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
-            inPopup
-              ? "py-1 opacity-60 hover:opacity-100"
-              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
-          )}
-        >
-          <PencilIcon className="size-2.5" aria-hidden="true" />
-        </button>
+        {showEditButton ? (
+          <button
+            type="button"
+            aria-label={`Edit ${display} tag`}
+            onClick={(event) =>
+              openEditor(event.currentTarget, {
+                kind: "tag",
+                key: lower,
+                originalTag: display,
+                currentLabel: display,
+                currentColor: presentation.color,
+              })
+            }
+            className={cn(
+              "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+              inPopup
+                ? "py-1 opacity-60 hover:opacity-100"
+                : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
+            )}
+          >
+            <PencilIcon className="size-2.5" aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
     );
   };
@@ -815,16 +828,21 @@ export function VibeTagFilterBar({
       {/* Mobile Tag Filter & Edit popup */}
       <Dialog
         open={Boolean(mobilePopupOpen)}
-        onOpenChange={(open) => onMobilePopupOpenChange?.(open)}
+        onOpenChange={(open) => {
+          if (!open) setMobileEditTags(false);
+          onMobilePopupOpenChange?.(open);
+        }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 pr-8 text-base">
               <TagIcon className="size-4 shrink-0 text-muted-foreground" />
-              Filter & edit tags
+              Filter tags
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Tap a tag to filter the board, or tap the pencil to rename it or change its color.
+              {mobileEditTags
+                ? "Tap a pencil icon to rename a tag or change its color."
+                : "Tap any priority, type, or tag to filter the board."}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
@@ -880,6 +898,16 @@ export function VibeTagFilterBar({
                   {items.length} {items.length === 1 ? "item" : "items"}
                 </span>
               )}
+              <Button
+                type="button"
+                size="xs"
+                variant={mobileEditTags ? "secondary" : "outline"}
+                aria-pressed={mobileEditTags}
+                onClick={() => setMobileEditTags((prev) => !prev)}
+              >
+                <PencilIcon className="size-3" aria-hidden="true" />
+                {mobileEditTags ? "Done editing" : "Edit styles"}
+              </Button>
               {onOpenManageTags ? (
                 <Button
                   type="button"

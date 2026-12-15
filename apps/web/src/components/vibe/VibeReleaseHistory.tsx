@@ -158,6 +158,7 @@ export function ReleaseHistoryRow({
   blockedByNewerDeploy = false,
   afterRemovalFocus,
   busy,
+  releaseChats,
   onInspectItem,
   onDeployRelease,
   onCancelAutoDeploy,
@@ -172,6 +173,13 @@ export function ReleaseHistoryRow({
   readonly supersededByDeploy?: boolean | undefined;
   readonly blockedByNewerDeploy?: boolean | undefined;
   readonly busy: boolean;
+  readonly releaseChats?:
+    | ReadonlyArray<{
+        readonly itemId: VibeItemId;
+        readonly itemTitle: string;
+        readonly releaseThreadId: ThreadId;
+      }>
+    | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onAcknowledgeDeployFailure?:
     | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
@@ -348,7 +356,7 @@ export function ReleaseHistoryRow({
               ) : null}
             </span>
           ) : null}
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+          <span className="hidden rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline-flex">
             {isWorkspaceDeploy
               ? "Workspace deploy"
               : entry.autoApproved
@@ -364,7 +372,7 @@ export function ReleaseHistoryRow({
             </span>
           ) : null}
           {entry.workspaceRoot ? (
-            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+            <span className="hidden max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground sm:inline-flex">
               <span className="min-w-0 truncate">
                 <RedactedInlineText text={entry.workspaceRoot} />
               </span>
@@ -410,11 +418,19 @@ export function ReleaseHistoryRow({
       {entry.landedCommits.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
           <span>Commits:</span>
-          {entry.landedCommits.map((commit) => (
-            <span key={commit} className="rounded bg-muted/70 px-1.5 py-0.5">
+          {entry.landedCommits.map((commit, index) => (
+            <span
+              key={commit}
+              className={cn("rounded bg-muted/70 px-1.5 py-0.5", index >= 2 && "hidden sm:inline")}
+            >
               {commit.slice(0, 8)}
             </span>
           ))}
+          {entry.landedCommits.length > 2 ? (
+            <span className="rounded bg-muted/50 px-1.5 py-0.5 sm:hidden">
+              +{entry.landedCommits.length - 2} more
+            </span>
+          ) : null}
         </div>
       ) : null}
 
@@ -451,6 +467,7 @@ export function ReleaseHistoryRow({
       <DeployDetails
         entry={entry}
         showAlert={unacknowledgedFailure}
+        onOpenThread={onOpenThread}
         hideApprovalDetails={
           entry.deployApprovalRequired === true &&
           entry.deployStatus == null &&
@@ -469,6 +486,7 @@ export function ReleaseHistoryRow({
       {canAcknowledgeFailure ||
       canTriggerDeploy ||
       (entry.deployThreadId && onOpenThread) ||
+      ((releaseChats?.length ?? 0) > 0 && onOpenThread) ||
       onViewDetails ? (
         <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
           {onViewDetails ? (
@@ -476,6 +494,33 @@ export function ReleaseHistoryRow({
               View release details
             </Button>
           ) : null}
+          {onOpenThread && releaseChats && releaseChats.length > 0
+            ? releaseChats.map((chat) => (
+                <Button
+                  key={chat.releaseThreadId}
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={
+                    releaseChats.length > 1
+                      ? `Open Release chat for ${redactSensitiveTextInline(chat.itemTitle)}`
+                      : "Open Release chat"
+                  }
+                  onClick={() => onOpenThread(chat.releaseThreadId)}
+                >
+                  <RocketIcon
+                    className="size-3 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {releaseChats.length > 1
+                      ? `Release chat · ${redactSensitiveTextInline(chat.itemTitle)}`
+                      : "Open Release chat"}
+                  </span>
+                  <ExternalLinkIcon className="size-3 opacity-70" aria-hidden="true" />
+                </Button>
+              ))
+            : null}
           <DeployChatLink threadId={entry.deployThreadId} onOpenThread={onOpenThread} />
           {canAcknowledgeFailure ? (
             <Button
@@ -525,10 +570,12 @@ function DeployDetails({
   entry,
   showAlert = false,
   hideApprovalDetails = false,
+  onOpenThread,
 }: {
   readonly entry: DeployDetailsEntry;
   readonly showAlert?: boolean;
   readonly hideApprovalDetails?: boolean;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   if (hideApprovalDetails) return null;
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
@@ -576,7 +623,9 @@ function DeployDetails({
           />
         </div>
       ) : null}
-      {entry.deployDrain ? <DeployDrainDetails drain={entry.deployDrain} /> : null}
+      {entry.deployDrain ? (
+        <DeployDrainDetails drain={entry.deployDrain} onOpenThread={onOpenThread} />
+      ) : null}
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
           className={cn(
@@ -631,7 +680,13 @@ function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number
 }
 
 /** What the pre-install drain waited on, or what the restart ended. */
-function DeployDrainDetails({ drain }: { readonly drain: VibeDeployDrain }) {
+function DeployDrainDetails({
+  drain,
+  onOpenThread,
+}: {
+  readonly drain: VibeDeployDrain;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+}) {
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
   const hidden = drain.entries.length - shown.length;
   // Only a wait that ran out is a warning; the owner chose not to wait otherwise.
@@ -658,16 +713,34 @@ function DeployDrainDetails({ drain }: { readonly drain: VibeDeployDrain }) {
       {shown.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
           {drainEntryKeys(shown).map(({ item, key }) => (
-            <li key={key}>
-              {item.role} · <RedactedInlineText text={item.itemTitle} /> ·{" "}
-              {item.kind === "process" ? "detached process" : "background task"}{" "}
-              <RedactedInlineText text={item.label} />
-              {item.startedAt ? (
-                <>
-                  {" · since "}
-                  <time dateTime={item.startedAt}>{formatShortTimestamp(item.startedAt)}</time>
-                </>
-              ) : null}
+            <li key={key} className="flex flex-wrap items-baseline gap-x-1">
+              {onOpenThread ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenThread(item.threadId)}
+                  className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span>
+                    {item.role} · <RedactedInlineText text={item.itemTitle} />
+                  </span>
+                  <ExternalLinkIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
+                </button>
+              ) : (
+                <span>
+                  {item.role} · <RedactedInlineText text={item.itemTitle} />
+                </span>
+              )}
+              <span>
+                {" · "}
+                {item.kind === "process" ? "detached process" : "background task"}{" "}
+                <RedactedInlineText text={item.label} />
+                {item.startedAt ? (
+                  <>
+                    {" · since "}
+                    <time dateTime={item.startedAt}>{formatShortTimestamp(item.startedAt)}</time>
+                  </>
+                ) : null}
+              </span>
             </li>
           ))}
           {hidden > 0 ? <li>and {hidden} more</li> : null}
