@@ -989,6 +989,11 @@ export function VibeReleaseDialog({
   useEffect(() => {
     const justOpened = open && !prevDialogOpenRef.current;
     prevDialogOpenRef.current = open;
+    if (!open) {
+      setMobileDeploySettingsExpanded(false);
+      setMobileReleaseSettingsExpanded(false);
+      return;
+    }
     if (justOpened) {
       setHistoryReleaseId(initialHistoryReleaseId);
       setCustomBranchMode(false);

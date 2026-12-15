@@ -40,14 +40,22 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock("@effect/atom-react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@effect/atom-react")>();
+  const { Atom } = await import("effect/unstable/reactivity");
+  const fallbackAtom = Atom.make(null);
   return {
     ...actual,
     useAtomValue: (atom: unknown) => {
-      if (atom === fixture.previewAtom) return fixture.previewResult;
-      return actual.useAtomValue(atom as never);
+      const value = actual.useAtomValue(
+        (atom === fixture.previewAtom ? fallbackAtom : atom) as never,
+      );
+      return atom === fixture.previewAtom ? fixture.previewResult : value;
     },
-    useAtomRefresh: (atom: unknown) =>
-      atom === fixture.previewAtom ? vi.fn() : actual.useAtomRefresh(atom as never),
+    useAtomRefresh: (atom: unknown) => {
+      const refresh = actual.useAtomRefresh(
+        (atom === fixture.previewAtom ? fallbackAtom : atom) as never,
+      );
+      return atom === fixture.previewAtom ? vi.fn() : refresh;
+    },
   };
 });
 
@@ -3228,6 +3236,308 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => releaseHistoryChatBtn!.click());
       expect(openedThreads).toEqual(["vibe-release:ship-1", "vibe-release:ship-1"]);
     } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps multi-item ReleaseHistoryRow Release chat buttons inside the 375px card bounds without clipping the Release chat prefix",
+    async () => {
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+
+      const itemOneId = "item-multi-1" as VibeItemId;
+      const itemTwoId = "item-multi-2" as VibeItemId;
+      const longTitleOne =
+        "Declutter mobile UI readability and surface direct links to review, merge, and workflow chats";
+      const longTitleTwo =
+        "Stabilize remote WebSocket reconnect telemetry and mobile header alignment across narrow phones";
+      const multiItemRelease: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "rel-multi-long" as VibeReleaseId,
+        releaseVersion: "v4.2.0",
+        status: "shipped",
+        itemIds: [itemOneId, itemTwoId],
+        itemTitles: [longTitleOne, longTitleTwo],
+        deployStatus: "running",
+        deployThreadId: "vibe-deploy:rel-multi-long" as ThreadId,
+        deployDrain: {
+          state: "waiting",
+          minutes: 15,
+          startedAt: "2026-12-10T10:00:00.000Z",
+          until: "2026-12-10T10:15:00.000Z",
+          notifiedThreadIds: ["vibe-review:long-running" as ThreadId],
+          entries: [
+            {
+              threadId: "vibe-review:long-running" as ThreadId,
+              role: "Reviewer",
+              projectId: PROJECT_ID,
+              itemId: itemOneId,
+              itemTitle: longTitleOne,
+              kind: "background-task",
+              label: "Verify responsive layout",
+              startedAt: "2026-12-10T10:01:00.000Z",
+            },
+          ],
+        },
+        deployError: null,
+        deploySummary: null,
+      };
+      const snapshotWithMultiItems = {
+        board: {
+          projectId: PROJECT_ID,
+          status: "running" as const,
+          maxConcurrentAgents: 2,
+          targetGrade: "A" as const,
+          maxReviewRounds: 10,
+          modelSelection: null,
+          advisorModelSelection: null,
+          reviewerModelSelection: null,
+          releaseModelSelection: null,
+          releaseApproval: "auto" as const,
+          targetBranch: "main",
+          autoReleaseReview: true,
+          deployQueuePolicy: "every" as const,
+          autoDeploySettleMinutes: 0,
+          preInstallDrainMinutes: 15,
+          deployMode: "manual" as const,
+          deployWorkflowFiles: [],
+          deployPrompt: "Deploy production build.",
+          deployModelSelection: null,
+          autoDequeue: true,
+          reuseChats: true,
+          createdAt: "2026-12-10T09:00:00.000Z",
+          updatedAt: "2026-12-10T09:00:00.000Z",
+        },
+        usesWorktrees: true,
+        baseBranch: "main",
+        availableBranches: ["main"],
+        repositoryRoot: "/Users/me/acme",
+        workspaceRoot: "/Users/me/acme",
+        items: [
+          {
+            itemId: itemOneId,
+            projectId: PROJECT_ID,
+            title: longTitleOne,
+            description: "First shipped item",
+            status: "done" as const,
+            position: 0,
+            workerThreadId: "vibe-item:multi-1" as ThreadId,
+            advisorThreadId: null,
+            workspaceKind: "worktree" as const,
+            branch: "vibe/multi-1",
+            baseBranch: "main",
+            worktreePath: "/Users/me/acme-wt-1",
+            reviewRound: 1,
+            reviewRoundLimit: 10,
+            submittedSummary: "Done",
+            attention: null,
+            mergedCommit: "abc1111",
+            releaseThreadId: "vibe-release:multi-1" as ThreadId,
+            releaseDecision: "approved" as const,
+            releaseSummary: "Merged cleanly.",
+            releaseVersion: "v4.2.0",
+            mergePriority: false,
+            createdAt: "2026-12-10T09:00:00.000Z",
+            updatedAt: "2026-12-10T09:30:00.000Z",
+            startedAt: "2026-12-10T09:05:00.000Z",
+            completedAt: "2026-12-10T09:30:00.000Z",
+          },
+          {
+            itemId: itemTwoId,
+            projectId: PROJECT_ID,
+            title: longTitleTwo,
+            description: "Second shipped item",
+            status: "done" as const,
+            position: 1,
+            workerThreadId: "vibe-item:multi-2" as ThreadId,
+            advisorThreadId: null,
+            workspaceKind: "worktree" as const,
+            branch: "vibe/multi-2",
+            baseBranch: "main",
+            worktreePath: "/Users/me/acme-wt-2",
+            reviewRound: 1,
+            reviewRoundLimit: 10,
+            submittedSummary: "Done",
+            attention: null,
+            mergedCommit: "abc2222",
+            releaseThreadId: "vibe-release:multi-2" as ThreadId,
+            releaseDecision: "approved" as const,
+            releaseSummary: "Merged cleanly.",
+            releaseVersion: "v4.2.0",
+            mergePriority: false,
+            createdAt: "2026-12-10T09:00:00.000Z",
+            updatedAt: "2026-12-10T09:30:00.000Z",
+            startedAt: "2026-12-10T09:05:00.000Z",
+            completedAt: "2026-12-10T09:30:00.000Z",
+          },
+        ],
+        notes: [],
+        reviews: [],
+        recentReleases: [multiItemRelease],
+      };
+
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      try {
+        await page.viewport(375, 812);
+        await act(async () => {
+          root.render(
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="history"
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme Demo"
+                workspaceRoot="/Users/me/acme"
+                repositorySnapshot={snapshotWithMultiItems}
+                releaseApproval="auto"
+                deployMode="manual"
+                recentReleases={[multiItemRelease]}
+                onOpenThread={() => {}}
+              />
+            </TooltipProvider>,
+          );
+        });
+
+        for (const isDark of [false, true]) {
+          document.documentElement.classList.toggle("dark", isDark);
+          const row = document.body.querySelector<HTMLElement>(
+            '[data-slot="release-history-row"]',
+          )!;
+          const rowRect = row.getBoundingClientRect();
+          expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth + 1);
+          expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+          const releaseChatButtons = Array.from(
+            row.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open Release chat for "]'),
+          );
+          expect(releaseChatButtons).toHaveLength(2);
+          for (const button of releaseChatButtons) {
+            const buttonRect = button.getBoundingClientRect();
+            const actionBarRect = button.parentElement!.getBoundingClientRect();
+            expect(buttonRect.left).toBeGreaterThanOrEqual(actionBarRect.left - 0.5);
+            expect(buttonRect.right).toBeLessThanOrEqual(actionBarRect.right + 0.5);
+            expect(buttonRect.left).toBeGreaterThanOrEqual(rowRect.left - 0.5);
+            expect(buttonRect.right).toBeLessThanOrEqual(rowRect.right + 0.5);
+            expect(buttonRect.height).toBeLessThanOrEqual(28.5);
+
+            const labelSpan = button.querySelector<HTMLSpanElement>("span")!;
+            expect(getComputedStyle(labelSpan).textOverflow).toBe("ellipsis");
+            const firstIconRect = button.querySelector("svg")!.getBoundingClientRect();
+            expect(firstIconRect.left).toBeGreaterThanOrEqual(buttonRect.left - 0.5);
+            expect(labelSpan.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+              buttonRect.left - 0.5,
+            );
+          }
+
+          const drainButton = row.querySelector<HTMLButtonElement>(
+            'ul[aria-label="Running Vibe work"] button',
+          )!;
+          expect(getComputedStyle(drainButton).textAlign).toBe("left");
+          const drainRect = drainButton.getBoundingClientRect();
+          expect(drainRect.left).toBeGreaterThanOrEqual(rowRect.left - 0.5);
+          expect(drainRect.right).toBeLessThanOrEqual(rowRect.right + 0.5);
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", wasDark);
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    },
+  );
+
+  it("resets mobile expanded Release and Deploy settings sections when the dialog closes", async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Reviewed cleanly."),
+      deployMode: "manual",
+      deployPrompt: "Deploy production build.",
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderDialog = (open: boolean, initialTab: "current" | "deploy") => (
+      <TooltipProvider>
+        <VibeReleaseDialog
+          open={open}
+          initialTab={initialTab}
+          onOpenChange={() => {}}
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          projectTitle="Acme Demo"
+          workspaceRoot="/Users/me/acme"
+          releaseApproval="manual"
+          deployMode="manual"
+          deployPrompt="Deploy production build."
+        />
+      </TooltipProvider>
+    );
+    try {
+      await act(async () => {
+        root.render(renderDialog(true, "current"));
+      });
+      const releaseToggle = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
+      ).find((button) => button.textContent?.includes("Release settings"))!;
+      expect(releaseToggle.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => releaseToggle.click());
+      expect(releaseToggle.getAttribute("aria-expanded")).toBe("true");
+
+      // Switch to Deploy tab and expand Deploy settings too.
+      const deployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes("Deploy"))!;
+      await act(async () => deployTab.click());
+      const deployToggle = document.body.querySelector<HTMLButtonElement>(
+        '[data-slot="deploy-settings"] > button[aria-expanded]',
+      )!;
+      expect(deployToggle.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => deployToggle.click());
+      expect(deployToggle.getAttribute("aria-expanded")).toBe("true");
+
+      // Close and reopen the dialog — both mobile disclosure states reset to collapsed.
+      await act(async () => {
+        root.render(renderDialog(false, "current"));
+      });
+      await act(async () => {
+        root.render(renderDialog(true, "current"));
+      });
+      const reopenedReleaseToggle = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button[aria-expanded]"),
+      ).find((button) => button.textContent?.includes("Release settings"))!;
+      expect(reopenedReleaseToggle.getAttribute("aria-expanded")).toBe("false");
+
+      const reopenedDeployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes("Deploy"))!;
+      await act(async () => reopenedDeployTab.click());
+      const reopenedDeployToggle = document.body.querySelector<HTMLButtonElement>(
+        '[data-slot="deploy-settings"] > button[aria-expanded]',
+      )!;
+      expect(reopenedDeployToggle.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      window.matchMedia = originalMatchMedia;
       await act(async () => {
         root.unmount();
       });

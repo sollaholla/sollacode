@@ -264,7 +264,7 @@ export function ReleaseHistoryRow({
     <div
       ref={rowRef}
       data-slot="release-history-row"
-      className="flex flex-col gap-2 rounded-2xl border border-border/80 bg-card/90 p-3.5 shadow-2xs"
+      className="flex min-w-0 flex-col gap-2 rounded-2xl border border-border/80 bg-card/90 p-3.5 shadow-2xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -488,7 +488,7 @@ export function ReleaseHistoryRow({
       (entry.deployThreadId && onOpenThread) ||
       ((releaseChats?.length ?? 0) > 0 && onOpenThread) ||
       onViewDetails ? (
-        <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
           {onViewDetails ? (
             <Button type="button" size="xs" variant="outline" onClick={onViewDetails}>
               View release details
@@ -501,6 +501,7 @@ export function ReleaseHistoryRow({
                   type="button"
                   size="xs"
                   variant="outline"
+                  className="max-w-full min-w-0 shrink"
                   aria-label={
                     releaseChats.length > 1
                       ? `Open Release chat for ${redactSensitiveTextInline(chat.itemTitle)}`
@@ -509,15 +510,15 @@ export function ReleaseHistoryRow({
                   onClick={() => onOpenThread(chat.releaseThreadId)}
                 >
                   <RocketIcon
-                    className="size-3 text-emerald-600 dark:text-emerald-400"
+                    className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400"
                     aria-hidden="true"
                   />
-                  <span>
+                  <span className="min-w-0 truncate">
                     {releaseChats.length > 1
                       ? `Release chat · ${redactSensitiveTextInline(chat.itemTitle)}`
                       : "Open Release chat"}
                   </span>
-                  <ExternalLinkIcon className="size-3 opacity-70" aria-hidden="true" />
+                  <ExternalLinkIcon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
                 </Button>
               ))
             : null}
@@ -713,14 +714,14 @@ function DeployDrainDetails({
       {shown.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
           {drainEntryKeys(shown).map(({ item, key }) => (
-            <li key={key} className="flex flex-wrap items-baseline gap-x-1">
+            <li key={key} className="flex min-w-0 flex-wrap items-baseline gap-x-1">
               {onOpenThread ? (
                 <button
                   type="button"
                   onClick={() => onOpenThread(item.threadId)}
-                  className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span>
+                  <span className="min-w-0 break-words">
                     {item.role} · <RedactedInlineText text={item.itemTitle} />
                   </span>
                   <ExternalLinkIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
