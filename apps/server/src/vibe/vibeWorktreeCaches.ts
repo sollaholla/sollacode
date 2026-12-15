@@ -17,8 +17,106 @@ const reproducibleFile =
   /^(?:(?:[\w.@-]+\/)*)?(?:[^/]+\.(?:tsbuildinfo|glb|gltf|bin|pyc|pyo|o|obj|pdb|d)|(?:npm-debug|yarn-error|pnpm-debug)\.log|\.flutter-plugins(?:-dependencies)?|\.packages|\.DS_Store)$/u;
 const sensitivePath =
   /(?:^|\/)(?:\.env(?:\.(?!example$|sample$|template$)[\w.-]+)?|credentials\.json|secrets\.json|service-account[\w.-]*\.json|\.npmrc|\.netrc|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$/iu;
+const sensitiveDirectory = /(?:^|\/)\.?(?:secrets|credentials)\/$/iu;
 const cacheFileLimit = 64;
 const totalPathLimit = 50_000;
+const sensitiveScanMaxDepth = 2;
+const sensitiveScanDirEntryLimit = 256;
+const sensitiveScanTotalEntryLimit = 512;
+const sensitiveMatchLimit = 8;
+
+function unquotePorcelainPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\(["\\])/gu, "$1")
+      .replace(/\\t/gu, "\t")
+      .replace(/\\n/gu, "\n");
+  }
+  return trimmed;
+}
+
+/**
+ * Checks untracked (`?? `) and ignored (`!! `) `git status --porcelain=v1` lines
+ * for local sensitive files (such as `.env`, private keys, or credentials) that
+ * automatic finished-worktree cleanup must preserve. Known reproducible build and
+ * cache directories are skipped without crawling.
+ */
+export async function findSensitiveWorktreePaths(
+  worktree: string,
+  dirtyLines: readonly string[],
+): Promise<ReadonlyArray<string>> {
+  const matches: Array<string> = [];
+  const root = await NodeFSP.realpath(worktree);
+  let scannedEntries = 0;
+
+  const scanDirectory = async (relDir: string, depth: number): Promise<void> => {
+    if (
+      depth > sensitiveScanMaxDepth ||
+      scannedEntries >= sensitiveScanTotalEntryLimit ||
+      matches.length >= sensitiveMatchLimit
+    ) {
+      return;
+    }
+    const absDir = NodePath.join(root, relDir);
+    let dir: NodeFS.Dir;
+    try {
+      const info = await NodeFSP.lstat(absDir);
+      if (!info.isDirectory() || info.isSymbolicLink()) return;
+      dir = await NodeFSP.opendir(absDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    let dirEntries = 0;
+    for await (const entry of dir) {
+      dirEntries += 1;
+      scannedEntries += 1;
+      if (
+        dirEntries > sensitiveScanDirEntryLimit ||
+        scannedEntries > sensitiveScanTotalEntryLimit
+      ) {
+        break;
+      }
+      if (entry.isSymbolicLink()) continue;
+      const relChild = `${relDir}${entry.name}${entry.isDirectory() ? "/" : ""}`;
+      if (entry.isDirectory()) {
+        if (sensitiveDirectory.test(relChild)) {
+          matches.push(relChild);
+          if (matches.length >= sensitiveMatchLimit) return;
+          continue;
+        }
+        if (!reproducibleDirectory.test(relChild)) {
+          await scanDirectory(relChild, depth + 1);
+          if (matches.length >= sensitiveMatchLimit) return;
+        }
+        continue;
+      }
+      if (sensitivePath.test(relChild)) {
+        matches.push(relChild);
+        if (matches.length >= sensitiveMatchLimit) return;
+      }
+    }
+  };
+
+  for (const line of dirtyLines) {
+    if (!line.startsWith("?? ") && !line.startsWith("!! ")) continue;
+    const relPath = unquotePorcelainPath(line.slice(3));
+    if (relPath.length === 0) continue;
+    if (sensitivePath.test(relPath) || sensitiveDirectory.test(relPath)) {
+      matches.push(relPath);
+      if (matches.length >= sensitiveMatchLimit) break;
+      continue;
+    }
+    if (relPath.endsWith("/") && !reproducibleDirectory.test(relPath)) {
+      await scanDirectory(relPath, 1);
+      if (matches.length >= sensitiveMatchLimit) break;
+    }
+  }
+
+  return matches;
+}
 
 // lsof exits 1 without diagnostics when none of the named files are open.
 // Only enforced on POSIX hosts where lsof exists; Windows has no lsof binary.
