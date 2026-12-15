@@ -271,6 +271,7 @@ import {
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
   isManagedVibeWorktreePath,
+  isUnlockedRegisteredVibeWorktree,
   isValidVibeBranchName,
   isMissingPathError,
   listLocalBranches,
@@ -1635,12 +1636,12 @@ export const make = Effect.gen(function* () {
     });
 
   type CleanupCandidate = VibeItemRecord | DeletedWorktree;
-  const isManagedCheckout = (item: CleanupCandidate, managedDirs: ReadonlyArray<string>) =>
+  const isManagedCheckout = (item: CleanupCandidate, managedDirs: ReadonlyArray<string>): boolean =>
     ("checkoutId" in item || item.workspaceKind === "worktree") &&
     !!item.repositoryRoot &&
     !!item.worktreePath &&
     !!item.baseBranch &&
-    item.branch?.startsWith("vibe/") &&
+    item.branch?.startsWith("vibe/") === true &&
     (Option.isNone(serverConfig) ||
       isManagedVibeWorktreePath({
         root: item.repositoryRoot,
@@ -1659,6 +1660,33 @@ export const make = Effect.gen(function* () {
       return file.isFile() ? `${dir.dev}:${dir.ino}:${file.ino}:${file.ctimeNs}` : null;
     }).pipe(Effect.catch((error) => Effect.succeed(isMissingPathError(error) ? null : undefined)));
 
+  // If a prior interrupted removal already deleted `<wt>/.git` while leaving
+  // the exact same directory inode (`dir.dev:dir.ino`) behind (either empty or
+  // still listed in Git's worktree registry for this branch), keep the
+  // deletion record alive so the next maintenance sweep finishes removal.
+  const matchesPartialDeletedCheckout = (record: DeletedWorktree): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const parts = record.checkoutId.split(":");
+      if (parts.length !== 4) return false;
+      const expectedDirKey = `${parts[0]}:${parts[1]}`;
+      const dirStat = yield* Effect.tryPromise(() =>
+        NodeFSP.lstat(record.worktreePath, { bigint: true }),
+      ).pipe(Effect.orElseSucceed(() => null));
+      if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+      if (`${dirStat.dev}:${dirStat.ino}` !== expectedDirKey) return false;
+      const hasDotGit = yield* pathExistsOnDisk(NodePath.join(record.worktreePath, ".git"));
+      if (hasDotGit) return false;
+      const entries = yield* Effect.tryPromise(() => NodeFSP.readdir(record.worktreePath)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (entries !== null && entries.length === 0) return true;
+      return yield* isUnlockedRegisteredVibeWorktree(git, {
+        root: record.repositoryRoot,
+        worktree: record.worktreePath,
+        branch: record.branch,
+      });
+    });
+
   // Missing or replaced checkouts invalidate a deletion record permanently.
   // A failed stat (permissions, I/O) only defers this attempt.
   const checkDeletion = Effect.fn("vibe.checkDeletion")(function* (
@@ -1668,6 +1696,7 @@ export const make = Effect.gen(function* () {
     const id = yield* checkoutIdAt(record.worktreePath);
     if (id === undefined) return "unavailable" as const;
     if (id === record.checkoutId) return "current" as const;
+    if (id === null && (yield* matchesPartialDeletedCheckout(record))) return "current" as const;
     if (!dryRun)
       yield* store.forgetDeletedWorktree(record).pipe(Effect.ignoreCause({ log: false }));
     return "obsolete" as const;
@@ -1699,8 +1728,68 @@ export const make = Effect.gen(function* () {
       : null;
   });
 
+  const autoCleanupPolicy = (
+    item: CleanupCandidate,
+    isManaged: boolean,
+    options?: { readonly ignoreKeepFlag?: boolean },
+  ) => {
+    const allowedByKeep = options?.ignoreKeepFlag === true || !item.keepWorktree;
+    if (!isManaged || !allowedByKeep) {
+      return {
+        eligible: false as const,
+        shippedCommit: null,
+        allowIgnoredCaches: false,
+        allowFinishedDirty: false,
+        allowUnmergedBranch: false,
+        checkDone: false,
+      };
+    }
+    if ("checkoutId" in item) {
+      return {
+        eligible: true as const,
+        shippedCommit: null,
+        allowIgnoredCaches: true,
+        allowFinishedDirty: true,
+        allowUnmergedBranch: true,
+        checkDone: false,
+      };
+    }
+    if (item.status === "done" && item.mergedCommit != null) {
+      return {
+        eligible: true as const,
+        shippedCommit: item.mergedCommit,
+        allowIgnoredCaches: true,
+        allowFinishedDirty: true,
+        allowUnmergedBranch: false,
+        checkDone: true,
+      };
+    }
+    if (item.status === "done" && item.deployRecovery != null) {
+      return {
+        eligible: true as const,
+        shippedCommit: null,
+        allowIgnoredCaches: true,
+        allowFinishedDirty: true,
+        allowUnmergedBranch: true,
+        checkDone: true,
+      };
+    }
+    return {
+      eligible: false as const,
+      shippedCommit: null,
+      allowIgnoredCaches: false,
+      allowFinishedDirty: false,
+      allowUnmergedBranch: false,
+      checkDone: false,
+    };
+  };
+
   const stillInactive = Effect.fn("vibe.stillInactive")(
-    function* (item: CleanupCandidate, checkDone: boolean) {
+    function* (
+      item: CleanupCandidate,
+      checkDone: boolean,
+      options?: { readonly ignoreKeepFlag?: boolean },
+    ) {
       const { worktreePath, branch } = item;
       if (!worktreePath || !branch) return false;
       const ownership = yield* loadWorktreeOwnershipState;
@@ -1719,13 +1808,15 @@ export const make = Effect.gen(function* () {
       );
       if (yield* matcher.matches(worktreePath)) return false;
       if (deleted) {
-        return (
-          (yield* checkoutIdAt(worktreePath)) === item.checkoutId &&
-          (yield* store.isCurrentDeletion(item))
-        );
+        const currentId = yield* checkoutIdAt(worktreePath);
+        const matchesCheckout =
+          currentId === item.checkoutId ||
+          (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+        return matchesCheckout && (yield* store.isCurrentDeletion(item));
       }
       const latest = yield* store.getItem(item.itemId);
-      if (Option.isSome(latest) && latest.value.keepWorktree) return false;
+      if (options?.ignoreKeepFlag !== true && Option.isSome(latest) && latest.value.keepWorktree)
+        return false;
       if (!checkDone) return true;
       return (
         Option.isSome(latest) &&
@@ -1766,18 +1857,9 @@ export const make = Effect.gen(function* () {
         notes: ["Kept the worktree because ownership or inactivity could not be verified."],
       };
       const managedDirs = yield* loadManagedWorktreesDirs;
-      if (
-        !isManagedCheckout(item, managedDirs) ||
-        !root ||
-        !worktree ||
-        !branch ||
-        !baseBranch ||
-        (!options?.discardTokens &&
-          "status" in item &&
-          item.status === "done" &&
-          !item.mergedCommit)
-      )
-        return kept;
+      const isManaged = isManagedCheckout(item, managedDirs);
+      const policy = autoCleanupPolicy(item, isManaged);
+      if (!isManaged || !root || !worktree || !branch || !baseBranch) return kept;
       if ("checkoutId" in item) {
         const state = yield* checkDeletion(item, false);
         if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
@@ -1791,6 +1873,7 @@ export const make = Effect.gen(function* () {
         return kept;
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
+      if (!options?.discardTokens && !policy.eligible) return kept;
       // Deleted worktrees that were previously retained sparsely by Vibe still
       // have skip-worktree index flags + sparse metadata. Restore the verified
       // sparse journal before clean removal so auto-cleanup can reclaim them.
@@ -1969,11 +2052,10 @@ export const make = Effect.gen(function* () {
           ? forceRemoveVibeWorktreeDetailed(git, { ...input, discardTokens: options.discardTokens })
           : cleanUpVibeItemDetailed(git, {
               ...input,
-              allowIgnoredCaches: "checkoutId" in item,
-              shippedCommit:
-                options?.clearItemRecord && "status" in item && item.status === "done"
-                  ? item.mergedCommit
-                  : null,
+              allowIgnoredCaches: policy.allowIgnoredCaches,
+              allowFinishedDirty: policy.allowFinishedDirty,
+              allowUnmergedBranch: policy.allowUnmergedBranch,
+              shippedCommit: options?.clearItemRecord ? policy.shippedCommit : null,
             })
       ).pipe(Effect.orElseSucceed(() => kept));
       if (!result.worktreeRemoved && (retainSparse || sparseNote)) {
@@ -7510,6 +7592,10 @@ export const make = Effect.gen(function* () {
             return null;
           const deleted = "checkoutId" in item;
           const isManaged = isManagedCheckout(item, managedDirsForCleanup);
+          const policy = autoCleanupPolicy(item, isManaged);
+          const inspectPolicy = item.keepWorktree
+            ? autoCleanupPolicy(item, isManaged, { ignoreKeepFlag: true })
+            : policy;
           const inspection = item.repositoryRoot
             ? yield* inspectVibeWorktreeCleanupStatus(git, {
                 root: item.repositoryRoot,
@@ -7518,11 +7604,19 @@ export const make = Effect.gen(function* () {
                 requireMergedAncestor: true,
                 branch: item.branch,
                 ownerId: item.itemId,
-                ...(!deleted && !item.keepWorktree && isManaged && item.mergedCommit
-                  ? { shippedCommit: item.mergedCommit, stillInactive: stillInactive(item, true) }
-                  : deleted && !item.keepWorktree && isManaged
-                    ? { allowIgnoredCaches: true, stillInactive: stillInactive(item, false) }
-                    : {}),
+                ...(inspectPolicy.eligible
+                  ? {
+                      shippedCommit: inspectPolicy.shippedCommit,
+                      allowIgnoredCaches: inspectPolicy.allowIgnoredCaches,
+                      allowFinishedDirty: inspectPolicy.allowFinishedDirty,
+                      allowUnmergedBranch: inspectPolicy.allowUnmergedBranch,
+                      stillInactive: stillInactive(
+                        item,
+                        inspectPolicy.checkDone,
+                        item.keepWorktree ? { ignoreKeepFlag: true } : undefined,
+                      ),
+                    }
+                  : {}),
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
           const ownerVerified =
@@ -7539,18 +7633,23 @@ export const make = Effect.gen(function* () {
             const ref = yield* git
               .run(item.worktreePath, ["symbolic-ref", "--quiet", "HEAD"])
               .pipe(Effect.orElseSucceed(() => null));
-            if (
-              ref?.exitCode !== 0 ||
-              ref.stdoutTruncated ||
-              ref.stdout.trim() !== `refs/heads/${item.branch}`
-            )
-              return null;
+            const matchesRef =
+              ref?.exitCode === 0 &&
+              !ref.stdoutTruncated &&
+              ref.stdout.trim() === `refs/heads/${item.branch}`;
+            if (!matchesRef) {
+              const currentId = yield* checkoutIdAt(item.worktreePath);
+              const matchesRemnant =
+                currentId === item.checkoutId ||
+                (currentId === null && (yield* matchesPartialDeletedCheckout(item)));
+              if (!matchesRemnant) return null;
+            }
           }
           const removableCleanly = !!(
             !item.keepWorktree &&
             verified &&
             inspection?.removableCleanly &&
-            (deleted || item.mergedCommit)
+            policy.eligible
           );
           const canDiscard = !!(!item.keepWorktree && ownerVerified && inspection?.discard);
           return {
@@ -10194,6 +10293,65 @@ export const make = Effect.gen(function* () {
     return { updated, retired };
   });
 
+  const settleIdleRetiredItemThreads = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) return;
+      const threadIds = new Set<ThreadId>();
+      if (item.workerThreadId) threadIds.add(item.workerThreadId);
+      if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
+      const canonicalReleasePrefix = `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`;
+      const isSharedReleaseThread =
+        item.releaseThreadId !== null &&
+        (item.releaseThreadId === canonicalReleasePrefix ||
+          (item.releaseThreadId.startsWith(`${canonicalReleasePrefix}:e`) &&
+            /^e\d+$/u.test(item.releaseThreadId.slice(canonicalReleasePrefix.length + 1))));
+      if (item.releaseThreadId && !isSharedReleaseThread) {
+        threadIds.add(item.releaseThreadId);
+      }
+      const reviews = yield* store
+        .listItemReviews(item.itemId)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+      for (const review of reviews) {
+        threadIds.add(review.reviewerThreadId);
+      }
+      const discovered = yield* store
+        .listItemThreads(item.itemId, item.projectId)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
+      for (const threadId of discovered) {
+        threadIds.add(threadId);
+      }
+      for (const threadId of threadIds) {
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (
+          Option.isNone(shell) ||
+          shell.value.isSideChat === true ||
+          shell.value.archivedAt !== null ||
+          (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) ||
+          shell.value.session?.status === "starting" ||
+          shell.value.session?.status === "running" ||
+          shell.value.session?.activeTurnId != null ||
+          shell.value.hasPendingApprovals
+        ) {
+          continue;
+        }
+        yield* engine.value
+          .dispatch({
+            type: "thread.settle",
+            commandId: CommandId.make(
+              `vibe-settle-retired:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+            ),
+            threadId,
+          })
+          .pipe(
+            Effect.timeoutOption(Duration.millis(VIBE_BOARDS_ENGINE_DISPATCH_TIMEOUT_MS)),
+            Effect.asVoid,
+            Effect.ignoreCause({ log: false }),
+          );
+      }
+    });
+
   const cleanUpRetiredDeployWorktrees = (
     retired: ReadonlyArray<{
       readonly item: VibeItemRecord;
@@ -10203,9 +10361,14 @@ export const make = Effect.gen(function* () {
     Effect.forEach(
       retired,
       (entry) =>
-        cleanUpItemWorktreeBestEffort(entry.item, {
-          clearItemRecord: entry.clearItemRecord,
-        }).pipe(withWorktreeDisk),
+        Effect.gen(function* () {
+          if (entry.clearItemRecord) {
+            yield* settleIdleRetiredItemThreads(entry.item);
+          }
+          yield* cleanUpItemWorktreeBestEffort(entry.item, {
+            clearItemRecord: entry.clearItemRecord,
+          }).pipe(withWorktreeDisk);
+        }),
       { discard: true },
     );
 

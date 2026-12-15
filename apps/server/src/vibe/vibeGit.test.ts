@@ -34,6 +34,7 @@ import {
   isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
   isVibeNoOpAgainstTarget,
+  isVibeWorktreeOfRepository,
   itemWorkingDirectory,
   landVibeItem,
   normalizeWorktreePathKey,
@@ -2372,6 +2373,492 @@ describe("cleanUpVibeItem", () => {
         expect(removedReview.worktreeRemoved).toBe(true);
         expect(NodeFS.existsSync(orphanReviewWt)).toBe(false);
         expect(NodeFS.existsSync(activeReviewWt)).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "auto-cleans finished dirty Vibe worktrees with tracked generated edits, ignored build directories, and .solla-cache logs while preserving sensitive secrets and post-ship unmerged commits",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        NodeFS.mkdirSync(NodePath.join(repo, "generated"), { recursive: true });
+        write(repo, "generated/plugin_registrant.cc", "// original generated\n");
+        write(repo, ".gitignore", ".dart_tool/\ncustom-build-out/\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "add generated file and gitignore");
+        const shippedCommit = git(repo, "rev-parse", "main");
+
+        // 1. Shipped worktree with tracked generated edits, ignored build output,
+        // and untracked .solla-cache logs cleans up automatically when allowFinishedDirty is enabled.
+        const shippedWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/shipped-dirty-build",
+        });
+        write(shippedWt, "generated/plugin_registrant.cc", "// regenerated during build\n");
+        NodeFS.mkdirSync(NodePath.join(shippedWt, ".dart_tool"), { recursive: true });
+        write(shippedWt, ".dart_tool/package_config.json", '{"configVersion":2}\n');
+        NodeFS.mkdirSync(NodePath.join(shippedWt, "custom-out"), { recursive: true });
+        write(shippedWt, "custom-out/app.bin", "binary\n");
+        NodeFS.mkdirSync(NodePath.join(shippedWt, ".solla-cache/build-verify/logs"), {
+          recursive: true,
+        });
+        write(shippedWt, ".solla-cache/build-verify/logs/verify-1.txt", "ok\n");
+
+        const inspectedShipped = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: shippedWt,
+          branch: "vibe/shipped-dirty-build",
+          baseBranch: "main",
+          requireMergedAncestor: true,
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+        });
+        expect(inspectedShipped.removableCleanly).toBe(true);
+        expect(inspectedShipped.reason).toBeNull();
+
+        const cleanedShipped = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: shippedWt,
+          branch: "vibe/shipped-dirty-build",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(cleanedShipped.worktreeRemoved).toBe(true);
+        expect(cleanedShipped.branchDeleted).toBe(true);
+        expect(cleanedShipped.notes).toEqual([]);
+        expect(NodeFS.existsSync(shippedWt)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/shipped-dirty-build")).toBe("");
+
+        // 2. Sensitive local files (.env or nested ignored secrets) still block automatic cleanup.
+        const secretWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/shipped-with-secret",
+        });
+        write(repo, ".git/info/exclude", "\nlocal-config/\n");
+        write(secretWt, "generated/plugin_registrant.cc", "// regenerated\n");
+        NodeFS.mkdirSync(NodePath.join(secretWt, "local-config"), { recursive: true });
+        write(secretWt, "local-config/.env", "API_TOKEN=keep-me\n");
+        const keptSecret = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: secretWt,
+          branch: "vibe/shipped-with-secret",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(keptSecret.worktreeRemoved).toBe(false);
+        expect(keptSecret.notes.join(" ")).toContain("Sensitive local files");
+        expect(NodeFS.existsSync(NodePath.join(secretWt, "local-config/.env"))).toBe(true);
+
+        // 3. Post-ship manual unmerged commits stay protected unless allowUnmergedBranch is set.
+        const postShipCommitWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/post-ship-commit",
+        });
+        write(postShipCommitWt, "manual.txt", "post-ship work\n");
+        git(postShipCommitWt, "add", "manual.txt");
+        git(postShipCommitWt, "commit", "--message", "post-ship local commit");
+        const keptUnmerged = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: postShipCommitWt,
+          branch: "vibe/post-ship-commit",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(keptUnmerged.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(postShipCommitWt)).toBe(true);
+      }),
+  );
+
+  it.effect(
+    "auto-cleans superseded/deleted Vibe worktrees with unmerged commits and retries transient file-lock failures idempotently",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+
+        // 1. Superseded/deleted worktree with unmerged commits + dirty edits + .solla-cache logs
+        // removes both the worktree and its unmerged temporary vibe/* branch cleanly.
+        const supersededWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/superseded-recovery",
+        });
+        write(supersededWt, "recovery-attempt.txt", "superseded fix\n");
+        git(supersededWt, "add", "recovery-attempt.txt");
+        git(supersededWt, "commit", "--message", "superseded attempt");
+        write(supersededWt, "app.txt", "local tracked edit\n");
+        NodeFS.mkdirSync(NodePath.join(supersededWt, ".solla-cache/deploy-check/logs"), {
+          recursive: true,
+        });
+        write(supersededWt, ".solla-cache/deploy-check/logs/artifact-digests.txt", "sha256\n");
+
+        const cleanedSuperseded = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: supersededWt,
+          branch: "vibe/superseded-recovery",
+          baseBranch: "main",
+          allowFinishedDirty: true,
+          allowUnmergedBranch: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(cleanedSuperseded.worktreeRemoved).toBe(true);
+        expect(cleanedSuperseded.branchDeleted).toBe(true);
+        expect(cleanedSuperseded.notes).toEqual([]);
+        expect(NodeFS.existsSync(supersededWt)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/superseded-recovery")).toBe("");
+
+        // 2. Transient OS file-lock failures (e.g. Windows EBUSY/Permission denied) retry
+        // automatically and succeed once the handle is released.
+        const lockedWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/transient-lock",
+        });
+        write(lockedWt, "app.txt", "generated edit\n");
+        const shippedCommit = git(repo, "rev-parse", "main");
+        let removeCalls = 0;
+        const flakyRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove") {
+              removeCalls += 1;
+              if (removeCalls <= 2) {
+                return Effect.succeed({
+                  exitCode: 128,
+                  stdout: "",
+                  stderr:
+                    "error: failed to delete 'build/output.dll': Permission denied (EBUSY: resource busy)",
+                });
+              }
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+        const retried = yield* cleanUpVibeItemDetailed(flakyRunner, {
+          root: repo,
+          worktree: lockedWt,
+          branch: "vibe/transient-lock",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0, 0, 0],
+        });
+        expect(removeCalls).toBe(3);
+        expect(retried.worktreeRemoved).toBe(true);
+        expect(retried.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(lockedWt)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/transient-lock")).toBe("");
+
+        // 3. Persistent transient lock defers cleanly instead of falsely claiming removal,
+        // and succeeds once the lock clears on a subsequent sweep (and stays idempotent after).
+        const deferredWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/deferred-lock",
+        });
+        let alwaysLocked = true;
+        const toggleRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove" && alwaysLocked) {
+              return Effect.succeed({
+                exitCode: 128,
+                stdout: "",
+                stderr: "error: unable to unlink old file: Access is denied",
+              });
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+        const firstAttempt = yield* cleanUpVibeItemDetailed(toggleRunner, {
+          root: repo,
+          worktree: deferredWt,
+          branch: "vibe/deferred-lock",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0, 0],
+        });
+        expect(firstAttempt.worktreeRemoved).toBe(false);
+        expect(firstAttempt.notes.join(" ")).toContain("retry automatically");
+        expect(NodeFS.existsSync(deferredWt)).toBe(true);
+
+        alwaysLocked = false;
+        const secondAttempt = yield* cleanUpVibeItemDetailed(toggleRunner, {
+          root: repo,
+          worktree: deferredWt,
+          branch: "vibe/deferred-lock",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0],
+        });
+        expect(secondAttempt.worktreeRemoved).toBe(true);
+        expect(secondAttempt.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(deferredWt)).toBe(false);
+
+        // Idempotent retry after removal already completed does not fail or throw.
+        const thirdAttempt = yield* cleanUpVibeItemDetailed(toggleRunner, {
+          root: repo,
+          worktree: deferredWt,
+          branch: "vibe/deferred-lock",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0],
+        });
+        expect(thirdAttempt.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(deferredWt)).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "recovers real-Git partial worktree removal failures mid-retry and on deferred sweeps while preserving retry safety guards, non-ASCII ignored secrets, and staged-new secrets",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const shippedCommit = git(repo, "rev-parse", "main");
+
+        // 1. Non-ASCII ignored directory (Git octal-escaped porcelain path) with `.env`
+        // AND staged-new secret (`A  .env`) are both preserved from automatic cleanup.
+        const unicodeWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/unicode-secret",
+        });
+        write(repo, ".git/info/exclude", "\ndonn\u00e9es/\n");
+        NodeFS.mkdirSync(NodePath.join(unicodeWt, "donn\u00e9es"), { recursive: true });
+        write(unicodeWt, "donn\u00e9es/.env", "SECRET=keep\n");
+        const keptUnicode = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: unicodeWt,
+          branch: "vibe/unicode-secret",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(keptUnicode.worktreeRemoved).toBe(false);
+        expect(keptUnicode.notes.join(" ")).toContain("Sensitive local files");
+        expect(NodeFS.existsSync(NodePath.join(unicodeWt, "donn\u00e9es/.env"))).toBe(true);
+
+        const stagedSecretWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/staged-secret",
+        });
+        write(stagedSecretWt, ".env", "STAGED_SECRET=keep\n");
+        git(stagedSecretWt, "add", ".env");
+        const keptStaged = yield* cleanUpVibeItemDetailed(runner, {
+          root: repo,
+          worktree: stagedSecretWt,
+          branch: "vibe/staged-secret",
+          baseBranch: "main",
+          shippedCommit,
+          allowFinishedDirty: true,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [],
+        });
+        expect(keptStaged.worktreeRemoved).toBe(false);
+        expect(keptStaged.notes.join(" ")).toContain("Sensitive local files");
+        expect(NodeFS.existsSync(NodePath.join(stagedSecretWt, ".env"))).toBe(true);
+
+        // 2. Retry safety: advancing HEAD during a transient retry aborts cleanly,
+        // and conservative callers (`allowFinishedDirty: false`) never escalate to `--force`.
+        const headRaceWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/head-race-retry",
+        });
+        let raceCalls = 0;
+        const observedArgs: Array<ReadonlyArray<string>> = [];
+        const headRaceRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove") {
+              raceCalls += 1;
+              observedArgs.push(args);
+              if (raceCalls === 1) {
+                git(headRaceWt, "commit", "--allow-empty", "-m", "concurrent commit");
+                return Effect.succeed({
+                  exitCode: 128,
+                  stdout: "",
+                  stderr: "error: failed to delete 'app.txt': Permission denied",
+                });
+              }
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+        const abortedHeadRace = yield* cleanUpVibeItemDetailed(headRaceRunner, {
+          root: repo,
+          worktree: headRaceWt,
+          branch: "vibe/head-race-retry",
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0],
+        });
+        expect(abortedHeadRace.worktreeRemoved).toBe(false);
+        expect(raceCalls).toBe(1);
+        expect(observedArgs[0]).not.toContain("--force");
+        expect(NodeFS.existsSync(headRaceWt)).toBe(true);
+
+        // Conservative caller retry without HEAD change still omits `--force`.
+        const conservativeWt = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/conservative-retry",
+        });
+        let conservativeCalls = 0;
+        const conservativeArgs: Array<ReadonlyArray<string>> = [];
+        const conservativeRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove") {
+              conservativeCalls += 1;
+              conservativeArgs.push(args);
+              if (conservativeCalls === 1) {
+                return Effect.succeed({
+                  exitCode: 128,
+                  stdout: "",
+                  stderr: "error: failed to delete 'app.txt': EBUSY resource busy",
+                });
+              }
+            }
+            return runner.run(cwd, args, options);
+          },
+        };
+        const conservativeRemoved = yield* cleanUpVibeItemDetailed(conservativeRunner, {
+          root: repo,
+          worktree: conservativeWt,
+          branch: "vibe/conservative-retry",
+          baseBranch: "main",
+          shippedCommit,
+          stillInactive: Effect.succeed(true),
+          retryDelaysMs: [0],
+        });
+        expect(conservativeRemoved.worktreeRemoved).toBe(true);
+        expect(conservativeCalls).toBe(2);
+        expect(conservativeArgs[1]).not.toContain("--force");
+
+        // 3. Real-Git partial removal tests (POSIX non-root chmod 0o555 subdir lock):
+        // Real `git worktree remove --force` deletes `<repo>/.git/worktrees/<name>`
+        // before exiting non-zero, leaving `<wt>/.git` and locked files behind.
+        if ((process.getuid?.() ?? 0) !== 0) {
+          // 3a. Unlocked mid-retry: Retry #1 verifies captured adminDir and completes removal.
+          const midRetryWt = addWorktree({
+            cwd: repo,
+            baseBranch: "main",
+            branch: "vibe/real-git-mid-retry",
+          });
+          const lockedSubdir = NodePath.join(midRetryWt, "locked-build");
+          NodeFS.mkdirSync(lockedSubdir, { recursive: true });
+          write(midRetryWt, "locked-build/output.bin", "locked\n");
+          write(midRetryWt, "app.txt", "generated edit\n");
+          NodeFS.chmodSync(lockedSubdir, 0o555);
+
+          let inactiveChecks = 0;
+          const midRetryResult = yield* cleanUpVibeItemDetailed(runner, {
+            root: repo,
+            worktree: midRetryWt,
+            branch: "vibe/real-git-mid-retry",
+            baseBranch: "main",
+            shippedCommit,
+            allowFinishedDirty: true,
+            stillInactive: Effect.sync(() => {
+              inactiveChecks += 1;
+              // Checks 1-2 happen during inspection & Attempt 1; unlock on Retry #1 (check 3).
+              if (inactiveChecks >= 3 && NodeFS.existsSync(lockedSubdir)) {
+                NodeFS.chmodSync(lockedSubdir, 0o755);
+              }
+              return true;
+            }),
+            retryDelaysMs: [0, 0],
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (NodeFS.existsSync(lockedSubdir)) NodeFS.chmodSync(lockedSubdir, 0o755);
+              }),
+            ),
+          );
+          expect(midRetryResult.worktreeRemoved).toBe(true);
+          expect(midRetryResult.branchDeleted).toBe(true);
+          expect(NodeFS.existsSync(midRetryWt)).toBe(false);
+          expect(git(repo, "branch", "--list", "vibe/real-git-mid-retry")).toBe("");
+
+          // 3b. Persistent real-Git lock outlasts immediate retries, then unlocks on a later sweep.
+          const deferredRealWt = addWorktree({
+            cwd: repo,
+            baseBranch: "main",
+            branch: "vibe/real-git-deferred",
+          });
+          const deferredSubdir = NodePath.join(deferredRealWt, "locked-build");
+          NodeFS.mkdirSync(deferredSubdir, { recursive: true });
+          write(deferredRealWt, "locked-build/output.bin", "locked\n");
+          write(deferredRealWt, "app.txt", "generated edit\n");
+          NodeFS.chmodSync(deferredSubdir, 0o555);
+
+          yield* Effect.gen(function* () {
+            const firstPass = yield* cleanUpVibeItemDetailed(runner, {
+              root: repo,
+              worktree: deferredRealWt,
+              branch: "vibe/real-git-deferred",
+              baseBranch: "main",
+              shippedCommit,
+              allowFinishedDirty: true,
+              stillInactive: Effect.succeed(true),
+              retryDelaysMs: [0],
+            });
+            expect(firstPass.worktreeRemoved).toBe(false);
+            expect(firstPass.notes.join(" ")).toContain("retry automatically");
+            expect(NodeFS.existsSync(deferredRealWt)).toBe(true);
+            // Confirm real Git actually unregistered the worktree while leaving `<wt>/.git`.
+            expect(NodeFS.existsSync(NodePath.join(deferredRealWt, ".git"))).toBe(true);
+            expect(yield* isVibeWorktreeOfRepository(runner, repo, deferredRealWt)).toBe(false);
+
+            // Unlock and run the deferred sweep: remnant ownership is verified and cleaned up.
+            NodeFS.chmodSync(deferredSubdir, 0o755);
+            const secondPass = yield* cleanUpVibeItemDetailed(runner, {
+              root: repo,
+              worktree: deferredRealWt,
+              branch: "vibe/real-git-deferred",
+              baseBranch: "main",
+              shippedCommit,
+              allowFinishedDirty: true,
+              stillInactive: Effect.succeed(true),
+              retryDelaysMs: [0],
+            });
+            expect(secondPass.worktreeRemoved).toBe(true);
+            expect(secondPass.branchDeleted).toBe(true);
+            expect(NodeFS.existsSync(deferredRealWt)).toBe(false);
+            expect(git(repo, "branch", "--list", "vibe/real-git-deferred")).toBe("");
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (NodeFS.existsSync(deferredSubdir)) NodeFS.chmodSync(deferredSubdir, 0o755);
+              }),
+            ),
+          );
+        }
       }),
   );
 });

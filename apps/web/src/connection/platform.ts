@@ -15,6 +15,7 @@ import {
   ConnectionTransientError,
   Connectivity,
   mapRemoteEnvironmentError,
+  type NetworkStatus,
   type PlatformConnectionRegistration,
   PrimaryConnectionRegistration,
   PrimaryConnectionTarget,
@@ -59,52 +60,227 @@ import { connectionStorageLayer } from "./storage";
 
 let nextObservedRpcRequestId = 0;
 
-function currentNetworkStatus(): "unknown" | "offline" | "online" {
-  if (typeof navigator === "undefined") {
-    return "unknown";
-  }
-  return navigator.onLine ? "online" : "offline";
+const OFFLINE_STATUS_RECHECK_INTERVAL_MS = 2_000;
+
+interface NetworkInformationLike {
+  readonly addEventListener?: (type: "change", listener: () => void) => void;
+  readonly removeEventListener?: (type: "change", listener: () => void) => void;
 }
 
-const connectivityLayer = Connectivity.layer({
-  status: Effect.sync(currentNetworkStatus),
-  changes: Stream.callback((queue) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        const online = () => Queue.offerUnsafe(queue, "online");
-        const offline = () => Queue.offerUnsafe(queue, "offline");
-        window.addEventListener("online", online);
-        window.addEventListener("offline", offline);
-        return { online, offline };
-      }),
-      ({ online, offline }) =>
-        Effect.sync(() => {
-          window.removeEventListener("online", online);
-          window.removeEventListener("offline", offline);
-        }),
-    ).pipe(Effect.asVoid),
-  ),
-});
+export interface BrowserConnectivityEnvironment {
+  readonly window: Pick<Window, "addEventListener" | "removeEventListener"> & {
+    readonly setInterval: (handler: () => void, timeoutMs: number) => unknown;
+    readonly clearInterval: (handle: unknown) => void;
+  };
+  readonly document: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+  readonly navigator:
+    | (Pick<Navigator, "onLine"> & {
+        readonly connection?: NetworkInformationLike | undefined;
+      })
+    | undefined;
+}
 
-const wakeupsLayer = Wakeups.layer({
-  changes: Stream.callback<"application-active">((queue) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        const listener = () => {
-          if (document.visibilityState === "visible") {
-            Queue.offerUnsafe(queue, "application-active");
-          }
-        };
-        document.addEventListener("visibilitychange", listener);
-        return listener;
-      }),
-      (listener) =>
+export interface BrowserWakeupsEnvironment {
+  readonly window: Pick<Window, "addEventListener" | "removeEventListener">;
+  readonly document: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+}
+
+function currentNetworkStatus(
+  targetNavigator: BrowserConnectivityEnvironment["navigator"] = typeof navigator === "undefined"
+    ? undefined
+    : navigator,
+): NetworkStatus {
+  if (targetNavigator === undefined || typeof targetNavigator.onLine !== "boolean") {
+    return "unknown";
+  }
+  return targetNavigator.onLine ? "online" : "offline";
+}
+
+function defaultBrowserConnectivityEnvironment(): BrowserConnectivityEnvironment {
+  return {
+    window: {
+      addEventListener: window.addEventListener.bind(window),
+      removeEventListener: window.removeEventListener.bind(window),
+      setInterval: (handler, timeoutMs) => window.setInterval(handler, timeoutMs),
+      clearInterval: (handle) =>
+        window.clearInterval(handle as ReturnType<typeof window.setInterval>),
+    },
+    document,
+    navigator:
+      typeof navigator === "undefined"
+        ? undefined
+        : (navigator as Navigator & { readonly connection?: NetworkInformationLike }),
+  };
+}
+
+function defaultBrowserWakeupsEnvironment(): BrowserWakeupsEnvironment {
+  return { window, document };
+}
+
+/**
+ * Browser connectivity service resilient to iOS Safari / standalone PWA
+ * suspension, where `window` `online`/`offline` events are frequently dropped.
+ * Re-syncs `navigator.onLine` on foreground wakeups (`visibilitychange`,
+ * `pageshow`, `focus`, and `navigator.connection` changes) and runs a
+ * lightweight `navigator.onLine` recheck only while visible and offline.
+ */
+export function createBrowserConnectivity(
+  resolveEnvironment: () => BrowserConnectivityEnvironment = defaultBrowserConnectivityEnvironment,
+  options?: { readonly offlineRecheckIntervalMs?: number },
+) {
+  const offlineRecheckIntervalMs =
+    options?.offlineRecheckIntervalMs ?? OFFLINE_STATUS_RECHECK_INTERVAL_MS;
+  return Connectivity.make({
+    status: Effect.sync(() => currentNetworkStatus(resolveEnvironment().navigator)),
+    changes: Stream.callback<NetworkStatus>((queue) =>
+      Effect.acquireRelease(
         Effect.sync(() => {
-          document.removeEventListener("visibilitychange", listener);
+          const env = resolveEnvironment();
+          const readStatus = () => currentNetworkStatus(env.navigator);
+          let lastStatus = readStatus();
+          let recheckTimer: unknown = null;
+
+          const stopRecheck = () => {
+            if (recheckTimer !== null) {
+              env.window.clearInterval(recheckTimer);
+              recheckTimer = null;
+            }
+          };
+
+          const syncRecheckTimer = () => {
+            const shouldRecheck =
+              lastStatus === "offline" && env.document.visibilityState !== "hidden";
+            if (shouldRecheck && recheckTimer === null) {
+              recheckTimer = env.window.setInterval(syncStatus, offlineRecheckIntervalMs);
+            } else if (!shouldRecheck) {
+              stopRecheck();
+            }
+          };
+
+          const publish = (next: NetworkStatus) => {
+            if (next !== lastStatus) {
+              lastStatus = next;
+              Queue.offerUnsafe(queue, next);
+            }
+            syncRecheckTimer();
+          };
+
+          const syncStatus = () => {
+            publish(readStatus());
+          };
+
+          const onOnline = () => publish("online");
+          const onOffline = () => publish("offline");
+          const onVisibilityChange = () => {
+            if (env.document.visibilityState === "visible") {
+              syncStatus();
+            } else {
+              stopRecheck();
+            }
+          };
+          const onPageShow = () => syncStatus();
+          const onFocus = () => syncStatus();
+          const onConnectionChange = () => syncStatus();
+
+          env.window.addEventListener("online", onOnline);
+          env.window.addEventListener("offline", onOffline);
+          env.window.addEventListener("pageshow", onPageShow);
+          env.window.addEventListener("focus", onFocus);
+          env.document.addEventListener("visibilitychange", onVisibilityChange);
+          const connection = env.navigator?.connection;
+          connection?.addEventListener?.("change", onConnectionChange);
+          syncRecheckTimer();
+
+          return {
+            env,
+            connection,
+            stopRecheck,
+            onOnline,
+            onOffline,
+            onPageShow,
+            onFocus,
+            onVisibilityChange,
+            onConnectionChange,
+          };
         }),
-    ).pipe(Effect.asVoid),
-  ),
-});
+        ({
+          env,
+          connection,
+          stopRecheck,
+          onOnline,
+          onOffline,
+          onPageShow,
+          onFocus,
+          onVisibilityChange,
+          onConnectionChange,
+        }) =>
+          Effect.sync(() => {
+            stopRecheck();
+            env.window.removeEventListener("online", onOnline);
+            env.window.removeEventListener("offline", onOffline);
+            env.window.removeEventListener("pageshow", onPageShow);
+            env.window.removeEventListener("focus", onFocus);
+            env.document.removeEventListener("visibilitychange", onVisibilityChange);
+            connection?.removeEventListener?.("change", onConnectionChange);
+          }),
+      ).pipe(Effect.asVoid),
+    ),
+  });
+}
+
+/**
+ * Emits `application-active` when a browser tab or iOS standalone PWA resumes
+ * foreground activity via `visibilitychange`, BFCache/suspend `pageshow`, or
+ * window `focus` (e.g. after dismissing iOS Control Center).
+ */
+export function createBrowserWakeups(
+  resolveEnvironment: () => BrowserWakeupsEnvironment = defaultBrowserWakeupsEnvironment,
+) {
+  return Wakeups.make({
+    changes: Stream.callback<"application-active">((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const env = resolveEnvironment();
+          const emitActive = () => {
+            Queue.offerUnsafe(queue, "application-active");
+          };
+          const onVisibilityChange = () => {
+            if (env.document.visibilityState === "visible") {
+              emitActive();
+            }
+          };
+          const onPageShow = (event: Event) => {
+            if (
+              ("persisted" in event && event.persisted === true) ||
+              env.document.visibilityState !== "hidden"
+            ) {
+              emitActive();
+            }
+          };
+          const onFocus = () => {
+            if (env.document.visibilityState !== "hidden") {
+              emitActive();
+            }
+          };
+          env.document.addEventListener("visibilitychange", onVisibilityChange);
+          env.window.addEventListener("pageshow", onPageShow);
+          env.window.addEventListener("focus", onFocus);
+          return { env, onVisibilityChange, onPageShow, onFocus };
+        }),
+        ({ env, onVisibilityChange, onPageShow, onFocus }) =>
+          Effect.sync(() => {
+            env.document.removeEventListener("visibilitychange", onVisibilityChange);
+            env.window.removeEventListener("pageshow", onPageShow);
+            env.window.removeEventListener("focus", onFocus);
+          }),
+      ).pipe(Effect.asVoid),
+    ),
+  });
+}
+
+const connectivityLayer = Connectivity.layer(createBrowserConnectivity());
+
+const wakeupsLayer = Wakeups.layer(createBrowserWakeups());
 
 function clientMetadata() {
   const desktop = window.desktopBridge !== undefined;

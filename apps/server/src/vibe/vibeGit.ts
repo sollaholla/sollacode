@@ -24,7 +24,11 @@ import {
   type VibeRefTransaction,
   type VibeRefUpdateError,
 } from "./vibeRefTransaction.ts";
-import { reviewWorktreeCaches } from "./vibeWorktreeCaches.ts";
+import {
+  findSensitiveFilesInDirectory,
+  findSensitiveWorktreePaths,
+  reviewWorktreeCaches,
+} from "./vibeWorktreeCaches.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
@@ -2694,6 +2698,260 @@ function guardedRemove(
   return input.withRemovalLock ? input.withRemovalLock(attempt) : attempt;
 }
 
+const DEFAULT_WORKTREE_REMOVE_RETRY_DELAYS_MS: ReadonlyArray<number> = [150, 400, 900];
+
+const waitRetryDelay = (delayMs: number): Effect.Effect<void> =>
+  delayMs <= 0
+    ? Effect.void
+    : Effect.callback<void>((resume) => {
+        // @effect-diagnostics-next-line globalTimersInEffect:off - Wall-clock OS file-lock backoff avoids hanging TestClock tests.
+        const timer = setTimeout(() => resume(Effect.void), delayMs);
+        return Effect.sync(() => clearTimeout(timer));
+      });
+
+const TRANSIENT_WORKTREE_REMOVAL_ERROR =
+  /(?:permission denied|access is denied|ebusy|eperm|eacces|directory not empty|enotempty|resource busy|device or resource busy|being used by another process|used by another process|cannot unlink|unable to unlink|failed to delete|failed to remove|sharing violation)/iu;
+const GIT_WORKTREE_LOCKED_ERROR = /(?:is locked|locked working tree)/iu;
+
+/** True when a `git worktree remove` failure looks like a transient OS file lock rather than a Git worktree lock. */
+export function isTransientWorktreeRemovalError(
+  result: Pick<GitRunResult, "stdout" | "stderr">,
+): boolean {
+  const combined = `${result.stderr}\n${result.stdout}`;
+  if (GIT_WORKTREE_LOCKED_ERROR.test(combined)) return false;
+  return TRANSIENT_WORKTREE_REMOVAL_ERROR.test(combined);
+}
+
+const canonicalizeMaybeMissingPath = (target: string): Effect.Effect<string> =>
+  Effect.gen(function* () {
+    const platform = yield* HostProcessPlatform;
+    const real = yield* Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (real !== null) return normalizeWorktreePathKey(real, platform);
+    const parent = NodePath.dirname(target);
+    const base = NodePath.basename(target);
+    const realParent = yield* Effect.tryPromise(() => NodeFSP.realpath(parent)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (realParent !== null) {
+      return normalizeWorktreePathKey(NodePath.join(realParent, base), platform);
+    }
+    return normalizeWorktreePathKey(target, platform);
+  });
+
+const dotGitPointsToAdminDir = (
+  worktree: string,
+  expectedAdminDir: string,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const dotGit = NodePath.join(worktree, ".git");
+    const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(dotGit)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (stat === null || !stat.isFile() || stat.isSymbolicLink()) return false;
+    const text = yield* Effect.tryPromise(() => NodeFSP.readFile(dotGit, "utf8")).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (text === null || !text.startsWith("gitdir:")) return false;
+    const rawDir = text.slice("gitdir:".length).trim().split(/\r?\n/u)[0]?.trim() ?? "";
+    if (rawDir.length === 0) return false;
+    const pointed = NodePath.isAbsolute(rawDir) ? rawDir : NodePath.resolve(worktree, rawDir);
+    const [pointedKey, expectedKey] = yield* Effect.all([
+      canonicalizeMaybeMissingPath(pointed),
+      canonicalizeMaybeMissingPath(expectedAdminDir),
+    ]);
+    return pointedKey === expectedKey;
+  });
+
+/** True when Git's worktree registry still lists `worktree` on `refs/heads/<branch>` and unlocked. */
+export const isUnlockedRegisteredVibeWorktree = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly branch: string;
+  },
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const listed = yield* git
+      .run(input.root, ["worktree", "list", "--porcelain", "-z"])
+      .pipe(Effect.orElseSucceed((): GitRunResult => ({ exitCode: 1, stdout: "", stderr: "" })));
+    if (listed.exitCode !== 0 || listed.stdoutTruncated) return false;
+    const targetKey = yield* canonicalizeMaybeMissingPath(input.worktree);
+    const expectedBranch = `branch refs/heads/${input.branch}`;
+    for (const block of listed.stdout.split("\0\0")) {
+      const fields = block.split("\0");
+      const wtField = fields[0] ?? "";
+      if (!wtField.startsWith("worktree ")) continue;
+      const entryPath = wtField.slice("worktree ".length);
+      if ((yield* canonicalizeMaybeMissingPath(entryPath)) !== targetKey) continue;
+      if (!fields.includes(expectedBranch)) return false;
+      if (fields.some((f) => /^locked(?: |$)/u.test(f))) return false;
+      return true;
+    }
+    return false;
+  });
+
+const remnantDirectoryIdentity = (
+  worktree: string,
+  expectDotGit: boolean,
+): Effect.Effect<string | null> =>
+  Effect.tryPromise(async () => {
+    const dir = await NodeFSP.lstat(worktree, { bigint: true });
+    if (!dir.isDirectory() || dir.isSymbolicLink()) return null;
+    if (!expectDotGit) {
+      try {
+        await NodeFSP.lstat(NodePath.join(worktree, ".git"));
+        return null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+      }
+      return `${dir.dev}:${dir.ino}:no-dotgit`;
+    }
+    const file = await NodeFSP.lstat(NodePath.join(worktree, ".git"), { bigint: true });
+    if (!file.isFile() || file.isSymbolicLink()) return null;
+    return `${dir.dev}:${dir.ino}:${file.dev}:${file.ino}:${file.ctimeNs}`;
+  }).pipe(Effect.orElseSucceed(() => null));
+
+/**
+ * Removes a worktree directory's contents before deleting `.git` and the root
+ * directory itself. Keeping `.git` until last ensures that if a transient OS
+ * file lock aborts removal halfway, the checkout's `gitdir:` pointer and inode
+ * identity remain intact for subsequent retry sweeps.
+ */
+async function removeWorktreeDirectoryPreservingDotGitLast(worktree: string): Promise<void> {
+  let entries: Array<string>;
+  try {
+    entries = await NodeFSP.readdir(worktree);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  let firstError: unknown = null;
+  for (const entry of entries) {
+    if (entry === ".git") continue;
+    try {
+      await NodeFSP.rm(NodePath.join(worktree, entry), { recursive: true, force: true });
+    } catch (error) {
+      if (firstError === null) firstError = error;
+    }
+  }
+  if (firstError !== null) {
+    throw firstError;
+  }
+  await NodeFSP.rm(worktree, { recursive: true, force: true });
+}
+
+const removeWorktreeDirectoryShellWithRetries = (
+  git: VibeGitRunner,
+  input: RemovalGuard & {
+    readonly root: string;
+    readonly worktree: string;
+    readonly expectedAdminDir?: string | null;
+    readonly allowMissingDotGit?: boolean;
+    readonly retryDelaysMs: ReadonlyArray<number>;
+  },
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const resolvedRoot = NodePath.resolve(input.root);
+    const resolvedWorktree = NodePath.resolve(input.worktree);
+    if (resolvedWorktree === resolvedRoot) return false;
+    const withLock = input.withRemovalLock ?? ((eff) => eff);
+    for (let attempt = 0; attempt <= input.retryDelaysMs.length; attempt += 1) {
+      if (attempt > 0) {
+        const delayMs = input.retryDelaysMs[attempt - 1] ?? 0;
+        yield* waitRetryDelay(delayMs);
+      }
+      const outcome = yield* withLock(
+        Effect.gen(function* () {
+          if (input.stillInactive && !(yield* input.stillInactive)) {
+            return "aborted" as const;
+          }
+          if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
+            yield* git
+              .run(input.root, ["worktree", "prune"])
+              .pipe(Effect.ignoreCause({ log: false }));
+            return "removed" as const;
+          }
+          const stillRegistered = yield* isVibeWorktreeOfRepository(
+            git,
+            input.root,
+            resolvedWorktree,
+          ).pipe(Effect.orElseSucceed(() => true));
+          if (stillRegistered) return "aborted" as const;
+          const hasDotGit = yield* pathExistsOnDisk(NodePath.join(resolvedWorktree, ".git"));
+          if (hasDotGit) {
+            if (
+              !input.expectedAdminDir ||
+              !(yield* dotGitPointsToAdminDir(resolvedWorktree, input.expectedAdminDir))
+            ) {
+              return "aborted" as const;
+            }
+          } else if (input.allowMissingDotGit !== true) {
+            return "aborted" as const;
+          }
+          yield* Effect.tryPromise(() =>
+            removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
+          ).pipe(Effect.ignoreCause({ log: false }));
+          if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
+            yield* git
+              .run(input.root, ["worktree", "prune"])
+              .pipe(Effect.ignoreCause({ log: false }));
+            return "removed" as const;
+          }
+          return "retry" as const;
+        }),
+      );
+      if (outcome === "removed") return true;
+      if (outcome === "aborted") return false;
+    }
+    return !(yield* pathExistsOnDisk(resolvedWorktree));
+  });
+
+const deleteVibeBranchAfterWorktreeRemoval = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly branch: string;
+    readonly forceBranchHead?: string;
+  },
+): Effect.Effect<{ readonly deleted: boolean; readonly note: string | null }, VibeGitError> =>
+  Effect.gen(function* () {
+    if (input.forceBranchHead) {
+      const ref = `refs/heads/${input.branch}`;
+      const worktrees = yield* git.run(input.root, ["worktree", "list", "--porcelain"]);
+      if (
+        worktrees.exitCode !== 0 ||
+        worktrees.stdoutTruncated ||
+        parseWorktreeList(worktrees.stdout).some((entry) => entry.branch === ref)
+      ) {
+        return {
+          deleted: false,
+          note: `Kept the branch ${input.branch} because exclusive ownership could not be verified.`,
+        };
+      }
+      const deleted = yield* git.run(input.root, [
+        "update-ref",
+        "--no-deref",
+        "-d",
+        ref,
+        input.forceBranchHead,
+      ]);
+      if (deleted.exitCode === 0) return { deleted: true, note: null };
+      if ((yield* localBranchHead(git, input.root, input.branch)) === null) {
+        return { deleted: true, note: null };
+      }
+      return { deleted: false, note: `Kept the branch ${input.branch}: ${brief(deleted)}` };
+    }
+    const deleted = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
+    if (deleted.exitCode === 0) return { deleted: true, note: null };
+    if ((yield* localBranchHead(git, input.root, input.branch)) === null) {
+      return { deleted: true, note: null };
+    }
+    return { deleted: false, note: `Kept the branch ${input.branch}: ${brief(deleted)}` };
+  });
+
 /** Revalidate at removal time. Git's normal remove alone silently deletes ignored files. */
 export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(function* (
   git: VibeGitRunner,
@@ -2704,6 +2962,9 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     readonly baseBranch?: string | null;
     readonly shippedCommit?: string | null;
     readonly allowIgnoredCaches?: boolean;
+    readonly allowFinishedDirty?: boolean;
+    readonly allowUnmergedBranch?: boolean;
+    readonly retryDelaysMs?: ReadonlyArray<number>;
   },
 ): Effect.fn.Return<VibeItemCleanupResult, VibeGitError> {
   const keep = (reason: string) => ({
@@ -2712,12 +2973,78 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     notes: [`Kept the worktree at ${input.worktree}: ${reason}`],
   });
   if (!input.branch?.startsWith("vibe/")) return keep("Unknown branch ownership.");
+  const retryDelaysMs = input.retryDelaysMs ?? DEFAULT_WORKTREE_REMOVE_RETRY_DELAYS_MS;
   const inspection = yield* prepareVibeWorktreeCleanupStatus(git, {
     ...input,
     requireMergedAncestor: true,
   });
   if (!inspection.removableCleanly) return keep(inspection.detail);
-  const remove = yield* guardedRemove(
+  const resolvedRoot = NodePath.resolve(input.root);
+  const resolvedWorktree = NodePath.resolve(input.worktree);
+
+  // Deferred sweep for an unregistered partial-removal remnant from an earlier
+  // interrupted `git worktree remove` (e.g. a persistent Windows/OS file lock).
+  if (inspection.unregisteredRemnant) {
+    const remnant = inspection.unregisteredRemnant;
+    const firstAttempt = yield* guardedRemove(
+      input,
+      () =>
+        Effect.gen(function* () {
+          if (resolvedWorktree === resolvedRoot) {
+            return { exitCode: 1, stdout: "", stderr: "Refused to remove repository root." };
+          }
+          const rmResult = yield* Effect.tryPromise(() =>
+            removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
+          ).pipe(Effect.result);
+          if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
+            yield* git
+              .run(input.root, ["worktree", "prune"])
+              .pipe(Effect.ignoreCause({ log: false }));
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          const detail =
+            rmResult._tag === "Failure"
+              ? String(rmResult.failure)
+              : "Directory not empty after removal attempt";
+          return { exitCode: 1, stdout: "", stderr: detail };
+        }),
+      inspection.confirm,
+    );
+    if (!firstAttempt) {
+      return keep(
+        "Activity, checkout identity or cache safety could not be verified. Cleanup deferred.",
+      );
+    }
+    if (firstAttempt.exitCode !== 0) {
+      if (isTransientWorktreeRemovalError(firstAttempt)) {
+        const cleaned = yield* removeWorktreeDirectoryShellWithRetries(git, {
+          ...input,
+          expectedAdminDir: remnant.expectedAdminDir,
+          allowMissingDotGit: remnant.allowMissingDotGit,
+          retryDelaysMs,
+        });
+        if (!cleaned) {
+          return keep(
+            `Temporary file lock prevented removal (${brief(firstAttempt)}). Cleanup will retry automatically.`,
+          );
+        }
+      } else {
+        return keep(brief(firstAttempt));
+      }
+    }
+    const branchResult = yield* deleteVibeBranchAfterWorktreeRemoval(git, {
+      root: input.root,
+      branch: input.branch,
+      ...(inspection.forceBranchHead ? { forceBranchHead: inspection.forceBranchHead } : {}),
+    });
+    return {
+      worktreeRemoved: true,
+      branchDeleted: branchResult.deleted,
+      notes: branchResult.note ? [branchResult.note] : [],
+    };
+  }
+
+  let remove = yield* guardedRemove(
     input,
     () =>
       git.run(input.root, [
@@ -2733,19 +3060,136 @@ export const cleanUpVibeItemDetailed = Effect.fn("cleanUpVibeItemDetailed")(func
     return keep(
       "Activity, checkout identity or cache safety could not be verified. Cleanup deferred.",
     );
-  if (remove.exitCode !== 0) return keep(brief(remove));
-  // Windows can occasionally leave an empty shell directory behind after `git worktree remove`.
-  yield* Effect.tryPromise(async () => {
-    const entries = await NodeFSP.readdir(input.worktree);
-    if (entries.length === 0) {
-      await NodeFSP.rmdir(input.worktree);
+
+  // Retry transient OS file-lock failures (e.g. Windows antivirus/indexer or
+  // exiting build daemon handles) with short bounded backoff outside the lock.
+  // Real `git worktree remove --force` deletes `<repo>/.git/worktrees/<name>`
+  // before failing on a locked file, leaving `<wt>/.git` pointing to that
+  // captured admin dir; handle both registered and unregistered partial states.
+  let removedViaShellFallback = false;
+  if (remove.exitCode !== 0 && isTransientWorktreeRemovalError(remove)) {
+    const expectedRef = `refs/heads/${input.branch}`;
+    const allowForceRetry = inspection.requiresForce === true || input.allowFinishedDirty === true;
+    const withLock = input.withRemovalLock ?? ((eff) => eff);
+    for (const delayMs of retryDelaysMs) {
+      yield* waitRetryDelay(delayMs);
+      const retryOutcome = yield* withLock(
+        Effect.gen(function* () {
+          if (input.stillInactive && !(yield* input.stillInactive)) {
+            return { kind: "aborted" as const };
+          }
+          if (!(yield* pathExistsOnDisk(input.worktree))) {
+            yield* git
+              .run(input.root, ["worktree", "prune"])
+              .pipe(Effect.ignoreCause({ log: false }));
+            return { kind: "shell-removed" as const };
+          }
+          const hasDotGit = yield* pathExistsOnDisk(NodePath.join(input.worktree, ".git"));
+          const belongs = hasDotGit
+            ? yield* isVibeWorktreeOfRepository(git, input.root, input.worktree).pipe(
+                Effect.orElseSucceed(() => false),
+              )
+            : false;
+          if (belongs && hasDotGit) {
+            const ref = yield* git.run(input.worktree, ["symbolic-ref", "--quiet", "HEAD"]);
+            if (ref.exitCode !== 0 || ref.stdout.trim() !== expectedRef) {
+              return { kind: "aborted" as const };
+            }
+            if (inspection.initialHead) {
+              const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
+              if (
+                head.exitCode !== 0 ||
+                head.stdoutTruncated ||
+                head.stdout.trim() !== inspection.initialHead
+              ) {
+                return { kind: "aborted" as const };
+              }
+            }
+            const next = yield* git.run(input.root, [
+              "worktree",
+              "remove",
+              ...(allowForceRetry ? ["--force"] : []),
+              "--",
+              input.worktree,
+            ]);
+            return { kind: "git" as const, result: next };
+          }
+
+          // Unregistered after our own Attempt 1 (admin dir or .git removed before lock error).
+          if (resolvedWorktree === resolvedRoot) return { kind: "aborted" as const };
+          if (hasDotGit) {
+            if (
+              !inspection.adminDir ||
+              !(yield* dotGitPointsToAdminDir(input.worktree, inspection.adminDir))
+            ) {
+              return { kind: "aborted" as const };
+            }
+          }
+          yield* Effect.tryPromise(() =>
+            removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
+          ).pipe(Effect.ignoreCause({ log: false }));
+          if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
+            yield* git
+              .run(input.root, ["worktree", "prune"])
+              .pipe(Effect.ignoreCause({ log: false }));
+            return { kind: "shell-removed" as const };
+          }
+          return { kind: "shell-retry" as const };
+        }),
+      );
+      if (retryOutcome.kind === "aborted") {
+        return keep(
+          "Activity or checkout ownership changed during removal retry. Cleanup deferred.",
+        );
+      }
+      if (retryOutcome.kind === "shell-removed") {
+        removedViaShellFallback = true;
+        break;
+      }
+      if (retryOutcome.kind === "shell-retry") {
+        continue;
+      }
+      remove = retryOutcome.result;
+      if (remove.exitCode === 0 || !isTransientWorktreeRemovalError(remove)) {
+        break;
+      }
     }
-  }).pipe(Effect.ignoreCause({ log: false }));
-  const deleted = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
+  }
+
+  if (!removedViaShellFallback && remove.exitCode !== 0) {
+    if (isTransientWorktreeRemovalError(remove)) {
+      return keep(
+        `Temporary file lock prevented removal (${brief(remove)}). Cleanup will retry automatically.`,
+      );
+    }
+    return keep(brief(remove));
+  }
+
+  // Windows can occasionally leave an empty or partially-removed shell directory
+  // behind after `git worktree remove` unregisters the worktree.
+  if (yield* pathExistsOnDisk(input.worktree)) {
+    const cleanedShell = yield* removeWorktreeDirectoryShellWithRetries(git, {
+      ...input,
+      expectedAdminDir: inspection.adminDir ?? null,
+      allowMissingDotGit: true,
+      retryDelaysMs,
+    });
+    if (!cleanedShell) {
+      return keep(
+        "Temporary file lock kept the leftover worktree directory on disk. Cleanup will retry automatically.",
+      );
+    }
+  }
+
+  const branchResult = yield* deleteVibeBranchAfterWorktreeRemoval(git, {
+    root: input.root,
+    branch: input.branch,
+    ...(inspection.forceBranchHead ? { forceBranchHead: inspection.forceBranchHead } : {}),
+  });
   return {
     worktreeRemoved: true,
-    branchDeleted: deleted.exitCode === 0,
-    notes: deleted.exitCode === 0 ? [] : [`Kept the branch ${input.branch}: ${brief(deleted)}`],
+    branchDeleted: branchResult.deleted,
+    notes: branchResult.note ? [branchResult.note] : [],
   };
 });
 
@@ -2778,6 +3222,8 @@ type CleanupInput = {
   readonly requireMergedAncestor?: boolean;
   readonly shippedCommit?: string | null;
   readonly allowIgnoredCaches?: boolean;
+  readonly allowFinishedDirty?: boolean;
+  readonly allowUnmergedBranch?: boolean;
   readonly stillInactive?: Effect.Effect<boolean>;
   readonly branch?: string | null;
   readonly ownerId?: string;
@@ -2788,7 +3234,15 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
     git: VibeGitRunner,
     input: CleanupInput,
   ): Effect.fn.Return<VibeWorktreeCleanupInspection, VibeGitError> {
-    const { confirm, ...inspection } = yield* prepareVibeWorktreeCleanupStatus(git, input);
+    const {
+      confirm,
+      requiresForce: _requiresForce,
+      forceBranchHead: _forceBranchHead,
+      adminDir: _adminDir,
+      initialHead: _initialHead,
+      unregisteredRemnant: _unregisteredRemnant,
+      ...inspection
+    } = yield* prepareVibeWorktreeCleanupStatus(git, input);
     if (
       inspection.removableCleanly &&
       input.stillInactive &&
@@ -2809,7 +3263,185 @@ export const inspectVibeWorktreeCleanupStatus = Effect.fn("inspectVibeWorktreeCl
 type PreparedCleanup = VibeWorktreeCleanupInspection & {
   readonly confirm?: Effect.Effect<boolean, VibeGitError>;
   readonly requiresForce?: boolean;
+  readonly forceBranchHead?: string;
+  readonly adminDir?: string;
+  readonly initialHead?: string;
+  readonly unregisteredRemnant?: {
+    readonly expectedAdminDir: string | null;
+    readonly allowMissingDotGit: boolean;
+  };
 };
+
+const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregisteredRemnantCleanup")(
+  function* (
+    git: VibeGitRunner,
+    input: CleanupInput,
+  ): Effect.fn.Return<PreparedCleanup | null, VibeGitError> {
+    if (
+      input.allowFinishedDirty !== true ||
+      !input.stillInactive ||
+      !input.branch?.startsWith("vibe/")
+    ) {
+      return null;
+    }
+    const resolvedRoot = NodePath.resolve(input.root);
+    const resolvedWorktree = NodePath.resolve(input.worktree);
+    if (resolvedWorktree === resolvedRoot) return null;
+
+    const uncertain = (detail: string): PreparedCleanup => ({
+      removableCleanly: false,
+      reason: "remove-failed",
+      detail,
+      dirtyFiles: [],
+      dirtyFileCount: 0,
+    });
+
+    const hasDotGit = yield* pathExistsOnDisk(NodePath.join(input.worktree, ".git"));
+    let expectedAdminDir: string | null = null;
+    if (hasDotGit) {
+      const rootCommonKeys = yield* resolveGitCommonDirKeysOnDisk(input.root);
+      const classified = yield* classifyCandidateRepoOwnership(rootCommonKeys, input.worktree);
+      if (
+        classified.ownership !== "this-repo-pruned" ||
+        classified.pointedAdminDir === null ||
+        NodePath.basename(NodePath.dirname(classified.pointedAdminDir)) !== "worktrees"
+      ) {
+        return null;
+      }
+      expectedAdminDir = classified.pointedAdminDir;
+    } else {
+      const entries = yield* Effect.tryPromise(() => NodeFSP.readdir(input.worktree)).pipe(
+        Effect.result,
+      );
+      if (entries._tag === "Failure") {
+        return uncertain(
+          "Temporary file lock or permissions prevented inspecting leftover worktree directory. Cleanup will retry automatically.",
+        );
+      }
+      if (entries.success.length > 0) {
+        const registered = yield* isUnlockedRegisteredVibeWorktree(git, {
+          root: input.root,
+          worktree: input.worktree,
+          branch: input.branch,
+        });
+        if (!registered) return null;
+      }
+    }
+
+    if (!(yield* input.stillInactive)) {
+      return uncertain("Could not verify inactivity.");
+    }
+    const beforeIdentity = yield* remnantDirectoryIdentity(input.worktree, hasDotGit);
+    if (!beforeIdentity) {
+      return uncertain("Could not verify leftover worktree directory metadata.");
+    }
+
+    const targetBranch = input.baseBranch?.trim() || null;
+    const targetRef = targetBranch ? `refs/heads/${targetBranch}` : "HEAD";
+    const branchHead = yield* localBranchHead(git, input.root, input.branch);
+    let forceBranchHead: string | undefined;
+    if (branchHead !== null && input.requireMergedAncestor) {
+      const merged = yield* git.run(input.root, [
+        "merge-base",
+        "--is-ancestor",
+        branchHead,
+        targetRef,
+      ]);
+      if (merged.exitCode !== 0 && merged.exitCode !== 1) {
+        return uncertain("Could not verify whether the recorded target contains this branch.");
+      }
+      if (merged.exitCode === 1) {
+        if (input.allowUnmergedBranch !== true) {
+          return {
+            removableCleanly: false,
+            reason: "unmerged-commits",
+            detail: `Branch has commits not yet merged into ${targetBranch ?? "HEAD"}.`,
+            dirtyFiles: [],
+            dirtyFileCount: 0,
+          };
+        }
+        forceBranchHead = branchHead;
+      } else if (input.shippedCommit) {
+        if (
+          !objectId.test(input.shippedCommit) ||
+          !targetBranch ||
+          (yield* git.run(input.root, [
+            "merge-base",
+            "--is-ancestor",
+            branchHead,
+            input.shippedCommit,
+          ])).exitCode !== 0 ||
+          (yield* git.run(input.root, [
+            "merge-base",
+            "--is-ancestor",
+            input.shippedCommit,
+            `refs/heads/${targetBranch}`,
+          ])).exitCode !== 0
+        ) {
+          return uncertain("Could not verify the shipped commit against this checkout and target.");
+        }
+      }
+    }
+
+    const sensitiveCheck = yield* Effect.tryPromise(() =>
+      findSensitiveFilesInDirectory(input.worktree),
+    ).pipe(Effect.result);
+    if (sensitiveCheck._tag === "Failure") {
+      return uncertain(
+        "Temporary file lock or unreadable directory prevented inspecting leftover worktree. Cleanup will retry automatically.",
+      );
+    }
+    if (sensitiveCheck.success.length > 0) {
+      return {
+        removableCleanly: false,
+        reason: "uncommitted-changes",
+        detail:
+          "Sensitive local files (such as .env or credentials) are preserved from automatic cleanup.",
+        dirtyFiles: [...sensitiveCheck.success],
+        dirtyFileCount: sensitiveCheck.success.length,
+      };
+    }
+
+    const capturedAdminDir = expectedAdminDir;
+    const capturedBranch = input.branch;
+    const confirmRemnant = Effect.gen(function* () {
+      if ((yield* remnantDirectoryIdentity(input.worktree, hasDotGit)) !== beforeIdentity) {
+        return false;
+      }
+      if (
+        yield* isVibeWorktreeOfRepository(git, input.root, input.worktree).pipe(
+          Effect.orElseSucceed(() => true),
+        )
+      ) {
+        return false;
+      }
+      if (hasDotGit) {
+        if (!capturedAdminDir || !(yield* dotGitPointsToAdminDir(input.worktree, capturedAdminDir)))
+          return false;
+      }
+      if (branchHead !== null) {
+        if ((yield* localBranchHead(git, input.root, capturedBranch)) !== branchHead) return false;
+      }
+      return true;
+    });
+
+    return {
+      confirm: confirmRemnant,
+      unregisteredRemnant: {
+        expectedAdminDir: capturedAdminDir,
+        allowMissingDotGit: !hasDotGit,
+      },
+      ...(forceBranchHead ? { forceBranchHead } : {}),
+      removableCleanly: true,
+      reason: null,
+      detail:
+        "Interrupted removal of a finished Vibe checkout. Cleanup finishes removing this automatically.",
+      dirtyFiles: [],
+      dirtyFileCount: 0,
+    };
+  },
+);
+
 const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeCleanupStatus")(
   function* (
     git: VibeGitRunner,
@@ -2830,6 +3462,8 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       Effect.orElseSucceed(() => false),
     );
     if (!belongs) {
+      const remnant = yield* prepareUnregisteredRemnantCleanup(git, input);
+      if (remnant !== null) return remnant;
       return {
         removableCleanly: false,
         reason: "unregistered",
@@ -3073,10 +3707,77 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       ignoredLines.length + unstagedDeletionLines.length === dirtyLines.length &&
       (unstagedDeletionLines.length === 0 || Boolean(input.shippedCommit));
     let cacheRefusal = "";
+    const verifyShippedAncestry = Effect.gen(function* () {
+      if (!initialHead) return false;
+      const shipped = input.shippedCommit ?? null;
+      const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
+      return (
+        head.exitCode === 0 &&
+        !head.stdoutTruncated &&
+        head.stdout.trim() === initialHead &&
+        (shipped === null ||
+          (objectId.test(shipped) &&
+            Boolean(input.baseBranch) &&
+            (yield* git.run(input.root, ["merge-base", "--is-ancestor", initialHead, shipped]))
+              .exitCode === 0 &&
+            (yield* git.run(input.root, [
+              "merge-base",
+              "--is-ancestor",
+              shipped,
+              `refs/heads/${input.baseBranch}`,
+            ])).exitCode === 0))
+      );
+    });
     if (
       checkout &&
       initialHead &&
       input.stillInactive &&
+      input.allowFinishedDirty === true &&
+      input.requireMergedAncestor &&
+      (!unmerged || input.allowUnmergedBranch === true) &&
+      (dirtyLines.length > 0 || unmerged.length > 0)
+    ) {
+      const sensitiveCheck =
+        dirtyLines.length > 0
+          ? yield* Effect.tryPromise(() =>
+              findSensitiveWorktreePaths(input.worktree, dirtyLines),
+            ).pipe(Effect.result)
+          : { _tag: "Success" as const, success: [] as ReadonlyArray<string> };
+      if (sensitiveCheck._tag === "Failure") {
+        cacheRefusal = "Ignored paths could not be inspected safely for sensitive files.";
+      } else if (sensitiveCheck.success.length > 0) {
+        cacheRefusal =
+          "Sensitive local files (such as .env or credentials) are preserved from automatic cleanup.";
+      } else {
+        if (!(yield* verifyShippedAncestry)) {
+          return uncertain("Could not verify the shipped commit against this checkout and target.");
+        }
+        if (!(yield* statusMatches)) {
+          return uncertain("Checkout changed during inspection. Cleanup deferred.");
+        }
+        return {
+          confirm,
+          adminDir: checkout.admin,
+          initialHead,
+          ...(dirtyLines.length > 0 ? { requiresForce: true } : {}),
+          ...(unmerged && input.allowUnmergedBranch === true
+            ? { forceBranchHead: initialHead }
+            : {}),
+          removableCleanly: true,
+          reason: null,
+          detail: unmerged
+            ? "Finished Vibe checkout with superseded commits or build artifacts. Cleanup removes this automatically."
+            : "Finished Vibe checkout with build artifacts or generated edits. Cleanup removes this automatically.",
+          dirtyFiles: [],
+          dirtyFileCount: 0,
+        };
+      }
+    }
+    if (
+      checkout &&
+      initialHead &&
+      input.stillInactive &&
+      input.allowFinishedDirty !== true &&
       (input.shippedCommit || input.allowIgnoredCaches === true) &&
       input.requireMergedAncestor &&
       !unmerged &&
@@ -3090,24 +3791,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           : () => Promise.resolve(true);
       if (typeof review === "string") cacheRefusal = review;
       else {
-        const shipped = input.shippedCommit ?? null;
-        const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "HEAD"]);
-        if (
-          head.exitCode !== 0 ||
-          head.stdoutTruncated ||
-          head.stdout.trim() !== initialHead ||
-          (shipped !== null &&
-            (!objectId.test(shipped) ||
-              !input.baseBranch ||
-              (yield* git.run(input.root, ["merge-base", "--is-ancestor", initialHead, shipped]))
-                .exitCode !== 0 ||
-              (yield* git.run(input.root, [
-                "merge-base",
-                "--is-ancestor",
-                shipped,
-                `refs/heads/${input.baseBranch}`,
-              ])).exitCode !== 0))
-        )
+        if (!(yield* verifyShippedAncestry))
           return uncertain("Could not verify the shipped commit against this checkout and target.");
         // Reject changes during potentially slow per-file reviews before
         // taking the board lock. The locked check still runs independently.
@@ -3119,6 +3803,8 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
               return false;
             return yield* confirm;
           }),
+          adminDir: checkout.admin,
+          initialHead,
           ...(unstagedDeletionLines.length > 0 ? { requiresForce: true } : {}),
           removableCleanly: true,
           reason: null,
@@ -3182,7 +3868,7 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
           dirtyLines.length ? `Local files or directories (${counts.join(", ")}).` : "",
           ignored
             ? cacheRefusal || "Ignored paths may include build output or private settings."
-            : "",
+            : cacheRefusal,
         ]
           .filter(Boolean)
           .join(" "),
@@ -3193,6 +3879,8 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
 
     return {
       confirm,
+      ...(checkout ? { adminDir: checkout.admin } : {}),
+      ...(initialHead ? { initialHead } : {}),
       removableCleanly: true,
       reason: null,
       detail: "Clean and safe to remove.",
