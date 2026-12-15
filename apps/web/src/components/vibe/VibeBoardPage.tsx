@@ -118,6 +118,7 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   ClockIcon,
   CloudUploadIcon,
@@ -131,6 +132,7 @@ import {
   HammerIcon,
   InboxIcon,
   LayersIcon,
+  MessageSquareIcon,
   PaperclipIcon,
   PauseIcon,
   PlayIcon,
@@ -235,6 +237,7 @@ import {
   restoreFocusWhenBackgroundInteractive,
   syncAriaHiddenInert,
 } from "../ui/modalInert";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
@@ -244,7 +247,7 @@ import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { selectActiveAutoIntakeThreads, VibeAutoIntakeCard } from "./VibeAutoIntakeCard";
 import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
-import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import { VibeBoardStatusBadge, VibeBoardStatusLight } from "./VibeBoardStatusBadge";
 import {
   resolveEffectiveBoardSteering,
   VibeBoardSteerDialog,
@@ -319,10 +322,8 @@ const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
-const MOBILE_SECONDARY_ACTION =
-  "h-7 shrink-0 gap-1 px-1.5 text-[11px] sm:h-7 md:hidden @min-[400px]/header-actions:px-2";
-const MOBILE_PRIMARY_ACTION =
-  "h-7 shrink-0 gap-1 px-2 text-xs sm:h-7 @max-[340px]/header-actions:w-7 @max-[340px]/header-actions:px-0";
+const MOBILE_MENU_ROW_CLASS =
+  "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 const VIBE_TOPBAR_ACTION_BASE_CLASS = "h-7 rounded-[10px] px-2.5 text-xs sm:text-xs";
 const VIBE_TOPBAR_OUTLINE_BUTTON_CLASS = cn(
   VIBE_TOPBAR_ACTION_BASE_CLASS,
@@ -2211,7 +2212,7 @@ export function VibeBoardPage({
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const mobileReleaseRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuToggleRef = useRef<HTMLButtonElement>(null);
   const desktopReleaseRef = useRef<HTMLButtonElement>(null);
   const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
   const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
@@ -2534,7 +2535,8 @@ export function VibeBoardPage({
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [modelsSettingsOpen, setModelsSettingsOpen] = useState(false);
-  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuHasOpened, setMobileMenuHasOpened] = useState(false);
   const desktopSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
   const desktopFilterToggleRef = useRef<HTMLButtonElement | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -2653,6 +2655,12 @@ export function VibeBoardPage({
     useRef<PendingClaudeAccountLogin<VibeClaudeAccountTarget> | null>(null);
 
   useEffect(() => {
+    if (!mobileLayout) {
+      setMobileMenuOpen(false);
+    }
+  }, [mobileLayout]);
+
+  useEffect(() => {
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
@@ -2663,7 +2671,8 @@ export function VibeBoardPage({
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
     setDesktopFilterOpen(false);
     setModelsSettingsOpen(false);
-    setMobileToolsOpen(false);
+    setMobileMenuOpen(false);
+    setMobileMenuHasOpened(false);
     setOptimisticQueueOrder(null);
     setPendingSwapItem(null);
     setPendingItemIds(new Set());
@@ -4640,6 +4649,101 @@ export function VibeBoardPage({
     />
   ) : null;
 
+  const handleToggleScheduler = () => {
+    void updateBoard({
+      environmentId,
+      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+    });
+  };
+
+  const handleSelectConcurrentAgents = (value: string | null) => {
+    if (!board || !value) return;
+    if (value === CUSTOM_AGENTS_VALUE) {
+      setMobileMenuOpen(false);
+      setCustomAgentsInput(String(board.maxConcurrentAgents));
+      setCustomAgentsError(null);
+      setCustomAgentsOpen(true);
+      return;
+    }
+    const next = Number(value);
+    if (Number.isInteger(next) && next >= 1 && next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD) {
+      void updateBoard({
+        environmentId,
+        input: { projectId, maxConcurrentAgents: next },
+      });
+    }
+  };
+
+  const handleSelectTargetGrade = (value: string | null) => {
+    if (!value) return;
+    void updateBoard({
+      environmentId,
+      input: { projectId, targetGrade: value as VibeGrade },
+    });
+  };
+
+  const mobileMenuIndicatorClass =
+    failedDeployCount > 0
+      ? "bg-rose-600"
+      : readyToReleaseItems.length > 0
+        ? "bg-emerald-600"
+        : dirtyRoleCount > 0 || activeTagFilterCount > 0
+          ? "bg-primary"
+          : activeDeployCount > 0 || boardSteeringActive || boardTerminalWorking
+            ? "bg-sky-500"
+            : null;
+
+  const renderConcurrentAgentsSelect = (triggerClassName?: string) =>
+    board ? (
+      <Select
+        value={String(board.maxConcurrentAgents)}
+        onValueChange={handleSelectConcurrentAgents}
+      >
+        <SelectTrigger
+          variant="toolbar"
+          size="sm"
+          aria-label="Concurrent agents"
+          className={cn("shrink-0", triggerClassName)}
+        >
+          {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+        </SelectTrigger>
+        <SelectPopup>
+          {PRESET_AGENT_COUNTS.map((count) => (
+            <SelectItem key={count} value={String(count)}>
+              {count} {count === 1 ? "agent" : "agents"}
+            </SelectItem>
+          ))}
+          {board.maxConcurrentAgents > 4 ? (
+            <SelectItem value={String(board.maxConcurrentAgents)}>
+              {board.maxConcurrentAgents} agents
+            </SelectItem>
+          ) : null}
+          <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+        </SelectPopup>
+      </Select>
+    ) : null;
+
+  const renderTargetGradeSelect = (triggerClassName?: string) =>
+    board ? (
+      <Select value={board.targetGrade} onValueChange={handleSelectTargetGrade}>
+        <SelectTrigger
+          variant="toolbar"
+          size="sm"
+          aria-label="Target grade"
+          className={cn("shrink-0", triggerClassName)}
+        >
+          Target {board.targetGrade}
+        </SelectTrigger>
+        <SelectPopup>
+          {VIBE_GRADES.map((grade) => (
+            <SelectItem key={grade} value={grade}>
+              Target {grade}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    ) : null;
+
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
@@ -4647,122 +4751,52 @@ export function VibeBoardPage({
           data-slot="vibe-board-scrollport"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
         >
-          {/* Top bar */}
+          {/* Top bar: single-row on mobile (identity + status light + top-right overflow menu) and clean primary bar on desktop */}
           <header
             data-slot="vibe-project-header"
             ref={boardHeaderRef}
             tabIndex={-1}
-            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
+            className="@container/header-actions flex flex-nowrap items-center justify-between gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-1.5 max-md:pt-[max(env(safe-area-inset-top),0.375rem)] sm:px-3 md:flex-row md:flex-wrap md:gap-x-2 md:gap-y-2 md:px-4 md:py-2.5 2xl:px-5"
           >
-            <div className="flex min-w-0 items-center justify-between gap-1 md:justify-start md:gap-1.5">
-              <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
-                <SidebarTrigger
-                  className="size-7 shrink-0 sm:size-7 md:hidden"
-                  aria-label="Toggle sidebar"
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5 md:flex-initial">
+              <SidebarTrigger
+                className="size-7 shrink-0 sm:size-7 md:hidden"
+                aria-label="Toggle sidebar"
+              />
+              <Link
+                to={"/vibe" as never}
+                aria-label="Projects"
+                className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
+              >
+                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+                <span className="max-sm:hidden">Projects</span>
+              </Link>
+              <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
+              {project ? (
+                <ProjectFavicon
+                  environmentId={environmentId}
+                  cwd={project.workspaceRoot}
+                  projectName={project.title}
+                  className="size-4 shrink-0 max-sm:ml-0.5"
                 />
-                <Link
-                  to={"/vibe" as never}
-                  aria-label="Projects"
-                  className="vibe-projects-link relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
-                >
-                  <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-                  <span className="max-sm:hidden">Projects</span>
-                </Link>
-                <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
-                {project ? (
-                  <ProjectFavicon
-                    environmentId={environmentId}
-                    cwd={project.workspaceRoot}
-                    projectName={project.title}
-                    className="size-4 shrink-0 max-sm:ml-0.5"
-                  />
-                ) : null}
-                <h1
-                  title={project?.title ?? "Vibe board"}
-                  className="min-w-0 text-sm font-semibold tracking-tight text-foreground max-md:truncate md:wrap-anywhere"
-                >
-                  {project?.title ?? "Vibe board"}
-                </h1>
-                {snapshot ? (
-                  <span
-                    className={cn(
-                      "hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground",
-                      snapshot.usesWorktrees ? "2xl:inline-flex" : "lg:inline-flex",
-                    )}
-                  >
-                    {snapshot.usesWorktrees ? (
-                      <>
-                        <GitBranchIcon className="size-3" />
-                        Worktrees
-                      </>
-                    ) : (
-                      <>
-                        <FolderIcon className="size-3" />
-                        Shared folder
-                      </>
-                    )}
-                  </span>
-                ) : null}
-              </div>
-
-              {board ? (
-                <div className="flex shrink-0 items-center gap-1 md:hidden">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                    className={cn(
-                      MOBILE_PRIMARY_ACTION,
-                      isSchedulerEnabled
-                        ? TOOLBAR_CONTROL_OUTLINE_SURFACE
-                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200",
-                    )}
-                    onClick={() =>
-                      void updateBoard({
-                        environmentId,
-                        input: {
-                          projectId,
-                          status: isSchedulerEnabled ? "paused" : "running",
-                        },
-                      })
-                    }
-                  >
-                    {isSchedulerEnabled ? (
-                      <PauseIcon className="size-3" aria-hidden="true" />
-                    ) : (
-                      <PlayIcon className="size-3" aria-hidden="true" />
-                    )}
-                    <span className="@max-[340px]/header-actions:sr-only">
-                      {isSchedulerEnabled ? "Pause" : "Resume"}
-                    </span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    className={MOBILE_PRIMARY_ACTION}
-                    onClick={() => setCreateOpen(true)}
-                  >
-                    <PlusIcon className="size-3" aria-hidden="true" />
-                    <span className="@max-[340px]/header-actions:sr-only">New</span>
-                  </Button>
-                </div>
               ) : null}
+              <h1
+                title={project?.title ?? "Vibe board"}
+                className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground md:max-w-[18rem] lg:max-w-[24rem] xl:max-w-none"
+              >
+                {project?.title ?? "Vibe board"}
+              </h1>
             </div>
 
             {!board ? (
-              <div className="flex items-center justify-between gap-1.5 md:ml-auto md:justify-end">
-                {projectControls}
+              <div className="flex shrink-0 items-center gap-1 md:ml-auto md:gap-1.5">
+                {!mobileLayout ? projectControls : null}
                 <HostVitalsChip environmentId={environmentId} compact />
               </div>
-            ) : null}
-
-            {board ? (
-              <div
-                data-slot="vibe-board-toolbar-row"
-                className="flex min-w-0 items-center justify-between gap-1.5 md:contents"
-              >
-                <div className="flex shrink-0 items-center gap-1.5 md:mr-auto md:gap-2">
+            ) : (
+              <>
+                {/* Desktop live status & host vitals beside project identity */}
+                <div className="hidden shrink-0 items-center gap-2 md:mr-auto md:flex">
                   <VibeBoardStatusBadge
                     status={displayStatus}
                     onClick={
@@ -4770,253 +4804,422 @@ export function VibeBoardPage({
                         ? () => openReleaseDialog("deploy")
                         : undefined
                     }
-                    className="vibe-project-status max-md:px-2 max-md:py-0"
+                    className="vibe-project-status"
                   />
-                  <div className="hidden md:flex">
-                    <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
-                  </div>
+                  <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
                 </div>
 
-                {/* Keep mobile Row 2 crisp: Release, Settings, and a More disclosure for secondary tools. */}
-                <div className="flex items-center gap-1 md:min-w-0 md:flex-wrap md:gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={
-                      readyToReleaseItems.length > 0 ||
-                      failedDeployCount > 0 ||
-                      activeDeployCount > 0
-                        ? "secondary"
-                        : "outline"
+                {/* Mobile right cluster: tappable status light + consolidated top-right three-dots menu */}
+                <div
+                  data-slot="vibe-board-mobile-actions"
+                  className="flex shrink-0 items-center gap-1 md:hidden"
+                >
+                  <VibeBoardStatusLight
+                    status={displayStatus}
+                    maxConcurrentAgents={board.maxConcurrentAgents}
+                    targetGrade={board.targetGrade}
+                    autoDequeue={autoDequeue}
+                    usesWorktrees={snapshot?.usesWorktrees}
+                    boardSteeringActive={boardSteeringActive}
+                    failedDeployCount={failedDeployCount}
+                    onOpenDeployments={() =>
+                      openReleaseDialog("deploy", () => mobileMenuToggleRef.current)
                     }
-                    className={cn(
-                      MOBILE_SECONDARY_ACTION,
-                      (failedDeployCount > 0 || readyToReleaseItems.length > 0) && "pr-1.5",
-                      failedDeployCount > 0
-                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0
-                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
-                          : activeDeployCount > 0
-                            ? "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200"
-                            : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                    )}
-                    ref={mobileReleaseRef}
-                    onClick={() => openReleaseDialog()}
-                  >
-                    <RocketIcon
-                      className="size-3 shrink-0 @max-[360px]/header-actions:hidden"
-                      aria-hidden="true"
-                    />
-                    <span className={cn(failedDeployCount > 0 && "max-[460px]:sr-only")}>
-                      Release
-                    </span>
-                    {failedDeployCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
-                        Deploy failed
-                      </span>
-                    ) : readyToReleaseItems.length > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
-                        {readyToReleaseItems.length}
-                      </span>
-                    ) : null}
-                  </Button>
+                    onOpenChange={(open) => {
+                      if (open) setMobileMenuOpen(false);
+                    }}
+                  />
 
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                    className={cn(
-                      MOBILE_SECONDARY_ACTION,
-                      dirtyRoleCount > 0 && "pr-1.5",
-                      modelsSettingsOpen || dirtyRoleCount > 0
-                        ? "border-primary/40 bg-primary/12 text-foreground"
-                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                    )}
-                    aria-label="Models and board settings"
-                    aria-expanded={modelsSettingsOpen}
-                    aria-controls="vibe-board-model-settings"
-                    onClick={() => {
-                      setMobileToolsOpen(false);
-                      setModelsSettingsOpen((prev) => !prev);
+                  <Popover
+                    open={mobileMenuOpen}
+                    onOpenChange={(nextOpen) => {
+                      if (nextOpen) setMobileMenuHasOpened(true);
+                      setMobileMenuOpen(nextOpen);
                     }}
                   >
-                    <SlidersHorizontalIcon
-                      className="size-3 shrink-0 @max-[340px]/header-actions:hidden"
-                      aria-hidden="true"
-                    />
-                    <span>Settings</span>
-                    {dirtyRoleCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {dirtyRoleCount}
-                      </span>
-                    ) : null}
-                  </Button>
-
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={mobileToolsOpen || activeTagFilterCount > 0 ? "secondary" : "outline"}
-                    data-testid="vibe-board-mobile-tools-toggle"
-                    aria-label="More board controls"
-                    aria-expanded={mobileToolsOpen}
-                    aria-controls="vibe-board-mobile-tools"
-                    className={cn(
-                      MOBILE_SECONDARY_ACTION,
-                      activeTagFilterCount > 0 && "pr-1.5",
-                      mobileToolsOpen || activeTagFilterCount > 0
-                        ? "border-primary/40 bg-primary/12 text-foreground"
-                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                    )}
-                    onClick={() => {
-                      setModelsSettingsOpen(false);
-                      setMobileToolsOpen((prev) => !prev);
-                    }}
-                  >
-                    <EllipsisIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span
-                      className={cn(
-                        failedDeployCount > 0
-                          ? "@max-[395px]/header-actions:sr-only"
-                          : "@max-[340px]/header-actions:sr-only",
-                      )}
+                    <PopoverTrigger
+                      render={
+                        <Button
+                          ref={mobileMenuToggleRef}
+                          type="button"
+                          size="xs"
+                          variant={
+                            mobileMenuOpen ||
+                            failedDeployCount > 0 ||
+                            dirtyRoleCount > 0 ||
+                            activeTagFilterCount > 0
+                              ? "secondary"
+                              : "outline"
+                          }
+                          data-testid="vibe-board-mobile-menu-toggle"
+                          aria-label="Board menu"
+                          aria-expanded={mobileMenuOpen}
+                          aria-controls="vibe-board-mobile-menu"
+                          className={cn(
+                            "relative size-7 shrink-0 rounded-[10px] px-0 sm:h-7",
+                            mobileMenuOpen
+                              ? "border-primary/40 bg-primary/12 text-foreground"
+                              : failedDeployCount > 0
+                                ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                                : TOOLBAR_CONTROL_OUTLINE_SURFACE,
+                          )}
+                        />
+                      }
                     >
-                      More
-                    </span>
-                    {activeTagFilterCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {activeTagFilterCount}
-                      </span>
-                    ) : boardTerminalWorking || boardSteeringActive ? (
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-sky-500"
-                      />
-                    ) : null}
-                  </Button>
-
-                  {/* Desktop inline concurrency & target grade selectors */}
-                  <div className="hidden items-center gap-1 md:flex">
-                    <Select
-                      value={String(board.maxConcurrentAgents)}
-                      onValueChange={(value) => {
-                        if (value === CUSTOM_AGENTS_VALUE) {
-                          setCustomAgentsInput(String(board.maxConcurrentAgents));
-                          setCustomAgentsError(null);
-                          setCustomAgentsOpen(true);
-                          return;
-                        }
-                        const next = Number(value);
-                        if (
-                          Number.isInteger(next) &&
-                          next >= 1 &&
-                          next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                        ) {
-                          void updateBoard({
-                            environmentId,
-                            input: { projectId, maxConcurrentAgents: next },
-                          });
-                        }
-                      }}
+                      <EllipsisIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                      {mobileMenuIndicatorClass ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid="vibe-board-mobile-menu-indicator"
+                          className={cn(
+                            "pointer-events-none absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-background",
+                            mobileMenuIndicatorClass,
+                          )}
+                        />
+                      ) : null}
+                    </PopoverTrigger>
+                    <PopoverPopup
+                      id="vibe-board-mobile-menu"
+                      data-slot="vibe-board-mobile-menu"
+                      side="bottom"
+                      align="end"
+                      sideOffset={6}
+                      keepMounted={mobileLayout && mobileMenuHasOpened}
+                      className="w-[min(20rem,calc(100vw-1rem))] md:hidden"
+                      viewportClassName="p-0"
                     >
-                      <SelectTrigger
-                        variant="toolbar"
-                        size="sm"
-                        aria-label="Concurrent agents"
-                        className="shrink-0"
-                      >
-                        {board.maxConcurrentAgents}{" "}
-                        {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {PRESET_AGENT_COUNTS.map((count) => (
-                          <SelectItem key={count} value={String(count)}>
-                            {count} {count === 1 ? "agent" : "agents"}
-                          </SelectItem>
-                        ))}
-                        {board.maxConcurrentAgents > 4 ? (
-                          <SelectItem value={String(board.maxConcurrentAgents)}>
-                            {board.maxConcurrentAgents} agents
-                          </SelectItem>
-                        ) : null}
-                        <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                      </SelectPopup>
-                    </Select>
+                      {/* Primary quick actions */}
+                      <div className="grid grid-cols-2 gap-1.5 border-b border-border/60 p-2.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="h-7 gap-1.5 rounded-[10px] text-xs"
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setCreateOpen(true);
+                          }}
+                        >
+                          <PlusIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                          <span>New item</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isSchedulerEnabled ? "outline" : "secondary"}
+                          aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                          className={cn(
+                            "h-7 gap-1.5 rounded-[10px] text-xs",
+                            isSchedulerEnabled
+                              ? TOOLBAR_CONTROL_OUTLINE_SURFACE
+                              : "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                          )}
+                          onClick={handleToggleScheduler}
+                        >
+                          {isSchedulerEnabled ? (
+                            <PauseIcon className="size-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <PlayIcon className="size-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{isSchedulerEnabled ? "Pause" : "Resume"}</span>
+                        </Button>
+                      </div>
 
-                    <Select
-                      value={board.targetGrade}
-                      onValueChange={(value) => {
-                        if (value) {
-                          void updateBoard({
-                            environmentId,
-                            input: { projectId, targetGrade: value as VibeGrade },
-                          });
-                        }
-                      }}
-                    >
-                      <SelectTrigger
-                        variant="toolbar"
-                        size="sm"
-                        aria-label="Target grade"
-                        className="shrink-0"
-                      >
-                        Target {board.targetGrade}
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {VIBE_GRADES.map((grade) => (
-                          <SelectItem key={grade} value={grade}>
-                            Target {grade}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
+                      {/* Board workflow actions */}
+                      <div className="flex flex-col gap-0.5 p-1.5">
+                        <button
+                          type="button"
+                          data-testid="vibe-board-mobile-release-button"
+                          className={MOBILE_MENU_ROW_CLASS}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            openReleaseDialog(undefined, () => mobileMenuToggleRef.current);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <RocketIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span>Release</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            {failedDeployCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none text-white">
+                                Deploy failed
+                              </span>
+                            ) : readyToReleaseItems.length > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                                {readyToReleaseItems.length}
+                              </span>
+                            ) : activeDeployCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                                Deploying
+                              </span>
+                            ) : shippingItemsCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                                {shippingItemsCount}
+                              </span>
+                            ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                                Auto-merge
+                              </span>
+                            ) : null}
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
 
-                  {!mobileLayout && projectControls ? (
-                    <>
-                      <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
-                      <div className="flex items-center">{projectControls}</div>
-                    </>
-                  ) : null}
-
-                  <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
-
-                  {untaggedItemCount > 0 ? (
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
+                        <div className="flex items-center gap-1">
+                          <button
                             type="button"
-                            size="sm"
-                            variant="outline"
+                            data-testid="vibe-board-mobile-steer-button"
+                            aria-label={
+                              boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
+                            }
+                            className={cn(MOBILE_MENU_ROW_CLASS, "min-w-0 flex-1")}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setBoardSteerOpen(true);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <CompassIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  boardSteeringActive
+                                    ? "text-sky-600 dark:text-sky-400"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>Steer board</span>
+                            </span>
+                            {boardSteeringActive ? (
+                              <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-sky-500/18 px-1.5 text-[10px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+                                Active
+                              </span>
+                            ) : !boardSteering ? (
+                              <ChevronRightIcon
+                                className="size-3.5 shrink-0 text-muted-foreground/70"
+                                aria-hidden="true"
+                              />
+                            ) : null}
+                          </button>
+                          {boardSteering && !boardSteering.active ? (
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={buildThreadRouteParams(
+                                scopeThreadRef(environmentId, boardSteering.threadId),
+                              )}
+                              data-testid="vibe-board-steering-chat-link"
+                              aria-label="Open steering chat for follow-ups"
+                              onClick={() => setMobileMenuOpen(false)}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-border/75 bg-background/80 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-800 dark:hover:text-sky-200"
+                            >
+                              <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />
+                              <span>Chat</span>
+                              <ExternalLinkIcon
+                                className="size-2.5 shrink-0 opacity-70"
+                                aria-hidden="true"
+                              />
+                            </Link>
+                          ) : null}
+                        </div>
+
+                        {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="vibe-board-mobile-filter-button"
+                            className={MOBILE_MENU_ROW_CLASS}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setMobileTagFilterOpen(true);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <TagIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  activeTagFilterCount > 0
+                                    ? "text-primary"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>Filter</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              {activeTagFilterCount > 0 ? (
+                                <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                                  {activeTagFilterCount}
+                                </span>
+                              ) : null}
+                              <ChevronRightIcon
+                                className="size-3.5 shrink-0 text-muted-foreground/70"
+                                aria-hidden="true"
+                              />
+                            </span>
+                          </button>
+                        ) : null}
+
+                        {untaggedItemCount > 0 ? (
+                          <button
+                            type="button"
                             disabled={autoTaggingBoard || autoTagRunning}
                             aria-label={
                               autoTagRunning
                                 ? "Auto-tag is already running"
                                 : "Auto-tag untagged items"
                             }
-                            className={cn(
-                              "max-md:hidden",
-                              VIBE_TOPBAR_OUTLINE_BUTTON_CLASS,
-                              "gap-1.5",
-                            )}
+                            className={MOBILE_MENU_ROW_CLASS}
                             onClick={() => void handleAutoTagBoard()}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <SparklesIcon
+                                className="size-3.5 shrink-0 text-muted-foreground"
+                                aria-hidden="true"
+                              />
+                              <span>Auto-tag</span>
+                            </span>
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-muted px-1.5 text-[10px] font-semibold leading-none tabular-nums text-muted-foreground">
+                              {autoTagRunning ? "Running…" : untaggedItemCount}
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {/* Consolidated board settings (no duplicate controls in the models drawer) */}
+                      <div className="flex flex-col gap-2 border-t border-border/60 px-2.5 py-2">
+                        <div className="px-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Board settings
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {renderConcurrentAgentsSelect(
+                            "w-full justify-between bg-background/80 dark:bg-background/80",
+                          )}
+                          {renderTargetGradeSelect(
+                            "w-full justify-between bg-background/80 dark:bg-background/80",
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoDequeue}
+                          aria-label="Toggle automatic dequeue"
+                          onClick={() =>
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, autoDequeue: !autoDequeue },
+                            })
+                          }
+                          className="flex h-7 w-full items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-2.5 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="font-medium text-foreground">Auto-dequeue</span>
+                          <span
+                            className={cn(
+                              VIBE_LANE_MODE_PILL_BASE_CLASS,
+                              autoDequeue
+                                ? VIBE_LANE_MODE_PILL_AUTO_CLASS
+                                : VIBE_LANE_MODE_PILL_MANUAL_CLASS,
+                            )}
+                          >
+                            {autoDequeue ? (
+                              <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                            )}
+                            {autoDequeue ? "Auto" : "Manual"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Models and board settings"
+                          aria-expanded={modelsSettingsOpen}
+                          aria-controls="vibe-board-model-settings"
+                          className={cn(
+                            MOBILE_MENU_ROW_CLASS,
+                            "-mx-1 w-[calc(100%+0.5rem)]",
+                            (modelsSettingsOpen || dirtyRoleCount > 0) &&
+                              "bg-primary/[0.08] text-foreground",
+                          )}
+                          onClick={() => {
+                            setMobileMenuOpen(false);
+                            setModelsSettingsOpen((prev) => !prev);
+                          }}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <SlidersHorizontalIcon
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 truncate">Models &amp; settings</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            {dirtyRoleCount > 0 ? (
+                              <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                                {dirtyRoleCount}
+                              </span>
+                            ) : roleProblemCount > 0 ? (
+                              <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold leading-none text-amber-800 dark:text-amber-300">
+                                <AlertTriangleIcon
+                                  className="size-2.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                {roleProblemCount}
+                              </span>
+                            ) : (
+                              <span className="max-w-24 truncate text-[11px] font-normal text-muted-foreground">
+                                {builderSummaryLabel}
+                              </span>
+                            )}
+                            <ChevronRightIcon
+                              className="size-3.5 shrink-0 text-muted-foreground/70"
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Project tools & Host status footer */}
+                      <div className="flex flex-col gap-2 border-t border-border/60 bg-muted/20 px-2.5 py-2">
+                        {mobileLayout && projectControls ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-muted-foreground">
+                              Project
+                            </span>
+                            <div className="flex items-center gap-1">{projectControls}</div>
+                          </div>
+                        ) : null}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            Host
+                          </span>
+                          <HostVitalsChip
+                            environmentId={environmentId}
+                            compact
+                            popoverAlign="end"
                           />
-                        }
-                      >
-                        <SparklesIcon className="size-3.5" aria-hidden="true" />
-                        <span>Auto-tag</span>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {autoTagRunning
-                          ? "Auto-apply is already running…"
-                          : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                      </TooltipPopup>
-                    </Tooltip>
+                        </div>
+                      </div>
+                    </PopoverPopup>
+                  </Popover>
+                </div>
+
+                {/* Desktop primary actions: project tools + Release / Pause / New item */}
+                <div className="hidden min-w-0 flex-wrap items-center gap-1.5 md:flex">
+                  {!mobileLayout && projectControls ? (
+                    <>
+                      <div className="flex items-center">{projectControls}</div>
+                      <div className="mx-0.5 h-5 w-px bg-border/80" />
+                    </>
                   ) : null}
 
                   <Button
                     type="button"
                     size="sm"
+                    data-testid="vibe-board-desktop-release-button"
                     variant={
                       readyToReleaseItems.length > 0 ||
                       failedDeployCount > 0 ||
@@ -5025,7 +5228,6 @@ export function VibeBoardPage({
                         : "outline"
                     }
                     className={cn(
-                      "max-md:hidden",
                       readyToReleaseItems.length > 0 ||
                         failedDeployCount > 0 ||
                         activeDeployCount > 0
@@ -5066,20 +5268,15 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="sm"
+                    data-testid="vibe-board-desktop-release-button"
                     variant={isSchedulerEnabled ? "outline" : "default"}
                     aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                    className={cn(
-                      "max-md:hidden",
+                    className={
                       isSchedulerEnabled
                         ? VIBE_TOPBAR_OUTLINE_BUTTON_CLASS
-                        : VIBE_TOPBAR_ACTION_BASE_CLASS,
-                    )}
-                    onClick={() =>
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
-                      })
+                        : VIBE_TOPBAR_ACTION_BASE_CLASS
                     }
+                    onClick={handleToggleScheduler}
                   >
                     {isSchedulerEnabled ? (
                       <PauseIcon className="size-3.5" aria-hidden="true" />
@@ -5092,24 +5289,24 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="sm"
-                    className={cn("max-md:hidden", VIBE_TOPBAR_ACTION_BASE_CLASS)}
+                    className={VIBE_TOPBAR_ACTION_BASE_CLASS}
                     onClick={() => setCreateOpen(true)}
                   >
                     <PlusIcon className="size-3.5" />
                     New item
                   </Button>
                 </div>
-              </div>
-            ) : null}
+              </>
+            )}
           </header>
 
-          {/* Compact desktop summary & utility bar (collapsed models summary, live usage, and filter toggle) */}
+          {/* Compact desktop configuration & utility bar (models, concurrency/grade, usage, and board tools) */}
           {board ? (
             <div
               data-slot="vibe-board-summary-bar"
-              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-5 py-1.5 md:flex"
+              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-4 py-1.5 md:flex 2xl:px-5"
             >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 <Tooltip disabled={modelsSettingsOpen}>
                   <TooltipTrigger
                     render={
@@ -5121,10 +5318,10 @@ export function VibeBoardPage({
                         aria-controls="vibe-board-model-settings"
                         onClick={() => setModelsSettingsOpen((prev) => !prev)}
                         className={cn(
-                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[10px] border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                           modelsSettingsOpen || dirtyRoleCount > 0
                             ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                            : "border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-background",
+                            : "border-[var(--line-strong)] bg-background/80 text-foreground hover:border-foreground/60 hover:bg-background",
                         )}
                       />
                     }
@@ -5242,22 +5439,28 @@ export function VibeBoardPage({
                   </div>
                 ) : null}
 
+                {renderConcurrentAgentsSelect()}
+                {renderTargetGradeSelect()}
+
                 {!mobileLayout && envProviders.length > 0 ? (
-                  <div className="min-w-0 max-w-full shrink-0">
-                    <ProviderUsageBar
-                      environmentId={environmentId}
-                      providers={envProviders}
-                      activities={[]}
-                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
-                      detailsSide="bottom"
-                      onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={handleUsageSwitchUser}
-                      onUseReset={handleUseProviderReset}
-                      renderAccounts={renderUsageClaudeAccounts}
-                      activeSwitch={accountSwitch.providerAccountSwitch}
-                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-                    />
-                  </div>
+                  <>
+                    <div className="mx-0.5 h-4 w-px shrink-0 bg-border/75" />
+                    <div className="min-w-0 max-w-full shrink-0">
+                      <ProviderUsageBar
+                        environmentId={environmentId}
+                        providers={envProviders}
+                        activities={[]}
+                        selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                        detailsSide="bottom"
+                        onRefreshProvider={handleRefreshProvider}
+                        onSwitchUser={handleUsageSwitchUser}
+                        onUseReset={handleUseProviderReset}
+                        renderAccounts={renderUsageClaudeAccounts}
+                        activeSwitch={accountSwitch.providerAccountSwitch}
+                        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                      />
+                    </div>
+                  </>
                 ) : null}
               </div>
 
@@ -5270,16 +5473,47 @@ export function VibeBoardPage({
                   }
                   onClick={() => setBoardSteerOpen(true)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     boardSteeringActive
                       ? "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                      : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                      : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
                   )}
                 >
                   <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   <span>Steer</span>
                 </button>
                 <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
+
+                {untaggedItemCount > 0 ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={autoTaggingBoard || autoTagRunning}
+                          aria-label={
+                            autoTagRunning
+                              ? "Auto-tag is already running"
+                              : "Auto-tag untagged items"
+                          }
+                          className={cn(VIBE_TOPBAR_OUTLINE_BUTTON_CLASS, "gap-1.5")}
+                          onClick={() => void handleAutoTagBoard()}
+                        />
+                      }
+                    >
+                      <SparklesIcon className="size-3.5" aria-hidden="true" />
+                      <span>Auto-tag</span>
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {autoTagRunning
+                        ? "Auto-apply is already running…"
+                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <button
                     ref={desktopFilterToggleRef}
@@ -5289,10 +5523,10 @@ export function VibeBoardPage({
                     aria-controls="vibe-board-tag-filters"
                     onClick={() => setDesktopFilterOpen((prev) => !prev)}
                     className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                       desktopFilterOpen || activeTagFilterCount > 0
                         ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                        : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                        : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
                     )}
                   >
                     <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -5324,365 +5558,147 @@ export function VibeBoardPage({
             />
           ) : null}
 
-          {/* Collapsible mobile secondary controls drawer (progressive disclosure for Filter, Auto-tag, Project scripts/Git, and Host vitals) */}
-          {board && mobileToolsOpen ? (
-            <section
-              id="vibe-board-mobile-tools"
-              aria-label="Board and project tools"
-              data-slot="vibe-board-mobile-tools"
-              className="flex min-w-0 shrink-0 flex-col gap-2.5 border-b border-border/70 bg-muted/25 px-3 py-2.5 md:hidden"
-            >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={boardSteeringActive ? "secondary" : "outline"}
-                  data-testid="vibe-board-mobile-steer-button"
-                  aria-label={
-                    boardSteeringActive ? "Board steering is running" : "Steer Vibe board"
-                  }
-                  className={cn(
-                    "h-7 gap-1.5 px-2.5 text-xs",
-                    boardSteeringActive
-                      ? "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200"
-                      : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                  )}
-                  onClick={() => {
-                    setMobileToolsOpen(false);
-                    setBoardSteerOpen(true);
-                  }}
-                >
-                  <CompassIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Steer</span>
-                </Button>
-
-                <VibeBoardSteeringChatLink environmentId={environmentId} steering={boardSteering} />
-
-                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
-                    className={cn(
-                      "h-7 gap-1.5 px-2.5 text-xs",
-                      activeTagFilterCount > 0
-                        ? "border-primary/40 bg-primary/12 text-primary"
-                        : TOOLBAR_CONTROL_OUTLINE_SURFACE,
-                    )}
-                    onClick={() => {
-                      setMobileToolsOpen(false);
-                      setMobileTagFilterOpen(true);
-                    }}
-                  >
-                    <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>Filter</span>
-                    {activeTagFilterCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {activeTagFilterCount}
-                      </span>
-                    ) : null}
-                  </Button>
-                ) : null}
-
-                {untaggedItemCount > 0 ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={autoTaggingBoard || autoTagRunning}
-                    aria-label={
-                      autoTagRunning ? "Auto-tag is already running" : "Auto-tag untagged items"
-                    }
-                    className={cn("h-7 gap-1.5 px-2.5 text-xs", TOOLBAR_CONTROL_OUTLINE_SURFACE)}
-                    onClick={() => void handleAutoTagBoard()}
-                  >
-                    <SparklesIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>Auto-tag ({untaggedItemCount})</span>
-                  </Button>
-                ) : null}
-
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  role="switch"
-                  aria-checked={autoDequeue}
-                  aria-label="Toggle automatic dequeue"
-                  className={cn(
-                    "h-7 gap-1.5 px-2.5 text-xs before:hidden",
-                    autoDequeue
-                      ? cn(
-                          VIBE_LANE_MODE_PILL_AUTO_CLASS,
-                          "dark:bg-emerald-500/12 [:hover,[data-pressed]]:bg-emerald-500/20 dark:[:hover,[data-pressed]]:bg-emerald-500/20",
-                        )
-                      : cn(
-                          VIBE_LANE_MODE_PILL_MANUAL_CLASS,
-                          "hover:text-foreground dark:bg-background/70 [:hover,[data-pressed]]:bg-background/70 dark:[:hover,[data-pressed]]:bg-background/70",
-                        ),
-                  )}
-                  onClick={() =>
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, autoDequeue: !autoDequeue },
-                    })
-                  }
-                >
-                  {autoDequeue ? (
-                    <SparklesIcon
-                      className="size-3.5 shrink-0 text-current opacity-100"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <PlayIcon
-                      className="size-3.5 shrink-0 text-current opacity-100"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>Queue: {autoDequeue ? "Auto" : "Manual"}</span>
-                </Button>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2">
-                {mobileLayout && projectControls ? (
-                  <div className="flex items-center gap-1.5">{projectControls}</div>
-                ) : (
-                  <span className="text-[11px] font-medium text-muted-foreground">Host status</span>
-                )}
-                <HostVitalsChip environmentId={environmentId} compact popoverAlign="end" />
-              </div>
-            </section>
-          ) : null}
-
           {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
           {board && modelsSettingsOpen ? (
             <div
               id="vibe-board-model-settings"
               ref={settingsScrollRef}
-              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-5"
+              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-4 2xl:px-5"
             >
-              {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
-              <div className="grid grid-cols-2 gap-2 md:hidden">
-                <Select
-                  value={String(board.maxConcurrentAgents)}
-                  onValueChange={(value) => {
-                    if (value === CUSTOM_AGENTS_VALUE) {
-                      setCustomAgentsInput(String(board.maxConcurrentAgents));
-                      setCustomAgentsError(null);
-                      setCustomAgentsOpen(true);
-                      return;
-                    }
-                    const next = Number(value);
-                    if (
-                      Number.isInteger(next) &&
-                      next >= 1 &&
-                      next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                    ) {
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, maxConcurrentAgents: next },
-                      });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    variant="toolbar"
-                    size="sm"
-                    aria-label="Concurrent agents"
-                    className="h-9 min-h-9 w-full justify-between rounded-[10px] bg-background/80 px-3 text-xs sm:h-9 sm:min-h-9 sm:text-xs dark:bg-background/80"
-                  >
-                    {board.maxConcurrentAgents}{" "}
-                    {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {PRESET_AGENT_COUNTS.map((count) => (
-                      <SelectItem key={count} value={String(count)}>
-                        {count} {count === 1 ? "agent" : "agents"}
-                      </SelectItem>
-                    ))}
-                    {board.maxConcurrentAgents > 4 ? (
-                      <SelectItem value={String(board.maxConcurrentAgents)}>
-                        {board.maxConcurrentAgents} agents
-                      </SelectItem>
-                    ) : null}
-                    <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                  </SelectPopup>
-                </Select>
-
-                <Select
-                  value={board.targetGrade}
-                  onValueChange={(value) => {
-                    if (value) {
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, targetGrade: value as VibeGrade },
-                      });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    variant="toolbar"
-                    size="sm"
-                    aria-label="Target grade"
-                    className="h-9 min-h-9 w-full justify-between rounded-[10px] bg-background/80 px-3 text-xs sm:h-9 sm:min-h-9 sm:text-xs dark:bg-background/80"
-                  >
-                    Target {board.targetGrade}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {VIBE_GRADES.map((grade) => (
-                      <SelectItem key={grade} value={grade}>
-                        Target {grade}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={autoDequeue}
-                  onClick={() =>
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, autoDequeue: !autoDequeue },
-                    })
-                  }
-                  className="col-span-2 flex h-9 items-center justify-between rounded-[10px] border border-[var(--line-strong)] bg-background/80 px-3 text-xs transition-colors hover:border-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500/40 focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-                >
-                  <span className="font-medium text-foreground">Auto-dequeue queue</span>
-                  <span
-                    className={cn(
-                      VIBE_LANE_MODE_PILL_BASE_CLASS,
-                      autoDequeue
-                        ? VIBE_LANE_MODE_PILL_AUTO_CLASS
-                        : VIBE_LANE_MODE_PILL_MANUAL_CLASS,
-                    )}
-                  >
-                    {autoDequeue ? (
-                      <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                    )}
-                    {autoDequeue ? "Auto" : "Manual"}
-                  </span>
-                </button>
-              </div>
-
-              {rolePresets.length > 0 ||
-              (mobileLayout && envProviders.length > 0) ||
-              dirtyRoleCount > 0 ||
-              !mobileLayout ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    {rolePresets.length > 0 ? (
-                      <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-                          Presets
-                        </span>
-                        {rolePresets.map((preset) => {
-                          const matches = matchingRolePreset?.id === preset.id;
-                          const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
-                          return (
-                            <Tooltip key={preset.id}>
-                              <TooltipTrigger
-                                render={
-                                  <button
-                                    type="button"
-                                    aria-pressed={matches}
-                                    onClick={() => {
-                                      setDraftBuilder(preset.builder);
-                                      setDraftAdvisor(preset.advisor);
-                                      setDraftReviewer(preset.reviewer);
-                                      setDraftRelease(preset.release);
-                                      setDraftDeploy(preset.deploy ?? null);
-                                    }}
-                                    className={cn(
-                                      "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                                      matches
-                                        ? "border-primary/60 bg-primary/12 text-foreground"
-                                        : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
-                                    )}
-                                  />
-                                }
-                              >
-                                {ProviderIcon ? (
-                                  <ProviderIcon aria-hidden className="size-3 shrink-0" />
-                                ) : null}
-                                <span>{preset.label}</span>
-                              </TooltipTrigger>
-                              <TooltipPopup>{preset.description}</TooltipPopup>
-                            </Tooltip>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-
-                    {mobileLayout && envProviders.length > 0 ? (
-                      <ProviderUsageBar
-                        environmentId={environmentId}
-                        providers={envProviders}
-                        activities={[]}
-                        selectedModelSelection={fallbackUsageHeaderTarget.selection}
-                        detailsSide="bottom"
-                        onRefreshProvider={handleRefreshProvider}
-                        onSwitchUser={handleUsageSwitchUser}
-                        onUseReset={handleUseProviderReset}
-                        renderAccounts={renderUsageClaudeAccounts}
-                        activeSwitch={accountSwitch.providerAccountSwitch}
-                        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-                      />
-                    ) : null}
-                  </div>
-
-                  <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
-                    {dirtyRoleCount > 0 ? (
-                      <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
-                        <span className="font-medium text-foreground">
-                          {dirtyRoleCount === 1
-                            ? "1 role modified"
-                            : `${dirtyRoleCount} roles modified`}
-                        </span>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={applyingModels}
-                          className="h-6 px-2 text-[11px]"
-                          onClick={revertAllModelDrafts}
-                        >
-                          <Undo2Icon className="size-3" />
-                          Revert
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={applyingModels}
-                          className="h-6 px-2.5 text-[11px]"
-                          onClick={applyAllModelDrafts}
-                        >
-                          <CheckIcon className="size-3" />
-                          {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
-                        </Button>
-                      </div>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      aria-label="Collapse models and board settings"
-                      className="hidden h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground md:inline-flex"
-                      onClick={() => {
-                        setModelsSettingsOpen(false);
-                        queueMicrotask(() => {
-                          desktopSettingsToggleRef.current?.focus();
-                        });
-                      }}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {snapshot ? (
+                    <span
+                      data-slot="vibe-workspace-mode-badge"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
                     >
-                      <ChevronUpIcon className="size-3.5" aria-hidden="true" />
-                      <span>Hide</span>
-                    </Button>
-                  </div>
+                      {snapshot.usesWorktrees ? (
+                        <>
+                          <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Worktrees
+                        </>
+                      ) : (
+                        <>
+                          <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
+                          Shared folder
+                        </>
+                      )}
+                    </span>
+                  ) : null}
+
+                  {rolePresets.length > 0 ? (
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                        Presets
+                      </span>
+                      {rolePresets.map((preset) => {
+                        const matches = matchingRolePreset?.id === preset.id;
+                        const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
+                        return (
+                          <Tooltip key={preset.id}>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-pressed={matches}
+                                  onClick={() => {
+                                    setDraftBuilder(preset.builder);
+                                    setDraftAdvisor(preset.advisor);
+                                    setDraftReviewer(preset.reviewer);
+                                    setDraftRelease(preset.release);
+                                    setDraftDeploy(preset.deploy ?? null);
+                                  }}
+                                  className={cn(
+                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                                    matches
+                                      ? "border-primary/60 bg-primary/12 text-foreground"
+                                      : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
+                                  )}
+                                />
+                              }
+                            >
+                              {ProviderIcon ? (
+                                <ProviderIcon aria-hidden className="size-3 shrink-0" />
+                              ) : null}
+                              <span>{preset.label}</span>
+                            </TooltipTrigger>
+                            <TooltipPopup>{preset.description}</TooltipPopup>
+                          </Tooltip>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {mobileLayout && envProviders.length > 0 ? (
+                    <ProviderUsageBar
+                      environmentId={environmentId}
+                      providers={envProviders}
+                      activities={[]}
+                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                      detailsSide="bottom"
+                      onRefreshProvider={handleRefreshProvider}
+                      onSwitchUser={handleUsageSwitchUser}
+                      onUseReset={handleUseProviderReset}
+                      renderAccounts={renderUsageClaudeAccounts}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                    />
+                  ) : null}
                 </div>
-              ) : null}
+
+                <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+                  {dirtyRoleCount > 0 ? (
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        {dirtyRoleCount === 1
+                          ? "1 role modified"
+                          : `${dirtyRoleCount} roles modified`}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={applyingModels}
+                        className="h-6 px-2 text-[11px]"
+                        onClick={revertAllModelDrafts}
+                      >
+                        <Undo2Icon className="size-3" />
+                        Revert
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={applyingModels}
+                        className="h-6 px-2.5 text-[11px]"
+                        onClick={applyAllModelDrafts}
+                      >
+                        <CheckIcon className="size-3" />
+                        {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                      </Button>
+                    </div>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label="Collapse models and board settings"
+                    className="inline-flex h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      setModelsSettingsOpen(false);
+                      queueMicrotask(() => {
+                        if (mobileLayout) {
+                          mobileMenuToggleRef.current?.focus();
+                        } else {
+                          desktopSettingsToggleRef.current?.focus();
+                        }
+                      });
+                    }}
+                  >
+                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    <span>Hide</span>
+                  </Button>
+                </div>
+              </div>
 
               <div
                 data-slot="vibe-role-model-grid"
@@ -7007,8 +7023,8 @@ export function VibeBoardPage({
                             openReleaseDialog("deploy", () =>
                               trigger.isConnected && trigger.offsetWidth
                                 ? trigger
-                                : mobileReleaseRef.current?.offsetWidth
-                                  ? mobileReleaseRef.current
+                                : mobileMenuToggleRef.current?.offsetWidth
+                                  ? mobileMenuToggleRef.current
                                   : desktopReleaseRef.current,
                             );
                           }}
