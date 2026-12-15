@@ -288,13 +288,18 @@ export const reviewSubmissionPrompt = [
 export function vibeReviewerPrompt(input: {
   readonly item: VibeItemBrief;
   readonly workerSummary: string | null;
+  readonly reviewWorktreePath?: string | null;
+  readonly reviewedCommit?: string | null;
 }): string {
+  const reviewCheckoutLine = input.reviewWorktreePath
+    ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely build, run tests, write temporary files, or run any commands inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
+    : `The work is in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\`; compare it with \`${input.item.workspace.baseBranch}\` to see what changed` : ""}. Do not modify the project's files.`;
   return [
     "You are an independent reviewer for one item on this project's Vibe board. You did not write this work and owe it nothing.",
     "",
     ...itemBlock(input.item),
     "",
-    `The work is in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\`; compare it with \`${input.item.workspace.baseBranch}\` to see what changed` : ""}.`,
+    reviewCheckoutLine,
     ...(input.workerSummary && input.workerSummary.trim().length > 0
       ? ["", "The agent who did the work says:", input.workerSummary.trim()]
       : []),
@@ -307,15 +312,21 @@ export function vibeReviewerPrompt(input: {
     "- `[Blocker]` / `[Major]`: broken acceptance criteria, logic/runtime bugs, security or data-loss flaws, race conditions, regressions, failing tests, broken responsive layouts, or inaccessible core flows. Any unresolved `[Blocker]` or `[Major]` MUST keep that discipline below the target grade.",
     `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
     "",
-    "Grade every discipline from A+ down to F. Use authorized background evidence for visual and test checks. Name the exact file, line, and reproduction or code path for every finding.",
+    "Grade every discipline from A+ down to F. Independently run the project's tests, builds, scripts, or remote/SSH checks in your review worktree to verify every criterion. Name the exact file, line, and reproduction or code path for every finding.",
     ...(input.item.workspace.kind === "worktree" && input.item.workspace.baseBranch
       ? [
-          `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout (running \`vibe_verification\` for execution criteria when available). If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
+          `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout. If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
         ]
       : []),
     "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
-    "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
+    ...(input.reviewWorktreePath
+      ? [
+          `Never edit, create, delete, or commit files in the Builder's worktree (${input.item.workspace.directory}) or the main checkout. Changes inside your own disposable review worktree (${input.reviewWorktreePath}) are discarded automatically when the review finishes.`,
+        ]
+      : [
+          "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
+        ]),
     "",
     reviewSubmissionPrompt,
   ].join("\n");
@@ -344,6 +355,8 @@ export function vibeReviewerFollowUpPrompt(input: {
   readonly lockedDisciplines?: ReadonlyArray<string>;
   readonly previousReviewedCommit?: string | null;
   readonly priorPassedCommit?: string | null;
+  readonly reviewWorktreePath?: string | null;
+  readonly reviewedCommit?: string | null;
 }): string {
   const locked = (input.lockedDisciplines ?? [])
     .map(sanitizeDisciplineLabel)
@@ -354,7 +367,9 @@ export function vibeReviewerFollowUpPrompt(input: {
   return [
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
-    `The Builder revised the work in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""}.`,
+    input.reviewWorktreePath
+      ? `Your disposable review worktree has been updated to ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""} for branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`). Run your verification commands there — never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout.`
+      : `The Builder revised the work in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""}.`,
     ...(input.workerSummary && input.workerSummary.trim().length > 0
       ? ["", "The Builder says:", input.workerSummary.trim()]
       : []),
@@ -365,8 +380,8 @@ export function vibeReviewerFollowUpPrompt(input: {
         ]
       : [
           diffRef
-            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), repeat permitted background checks, and verify all acceptance criteria, including: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
-            : "Inspect the revision delta, repeat permitted background checks, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
+            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), re-run your verification checks, and verify all acceptance criteria, including: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
+            : "Inspect the revision delta, re-run your verification checks, and verify all acceptance criteria, including: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
         ]),
     "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
     ...(locked.length > 0
@@ -374,7 +389,9 @@ export function vibeReviewerFollowUpPrompt(input: {
           `Keep the locked discipline list from Round 1 (${locked.map((entry) => JSON.stringify(entry)).join(", ")}). Do not add brand-new disciplines unless the revision introduced a completely new subsystem.`,
         ]
       : []),
-    "Read only. Do not edit, create, delete, or commit any file in the project.",
+    input.reviewWorktreePath
+      ? `Never edit, create, delete, or commit files in the Builder's worktree (${input.item.workspace.directory}) or the main checkout; changes inside your disposable review worktree (${input.reviewWorktreePath}) are discarded automatically when the review completes.`
+      : "Read only. Do not edit, create, delete, or commit any file in the project.",
     "",
     reviewSubmissionPrompt,
   ].join("\n");

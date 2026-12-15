@@ -20,7 +20,6 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 
-import { reviewerProviderError, reviewRuntimeMode } from "../../../vibe/reviewerPolicy.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import * as McpSessionRegistry from "../../../mcp/McpSessionRegistry.ts";
 import {
@@ -88,8 +87,6 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
     });
     return yield* Effect.gen(function* () {
       const adapter = yield* registry.getByInstance(bindingInstanceId);
-      const blocker = reviewerProviderError(input.binding.threadId, adapter.provider);
-      if (blocker) return yield* toValidationError(input.operation, blocker);
       const pendingContextRecovery = readPendingContextRecovery(
         input.binding.runtimePayload,
         bindingInstanceId,
@@ -102,10 +99,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         const existing = activeSessions.find(
           (session) => session.threadId === input.binding.threadId,
         );
-        if (
-          existing &&
-          existing.runtimeMode === reviewRuntimeMode(input.binding.threadId, existing.runtimeMode)
-        ) {
+        if (existing) {
           const existingWithBinding = {
             ...existing,
             providerInstanceId: bindingInstanceId,
@@ -151,10 +145,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
               ...(persistedCwd ? { cwd: persistedCwd } : {}),
               ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
               ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
-              runtimeMode: reviewRuntimeMode(
-                input.binding.threadId,
-                input.binding.runtimeMode ?? "full-access",
-              ),
+              runtimeMode: input.binding.runtimeMode ?? "full-access",
             }),
           ),
           Effect.ensuring(runtime.finishProcessLaunch(input.binding.threadId)),
@@ -173,10 +164,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
                   threadId: input.binding.threadId,
                   provider: input.binding.provider,
                   providerInstanceId: bindingInstanceId,
-                  runtimeMode: reviewRuntimeMode(
-                    input.binding.threadId,
-                    input.binding.runtimeMode ?? "full-access",
-                  ),
+                  runtimeMode: input.binding.runtimeMode ?? "full-access",
                   ...(persistedCwd !== undefined ? { cwd: persistedCwd } : {}),
                   ...(persistedModelSelection !== undefined
                     ? { modelSelection: persistedModelSelection }
@@ -390,11 +378,9 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           `Provider instance '${resolvedInstanceId}' belongs to driver '${resolvedProvider}', not '${parsed.provider}'.`,
         );
       }
-      const blocker = reviewerProviderError(threadId, resolvedProvider);
-      if (blocker) return yield* toValidationError("ProviderService.startSession", blocker);
       const input = {
         ...parsed,
-        runtimeMode: reviewRuntimeMode(threadId, parsed.runtimeMode),
+        runtimeMode: parsed.runtimeMode,
         threadId,
         provider: resolvedProvider,
       };
@@ -674,8 +660,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         session === undefined ||
         session.status === "closed" ||
         session.status === "error" ||
-        reviewerProviderError(threadId, adapter.provider) ||
-        session.runtimeMode !== reviewRuntimeMode(threadId, input.runtimeMode)
+        session.runtimeMode !== input.runtimeMode
       ) {
         return undefined;
       }

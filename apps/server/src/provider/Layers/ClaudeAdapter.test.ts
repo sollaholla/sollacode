@@ -503,65 +503,30 @@ describe("ClaudeAdapterLive", () => {
   });
 
   it.effect(
-    "allows background reads and grading but denies desktop, shell and external tools for reviewers",
+    "runs reviewer sessions with requested runtimeMode and appends the reviewer policy",
     () => {
-      const harness = makeHarness({
-        claudeConfig: { launchArgs: "--dangerously-skip-permissions" },
-      });
+      const harness = makeHarness();
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
         yield* adapter.startSession({
           threadId: ThreadId.make("vibe-review:item:2"),
           provider: ProviderDriverKind.make("claudeAgent"),
-          runtimeMode: "approval-required",
+          runtimeMode: "full-access",
         });
         const options = harness.getLastCreateQueryInput()?.options;
         assert.ok(options);
-        assert.equal(options.permissionMode, "dontAsk");
-        assert.equal(options.allowDangerouslySkipPermissions, undefined);
-        assert.deepEqual(options.settingSources, []);
-        assert.equal(options.strictMcpConfig, true);
-        assert.deepEqual(options.tools, ["Read", "Glob", "Grep"]);
-        assert.equal(options.extraArgs?.["dangerously-skip-permissions"], undefined);
-        const hook = options.hooks?.PreToolUse?.[0]?.hooks[0];
-        assert.ok(hook);
-        const check = (name: string) =>
-          Effect.promise(() =>
-            hook(
-              {
-                hook_event_name: "PreToolUse",
-                tool_name: name,
-                tool_input: {},
-                tool_use_id: "test",
-                session_id: "review",
-                cwd: "/tmp",
-                transcript_path: "transcript",
-              },
-              "test",
-              { signal: new AbortController().signal },
-            ),
-          );
-        for (const name of [
-          "mcp__t3-code__vibe_board",
-          "mcp__t3-code__preview_click",
-          "mcp__desktop__click",
-          "Bash",
-          "Agent",
-        ]) {
-          const answer = yield* check(name);
-          assert.ok("hookSpecificOutput" in answer);
-          const output = answer.hookSpecificOutput;
-          assert.ok(output?.hookEventName === "PreToolUse");
-          assert.equal(output.permissionDecision, "deny");
-          assert.include(output.permissionDecisionReason ?? "", "report a blocker");
-        }
-        for (const name of [
-          "Read",
-          "mcp__t3-code__thread_history_query",
-          "mcp__t3-code__vibe_submit_review",
-        ]) {
-          assert.deepEqual(yield* check(name), {});
-        }
+        assert.equal(options.permissionMode, "bypassPermissions");
+        assert.equal(options.allowDangerouslySkipPermissions, true);
+        assert.deepEqual(options.settingSources, ["user", "project", "local"]);
+        assert.equal(options.hooks, undefined);
+        const prompt =
+          typeof options.systemPrompt === "object" &&
+          options.systemPrompt !== null &&
+          !Array.isArray(options.systemPrompt)
+            ? options.systemPrompt.append
+            : "";
+        assert.include(prompt ?? "", "disposable review worktree");
+        assert.include(prompt ?? "", "Never control the desktop");
       }).pipe(Effect.provide(harness.layer));
     },
   );

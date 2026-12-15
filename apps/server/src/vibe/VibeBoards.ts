@@ -241,10 +241,13 @@ import {
   isValidVibeBranchName,
   isMissingPathError,
   listLocalBranches,
+  pathExistsOnDisk,
+  removeVibeReviewWorktree,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
   resetVibeWorktreeToCommit,
   vibeItemIdSuffix,
+  vibeReviewWorktreePath,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
@@ -3906,6 +3909,7 @@ export const make = Effect.gen(function* () {
         return item;
       }),
     ).pipe(
+      Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
@@ -4066,6 +4070,19 @@ export const make = Effect.gen(function* () {
 
   const interruptThreadIfRunning = (threadId: ThreadId) =>
     dispatchThreadInterrupt(threadId).pipe(Effect.ignoreCause({ log: true }));
+
+  const cleanUpItemReviewWorktreeBestEffort = (
+    item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
+  ) =>
+    Effect.gen(function* () {
+      if (item.workspaceKind !== "worktree" || !item.worktreePath || !item.repositoryRoot) return;
+      const reviewPath = vibeReviewWorktreePath(item.worktreePath, item.itemId);
+      if (!reviewPath || !(yield* pathExistsOnDisk(reviewPath))) return;
+      yield* removeVibeReviewWorktree(git, {
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: reviewPath,
+      });
+    }).pipe(Effect.ignore);
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
@@ -5089,6 +5106,7 @@ export const make = Effect.gen(function* () {
           yield* reconcileResourceLeases();
           yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
           yield* archiveDeletedItemThreads(item, itemReviews);
+          yield* cleanUpItemReviewWorktreeBestEffort(item);
           if (record) yield* withWorktreeDisk(cleanUpItemWorktreeBestEffort(record));
         }),
       ),
@@ -5459,6 +5477,7 @@ export const make = Effect.gen(function* () {
         return next;
       }),
     ).pipe(
+      Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
@@ -5824,6 +5843,7 @@ export const make = Effect.gen(function* () {
         return accepted;
       }),
     ).pipe(
+      Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap((item) =>
         sweepStoppingLeaseProcesses(item.itemId).pipe(Effect.andThen(reconcileResourceLeases())),
       ),
@@ -7563,6 +7583,7 @@ export const make = Effect.gen(function* () {
         return next;
       }),
     ).pipe(
+      Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),

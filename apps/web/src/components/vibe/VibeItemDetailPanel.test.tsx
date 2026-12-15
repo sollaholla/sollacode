@@ -2682,7 +2682,7 @@ describe("VibeItemDetailPanel review cards", () => {
         const list = section.querySelector('ul[aria-label="Reported checks"]');
         expect(Array.from(list!.children, (row) => row.textContent)).toEqual([
           "C1 · Inspection · reviewer · passed",
-          "C2 · Execution (unverified) · reviewer · passed",
+          "C2 · Execution (reviewer) · reviewer · passed",
           "Unknown check · Unspecified (legacy) · reviewer · skipped",
         ]);
         const toggle = section.querySelector<HTMLButtonElement>("button[aria-expanded]")!;

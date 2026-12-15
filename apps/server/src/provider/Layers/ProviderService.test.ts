@@ -1184,7 +1184,7 @@ resumedJobs.layer("Vibe resumed dispatch", (it) => {
 const mcpRouting = makeProviderServiceLayer();
 mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
   it.effect(
-    "allows any reviewer provider with background-only runtimeMode and constrains every turn",
+    "allows any reviewer provider with requested full-access runtimeMode and attaches the reviewer policy",
     () =>
       Effect.gen(function* () {
         const provider = yield* ProviderService.ProviderService;
@@ -1206,9 +1206,9 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
             runtimeMode: "full-access",
           });
         const cursorSession = yield* start("cursor");
-        assert.equal(cursorSession.runtimeMode, "approval-required");
+        assert.equal(cursorSession.runtimeMode, "full-access");
         const session = yield* start("codex");
-        assert.equal(session.runtimeMode, "approval-required");
+        assert.equal(session.runtimeMode, "full-access");
         for (const input of ["Access denied. Review the logs.", "Stop desktop use.", "Resume."]) {
           yield* provider.sendTurn({ threadId, input });
           const sent = mcpRouting.codex.sendTurn.mock.calls.at(-1)?.[0].input ?? "";
@@ -1217,7 +1217,7 @@ mcpRouting.layer("ProviderServiceLive common MCP dispatch", (it) => {
             input === "Access denied. Review the logs.",
           );
           assert.include(sent, "Never control the desktop");
-          assert.include(sent, "report a blocker");
+          assert.include(sent, "disposable review worktree");
         }
       }),
   );

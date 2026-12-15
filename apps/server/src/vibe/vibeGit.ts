@@ -25,6 +25,7 @@ import {
   type VibeRefUpdateError,
 } from "./vibeRefTransaction.ts";
 import { reviewWorktreeCaches } from "./vibeWorktreeCaches.ts";
+import { linkReadOnlyNodeModules } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
 /**
@@ -277,6 +278,103 @@ export function isManagedVibeWorktreePath(input: {
     ),
   );
 }
+
+/**
+ * Derives the disposable sibling review worktree path next to a Builder's worktree,
+ * e.g. `<worktreesDir>/<repo>/vibe-review-<id8>`. Keeping it beside the Builder's
+ * worktree inherits any configured backup-volume placement and stays compact on Windows.
+ */
+export function vibeReviewWorktreePath(itemWorktreePath: string, itemId: string): string | null {
+  const suffix = vibeItemIdSuffix(itemId) || "item";
+  const candidate = NodePath.resolve(NodePath.dirname(itemWorktreePath), `vibe-review-${suffix}`);
+  return sameVibeWorkspacePath(candidate, itemWorktreePath) ? null : candidate;
+}
+
+/** Removes a disposable `vibe-review-*` worktree and prunes Git's worktree metadata. */
+export const removeVibeReviewWorktree = (
+  git: VibeGitRunner,
+  input: {
+    readonly repositoryRoot: string;
+    readonly worktreePath: string;
+  },
+) =>
+  Effect.gen(function* () {
+    if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) return;
+    yield* git
+      .run(input.repositoryRoot, ["worktree", "remove", "--force", input.worktreePath], {
+        timeoutMs: 30_000,
+      })
+      .pipe(Effect.ignore);
+    yield* Effect.tryPromise(() =>
+      NodeFSP.rm(input.worktreePath, { recursive: true, force: true }),
+    ).pipe(Effect.ignore);
+    yield* git
+      .run(input.repositoryRoot, ["worktree", "prune"], { timeoutMs: 15_000 })
+      .pipe(Effect.ignore);
+  });
+
+/**
+ * Creates a fresh detached disposable review worktree at `commit` so the Reviewer
+ * can run unrestricted commands, builds, and tests without touching the Builder's worktree.
+ */
+export const prepareVibeReviewWorktree = (
+  git: VibeGitRunner,
+  input: {
+    readonly repositoryRoot: string;
+    readonly worktreePath: string;
+    readonly commit: string;
+    readonly linkNodeModulesFrom?: string | null;
+  },
+) =>
+  Effect.gen(function* () {
+    if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) {
+      return { ok: false as const, detail: "Refused non-review worktree path." };
+    }
+    yield* removeVibeReviewWorktree(git, {
+      repositoryRoot: input.repositoryRoot,
+      worktreePath: input.worktreePath,
+    });
+    const mkdir = yield* Effect.tryPromise(() =>
+      NodeFSP.mkdir(NodePath.dirname(input.worktreePath), { recursive: true }),
+    ).pipe(Effect.result);
+    if (mkdir._tag === "Failure") {
+      return {
+        ok: false as const,
+        detail: `Could not create review worktree parent directory: ${String(mkdir.failure)}`,
+      };
+    }
+    const added = yield* git
+      .run(
+        input.repositoryRoot,
+        ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
+        { timeoutMs: 120_000 },
+      )
+      .pipe(Effect.result);
+    if (added._tag === "Failure" || added.success.exitCode !== 0) {
+      yield* removeVibeReviewWorktree(git, {
+        repositoryRoot: input.repositoryRoot,
+        worktreePath: input.worktreePath,
+      });
+      return {
+        ok: false as const,
+        detail:
+          added._tag === "Failure"
+            ? `Could not create disposable review worktree: ${String(added.failure)}`
+            : `Could not create disposable review worktree: ${brief(added.success)}`,
+      };
+    }
+    if (input.linkNodeModulesFrom) {
+      const sourceRoot = input.linkNodeModulesFrom;
+      yield* Effect.sync(() => {
+        try {
+          linkReadOnlyNodeModules(sourceRoot, input.worktreePath);
+        } catch {
+          // Best-effort node_modules projection; non-JS repos or custom layouts run fine without it.
+        }
+      });
+    }
+    return { ok: true as const, worktreePath: input.worktreePath };
+  });
 
 /** Decides whether a project folder can give each item its own worktree. */
 export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>

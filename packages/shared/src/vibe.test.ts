@@ -805,7 +805,7 @@ describe("vibeCheckLabel", () => {
       "C1 · Execution (runner receipt cited) · runner · passed",
     );
     expect(vibeCheckLabel({ ...check, source: "reviewer" })).toBe(
-      "C1 · Execution (unverified) · reviewer · passed",
+      "C1 · Execution (reviewer) · reviewer · passed",
     );
   });
 

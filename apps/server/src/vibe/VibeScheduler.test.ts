@@ -87,7 +87,7 @@ import {
   type VibeReleaseRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
-import { resolveVibeDeployCommit } from "./vibeGit.ts";
+import { resolveVibeDeployCommit, vibeReviewWorktreePath } from "./vibeGit.ts";
 import {
   makeInitialReleaseRecord,
   VIBE_SCHEDULER_STALL_MS,
@@ -137,6 +137,8 @@ interface World {
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
   onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
+  /** Optional activities per thread for `getThreadDetailById` in approval/user-input tests. */
+  activities?: Map<ThreadId, ReadonlyArray<unknown>> | undefined;
   /** Optional observer invoked on every `getThreadShellById` read. */
   onShellRead?: ((threadId: ThreadId) => void) | undefined;
   /** Optional hook invoked before each mocked `GitVcsDriver.execute` call. */
@@ -318,6 +320,24 @@ const makeLayer = (
         const shell = world.shells.get(threadId);
         return shell && shell.archivedAt === null ? Option.some(shell) : Option.none();
       }),
+    getShellSnapshot: () =>
+      Effect.succeed({
+        snapshotSequence: 1,
+        projects: [],
+        threads: [...world.shells.values()],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      } as never),
+    getThreadDetailById: (threadId) =>
+      Effect.succeed(
+        world.shells.has(threadId)
+          ? Option.some({
+              messages: [],
+              activities: world.activities?.get(threadId) ?? [],
+              proposedPlans: [],
+              taskTitle: null,
+            } as never)
+          : Option.none(),
+      ),
   });
   const engine = Layer.effect(
     OrchestrationEngineService,
@@ -909,7 +929,7 @@ describe("interrupted reviewer", () => {
           assert.strictEqual(turnStarts(world).length, starts + attempt);
           const retry = lastTurnStart(world);
           assert.strictEqual(retry.threadId, second.reviewerThreadId);
-          assert.strictEqual(retry.runtimeMode, "approval-required");
+          assert.strictEqual(retry.runtimeMode, "full-access");
           assert.include(retry.message.text, "Keep the locked discipline list");
           assert.notStrictEqual(retry.message.messageId, current.promptMessageId);
           current = Option.getOrThrow(yield* store.getReview(second.reviewId));
@@ -1143,7 +1163,7 @@ describe("interrupted reviewer", () => {
       yield* drainSettled;
       yield* afterGrace;
       assert.strictEqual(turnStarts(world).length, starts + 1);
-      assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
+      assert.strictEqual(lastTurnStart(world).runtimeMode, "full-access");
       assert.include(lastTurnStart(world).message.text, "Never control the desktop");
     }).pipe(Effect.provide(makeLayer(world)));
   });
@@ -1199,7 +1219,7 @@ describe("interrupted reviewer", () => {
         assert.strictEqual(turnStarts(world).length, starts + attempt + 1);
         assert.strictEqual(lastTurnStart(world).threadId, threadId);
         assert.strictEqual(lastTurnStart(world).message.messageId, messageId);
-        assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
+        assert.strictEqual(lastTurnStart(world).runtimeMode, "full-access");
         assert.include(lastTurnStart(world).message.text, "Never control the desktop");
         assert.include(lastTurnStart(world).message.text, "vibe_submit_review");
         assert.include(lastTurnStart(world).message.text, "resubmit in the same turn");
@@ -2304,65 +2324,60 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  for (const [criterion, kinds] of [
-    [
-      "Update the README and verify a saved draft survives a power cycle",
-      ["inspection", "execution"],
-    ],
-    [
-      "Verify a saved draft survives a power cycle and update the README",
-      ["execution", "inspection"],
-    ],
+  for (const criterion of [
+    "Update the README and verify a saved draft survives a power cycle",
+    "Verify a saved draft survives a power cycle and update the README",
   ] as const) {
-    it.effect(`blocks both reviewer claims (${kinds.join(" then ")}) for ${criterion}`, () => {
-      const world = newWorld();
-      return Effect.gen(function* () {
-        const boards = yield* setUp;
-        const item = yield* startItem(world);
-        yield* boards.store.saveItem({
-          ...item,
-          description: `## Acceptance\n- ${criterion}`,
-        });
-        const review = yield* handInAndOpenReview(world, item.itemId);
-        const threadId = review.reviewerThreadId;
-        const evidence = yield* passingEvidence(threadId);
-        for (const kind of kinds) {
-          const error = yield* boards
+    it.effect(
+      `blocks inspection-only claims and accepts reviewer execution for ${criterion}`,
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world);
+          yield* boards.store.saveItem({
+            ...item,
+            description: `## Acceptance\n- ${criterion}`,
+          });
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          const threadId = review.reviewerThreadId;
+          const evidence = yield* passingEvidence(threadId);
+          const inspectionError = yield* boards
             .submitReview({
               threadId,
               grades: passingGrades,
               summary: "Metadata consistent.",
               evidence: {
                 ...evidence,
-                checks: evidence.checks.map((check) => ({ ...check, kind })),
+                checks: evidence.checks.map((check) => ({ ...check, kind: "inspection" as const })),
               },
             })
             .pipe(Effect.flip);
-          assert.include(error.message, "C1 requires Solla-attested execution");
-          assert.include(error.message, kind === "inspection" ? "inspection alone" : "unverified");
-        }
-        const saved = Option.getOrThrow(yield* boards.store.getReview(review.reviewId));
-        assert.isEmpty(saved.grades);
-        assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
-        yield* boards.submitReview({
-          threadId,
-          grades: failingGrades,
-          summary: "Needs runtime proof.",
-          evidence,
-        });
-        const live = (yield* boards.snapshot(projectId)).reviews.find(
-          (r) => r.reviewId === review.reviewId,
-        );
-        assert.deepStrictEqual(live?.reportedChecks, [
-          { criterion: "C1", kind: "inspection", source: "reviewer", status: "passed" },
-        ]);
-        assert.isUndefined(live?.evidence);
-        const detail = yield* boards.itemDetail(item.itemId);
-        assert.isTrue(
-          detail.notes.some((note) => note.text.includes("C1 · Inspection · reviewer · passed")),
-        );
-      }).pipe(Effect.provide(makeLayer(world)));
-    });
+          assert.include(inspectionError.message, "C1 requires independent execution proof");
+          assert.include(inspectionError.message, "inspection alone");
+          const saved = Option.getOrThrow(yield* boards.store.getReview(review.reviewId));
+          assert.isEmpty(saved.grades);
+          assert.strictEqual((yield* getItem(item.itemId)).status, "reviewing");
+          yield* boards.submitReview({
+            threadId,
+            grades: failingGrades,
+            summary: "Needs runtime proof.",
+            evidence,
+          });
+          const live = (yield* boards.snapshot(projectId)).reviews.find(
+            (r) => r.reviewId === review.reviewId,
+          );
+          assert.deepStrictEqual(live?.reportedChecks, [
+            { criterion: "C1", kind: "inspection", source: "reviewer", status: "passed" },
+          ]);
+          assert.isUndefined(live?.evidence);
+          const detail = yield* boards.itemDetail(item.itemId);
+          assert.isTrue(
+            detail.notes.some((note) => note.text.includes("C1 · Inspection · reviewer · passed")),
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
   }
 
   it.effect("blocks grade-only approval before automatic release", () => {
@@ -3249,7 +3264,7 @@ describe("Vibe repository selection", () => {
         const review = yield* handInAndOpenReview(world, item.itemId);
         assert.strictEqual(
           world.shells.get(review.reviewerThreadId)?.worktreePath,
-          item.worktreePath,
+          vibeReviewWorktreePath(item.worktreePath, item.itemId),
         );
         yield* gradeAndSettle(world, review, passingGrades);
         const preview = yield* boards.releasePreview(projectId);
@@ -7270,7 +7285,7 @@ describe("VibeScheduler in a git project", () => {
         const review1 = yield* handInAndOpenReview(world, item.itemId);
         assert.ok(review1.reviewedCommit, "startReview records reviewedCommit for worktree");
         assert.include(lastTurnStart(world).message.text, "+grade-c-version");
-        assert.strictEqual(lastTurnStart(world).runtimeMode, "approval-required");
+        assert.strictEqual(lastTurnStart(world).runtimeMode, "full-access");
         yield* gradeAndSettle(world, review1, [
           { discipline: "Quality", grade: "C", findings: "Could be cleaner." },
         ]);
@@ -8798,7 +8813,7 @@ describe("VibeBoards", () => {
         const revSwitch = lastTurnStart(world);
         assert.strictEqual(revSwitch.threadId, review.reviewerThreadId);
         assert.strictEqual(revSwitch.expectedActiveTurnId, revActiveTurn);
-        assert.strictEqual(revSwitch.runtimeMode, "approval-required");
+        assert.strictEqual(revSwitch.runtimeMode, "full-access");
         assert.deepStrictEqual(revSwitch.modelSelection, updatedReviewer);
       }).pipe(Effect.provide(makeLayer(world)));
     },
@@ -16888,5 +16903,185 @@ describe("owner-attested criteria", () => {
           assert.strictEqual(ok.ownerCriteria[0]?.attestation?.commit, commitX);
         }),
       ),
+  );
+
+  it.effect(
+    "runs reviewers with full access in a disposable review worktree deleted on completion, while pausing if the Builder's worktree is modified",
+    () =>
+      withOwnerRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          yield* boards.updateBoard({
+            projectId,
+            autoReleaseReview: false,
+            releaseApproval: "manual",
+          });
+          const created = yield* boards.createItem({
+            projectId,
+            title: "Verify disposable review worktree",
+            description: "## Acceptance\n- [execution] Verify app.txt runtime output",
+          });
+          const scheduler = yield* VibeScheduler;
+          yield* scheduler.drain;
+          yield* drainSettled;
+          const item = yield* getItem(created.itemId);
+          assert.ok(item.worktreePath);
+          commitWork(item.worktreePath, "verified-v1");
+
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          const reviewThread = world.shells.get(review.reviewerThreadId);
+          assert.ok(reviewThread?.worktreePath, "reviewer thread gets its own worktreePath");
+          assert.notStrictEqual(reviewThread.worktreePath, item.worktreePath);
+          assert.include(NodePath.basename(reviewThread.worktreePath), "vibe-review-");
+          assert.strictEqual(lastTurnStart(world).runtimeMode, "full-access");
+          assert.isTrue(NodeFS.existsSync(reviewThread.worktreePath));
+
+          // Modifying the Reviewer's OWN disposable worktree is completely fine.
+          NodeFS.writeFileSync(
+            NodePath.join(reviewThread.worktreePath, "reviewer-scratch.log"),
+            "test output from reviewer run\n",
+          );
+          const evidence = yield* passingEvidence(review.reviewerThreadId);
+          yield* boards.submitReview({
+            threadId: review.reviewerThreadId,
+            grades: passingGrades,
+            summary: "Ran runtime test directly in disposable review worktree.",
+            evidence: {
+              ...evidence,
+              checks: evidence.checks.map((check) => ({
+                ...check,
+                source: "reviewer" as const,
+                kind: "execution" as const,
+                status: "passed" as const,
+                steps: "Ran test command inside disposable review worktree",
+                result: "1/1 passed",
+                artifact: `commit:${review.reviewedCommit}`,
+              })),
+            },
+          });
+          yield* settleTurn(world, {
+            threadId: review.reviewerThreadId,
+            messageId: review.promptMessageId,
+            state: "completed",
+          });
+          yield* scheduler.drain;
+          yield* drainSettled;
+
+          const passedItem = yield* getItem(item.itemId);
+          assert.strictEqual(passedItem.status, "ready-to-release");
+          assert.isFalse(
+            NodeFS.existsSync(reviewThread.worktreePath),
+            "disposable review worktree is deleted automatically when the review completes",
+          );
+
+          // Now verify that mutating the Builder's worktree during a review immediately pauses for user review.
+          const item2Created = yield* boards.createItem({
+            projectId,
+            title: "Detect builder worktree edit during review",
+            description: "## Acceptance\n- [execution] Verify untouched builder tree",
+          });
+          yield* scheduler.drain;
+          yield* drainSettled;
+          const item2 = yield* getItem(item2Created.itemId);
+          assert.ok(item2.worktreePath);
+          commitWork(item2.worktreePath, "builder-v1");
+          const review2 = yield* handInAndOpenReview(world, item2.itemId);
+          const review2Thread = world.shells.get(review2.reviewerThreadId);
+          assert.ok(review2Thread?.worktreePath);
+          assert.isTrue(NodeFS.existsSync(review2Thread.worktreePath));
+
+          // Simulate a rogue reviewer touching the Builder's worktree directly.
+          NodeFS.writeFileSync(NodePath.join(item2.worktreePath, "rogue.txt"), "mutated builder\n");
+          const ev2 = yield* passingEvidence(review2.reviewerThreadId);
+          yield* boards.submitReview({
+            threadId: review2.reviewerThreadId,
+            grades: failingGrades,
+            summary: "Found an issue.",
+            evidence: ev2,
+          });
+          yield* settleTurn(world, {
+            threadId: review2.reviewerThreadId,
+            messageId: review2.promptMessageId,
+            state: "completed",
+          });
+          yield* scheduler.drain;
+          yield* drainSettled;
+
+          const paused = yield* getItem(item2.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "reviewer-edited");
+          assert.isFalse(NodeFS.existsSync(review2Thread.worktreePath));
+        }),
+      ),
+  );
+
+  it.effect(
+    "automatically upgrades legacy approval-required reviewer threads to full-access and clears pending approvals",
+    () => {
+      const world = newWorld();
+      const legacyReviewerId = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}legacy-item`);
+      world.shells.set(legacyReviewerId, {
+        id: legacyReviewerId,
+        projectId,
+        title: "Reviewer: Legacy item",
+        isSideChat: true,
+        sideChatParentThreadId: null,
+        modelSelection: model,
+        runtimeMode: "approval-required",
+        interactionMode: "agent",
+        branch: null,
+        worktreePath: null,
+        latestTurn: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        pendingWork: null,
+        session: null,
+        latestUserMessageAt: null,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+      } as unknown as OrchestrationThreadShell);
+      world.activities = new Map([
+        [
+          legacyReviewerId,
+          [
+            {
+              id: "act-legacy-1",
+              tone: "approval",
+              kind: "approval.requested",
+              summary: "Command approval requested",
+              payload: { requestId: "req-legacy-1", requestKind: "command", detail: "git diff" },
+              turnId: null,
+              createdAt: "2026-01-01T00:00:01.000Z",
+            },
+          ],
+        ],
+      ]);
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.approval.respond" &&
+              cmd.threadId === legacyReviewerId &&
+              cmd.requestId === "req-legacy-1" &&
+              cmd.decision === "acceptForSession",
+          ),
+        );
+        assert.isTrue(
+          world.commands.some(
+            (cmd) =>
+              cmd.type === "thread.runtime-mode.set" &&
+              cmd.threadId === legacyReviewerId &&
+              cmd.runtimeMode === "full-access",
+          ),
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
   );
 });

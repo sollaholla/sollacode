@@ -36,6 +36,10 @@ import {
   truncationHint,
 } from "./context.ts";
 import {
+  pendingApprovalsFromActivities,
+  pendingUserInputsFromActivities,
+} from "./controlActions.ts";
+import {
   type ConsultMessage,
   type ConsultSearchMatch,
   WorkspaceConsultInvalidInputError,
@@ -101,6 +105,9 @@ export const handleListThreads = Effect.fn("WorkspaceConsult.listThreads")(funct
         ...(thread.latestTurn ? { state: thread.latestTurn.state } : {}),
         isWorking: isWorkingThread(thread),
         isAgent: agentThreadIds.has(thread.id),
+        runtimeMode: thread.runtimeMode,
+        ...(thread.hasPendingApprovals ? { hasPendingApprovals: true } : {}),
+        ...(thread.hasPendingUserInput ? { hasPendingUserInput: true } : {}),
         ...(pausedOnUsageLimit ? { pausedOnUsageLimit: true } : {}),
         ...(usageLimit ? { usageLimit } : {}),
         ...(thread.latestUserMessageAt ? { lastActivityAt: thread.updatedAt } : {}),
@@ -261,7 +268,10 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
   }
   const detail = yield* projection
     // Twice the limit leaves room for the empty tool-only rows dropped below.
-    .getThreadDetailById(target.id, { messageLimit: limit * 2, activityLimit: 0 })
+    .getThreadDetailById(target.id, {
+      messageLimit: limit * 2,
+      activityLimit: target.hasPendingApprovals || target.hasPendingUserInput ? 200 : 0,
+    })
     .pipe(Effect.mapError(failed("reading the conversation")));
   if (Option.isNone(detail)) {
     return yield* new WorkspaceConsultNotFoundError({
@@ -269,6 +279,10 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
       id: requestedThreadId,
     });
   }
+  const pendingApprovals = pendingApprovalsFromActivities(detail.value.activities);
+  const pendingUserInputs = pendingUserInputsFromActivities(detail.value.activities).map(
+    (entry) => entry.summary,
+  );
   const selected = detail.value.messages
     .filter((message) => message.text.trim().length > 0)
     .slice(-limit);
@@ -300,6 +314,9 @@ export const handleReadThread = Effect.fn("WorkspaceConsult.readThread")(functio
     action: "read_thread",
     status: `Read the last ${messages.length} message(s).${usageLimitWarning}`,
     threadId: requestedThreadId,
+    runtimeMode: target.runtimeMode,
+    ...(pendingApprovals.length > 0 ? { pendingApprovals } : {}),
+    ...(pendingUserInputs.length > 0 ? { pendingUserInputs } : {}),
     messages,
     ...usageLimitFields,
   });

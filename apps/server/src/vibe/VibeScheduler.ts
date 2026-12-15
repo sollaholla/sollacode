@@ -38,7 +38,7 @@ import {
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
 import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImpact.ts";
-import { reviewRuntimeMode } from "./reviewerPolicy.ts";
+import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlActions.ts";
 import {
   attestedCiAvailableFor,
   carriedOwnerAttestations,
@@ -176,9 +176,12 @@ import {
   isValidVibeBranchName,
   landVibeItem,
   prepareVibeMergeInWorktree,
+  prepareVibeReviewWorktree,
   pathExistsOnDisk,
+  removeVibeReviewWorktree,
   restoreMissingVibeWorktree,
   vibeBranchName,
+  vibeReviewWorktreePath,
   workspaceFingerprint,
 } from "./vibeGit.ts";
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
@@ -1291,6 +1294,9 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storeFailure("pausing for reviewer edits")));
     if (saved !== null) {
+      if (source === "review") {
+        yield* cleanupReviewWorktree(saved);
+      }
       yield* note(saved, message);
       yield* boards.changed(item.projectId);
     }
@@ -1318,8 +1324,109 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storeFailure("saving the review")));
 
-  const closeReview = (review: VibeReviewRecord, status: VibeReviewRecord["status"]) =>
-    patchReview(review, (current, now) => ({ ...current, status, completedAt: now }));
+  const reviewWorktreeForItem = (
+    item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath">,
+  ) =>
+    item.workspaceKind === "worktree" && item.worktreePath
+      ? vibeReviewWorktreePath(item.worktreePath, item.itemId)
+      : null;
+
+  const cleanupReviewWorktree = (
+    item: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
+  ) =>
+    Effect.gen(function* () {
+      const reviewPath = reviewWorktreeForItem(item);
+      if (!reviewPath || !item.repositoryRoot) return;
+      if (!(yield* pathExistsOnDisk(reviewPath))) return;
+      yield* removeVibeReviewWorktree(boards.git, {
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: reviewPath,
+      });
+    }).pipe(Effect.ignore);
+
+  const ensureReviewWorktree = (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const reviewPath = reviewWorktreeForItem(item);
+      if (!reviewPath || !review.reviewedCommit) return null;
+      const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+      if (!repositoryRoot) return null;
+      const currentHead = (yield* pathExistsOnDisk(reviewPath))
+        ? yield* headCommit(boards.git, reviewPath).pipe(Effect.orElseSucceed(() => null))
+        : null;
+      if (currentHead === review.reviewedCommit) {
+        return reviewPath;
+      }
+      const prepared = yield* prepareVibeReviewWorktree(boards.git, {
+        repositoryRoot,
+        worktreePath: reviewPath,
+        commit: review.reviewedCommit,
+        linkNodeModulesFrom: repositoryRoot,
+      });
+      if (!prepared.ok) {
+        yield* Effect.logWarning("vibe.review.worktree-prepare-failed", {
+          itemId: item.itemId,
+          reviewId: review.reviewId,
+          detail: prepared.detail,
+        });
+        return null;
+      }
+      return prepared.worktreePath;
+    });
+
+  const closeReview = (
+    review: VibeReviewRecord,
+    status: VibeReviewRecord["status"],
+    item?: Pick<VibeItemRecord, "itemId" | "workspaceKind" | "worktreePath" | "repositoryRoot">,
+  ) =>
+    patchReview(review, (current, now) => ({ ...current, status, completedAt: now })).pipe(
+      Effect.tap(() =>
+        item && status !== "running" && status !== "paused"
+          ? cleanupReviewWorktree(item)
+          : Effect.void,
+      ),
+    );
+
+  const upgradeReviewerToFullAccess = Effect.fn("VibeScheduler.upgradeReviewerToFullAccess")(
+    function* (threadId: ThreadId, shell: OrchestrationThreadShell) {
+      if (shell.hasPendingApprovals) {
+        const detail = yield* projections
+          .getThreadDetailById(threadId, { messageLimit: 0, activityLimit: 200 })
+          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
+        if (Option.isSome(detail)) {
+          const pending = pendingApprovalsFromActivities(detail.value.activities);
+          for (const entry of pending) {
+            yield* engine
+              .dispatch({
+                type: "thread.approval.respond",
+                commandId: CommandId.make(
+                  `vibe-reviewer-approve:${threadId}:${entry.requestId}:${randomSuffix()}`,
+                ),
+                threadId,
+                requestId: entry.requestId,
+                decision: "acceptForSession",
+                createdAt: yield* nowIso,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+      }
+      if (shell.runtimeMode !== "full-access") {
+        yield* engine
+          .dispatch({
+            type: "thread.runtime-mode.set",
+            commandId: CommandId.make(`vibe-reviewer-mode:${threadId}:${randomSuffix()}`),
+            threadId,
+            runtimeMode: "full-access",
+            createdAt: yield* nowIso,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+    },
+  );
 
   const providerBusy = Effect.fn("VibeScheduler.providerBusy")(function* (threadId: ThreadId) {
     if (Option.isNone(providers)) return false;
@@ -1847,7 +1954,7 @@ export const make = Effect.gen(function* () {
             attachments: [...(attachments ?? [])],
           },
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-          runtimeMode: reviewRuntimeMode(input.threadId, "full-access"),
+          runtimeMode: "full-access",
           interactionMode: "agent",
           createdAt,
         });
@@ -1985,10 +2092,24 @@ export const make = Effect.gen(function* () {
     readonly isSideChat?: boolean;
     readonly sideChatParentThreadId?: ThreadId | null;
     readonly forceProjectWorkspace?: boolean;
+    readonly worktreePathOverride?: string | null;
+    readonly branchOverride?: string | null;
   }) =>
     Effect.gen(function* () {
+      const hasOverride = input.worktreePathOverride !== undefined;
       const worktree =
         input.forceProjectWorkspace !== true && input.item.workspaceKind === "worktree";
+      const resolvedWorktreePath = hasOverride
+        ? input.worktreePathOverride
+        : worktree
+          ? workingDirectory(input.item, input.context)
+          : null;
+      const resolvedBranch =
+        input.branchOverride !== undefined
+          ? input.branchOverride
+          : worktree
+            ? input.item.branch
+            : null;
       yield* engine.dispatch({
         type: "thread.create",
         commandId: CommandId.make(`vibe-thread:${input.threadId}`),
@@ -2002,10 +2123,10 @@ export const make = Effect.gen(function* () {
             }
           : {}),
         modelSelection: input.modelSelection,
-        runtimeMode: reviewRuntimeMode(input.threadId, "full-access"),
+        runtimeMode: "full-access",
         interactionMode: "agent",
-        branch: worktree ? input.item.branch : null,
-        worktreePath: worktree ? workingDirectory(input.item, input.context) : null,
+        branch: resolvedBranch,
+        worktreePath: resolvedWorktreePath,
         createdAt: yield* nowIso,
       });
     });
@@ -3610,6 +3731,7 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storeFailure("invalidating stale review evidence")));
     if (saved) {
+      yield* cleanupReviewWorktree(item);
       yield* note(saved, detail);
       yield* boards.changed(item.projectId);
     }
@@ -3626,7 +3748,7 @@ export const make = Effect.gen(function* () {
         yield* applyVerdict(item, review, board, context);
         return;
       }
-      const closed = yield* closeReview(review, "failed");
+      const closed = yield* closeReview(review, "failed", item);
       if (closed === null) return;
       yield* applyVerdict(item, closed, board, context);
     });
@@ -3836,7 +3958,10 @@ export const make = Effect.gen(function* () {
                 }),
               ),
             )
-            .pipe(Effect.orElseSucceed(() => null));
+            .pipe(
+              Effect.tap((saved) => (saved !== null ? cleanupReviewWorktree(item) : Effect.void)),
+              Effect.orElseSucceed(() => null),
+            );
         if (outstandingOwner.length > 0) {
           // Needs you once: no Builder or Review round can satisfy these.
           const message = ownerAttestationMessage(outstandingOwner);
@@ -3887,6 +4012,7 @@ export const make = Effect.gen(function* () {
         const alreadyApproved = item.releaseApprovedAt != null;
         const shouldMergeNow = autoRelease || alreadyApproved || item.mergePriority;
         const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+        if (!repositoryRoot) return null;
         const effectiveTargetBranch =
           item.releaseTargetBranch ??
           vibeItemTargetBranch(
@@ -3953,6 +4079,20 @@ export const make = Effect.gen(function* () {
         }
         return;
       }
+      if (
+        item.workspaceKind === "worktree" &&
+        item.worktreePath &&
+        review.workspaceFingerprint &&
+        item.reviewAcknowledgment == null
+      ) {
+        const builderFingerprint = yield* workspaceFingerprint(boards.git, item.worktreePath).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (builderFingerprint !== null && builderFingerprint !== review.workspaceFingerprint) {
+          yield* pauseForReviewerEdit(item, "review");
+          return;
+        }
+      }
       const finalizeFailedReview = (
         buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord | null,
       ) =>
@@ -3990,7 +4130,10 @@ export const make = Effect.gen(function* () {
               }),
             ),
           )
-          .pipe(Effect.orElseSucceed(() => null));
+          .pipe(
+            Effect.tap((saved) => (saved !== null ? cleanupReviewWorktree(item) : Effect.void)),
+            Effect.orElseSucceed(() => null),
+          );
 
       const latestLowest = lowestVibeGrade(review.grades);
       const allItemReviews = yield* store.listReviews(item.projectId).pipe(
@@ -4167,12 +4310,15 @@ export const make = Effect.gen(function* () {
     board: VibeBoard,
     context: VibeProjectContext,
     isWarmReusedReviewer: boolean,
+    reviewWorktreePath: string | null = null,
   ) {
     const brief = itemBrief(item, board, context);
     if (!isWarmReusedReviewer) {
       return vibeReviewerPrompt({
         item: brief,
         workerSummary: item.submittedSummary,
+        reviewWorktreePath,
+        reviewedCommit: review.reviewedCommit,
       });
     }
     const priorReviews = yield* store.listReviews(item.projectId).pipe(
@@ -4203,6 +4349,8 @@ export const make = Effect.gen(function* () {
       return vibeReviewerPrompt({
         item: brief,
         workerSummary: item.submittedSummary,
+        reviewWorktreePath,
+        reviewedCommit: review.reviewedCommit,
       });
     }
     const firstGraded = currentPassReviews[0] ?? null;
@@ -4215,6 +4363,8 @@ export const make = Effect.gen(function* () {
       lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
       previousReviewedCommit: previousGraded?.reviewedCommit ?? null,
       priorPassedCommit: latestPassed?.reviewedCommit ?? null,
+      reviewWorktreePath,
+      reviewedCommit: review.reviewedCommit,
     });
   });
 
@@ -4333,6 +4483,7 @@ export const make = Effect.gen(function* () {
             )
           : null;
       if (review.promptDispatchedAt === null && !previous) {
+        const preparedReviewWorktree = yield* ensureReviewWorktree(item, review, context);
         if (Option.isNone(shell)) {
           const workerShell = item.workerThreadId
             ? yield* getShell(item.workerThreadId)
@@ -4340,7 +4491,7 @@ export const make = Effect.gen(function* () {
           const modelSelection =
             reviewerModel ?? (Option.isSome(workerShell) ? workerShell.value.modelSelection : null);
           if (modelSelection === null) {
-            yield* closeReview(review, "invalid");
+            yield* closeReview(review, "invalid", item);
             yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
             return;
           }
@@ -4371,6 +4522,9 @@ export const make = Effect.gen(function* () {
                 : `Review ${review.round}: ${item.title}`,
               modelSelection,
               context,
+              ...(preparedReviewWorktree
+                ? { worktreePathOverride: preparedReviewWorktree, branchOverride: null }
+                : {}),
               ...(reuseAsSideChat
                 ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
                 : {}),
@@ -4397,7 +4551,7 @@ export const make = Effect.gen(function* () {
               created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
           }
           if (created._tag === "Failure" || Option.isNone(createdShell)) {
-            yield* closeReview(review, "invalid");
+            yield* closeReview(review, "invalid", item);
             yield* needsYou(
               item,
               "setup-failed",
@@ -4415,18 +4569,37 @@ export const make = Effect.gen(function* () {
         }));
         if (saved === null) return;
         const isWarmReusedReviewer = shell.value.latestTurn !== null;
-        if (
-          reviewerModel !== null &&
-          !sameModelSelection(shell.value.modelSelection, reviewerModel)
-        ) {
+        const needsModelUpdate =
+          reviewerModel !== null && !sameModelSelection(shell.value.modelSelection, reviewerModel);
+        const needsWorktreeUpdate =
+          preparedReviewWorktree !== null &&
+          (shell.value.worktreePath === null ||
+            !sameVibeWorkspacePath(shell.value.worktreePath, preparedReviewWorktree));
+        if (needsModelUpdate || needsWorktreeUpdate) {
           yield* engine
             .dispatch({
               type: "thread.meta.update",
               commandId: CommandId.make(
-                `vibe-reviewer-model:${review.reviewerThreadId}:${randomSuffix()}`,
+                `vibe-reviewer-meta:${review.reviewerThreadId}:${randomSuffix()}`,
               ),
               threadId: review.reviewerThreadId,
-              modelSelection: reviewerModel,
+              ...(needsModelUpdate ? { modelSelection: reviewerModel } : {}),
+              ...(needsWorktreeUpdate
+                ? { worktreePath: preparedReviewWorktree, branch: null }
+                : {}),
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        if (shell.value.runtimeMode !== "full-access") {
+          yield* engine
+            .dispatch({
+              type: "thread.runtime-mode.set",
+              commandId: CommandId.make(
+                `vibe-reviewer-mode:${review.reviewerThreadId}:${randomSuffix()}`,
+              ),
+              threadId: review.reviewerThreadId,
+              runtimeMode: "full-access",
+              createdAt: yield* nowIso,
             })
             .pipe(Effect.ignoreCause({ log: true }));
         }
@@ -4438,6 +4611,7 @@ export const make = Effect.gen(function* () {
           board,
           context,
           isWarmReusedReviewer,
+          preparedReviewWorktree,
         );
         yield* dispatchTurn({
           commandId: `vibe-review-turn:${review.reviewId}`,
@@ -4470,6 +4644,12 @@ export const make = Effect.gen(function* () {
           "stopped",
         );
         return;
+      }
+      if (
+        Option.isSome(shell) &&
+        (shell.value.runtimeMode !== "full-access" || shell.value.hasPendingApprovals)
+      ) {
+        yield* upgradeReviewerToFullAccess(review.reviewerThreadId, shell.value);
       }
       // A settings update must not revive a stopped reviewer before reconciliation.
       if (
@@ -4515,7 +4695,7 @@ export const make = Effect.gen(function* () {
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
-          yield* closeReview(review, "invalid");
+          yield* closeReview(review, "invalid", item);
           // A reviewer fault: retrying keeps the worker's chat and starts a fresh review.
           yield* needsYou(
             item,
@@ -4611,7 +4791,7 @@ export const make = Effect.gen(function* () {
           if (observed.state === "error") {
             const lastError = observed.shell.session?.lastError ?? null;
             if (isUsageLockedError(lastError)) {
-              yield* closeReview(review, "invalid");
+              yield* closeReview(review, "invalid", item);
               yield* patchItem(item, (latest, now) =>
                 latest.status === "reviewing"
                   ? {
@@ -4630,7 +4810,7 @@ export const make = Effect.gen(function* () {
               return;
             }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
-            yield* closeReview(review, "invalid");
+            yield* closeReview(review, "invalid", item);
             yield* patchItem(item, (latest, now) =>
               latest.status === "reviewing"
                 ? {
@@ -4797,6 +4977,7 @@ export const make = Effect.gen(function* () {
         return;
       }
       const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+      if (!repositoryRoot) return null;
       const sameRepo = sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot);
       const targetBranch =
         item.releaseTargetBranch ??
@@ -6069,6 +6250,10 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         for (const board of boardsToProbe) {
           if (board.status !== "running" || board.autoDequeue === false) continue;
+          const queued = yield* store
+            .listProjectItemsByStatus(board.projectId, ["queued"])
+            .pipe(Effect.orElseSucceed(() => []));
+          if (queued.length === 0) continue;
           const context = liveContexts.get(board.projectId);
           if (!context || context.detection.kind !== "worktree") continue;
           const scoped = storagePolicy(board.projectId)
@@ -7637,7 +7822,27 @@ export const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
+  let upgradedLegacyReviewerThreads = false;
+  const upgradeLegacyReviewerThreadsOnce = Effect.gen(function* () {
+    if (upgradedLegacyReviewerThreads) return;
+    upgradedLegacyReviewerThreads = true;
+    const snapshot = yield* projections
+      .getShellSnapshot()
+      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (snapshot === null) return;
+    for (const thread of snapshot.threads) {
+      if (
+        thread.archivedAt === null &&
+        isVibeReviewThreadId(thread.id) &&
+        (thread.runtimeMode !== "full-access" || thread.hasPendingApprovals)
+      ) {
+        yield* upgradeReviewerToFullAccess(thread.id, thread);
+      }
+    }
+  });
+
   const drainBoardWork = Effect.gen(function* () {
+    yield* upgradeLegacyReviewerThreadsOnce;
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
     const activeDeploys = yield* inStep({ phase: "load" }, store.listActiveDeploys());
     const runningDeployProjects = new Set<string>(

@@ -57,12 +57,6 @@ import {
   type CodexBackgroundTask,
 } from "./CodexSubagentRouting.ts";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
-const decodeJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
-const decodeCatalog = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({ models: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) }),
-  ),
-);
 
 // Test-local service tag so the rest of the file can keep using `yield* CodexAdapter`.
 class CodexAdapter extends Context.Service<CodexAdapter, CodexAdapterShape>()(
@@ -354,39 +348,13 @@ validationLayer("CodexAdapterLive validation", (it) => {
 });
 
 const sessionRuntimeFactory = makeRuntimeFactory();
-// A private stand-in for the per-user review directory, so tests never touch
-// the one a running Solla uses.
-const reviewDirectory = NodePath.join(
-  NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "codex-adapter-review-")),
-  "review",
-);
-// A stand-in Codex home whose cached catalog the reviewer copy is built from.
-const reviewCodexHome = NodePath.join(NodePath.dirname(reviewDirectory), "codex-home");
-NodeFS.mkdirSync(reviewCodexHome);
-const writeReviewCache = () =>
-  NodeFS.writeFileSync(
-    NodePath.join(reviewCodexHome, "models_cache.json"),
-    JSON.stringify({
-      models: [
-        {
-          slug: "example-model",
-          tool_mode: "code_mode_only",
-          multi_agent_version: "v2",
-          experimental_supported_tools: ["clock"],
-          model_messages: { instructions_template: "Review." },
-        },
-      ],
-    }),
-  );
-writeReviewCache();
 const sessionErrorLayer = it.layer(
   Layer.effect(
     CodexAdapter,
     Effect.gen(function* () {
-      const codexConfig = decodeCodexSettings({ homePath: reviewCodexHome });
+      const codexConfig = decodeCodexSettings({});
       return yield* makeCodexAdapter(codexConfig, {
         makeRuntime: sessionRuntimeFactory.factory,
-        reviewWorkingDirectory: reviewDirectory,
       });
     }),
   ).pipe(
@@ -398,133 +366,49 @@ const sessionErrorLayer = it.layer(
 );
 
 sessionErrorLayer("CodexAdapterLive session errors", (it) => {
-  it.effect("isolates resumed reviewer sessions even with a legacy full-access request", () =>
-    Effect.gen(function* () {
-      const adapter = yield* CodexAdapter;
-      const threadId = asThreadId("vibe-review:item:1");
-      // TMPDIR can be inside the source tree. Use sibling directories for
-      // the reviewed checkout and the private Codex process in either case.
-      const checkout = NodePath.join(NodePath.dirname(reviewDirectory), "checkout");
-      NodeFS.mkdirSync(checkout);
-      const input = {
-        cwd: checkout,
-        threadId,
-        runtimeMode: "full-access",
-        resumeCursor: { threadId: "prior" },
-      } as const;
-      const missing = yield* adapter.startSession(input).pipe(Effect.flip);
-      NodeAssert.match(missing.message, /scoped Solla/);
-      McpProviderSession.setMcpProviderSession({
-        environmentId: EnvironmentId.make("test"),
-        threadId,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        providerSessionId: "test",
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorizationHeader: "Bearer test",
-      });
-      yield* adapter
-        .startSession(input)
-        .pipe(
-          Effect.ensuring(Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId))),
+  it.effect(
+    "runs reviewer sessions directly in the review worktree with requested full-access",
+    () =>
+      Effect.gen(function* () {
+        const adapter = yield* CodexAdapter;
+        const threadId = asThreadId("vibe-review:item:1");
+        const reviewWorktree = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "codex-adapter-review-"),
         );
-      const options = sessionRuntimeFactory.lastRuntime?.options;
-      NodeAssert.equal(options?.runtimeMode, "approval-required");
-      NodeAssert.equal(options.launchArgs, "");
-      NodeAssert.deepEqual(options.resumeCursor, input.resumeCursor);
-      const args = options.appServerArgs ?? [];
-      NodeAssert.ok(args.includes('cli_auth_credentials_store="ephemeral"'));
-      for (const feature of [
-        "shell_tool",
-        "unified_exec",
-        "apps",
-        "plugins",
-        "multi_agent",
-        "multi_agent_v2",
-        "js_repl",
-        "browser_use",
-        "computer_use",
-      ]) {
-        NodeAssert.ok(args.includes("features." + feature + "=false"));
-      }
-      // The session runs on the reviewer copy of the catalog, never the cache.
-      const catalogArg = args.find((arg) => arg.startsWith("model_catalog_json="));
-      NodeAssert.ok(catalogArg);
-      const catalogPath = yield* decodeJsonString(catalogArg.slice("model_catalog_json=".length));
-      NodeAssert.equal(
-        NodePath.dirname(catalogPath),
-        NodeFS.realpathSync.native(reviewDirectory + "-models"),
-      );
-      const written = yield* decodeCatalog(NodeFS.readFileSync(catalogPath, "utf8"));
-      NodeAssert.equal(written.models[0]?.multi_agent_version, undefined);
-      NodeAssert.deepEqual(written.models[0]?.experimental_supported_tools, []);
-      NodeAssert.deepEqual(options.reviewerModels, ["example-model"]);
-      const allowed = args.find((arg) => arg.startsWith("mcp_servers.t3-code.enabled_tools="));
-      NodeAssert.ok(allowed && allowed.includes("vibe_submit_review"));
-      NodeAssert.ok(!allowed.includes("preview") && !allowed.includes("vibe_board"));
-      // Codex runs outside the reviewed checkout; Solla still reports the checkout.
-      const codexCwd = options.codexCwd ?? "";
-      NodeAssert.equal(codexCwd, NodeFS.realpathSync.native(reviewDirectory));
-      NodeAssert.equal(options.cwd, checkout);
-      NodeAssert.deepEqual(NodeFS.readdirSync(codexCwd), []);
-      // A file planted in that directory stops the review instead of being read.
-      const planted = NodePath.join(codexCwd, ".codex");
-      NodeFS.mkdirSync(planted);
-      McpProviderSession.setMcpProviderSession({
-        environmentId: EnvironmentId.make("test"),
-        threadId,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        providerSessionId: "test",
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorizationHeader: "Bearer test",
-      });
-      const refused = yield* adapter.startSession(input).pipe(
-        Effect.flip,
-        Effect.ensuring(
-          Effect.sync(() => {
-            McpProviderSession.clearMcpProviderSession(threadId);
-            NodeFS.rmSync(planted, { recursive: true, force: true });
-          }),
-        ),
-      );
-      NodeAssert.match(refused.message, /empty Codex working directory/);
-      // A review directory inside the reviewed checkout is refused too.
-      McpProviderSession.setMcpProviderSession({
-        environmentId: EnvironmentId.make("test"),
-        threadId,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        providerSessionId: "test",
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorizationHeader: "Bearer test",
-      });
-      const inside = yield* adapter
-        .startSession({ ...input, cwd: NodePath.dirname(reviewDirectory) })
-        .pipe(
-          Effect.flip,
-          Effect.ensuring(Effect.sync(() => McpProviderSession.clearMcpProviderSession(threadId))),
-        );
-      NodeAssert.match(inside.message, /empty Codex working directory/);
-      // Without Codex's cached catalog there is no safe tool surface to start with.
-      NodeFS.rmSync(NodePath.join(reviewCodexHome, "models_cache.json"));
-      McpProviderSession.setMcpProviderSession({
-        environmentId: EnvironmentId.make("test"),
-        threadId,
-        providerInstanceId: ProviderInstanceId.make("codex"),
-        providerSessionId: "test",
-        endpoint: "http://127.0.0.1:1/mcp",
-        authorizationHeader: "Bearer test",
-      });
-      const uncached = yield* adapter.startSession(input).pipe(
-        Effect.flip,
-        Effect.ensuring(
-          Effect.sync(() => {
-            McpProviderSession.clearMcpProviderSession(threadId);
-            writeReviewCache();
-          }),
-        ),
-      );
-      NodeAssert.match(uncached.message, /cached model catalog/);
-      NodeFS.rmSync(NodePath.dirname(reviewDirectory), { recursive: true, force: true });
-    }),
+        McpProviderSession.setMcpProviderSession({
+          environmentId: EnvironmentId.make("test"),
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerSessionId: "test",
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorizationHeader: "Bearer test",
+        });
+        yield* adapter
+          .startSession({
+            cwd: reviewWorktree,
+            threadId,
+            runtimeMode: "full-access",
+            resumeCursor: { threadId: "prior" },
+          })
+          .pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                McpProviderSession.clearMcpProviderSession(threadId);
+                NodeFS.rmSync(reviewWorktree, { recursive: true, force: true });
+              }),
+            ),
+          );
+        const options = sessionRuntimeFactory.lastRuntime?.options;
+        NodeAssert.equal(options?.runtimeMode, "full-access");
+        NodeAssert.equal(options?.cwd, reviewWorktree);
+        NodeAssert.deepEqual(options?.resumeCursor, { threadId: "prior" });
+        NodeAssert.deepEqual(options?.appServerArgs, [
+          "-c",
+          "mcp_servers.t3-code.url=http://127.0.0.1:1/mcp",
+          "-c",
+          'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+        ]);
+      }),
   );
 
   it.effect("maps missing adapter sessions to ProviderAdapterSessionNotFoundError", () =>
