@@ -32,6 +32,7 @@ import {
   type VibeAttentionKind,
   type VibeBoard,
   type VibeDeployDrain,
+  type VibeDisciplineGrade,
   type VibeError,
   type VibeRestartImpactEntry,
   VIBE_NOTE_MAX_LENGTH,
@@ -1774,22 +1775,17 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     board: VibeBoard,
     context: VibeProjectContext,
-  ) =>
-    Effect.gen(function* () {
-      const brief = itemBrief(item, board, context);
-      if (
-        item.promptSeq === 0 &&
-        (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote))
-      ) {
-        return vibeWorkerStartPrompt(brief, null, item.resumeNote);
-      }
-      const latest = yield* store
-        .latestReview(item.itemId)
-        .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
-      const openFindings =
-        Option.isSome(latest) && latest.value.status === "failed" ? latest.value.grades : [];
-      return vibeWorkerResumePrompt({ item: brief, note: item.resumeNote, openFindings });
-    });
+    openFindings: ReadonlyArray<VibeDisciplineGrade>,
+  ): string => {
+    const brief = itemBrief(item, board, context);
+    if (
+      item.promptSeq === 0 &&
+      (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote))
+    ) {
+      return vibeWorkerStartPrompt(brief, null, item.resumeNote);
+    }
+    return vibeWorkerResumePrompt({ item: brief, note: item.resumeNote, openFindings });
+  };
 
   // A diff, provider lookup or restart can outlast the original delivery.
   // Check again under the board lock before either replacing or pausing it.
@@ -2433,35 +2429,54 @@ export const make = Effect.gen(function* () {
         yield* boards.wake;
         return;
       }
-      const text = item.promptText ?? (yield* defaultWorkerPrompt(item, board, context));
+      const openFindings =
+        item.promptSeq > 0
+          ? yield* store.latestReview(item.itemId).pipe(
+              Effect.map((latest) =>
+                Option.isSome(latest) && latest.value.status === "failed"
+                  ? latest.value.grades
+                  : [],
+              ),
+              Effect.orElseSucceed(() => [] as ReadonlyArray<VibeDisciplineGrade>),
+            )
+          : ([] as ReadonlyArray<VibeDisciplineGrade>);
       const seq = item.promptSeq + 1;
       const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${seq}`);
-      const saved = yield* patchItem(item, (latest, now) =>
-        latest.status === "working" &&
-        latest.workerThreadId === item.workerThreadId &&
-        latest.promptSeq === item.promptSeq &&
-        latest.promptMessageId === null
-          ? {
-              ...latest,
-              promptSeq: seq,
-              promptText: text,
-              promptMessageId: messageId,
-              promptDispatchedAt: now,
-              promptAttempts: 0,
-              resumeNote: null,
-              submittedAt: null,
-              updatedAt: now,
-            }
-          : null,
-      );
-      if (saved === null || saved.workerThreadId === null) return;
+      const saved = yield* patchItem(item, (latest, now) => {
+        if (
+          latest.status !== "working" ||
+          latest.workerThreadId !== item.workerThreadId ||
+          latest.promptSeq !== item.promptSeq ||
+          latest.promptMessageId !== null
+        ) {
+          return null;
+        }
+        const finalText =
+          latest.promptText !== null
+            ? latest.resumeNote && latest.resumeNote.trim().length > 0
+              ? `${latest.promptText}\n\n${latest.resumeNote.trim()}`
+              : latest.promptText
+            : defaultWorkerPrompt(latest, board, context, openFindings);
+        return {
+          ...latest,
+          promptSeq: seq,
+          promptText: finalText,
+          promptMessageId: messageId,
+          promptDispatchedAt: now,
+          promptAttempts: 0,
+          resumeNote: null,
+          submittedAt: null,
+          updatedAt: now,
+        };
+      });
+      if (saved === null || saved.workerThreadId === null || saved.promptText === null) return;
       const modelSelection = yield* resolveModel(board, context);
       if (!(yield* verifyRevisionCheckout(saved, context))) return;
       yield* dispatchTurn({
         commandId: `vibe-turn:${saved.itemId}:${seq}`,
         threadId: saved.workerThreadId,
         messageId,
-        text,
+        text: saved.promptText,
         ...(modelSelection !== null ? { modelSelection } : {}),
       }).pipe(
         Effect.tap(() => finishRevisionHandoff(saved)),
@@ -2669,55 +2684,55 @@ export const make = Effect.gen(function* () {
   }) =>
     Effect.gen(function* () {
       const { item, board, context, guidance } = input;
-      const brief = itemBrief(item, board, context);
-      let promptText: string;
-      if (item.advisorReason === "stuck") {
-        const failed = yield* failedReviewsForItem(item);
-        const latestFailed = failed.at(-1) ?? null;
-        const previousFailed = failed.length >= 2 ? (failed.at(-2) ?? null) : null;
-        const latestGrade = latestFailed ? lowestVibeGrade(latestFailed.grades) : null;
-        const previousGrade = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
-        promptText =
-          latestFailed !== null
-            ? vibeWorkerRevisionPrompt({
-                item: brief,
-                grades: latestFailed.grades,
-                summary: latestFailed.summary,
-                advisorGuidance: guidance,
-                ...(!guidance && previousGrade !== null && latestGrade !== null
-                  ? {
-                      stalled: {
-                        round: latestFailed.round,
-                        previousGrade,
-                        latestGrade,
-                      },
-                    }
-                  : {}),
-              })
-            : vibeWorkerResumePrompt({
-                item: brief,
-                note: item.resumeNote,
-                openFindings: [],
-                advisorGuidance: guidance,
-              });
-      } else {
-        promptText = vibeWorkerStartPrompt(brief, guidance, item.resumeNote);
-      }
+      const failed = item.advisorReason === "stuck" ? yield* failedReviewsForItem(item) : [];
+      const latestFailed = failed.at(-1) ?? null;
+      const previousFailed = failed.length >= 2 ? (failed.at(-2) ?? null) : null;
+      const latestGrade = latestFailed ? lowestVibeGrade(latestFailed.grades) : null;
+      const previousGrade = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
 
-      const saved = yield* patchItem(item, (latest, now) =>
-        latest.status === "working" && latest.advisorThreadId === item.advisorThreadId
-          ? {
-              ...latest,
-              advisorThreadId: null,
-              advisorPromptMessageId: null,
-              advisorPromptDispatchedAt: null,
-              advisorPromptAttempts: 0,
-              advisorReason: null,
-              promptText,
-              updatedAt: now,
-            }
-          : null,
-      );
+      const saved = yield* patchItem(item, (latest, now) => {
+        if (latest.status !== "working" || latest.advisorThreadId !== item.advisorThreadId) {
+          return null;
+        }
+        const latestBrief = itemBrief(latest, board, context);
+        const promptText =
+          latest.advisorReason === "stuck"
+            ? latestFailed !== null
+              ? vibeWorkerRevisionPrompt({
+                  item: latestBrief,
+                  grades: latestFailed.grades,
+                  summary: latestFailed.summary,
+                  advisorGuidance: guidance,
+                  ...(!guidance && previousGrade !== null && latestGrade !== null
+                    ? {
+                        stalled: {
+                          round: latestFailed.round,
+                          previousGrade,
+                          latestGrade,
+                        },
+                      }
+                    : {}),
+                })
+              : vibeWorkerResumePrompt({
+                  item: latestBrief,
+                  note: latest.resumeNote,
+                  openFindings: [],
+                  advisorGuidance: guidance,
+                })
+            : vibeWorkerStartPrompt(latestBrief, guidance, latest.resumeNote);
+        const consumedResumeNote = !(latest.advisorReason === "stuck" && latestFailed !== null);
+        return {
+          ...latest,
+          advisorThreadId: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
+          promptText,
+          ...(consumedResumeNote ? { resumeNote: null } : {}),
+          updatedAt: now,
+        };
+      });
       if (saved === null) return;
       if (item.advisorThreadId !== null) {
         yield* preserveThreadSummary({

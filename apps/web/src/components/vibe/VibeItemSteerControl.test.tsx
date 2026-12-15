@@ -123,6 +123,20 @@ describe("VibeItemSteerControl", () => {
     expect(canSteerVibeItem(makeItem({ status: "reviewing" }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "needs-you" }))).toBe(true);
     expect(canSteerVibeItem(makeItem({ status: "done" }))).toBe(false);
+    expect(canSteerVibeItem(makeItem({ status: "ready-to-release" }))).toBe(false);
+    expect(canSteerVibeItem(makeItem({ status: "merging" }))).toBe(false);
+    expect(
+      canSteerVibeItem(
+        makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edited",
+            message: "Checkout changed",
+            at: "2026-12-14T10:00:00.000Z",
+          },
+        }),
+      ),
+    ).toBe(false);
     expect(
       canSteerVibeItem(
         makeItem({
@@ -137,6 +151,15 @@ describe("VibeItemSteerControl", () => {
     ).toBe(false);
 
     expect(vibeItemSteerWillQueue(makeItem({ status: "working" }))).toBe(false);
+    expect(
+      vibeItemSteerWillQueue(
+        makeItem({
+          status: "working",
+          advisorThreadId: "vibe-advisor:item-1" as ThreadId,
+          reviewRound: 0,
+        }),
+      ),
+    ).toBe(true);
     expect(vibeItemSteerWillQueue(makeItem({ status: "queued", workerThreadId: null }))).toBe(true);
     expect(vibeItemSteerWillQueue(makeItem({ status: "queued" }))).toBe(true);
     expect(vibeItemSteerWillQueue(makeItem({ status: "working", workerThreadId: null }))).toBe(
@@ -257,6 +280,7 @@ describe("VibeItemSteerControl", () => {
       });
 
       expect(container.querySelector("textarea")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
       const status = container.querySelector<HTMLElement>('[role="status"]');
       expect(status?.textContent).toContain("Steering sent to builder");
     } finally {
@@ -291,19 +315,20 @@ describe("VibeItemSteerControl", () => {
         submitBtn.click();
       });
 
-      // On error, composer stays open with draft intact and renders role="alert".
+      // On error, composer stays open with draft intact, renders role="alert", and restores textarea focus.
       const alert = container.querySelector<HTMLElement>('[role="alert"]');
       expect(alert?.textContent).toContain("Temporary network error.");
-      expect(container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
-        "Check mobile layout first",
-      );
+      const retryTextarea = container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(retryTextarea?.value).toBe("Check mobile layout first");
+      expect(document.activeElement).toBe(retryTextarea);
 
-      // Retry succeeds with queued confirmation.
+      // Retry succeeds with queued confirmation and restores trigger focus.
       await act(async () => {
         container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
       });
       expect(onSteer).toHaveBeenCalledTimes(2);
       expect(container.querySelector("textarea")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
       const status = container.querySelector<HTMLElement>('[role="status"]');
       expect(status?.textContent).toContain("Steering note saved for start");
     } finally {

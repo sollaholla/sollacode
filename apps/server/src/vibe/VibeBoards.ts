@@ -4284,10 +4284,14 @@ export const make = Effect.gen(function* () {
                     position,
                     attention: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
-                    resumeNote:
-                      item.status === "reviewing"
-                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    resumeNote: (() => {
+                      const base =
+                        item.status === "reviewing"
+                          ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                          : "Returned to the queue while in progress. Pick up right where you left off.";
+                      const priorSteering = extractQueuedSteeringSection(item.resumeNote);
+                      return priorSteering ? `${base}\n\n${priorSteering}` : base;
+                    })(),
                     updatedAt: now,
                   }
                 : { ...item, position, updatedAt: now };
@@ -5587,10 +5591,14 @@ export const make = Effect.gen(function* () {
                     position: frontPosition,
                     attention: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
-                    resumeNote:
-                      replaceItem.status === "reviewing"
-                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    resumeNote: (() => {
+                      const base =
+                        replaceItem.status === "reviewing"
+                          ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                          : "Returned to the queue while in progress. Pick up right where you left off.";
+                      const priorSteering = extractQueuedSteeringSection(replaceItem.resumeNote);
+                      return priorSteering ? `${base}\n\n${priorSteering}` : base;
+                    })(),
                     updatedAt: now,
                   };
                   const started = startQueuedItem(item, now);
@@ -5650,15 +5658,33 @@ export const make = Effect.gen(function* () {
             detail: "Completed items cannot be steered.",
           });
         }
+        if (item.status === "ready-to-release") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Items staged in Release cannot be steered directly. Send the item back from Release to request changes.",
+          });
+        }
+        if (item.status === "merging") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Items currently merging cannot be steered.",
+          });
+        }
         if (item.attention?.kind === "reviewer-edit-cancelled") {
           return yield* new VibeInvalidRequestError({
             detail: "Cancelled items cannot be steered. Retry the item first.",
+          });
+        }
+        if (item.attention?.kind === "reviewer-edited") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Items awaiting a checkout decision cannot be steered until you resume or cancel.",
           });
         }
         const now = yield* nowIso;
         const shouldQueueOnItem =
           item.status === "queued" ||
           item.workerThreadId === null ||
+          (item.status === "working" && item.promptSeq === 0 && item.promptMessageId === null) ||
           item.attention?.kind === "chat-deleted";
 
         if (shouldQueueOnItem) {

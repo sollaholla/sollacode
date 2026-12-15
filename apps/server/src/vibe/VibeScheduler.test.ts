@@ -17087,6 +17087,11 @@ describe("owner-attested criteria", () => {
 });
 
 describe("inline item steering (steerItem)", () => {
+  const advisorModel: ModelSelection = {
+    instanceId: ProviderInstanceId.make("advisor-provider"),
+    model: "advisor-deep",
+  };
+
   it.effect("delivers steering directly to an active worker thread as a user message", () => {
     const world = newWorld();
     return Effect.gen(function* () {
@@ -17227,7 +17232,7 @@ describe("inline item steering (steerItem)", () => {
   );
 
   it.effect(
-    "preserves queued steering notes for Advisor and Builder when Advisor is enabled",
+    "preserves queued steering notes for Advisor and queues steering added while Advisor is running",
     () => {
       const world = newWorld();
       return Effect.gen(function* () {
@@ -17235,7 +17240,7 @@ describe("inline item steering (steerItem)", () => {
         yield* boards.updateBoard({
           projectId,
           autoDequeue: false,
-          advisorModelSelection: { provider: "codex", model: "gpt-5.3-codex" },
+          advisorModelSelection: advisorModel,
         });
         const queued = yield* boards.createItem({
           projectId,
@@ -17252,12 +17257,108 @@ describe("inline item steering (steerItem)", () => {
         yield* scheduler.drain;
         yield* scheduler.drain;
 
+        const advising = yield* getItem(queued.itemId);
+        assert.strictEqual(advising.status, "working");
+        assert.ok(advising.workerThreadId);
+        assert.ok(advising.advisorThreadId && advising.advisorPromptMessageId);
+
         const advisorTurn = turnStarts(world).find((cmd) =>
           cmd.threadId.startsWith("vibe-advisor:"),
         );
         assert.ok(advisorTurn, "expected advisor to still run for a freshly steered queued item");
         assert.include(advisorTurn.message.text, "Steering instructions from the owner:");
         assert.include(advisorTurn.message.text, "- Keep the component small and well-tested.");
+
+        // Steering while the initial Advisor is still running must queue onto the item
+        // rather than dispatching a raw turn to the empty builder thread.
+        const workerTurnsBefore = turnStarts(world).filter(
+          (cmd) => cmd.threadId === advising.workerThreadId,
+        ).length;
+        assert.strictEqual(workerTurnsBefore, 0);
+
+        const midAdvisorSteer = yield* boards.steerItem({
+          itemId: queued.itemId,
+          message: "Also restore focus to the Steer button on submit.",
+        });
+        assert.strictEqual(midAdvisorSteer.delivery, "queued");
+        assert.isNull(midAdvisorSteer.threadId);
+        assert.strictEqual(
+          turnStarts(world).filter((cmd) => cmd.threadId === advising.workerThreadId).length,
+          0,
+        );
+
+        // When Advisor finishes, finishAdvisor folds latest.resumeNote (including both
+        // pre-start and mid-advisor steers) into the Builder's initial start prompt.
+        yield* settleTurn(world, {
+          threadId: advising.advisorThreadId,
+          messageId: advising.advisorPromptMessageId,
+          state: "completed",
+          reply: "Keep steering state in a dedicated hook.\n\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+
+        const builderTurn = turnStarts(world).find(
+          (cmd) => cmd.threadId === advising.workerThreadId,
+        );
+        assert.ok(builderTurn, "expected builder to receive its initial start prompt");
+        assert.include(
+          builderTurn.message.text,
+          "You are working one item from this project's Vibe board.",
+        );
+        assert.include(builderTurn.message.text, "Advisor guidance:");
+        assert.include(builderTurn.message.text, "Keep steering state in a dedicated hook.");
+        assert.include(builderTurn.message.text, "- Keep the component small and well-tested.");
+        assert.include(
+          builderTurn.message.text,
+          "- Also restore focus to the Steer button on submit.",
+        );
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "preserves queued steering notes when returning an active pre-prompt item to the queue",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          autoDequeue: false,
+          advisorModelSelection: advisorModel,
+        });
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Return while advising",
+          description: "Preserve queued steering.",
+        });
+        yield* boards.startItem(item.itemId);
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        // Steer while Advisor is running (queued on resumeNote), then return item to queue.
+        const queuedSteer = yield* boards.steerItem({
+          itemId: item.itemId,
+          message: "Preserve this steer across queue return.",
+        });
+        assert.strictEqual(queuedSteer.delivery, "queued");
+        yield* boards.moveItem({
+          itemId: item.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+
+        // Disable advisor and restart: Builder must still receive the preserved steering note.
+        yield* boards.updateBoard({ projectId, advisorModelSelection: null });
+        yield* boards.startItem(item.itemId);
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const builderPrompt = lastTurnStart(world);
+        assert.include(builderPrompt.message.text, "Steering instructions from the owner:");
+        assert.include(builderPrompt.message.text, "- Preserve this steer across queue return.");
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
@@ -17297,47 +17398,80 @@ describe("inline item steering (steerItem)", () => {
     },
   );
 
-  it.effect("rejects steering completed, cancelled, or missing-thread items cleanly", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      const boards = yield* setUp;
-      const store = yield* VibeStore;
-      const item = yield* startItem(world, "Finished ticket");
-      assert.ok(item.workerThreadId);
+  it.effect(
+    "rejects steering completed, release-staged, merging, checkout-paused, cancelled, or missing-thread items cleanly",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Finished ticket");
+        assert.ok(item.workerThreadId);
+        const record = Option.getOrThrow(yield* store.getItem(item.itemId));
 
-      // Missing worker thread when active -> clear error, no silent drop.
-      world.shells.delete(item.workerThreadId);
-      const missingErr = yield* Effect.flip(
-        boards.steerItem({ itemId: item.itemId, message: "Hello?" }),
-      );
-      assert.include(missingErr.message, "worker chat is no longer available");
+        // Staged in Release -> rejected so approved checkout isn't mutated.
+        yield* store.saveItem({ ...record, status: "ready-to-release" });
+        const stagedErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Tweak copy" }),
+        );
+        assert.include(stagedErr.message, "staged in Release cannot be steered");
 
-      // Completed item -> rejected.
-      const record = Option.getOrThrow(yield* store.getItem(item.itemId));
-      yield* store.saveItem({
-        ...record,
-        status: "done",
-        completedAt: "2026-12-14T11:00:00.000Z",
-      });
-      const doneErr = yield* Effect.flip(
-        boards.steerItem({ itemId: item.itemId, message: "Too late" }),
-      );
-      assert.include(doneErr.message, "Completed items cannot be steered");
+        // Actively merging -> rejected so builder doesn't race with merge/audit.
+        yield* store.saveItem({ ...record, status: "merging" });
+        const mergingErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Hold on" }),
+        );
+        assert.include(mergingErr.message, "currently merging cannot be steered");
 
-      // Cancelled item -> rejected.
-      yield* store.saveItem({
-        ...record,
-        status: "needs-you",
-        attention: {
-          kind: "reviewer-edit-cancelled",
-          message: "Attempt cancelled.",
-          at: "2026-12-14T11:05:00.000Z",
-        },
-      });
-      const cancelledErr = yield* Effect.flip(
-        boards.steerItem({ itemId: item.itemId, message: "Retry me" }),
-      );
-      assert.include(cancelledErr.message, "Cancelled items cannot be steered");
-    }).pipe(Effect.provide(makeLayer(world)));
-  });
+        // Frozen awaiting owner checkout decision -> rejected.
+        yield* store.saveItem({
+          ...record,
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edited",
+            message: "Checkout changed during review.",
+            at: "2026-12-14T11:02:00.000Z",
+          },
+        });
+        const checkoutPausedErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Keep going" }),
+        );
+        assert.include(checkoutPausedErr.message, "awaiting a checkout decision cannot be steered");
+
+        // Restore working state, then remove worker thread -> clear error, no silent drop.
+        yield* store.saveItem(record);
+        world.shells.delete(item.workerThreadId);
+        const missingErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Hello?" }),
+        );
+        assert.include(missingErr.message, "worker chat is no longer available");
+
+        // Completed item -> rejected.
+        yield* store.saveItem({
+          ...record,
+          status: "done",
+          completedAt: "2026-12-14T11:00:00.000Z",
+        });
+        const doneErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Too late" }),
+        );
+        assert.include(doneErr.message, "Completed items cannot be steered");
+
+        // Cancelled item -> rejected.
+        yield* store.saveItem({
+          ...record,
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edit-cancelled",
+            message: "Attempt cancelled.",
+            at: "2026-12-14T11:05:00.000Z",
+          },
+        });
+        const cancelledErr = yield* Effect.flip(
+          boards.steerItem({ itemId: item.itemId, message: "Retry me" }),
+        );
+        assert.include(cancelledErr.message, "Cancelled items cannot be steered");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

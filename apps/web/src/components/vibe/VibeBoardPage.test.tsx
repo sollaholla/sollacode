@@ -7881,10 +7881,20 @@ describe("VibeBoardPage", () => {
       title: "Done ticket",
       completedAt: "2026-12-14T11:00:00.000Z",
     };
+    const stagedItem: VibeItem = {
+      ...makeItem("item-staged", "ready-to-release"),
+      title: "Staged release ticket",
+      workerThreadId: "vibe-item:item-staged" as ThreadId,
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Merging ticket",
+      workerThreadId: "vibe-item:item-merging" as ThreadId,
+    };
 
     fixture.boardResult = AsyncResult.success(
       makeSnapshot({
-        items: [queuedItem, workingItem, doneItem],
+        items: [queuedItem, workingItem, doneItem, stagedItem, mergingItem],
       }),
     );
     fixture.steerItem
@@ -7902,10 +7912,12 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     await render();
     try {
-      // Completed items must not show a Steer button.
-      expect(
-        container.querySelector<HTMLButtonElement>('button[aria-label="Steer Done ticket"]'),
-      ).toBeNull();
+      // Completed, ready-to-release, and merging items must not show a Steer button.
+      for (const hiddenTitle of ["Done ticket", "Staged release ticket", "Merging ticket"]) {
+        expect(
+          container.querySelector<HTMLButtonElement>(`button[aria-label="Steer ${hiddenTitle}"]`),
+        ).toBeNull();
+      }
 
       // Steer an active working card inline without selecting/opening the detail panel.
       const workingSteerBtn = container.querySelector<HTMLButtonElement>(

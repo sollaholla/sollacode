@@ -29,9 +29,15 @@ export type VibeItemSteerHandler = (message: string) => Promise<VibeItemSteerOut
 
 const CONFIRMATION_TIMEOUT_MS = 3_500;
 
-/** Completed and cancelled items cannot be steered directly from the board. */
+/** Completed, merging, staged-for-release, cancelled, and checkout-paused items cannot be steered directly. */
 export function canSteerVibeItem(item: VibeItem): boolean {
-  return item.status !== "done" && item.attention?.kind !== "reviewer-edit-cancelled";
+  return (
+    item.status !== "done" &&
+    item.status !== "ready-to-release" &&
+    item.status !== "merging" &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "reviewer-edited"
+  );
 }
 
 /** True when a steering note will be saved on the item until its worker starts/resumes. */
@@ -39,6 +45,7 @@ export function vibeItemSteerWillQueue(item: VibeItem): boolean {
   return (
     item.status === "queued" ||
     item.workerThreadId === null ||
+    (item.status === "working" && item.advisorThreadId !== null && item.reviewRound === 0) ||
     item.attention?.kind === "chat-deleted"
   );
 }
@@ -195,18 +202,23 @@ export function useVibeItemSteer({
     }
 
     sendingRef.current = false;
-    setSending(false);
 
     if (!outcome.ok) {
-      setError(outcome.error || "Could not send steering instruction.");
+      flushSync(() => {
+        setSending(false);
+        setError(outcome.error || "Could not send steering instruction.");
+      });
       textareaRef.current?.focus();
       return;
     }
 
-    setDraftState("");
-    setError(null);
-    setOpen(false);
-    setConfirmation(outcome.delivery);
+    flushSync(() => {
+      setSending(false);
+      setDraftState("");
+      setError(null);
+      setOpen(false);
+      setConfirmation(outcome.delivery);
+    });
     triggerRef.current?.focus();
     confirmTimerRef.current = window.setTimeout(() => {
       confirmTimerRef.current = null;
