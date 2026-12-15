@@ -446,10 +446,10 @@ export function evidencePrompt(
   const hostLabel = hostFamily ? PLATFORM_LABELS[hostFamily] : hostPlatform;
   return [
     REVIEWER_POLICY,
-    "Independently verify every acceptance check on this revision within the background review limits, including on re-review. Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact reproduction steps, expected and observed results and a durable artifact path or log reference per criterion.",
-    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), kind (${reviewChoices.checkKind}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD and the checkout before and after testing.`,
-    "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count. Builder reports never count. Use source reviewer for your own checks.",
-    "Reading files, diffs, logs or captures is inspection. A reviewer report cannot prove execution. A criterion marked [requires execution] passes only with a runner receipt or an attested-ci receipt, both with kind execution. Without one mark it unavailable and grade below target.",
+    "Independently verify every acceptance check on this revision in your own disposable review worktree (which is deleted automatically when the review completes — never modify the Builder's worktree or the main checkout). Inspecting code, a queue acknowledgement, a mock or a builder report cannot prove a live workflow. Use status unavailable when required client or provider access is missing. Record exact commands/reproduction steps, expected and observed results, and a durable artifact path, commit SHA, or log reference per criterion.",
+    `Submit evidence.revision = ${reviewRevision(item, review)} and one evidence.checks entry per ID below. Use criterion (the listed ID, e.g. C1), source (${reviewChoices.source}), kind (${reviewChoices.checkKind}), status (${reviewChoices.status}), steps, result and artifact. Verify HEAD before testing.`,
+    "Run tests, linters, builds, scripts, or remote/SSH checks directly via your shell in your disposable review worktree (or use vibe_verification / vibe_ci_receipts if listed or required by the repository). Builder reports never count (source builder is rejected). Use source reviewer for your own checks.",
+    "Reading files, diffs, logs or captures is inspection (kind inspection). A criterion marked [requires execution] requires running the check yourself (source reviewer, kind execution, status passed with exact command in steps, observed output/counts in result, and commit or log path in artifact), a runner receipt (source runner, kind execution), or an attested-ci receipt. Without execution, mark it unavailable and grade below target.",
     "For licensed CI, use vibe_ci_receipts to list receipts, then inspect each by criterion. Only for a verified matching pass without blockers use source attested-ci, kind execution, status passed, suite steps, counts as result and digest as artifact.",
     ...ownerPromptLines(item),
     ...reviewCriteria(item).map(({ id, text, required }) =>
@@ -461,7 +461,7 @@ export function evidencePrompt(
     "When vibe_verification is enabled, run listed commands by commandId (or request checks directly with argv and the criteria they prove when ad-hoc verification is supported), reuse matching passed receipts, and cite each passing receipt as source runner, kind execution, with artifact receipt:<id>. A receipt counts only for the criteria its command is bound to: the owner's criteria for a listed command, or the criteria given with an argv run. Solla runs commands in an isolated checkout of the exact reviewed commit without touching the Builder's worktree; required runner commands block approval until one passed at this commit.",
     "Missing, stale, failed, skipped or unavailable verification or any below-target piece blocks approval. Submit a below-target grade with exact retest instructions if blocked. Never claim a check you could not perform.",
     `When a criterion's only gap is attested proof that could not be produced here, mark its check unavailable and write the finding as \`${VERIFICATION_ONLY_TAG} C<n>: …\` followed by retest steps. Anything wrong in the work itself, including bugs in runner, CI or receipt code, stays a plain [Blocker] or [Major].`,
-    `Cross-platform veto (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every runnable local vibe_verification check green (at least one passed local runner receipt when vibe_verification is available), and an execution criterion genuinely requires a different OS than this host (${hostLabel}) with no cross-platform runner, remote SSH host, or attested CI available, you may waive only that cross-platform criterion with source reviewer, kind inspection, status waived (explaining in steps and result why cross-platform execution is unavailable and citing the local runner receipts or static proof in artifact) and pass the review instead of blocking.`,
+    `Cross-platform veto (last resort): if all code checks pass at or above target grade with zero code defects, zero failed checks, and every runnable local check green, and an execution criterion genuinely requires a different OS than this host (${hostLabel}) with no reachable SSH host, cross-platform runner, or attested CI available, you may waive only that cross-platform criterion with source reviewer, kind inspection, status waived (explaining in steps and result why cross-platform execution is unavailable and citing the local verification results in artifact) and pass the review instead of blocking.`,
   ].join("\n");
 }
 
@@ -557,10 +557,6 @@ export function reviewBlockers(
         );
       } else if (hasFailedChecks) {
         issues.push(`${check.criterion} cannot be waived while another check failed`);
-      } else if (runner.available === true && runner.provenReceipts.size === 0) {
-        issues.push(
-          `${check.criterion} cannot be waived before running available local checks via vibe_verification`,
-        );
       } else if (missing(check.steps) || missing(check.result) || missing(check.artifact)) {
         issues.push(
           `${check.criterion} cross-platform waiver must document why execution is unavailable and cite local proof in steps, result and artifact`,
@@ -612,17 +608,11 @@ export function reviewBlockers(
       }
       if (check.kind !== "execution") block("requires kind execution for attested CI");
     } else if (criterion.required === "execution") {
-      const reported =
-        check.kind === "execution"
-          ? "reviewer-reported execution is unverified"
-          : "inspection alone is insufficient";
-      issues.push(
-        `${criterion.id} requires Solla-attested execution for runtime proof (${reported})`,
-      );
-    } else if (check.kind === "execution") {
-      issues.push(
-        `${criterion.id} reports unverified execution. Provide an independent inspection`,
-      );
+      if (check.source !== "reviewer" || check.kind !== "execution") {
+        issues.push(
+          `${criterion.id} requires independent execution proof (inspection alone is insufficient)`,
+        );
+      }
     }
     if (
       (check.source !== "reviewer" && check.source !== "attested-ci") ||

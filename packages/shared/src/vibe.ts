@@ -43,7 +43,9 @@ export function vibeCheckLabel(
         ? "Execution (attested)"
         : check.source === "runner"
           ? "Execution (runner receipt cited)"
-          : "Execution (unverified)"
+          : check.source === "reviewer"
+            ? "Execution (reviewer)"
+            : "Execution (unverified)"
       : check.kind === "inspection"
         ? "Inspection"
         : "Unspecified (legacy)";

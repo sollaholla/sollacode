@@ -106,9 +106,7 @@ describe("review evidence", () => {
     expect(prompt).toContain(check.status.literals.join("|"));
     expect(prompt).toContain("Use status unavailable");
     expect(prompt).toContain("reviewer|builder|runner|attested-ci");
-    expect(prompt).toContain(
-      "Only passed reviewer checks, runner checks citing a receipt Solla proved for this commit, or verified, eligible attested-ci passes count",
-    );
+    expect(prompt).toContain("Run tests, linters, builds, scripts, or remote/SSH checks directly");
     expect(prompt).toContain("Builder reports never count");
     expect(prompt).toContain("vibe_ci_receipts to list receipts, then inspect each by criterion");
     expect(prompt).toContain("suite steps, counts as result and digest as artifact");
@@ -376,8 +374,8 @@ describe("runner evidence", () => {
         expect(issues).toEqual(["C2 requires kind execution for a runner receipt"]);
     for (const issues of run("execution", nothingProven))
       expect(issues).toEqual(["C2 cites no runner receipt that passed at this commit (passed)"]);
-    // A reviewer cannot borrow a proven receipt by describing it.
-    const claimed = reviewBlockers(
+    // A builder report cannot satisfy execution proof, even when citing a proven receipt.
+    const builderClaimed = reviewBlockers(
       two,
       {
         ...round,
@@ -387,7 +385,7 @@ describe("runner evidence", () => {
             reviewerCheck,
             {
               ...runnerCheck,
-              source: "reviewer",
+              source: "builder",
               kind: "execution",
               steps: `Ran unit tests, see receipt:${receiptId}`,
             },
@@ -396,7 +394,7 @@ describe("runner evidence", () => {
       },
       proven,
     );
-    expect(claimed.join()).toContain("C2 requires Solla-attested execution");
+    expect(builderClaimed.join()).toContain("C2 requires independent execution proof");
   });
 
   describe("criterion binding", () => {
@@ -561,9 +559,9 @@ describe("runtime evidence", () => {
       };
       const issues = validate(brief, { ...round, status: "passed", evidence });
       if (allowed) expect(issues).toEqual([]);
-      else expect(issues.join()).toContain("C1 requires Solla-attested execution");
+      else expect(issues.join()).toContain("C1 requires independent execution proof");
     });
-    it.each(["inspection", "execution", undefined] as const)(
+    it.each(["inspection", undefined] as const)(
       `${validate.name} rejects %s for behavior in either order`,
       (kind) => {
         for (const reverse of [false, true]) {
@@ -586,12 +584,38 @@ describe("runtime evidence", () => {
               evidence: { revision: reviewRevision(brief, round), checks: order },
             });
             expect(issues).toHaveLength(1);
-            expect(issues[0]).toContain(runtime + " requires Solla-attested execution");
-            expect(issues[0]).toContain(kind === "execution" ? "unverified" : "inspection alone");
+            expect(issues[0]).toContain(runtime + " requires independent execution proof");
+            expect(issues[0]).toContain("inspection alone");
           }
         }
       },
     );
+    it(`${validate.name} accepts independent reviewer execution proof for runtime behavior`, () => {
+      const brief = {
+        title: "Drafts",
+        description:
+          "## Acceptance\n- [inspection] Compare the diff\n- A saved draft survives a power cycle",
+      };
+      const reported = [
+        { ...checks[0]!, kind: "inspection" as const },
+        {
+          ...checks[1]!,
+          source: "reviewer" as const,
+          kind: "execution" as const,
+          status: "passed" as const,
+          steps: "Ran `vp test run apps/web/src/drafts.test.ts` in disposable review worktree",
+          result: "5/5 tests passed",
+          artifact: "commit:abc",
+        },
+      ];
+      expect(
+        validate(brief, {
+          ...round,
+          status: "passed",
+          evidence: { revision: reviewRevision(brief, round), checks: reported },
+        }),
+      ).toEqual([]);
+    });
     it.each([
       "Update the README",
       "The README explains latency",
@@ -622,8 +646,8 @@ describe("runtime evidence", () => {
         validate(brief, {
           ...review,
           evidence: { ...review.evidence, checks: [{ ...checks[0]!, kind: "execution" }] },
-        }).join(" "),
-      ).toContain("unverified");
+        }),
+      ).toEqual([]);
     });
   }
   it("keeps unscoped edits with a non-document target at execution", () => {
@@ -1319,26 +1343,11 @@ describe("cross-platform reviewer verification veto", () => {
     }
   });
 
-  it("enforces local runner receipts, no attested CI, no failures, no code defects, and reviewer source", () => {
+  it("enforces no attested CI, no failures, no code defects, and reviewer source for cross-platform waivers", () => {
     const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
       error: "unsupported: attested CI requires a Linux server",
     });
     try {
-      // Runner is available on host, but reviewer ran zero local checks
-      const emptyRunner: RunnerGate = {
-        available: true,
-        blockers: [],
-        provenReceipts: new Map(),
-      };
-      expect(
-        reviewBlockers(
-          allWinItem,
-          makeReview(allWinItem, [waivedCheck("C1"), waivedCheck("C2")]),
-          emptyRunner,
-          "darwin",
-        ).join(" "),
-      ).toContain("before running available local checks");
-
       // Builder cannot waive
       expect(
         reviewBlockers(
@@ -1374,7 +1383,7 @@ describe("cross-platform reviewer verification veto", () => {
         reviewBlockers(
           winItem,
           makeReview(winItem, [runnerPassCheck("C1"), waivedCheck("C2")], {
-            grades: [{ discipline: "Engineering", grade: "A", findings: "[Major] Fix race" }],
+            grades: [{ discipline: "Engineering", grade: "A+", findings: "[Major] Fix race" }],
           }),
           localRunner,
           "darwin",

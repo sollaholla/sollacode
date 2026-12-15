@@ -1,4 +1,3 @@
-import { isVibeReviewThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -178,14 +177,11 @@ export function makeTurnPromptRecovery(
     }
 
     if (!turn.textReceived && turn.lastPermissionError !== null) {
-      const reviewerHint = isVibeReviewThreadId(context.session.threadId)
-        ? "Use the Solla MCP reviewer tools (such as vibe_verification) or read-only git commands instead."
-        : "Switch this thread to Full Access to allow unsandboxed commands.";
       yield* settleTurn(context, turn, {
         kind: "failed",
         failure: error(
           "run",
-          `Antigravity stopped because a command was blocked by permissions (${turn.lastPermissionError}). ${reviewerHint}`,
+          `Antigravity stopped because a command was blocked by permissions (${turn.lastPermissionError}). Switch this thread to Full Access to allow unsandboxed commands.`,
         ),
       });
       return;

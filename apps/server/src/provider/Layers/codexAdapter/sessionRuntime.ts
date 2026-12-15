@@ -64,8 +64,6 @@ export interface CodexAdapterLiveOptions {
   >;
   readonly nativeEventLogPath?: string;
   readonly nativeEventLogger?: EventNdjsonLogger;
-  /** Overrides where Codex reviews run; tests use a private directory. */
-  readonly reviewWorkingDirectory?: string;
 }
 
 export interface CodexAdapterSessionContext {

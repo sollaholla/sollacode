@@ -9,7 +9,7 @@ import {
   type Options as ClaudeQueryOptions,
   type PermissionMode,
 } from "@anthropic-ai/claude-agent-sdk";
-import { reviewerTools, REVIEWER_POLICY } from "../../../../vibe/reviewerPolicy.ts";
+import { REVIEWER_POLICY } from "../../../../vibe/reviewerPolicy.ts";
 import {
   isVibeReviewThreadId,
   type ProviderSessionStartInput,
@@ -386,32 +386,6 @@ const startClaudeSessionProxies = Effect.fn("startClaudeSessionProxies")(functio
   };
 });
 
-const reviewerReadTools = ["Read", "Glob", "Grep"];
-const reviewerMcpTools = reviewerTools.map((tool) => "mcp__t3-code__" + tool);
-const reviewerHooks: ClaudeQueryOptions["hooks"] = {
-  PreToolUse: [
-    {
-      hooks: [
-        async (event) => {
-          if (
-            event.hook_event_name === "PreToolUse" &&
-            (reviewerReadTools.includes(event.tool_name) ||
-              reviewerMcpTools.includes(event.tool_name))
-          )
-            return {};
-          return {
-            hookSpecificOutput: {
-              hookEventName: "PreToolUse",
-              permissionDecision: "deny",
-              permissionDecisionReason: REVIEWER_POLICY,
-            },
-          };
-        },
-      ],
-    },
-  ],
-};
-
 export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(function* (launch: {
   readonly runtime: Pick<
     ClaudeAdapterRuntime,
@@ -485,7 +459,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     });
   }
   const reviewer = isVibeReviewThreadId(threadId);
-  const extraArgs = reviewer ? {} : parseCliArgs(claudeSettings.launchArgs).flags;
+  const extraArgs = parseCliArgs(claudeSettings.launchArgs).flags;
   const modelSelection =
     input.modelSelection?.instanceId === boundInstanceId ? input.modelSelection : undefined;
   const caps = modelCapabilities(modelSelection?.model);
@@ -538,7 +512,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
     auto: "auto",
     "full-access": "bypassPermissions",
   };
-  const permissionMode = reviewer ? "dontAsk" : runtimeModeToPermission[input.runtimeMode];
+  const permissionMode = runtimeModeToPermission[input.runtimeMode];
   const settings = {
     ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
@@ -617,15 +591,7 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
       preset: "claude_code",
       ...(systemPromptAppend.length > 0 ? { append: systemPromptAppend } : {}),
     },
-    settingSources: reviewer ? [] : [...CLAUDE_SETTING_SOURCES],
-    ...(reviewer
-      ? {
-          strictMcpConfig: true,
-          tools: reviewerReadTools,
-          allowedTools: reviewerMcpTools,
-          hooks: reviewerHooks,
-        }
-      : {}),
+    settingSources: [...CLAUDE_SETTING_SOURCES],
     // `ultracode` is a Claude Code setting, not an API effort level. It is
     // normalized to `xhigh` above and paired with `settings.ultracode`.
     ...(effectiveEffort

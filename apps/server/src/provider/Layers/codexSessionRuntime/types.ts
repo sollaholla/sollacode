@@ -87,15 +87,6 @@ export interface CodexSessionRuntimeOptions {
   readonly launchArgs?: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly cwd: string;
-  /**
-   * Directory Codex itself runs in and resolves project configuration from.
-   * Defaults to `cwd`, which is still reported as the session directory.
-   */
-  readonly codexCwd?: string;
-  /** Models a review session may run: the slugs of its reviewer model catalog. */
-  readonly reviewerModels?: ReadonlyArray<string>;
-  /** Whether the reviewer catalog file still holds what Solla wrote. */
-  readonly reviewerCatalogIntact?: () => boolean;
   readonly runtimeMode: RuntimeMode;
   readonly model?: string;
   readonly serviceTier?: CodexServiceTier | undefined;
@@ -221,13 +212,7 @@ export class CodexSessionRuntimeThreadIdMissingError extends Schema.TaggedErrorC
   }
 }
 
-export class ReviewerIsolationError extends Schema.TaggedErrorClass<ReviewerIsolationError>()(
-  "ReviewerIsolationError",
-  { message: Schema.String },
-) {}
-
 export type CodexSessionRuntimeError =
-  | ReviewerIsolationError
   | CodexErrors.CodexAppServerError
   | CodexSessionRuntimePendingApprovalNotFoundError
   | CodexSessionRuntimePendingUserInputNotFoundError
@@ -266,12 +251,6 @@ export type CodexServerNotification = {
 }[CodexRpc.ServerNotificationMethod];
 
 export interface CodexSessionRuntimeState {
-  readonly reviewerLogin:
-    | ((
-        client: CodexClient.CodexAppServerClient["Service"],
-        reportedHome: string,
-      ) => Effect.Effect<void, ReviewerIsolationError>)
-    | undefined;
   readonly options: CodexSessionRuntimeOptions;
   readonly runtimeScope: Scope.Scope;
   readonly child: ChildProcessSpawner.ChildProcessHandle;

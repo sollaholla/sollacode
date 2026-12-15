@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 
-import { REVIEWER_POLICY, reviewerProviderError } from "../../../vibe/reviewerPolicy.ts";
+import { REVIEWER_POLICY } from "../../../vibe/reviewerPolicy.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../../browserControlPolicy.ts";
 import { ServerConfig } from "../../../config.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
@@ -243,16 +243,6 @@ export function makeProviderTurnDispatch(
                   method: input.liveSteerTarget === undefined ? "session/prompt" : "turn/steer",
                   detail: `Provider binding changed before native dispatch for thread '${input.threadId}'.`,
                 });
-              }
-              const blocker = reviewerProviderError(input.threadId, adapter.provider);
-              if (
-                blocker ||
-                (reviewer && bindingBeforeNativeDispatch.runtimeMode !== "approval-required")
-              ) {
-                return yield* toValidationError(
-                  "ProviderService.sendTurn",
-                  blocker ?? "Restart this reviewer with background-only permissions.",
-                );
               }
               // A SessionNotFound result is known not to have crossed the native
               // admission boundary. Recovery creates a new attempt, so rerun the

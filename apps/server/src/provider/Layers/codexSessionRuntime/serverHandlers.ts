@@ -1,6 +1,5 @@
 import {
   ApprovalRequestId,
-  isVibeReviewThreadId,
   type ProviderApprovalDecision,
   ProviderItemId,
   type ProviderRequestKind,
@@ -24,7 +23,6 @@ import {
   codexBackgroundImageViewEvent,
   hydrateCodexBackgroundTaskMetadata,
 } from "./backgroundTasks.ts";
-import { isReviewerToolApproval } from "./reviewerIsolation.ts";
 import {
   isMcpToolApproval,
   mcpFormElicitationContent,
@@ -285,12 +283,10 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
     );
 
     // The runtime mode is fixed for a session: changing it restarts the session.
-    const reviewer = isVibeReviewThreadId(options.threadId);
     const acceptsEveryRequest = options.runtimeMode === "full-access";
 
     yield* client.handleServerRequest("item/commandExecution/requestApproval", (payload) =>
       Effect.gen(function* () {
-        if (reviewer) return { decision: "decline" as const };
         if (acceptsEveryRequest) {
           return {
             decision: "accept",
@@ -352,7 +348,6 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("item/fileChange/requestApproval", (payload) =>
       Effect.gen(function* () {
-        if (reviewer) return { decision: "decline" as const };
         if (acceptsEveryRequest) {
           return {
             decision: "accept",
@@ -416,9 +411,6 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("item/tool/requestUserInput", (payload) =>
       Effect.gen(function* () {
-        // A background review never reaches the person: it gets no answers.
-        if (reviewer)
-          return { answers: {} } satisfies EffectCodexSchema.ToolRequestUserInputResponse;
         const requestId = ApprovalRequestId.make(yield* randomUUIDv4("user-input-request"));
         const turnId = TurnId.make(payload.turnId);
         const itemId = ProviderItemId.make(payload.itemId);
@@ -469,17 +461,12 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
 
     yield* client.handleServerRequest("mcpServer/elicitation/request", (payload) =>
       Effect.gen(function* () {
-        if (
-          reviewer
-            ? isReviewerToolApproval(payload)
-            : acceptsEveryRequest && isMcpToolApproval(payload)
-        ) {
+        if (acceptsEveryRequest && isMcpToolApproval(payload)) {
           return {
             action: "accept" as const,
             content: {},
           } satisfies EffectCodexSchema.McpServerElicitationRequestResponse;
         }
-        if (reviewer) return { action: "decline" as const };
         const questions = mcpFormElicitationQuestions(payload);
         if (!questions) {
           return {
@@ -570,38 +557,35 @@ export const registerCodexSessionHandlers = (state: CodexSessionRuntimeState) =>
       Effect.forkIn(runtimeScope),
     );
 
-    // Reviewer diagnostics are fixed reasons. Raw stderr can contain config or credentials.
     const stderrRemainderRef = yield* Ref.make("");
     yield* child.stderr.pipe(
       Stream.decodeText(),
       Stream.runForEach((chunk) =>
-        reviewer
-          ? Effect.void
-          : Ref.modify(stderrRemainderRef, (current) => {
-              const combined = current + chunk;
-              const lines = combined.split("\n");
-              const remainder = lines.pop() ?? "";
-              return [lines.map((line) => line.replace(/\r$/, "")), remainder] as const;
-            }).pipe(
-              Effect.flatMap((lines) =>
-                Effect.forEach(
-                  lines,
-                  (line) => {
-                    const classified = classifyCodexStderrLine(line);
-                    if (!classified) {
-                      return Effect.void;
-                    }
-                    return emitEvent({
-                      kind: "notification",
-                      threadId: options.threadId,
-                      method: "process/stderr",
-                      message: classified.message,
-                    });
-                  },
-                  { discard: true },
-                ),
-              ),
+        Ref.modify(stderrRemainderRef, (current) => {
+          const combined = current + chunk;
+          const lines = combined.split("\n");
+          const remainder = lines.pop() ?? "";
+          return [lines.map((line) => line.replace(/\r$/, "")), remainder] as const;
+        }).pipe(
+          Effect.flatMap((lines) =>
+            Effect.forEach(
+              lines,
+              (line) => {
+                const classified = classifyCodexStderrLine(line);
+                if (!classified) {
+                  return Effect.void;
+                }
+                return emitEvent({
+                  kind: "notification",
+                  threadId: options.threadId,
+                  method: "process/stderr",
+                  message: classified.message,
+                });
+              },
+              { discard: true },
             ),
+          ),
+        ),
       ),
       Effect.forkIn(runtimeScope),
     );
