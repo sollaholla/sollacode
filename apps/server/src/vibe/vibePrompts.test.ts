@@ -81,6 +81,22 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     expect(prompt).toContain("Stop any dev servers or background watchers");
   });
 
+  it("instructs Builders to use vibe_merge_wait instead of asking the user when waiting on a sibling ticket to merge", () => {
+    for (const prompt of [
+      vibeWorkerStartPrompt(sampleItem),
+      vibeWorkerRevisionPrompt({
+        item: sampleItem,
+        grades: [{ discipline: "Programming", grade: "B", findings: "[Major] Fix." }],
+        summary: "Fix.",
+      }),
+      vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
+    ]) {
+      expect(prompt).toContain("vibe_merge_wait");
+      expect(prompt).toContain("do NOT ask the user");
+      expect(prompt).toContain("AGENT_STOP");
+    }
+  });
+
   it("adds a root-cause stall warning when grades fail to improve across rounds", () => {
     const prompt = vibeWorkerRevisionPrompt({
       item: sampleItem,

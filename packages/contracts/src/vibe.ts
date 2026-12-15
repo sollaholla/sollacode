@@ -42,6 +42,7 @@ export const VIBE_MAX_ALLOWED_TAGS = 24;
 export const VIBE_HOST_RESOURCE_NAME_MAX_LENGTH = 64;
 export const VIBE_MAX_HOST_RESOURCES = 16;
 export const VIBE_MAX_HOST_RESOURCE_CAPACITY = 32;
+export const VIBE_MERGE_WAIT_REASON_MAX_LENGTH = 500;
 export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
 export const VIBE_MAX_DEPLOY_WORKFLOW_FILES = 16;
 export const VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH = 512;
@@ -161,6 +162,38 @@ export const VibeItemResourceWait = Schema.Struct({
   grantedAt: Schema.NullOr(IsoDateTime),
 });
 export type VibeItemResourceWait = typeof VibeItemResourceWait.Type;
+
+export const VibeItemMergeWaitState = Schema.Literals(["waiting", "ready"]);
+export type VibeItemMergeWaitState = typeof VibeItemMergeWaitState.Type;
+
+export const VibeItemMergeWaitResolution = Schema.Literals([
+  "merged",
+  "done",
+  "deleted",
+  "cancelled",
+  "cleared",
+]);
+export type VibeItemMergeWaitResolution = typeof VibeItemMergeWaitResolution.Type;
+
+export const VibeItemMergeWait = Schema.Struct({
+  /** Sibling item on the same board whose merge this item is waiting on. */
+  targetItemId: VibeItemId,
+  /** Current title of the target item (or snapshot title if the target was removed). */
+  targetItemTitle: Schema.String.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH)),
+  /** Optional short explanation of why this item needs the target item merged first. */
+  reason: Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_MERGE_WAIT_REASON_MAX_LENGTH))),
+  /** `waiting` until target merges/cancels/deletes or owner clears; `ready` while awaiting next free slot. */
+  state: VibeItemMergeWaitState,
+  /** How the wait became `ready`, or `null` while still waiting. */
+  resolution: Schema.optionalKey(Schema.NullOr(VibeItemMergeWaitResolution)),
+  /** Target item's landed commit SHA when unblocked by a merge. */
+  mergedCommit: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  /** Target branch the dependency merged into, when known. */
+  mergedBranch: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  requestedAt: IsoDateTime,
+  readyAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItemMergeWait = typeof VibeItemMergeWait.Type;
 
 export const VibeResourceLeaseEntry = Schema.Struct({
   leaseId: VibeResourceLeaseId,
@@ -282,6 +315,7 @@ export const VibeItemStatus = Schema.Literals([
   "queued",
   "working",
   "waiting-resource",
+  "waiting-merge",
   "reviewing",
   "ready-to-release",
   "merging",
@@ -484,6 +518,8 @@ export const VibeItem = Schema.Struct({
   submittedSummary: Schema.NullOr(Schema.String),
   /** Live wait/grant status while `status === "waiting-resource"`. */
   resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
+  /** Live wait/ready status while `status === "waiting-merge"`. */
+  mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
   /** Set once the user approves the item for release (or auto-release approves it). */
@@ -872,6 +908,7 @@ export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
   working: NonNegativeInt,
   waitingResource: Schema.optionalKey(NonNegativeInt),
+  waitingMerge: Schema.optionalKey(NonNegativeInt),
   reviewing: NonNegativeInt,
   /** Items in Done that still hold an agent slot. */
   merging: Schema.optionalKey(NonNegativeInt),

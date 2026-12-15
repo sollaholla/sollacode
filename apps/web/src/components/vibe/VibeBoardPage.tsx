@@ -72,6 +72,7 @@ import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/proje
 import {
   canAcceptVibeItem,
   describeVibeAcceptOutcome,
+  formatVibeMergeWaitLabel,
   formatVibePriorityBlockerRefusal,
   formatVibeResourceWaitLabel,
   getVibeItemAcceptIneligibilityReason,
@@ -111,6 +112,7 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
+  GitMergeIcon,
   GripVerticalIcon,
   HammerIcon,
   InboxIcon,
@@ -1060,6 +1062,8 @@ function VibeItemCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onClearMergeWait,
+  clearMergeWaitDisabled,
   onSteer,
   dragHandleProps,
   dragHandleLabel,
@@ -1084,6 +1088,8 @@ function VibeItemCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onClearMergeWait?: (() => void) | undefined;
+  readonly clearMergeWaitDisabled?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
@@ -1107,7 +1113,8 @@ function VibeItemCard({
   const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
   const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
   const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
-  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop || steer.eligible);
+  const hasQuickAction =
+    !isOverlay && Boolean(hasSwapMenu || onStart || onClearMergeWait || onStop || steer.eligible);
   const hasWorkflowChats =
     !isOverlay && Boolean(environmentId && workflowChats && workflowChats.chats.length > 0);
   const hasFooterRow = hasQuickAction || hasWorkflowChats;
@@ -1128,6 +1135,19 @@ function VibeItemCard({
             className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
           >
             <span className="truncate">{formatVibeResourceWaitLabel(item.resourceWait)}</span>
+          </span>
+        ) : item.status === "waiting-merge" ? (
+          <span
+            data-testid={`vibe-item-merge-wait-${item.itemId}`}
+            title={
+              item.mergeWait?.reason
+                ? `${formatVibeMergeWaitLabel(item.mergeWait)} — ${item.mergeWait.reason}`
+                : formatVibeMergeWaitLabel(item.mergeWait)
+            }
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
+          >
+            <GitMergeIcon className="size-2.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{formatVibeMergeWaitLabel(item.mergeWait)}</span>
           </span>
         ) : item.mergePriority && item.status !== "done" ? (
           <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
@@ -1393,6 +1413,25 @@ function VibeItemCard({
           {hasQuickAction ? (
             <div className="ml-auto flex shrink-0 items-center gap-1">
               <VibeItemSteerTrigger item={item} steer={steer} variant="card" />
+              {onClearMergeWait ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid={`vibe-item-clear-merge-wait-${item.itemId}`}
+                  aria-label={`Clear merge wait and resume ${item.title}`}
+                  disabled={clearMergeWaitDisabled}
+                  title="Clear merge wait and resume on the next free slot"
+                  className="h-6 shrink-0 border-amber-500/45 bg-amber-500/10 px-2 text-[11px] text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onClearMergeWait();
+                  }}
+                >
+                  <PlayIcon className="size-2.5" aria-hidden="true" />
+                  Resume
+                </Button>
+              ) : null}
               {hasSwapMenu ? (
                 <Menu>
                   <MenuTrigger
@@ -1579,6 +1618,8 @@ function DraggableActiveCard({
   onStop,
   stopDisabled,
   stopTooltip,
+  onClearMergeWait,
+  clearMergeWaitDisabled,
   onSteer,
   mobileActions,
 }: {
@@ -1594,11 +1635,16 @@ function DraggableActiveCard({
   readonly onStop?: (() => void) | undefined;
   readonly stopDisabled?: boolean | undefined;
   readonly stopTooltip?: string | undefined;
+  readonly onClearMergeWait?: (() => void) | undefined;
+  readonly clearMergeWaitDisabled?: boolean | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const isActiveStatus =
-    item.status === "working" || item.status === "reviewing" || item.status === "waiting-resource";
+    item.status === "working" ||
+    item.status === "reviewing" ||
+    item.status === "waiting-resource" ||
+    item.status === "waiting-merge";
   const canDrag = isActiveStatus || (item.status === "needs-you" && canAcceptToDone);
   const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -1629,6 +1675,8 @@ function DraggableActiveCard({
         onStop={onStop}
         stopDisabled={stopDisabled}
         stopTooltip={stopTooltip}
+        onClearMergeWait={onClearMergeWait}
+        clearMergeWaitDisabled={clearMergeWaitDisabled}
         onSteer={onSteer}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={dragHandleLabel}
@@ -1849,6 +1897,7 @@ export function VibeBoardPage({
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const clearMergeWait = useAtomCommand(vibeEnvironment.clearMergeWait, { reportFailure: false });
   const steerItem = useAtomCommand(vibeEnvironment.steerItem, { reportFailure: false });
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
@@ -2628,7 +2677,8 @@ export function VibeBoardPage({
   const draggingActiveItem =
     draggingItem?.status === "working" ||
     draggingItem?.status === "reviewing" ||
-    draggingItem?.status === "waiting-resource";
+    draggingItem?.status === "waiting-resource" ||
+    draggingItem?.status === "waiting-merge";
   const draggingAcceptableItem = draggingItem !== null && canAcceptBoardItem(draggingItem);
 
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
@@ -3718,6 +3768,33 @@ export function VibeBoardPage({
     });
   }
 
+  async function handleClearMergeWait(item: VibeItem) {
+    if (pendingItemIds.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await clearMergeWait({
+        environmentId,
+        input: { itemId: item.itemId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not resume "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+        return;
+      }
+      toastManager.add({
+        type: "success",
+        title: `Cleared merge wait on "${item.title}"`,
+        description: "Resuming on the next free slot ahead of queued items.",
+      });
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
   async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
     if (pendingItemIds.has(item.itemId)) return;
     const shouldPauseAuto = autoDequeue;
@@ -3786,11 +3863,12 @@ export function VibeBoardPage({
       return;
     }
 
-    // Moving an active item (in-progress, waiting-resource, or in-review) back to the Queue
+    // Moving an active item (in-progress, waiting-resource, waiting-merge, or in-review) back to the Queue
     if (
       activeItem.status === "working" ||
       activeItem.status === "reviewing" ||
-      activeItem.status === "waiting-resource"
+      activeItem.status === "waiting-resource" ||
+      activeItem.status === "waiting-merge"
     ) {
       if (overId === QUEUE_DROPPABLE_ID) {
         void handleStopActiveItem(activeItem, null);
@@ -6232,6 +6310,8 @@ export function VibeBoardPage({
                   >
                     {columns.inProgress.map((item) => {
                       const acceptEligible = canAcceptBoardItem(item);
+                      const canClearWait =
+                        item.status === "waiting-merge" && item.mergeWait?.state !== "ready";
                       return (
                         <DraggableActiveCard
                           key={item.itemId}
@@ -6248,6 +6328,10 @@ export function VibeBoardPage({
                           selected={selectedItemId === item.itemId}
                           canAcceptToDone={acceptEligible}
                           onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                          onClearMergeWait={
+                            canClearWait ? () => void handleClearMergeWait(item) : undefined
+                          }
+                          clearMergeWaitDisabled={pendingItemIds.has(item.itemId)}
                           onStop={() => void handleStopActiveItem(item)}
                           stopDisabled={pendingItemIds.has(item.itemId)}
                           stopTooltip={
@@ -6257,6 +6341,17 @@ export function VibeBoardPage({
                           }
                           onSteer={(message) => handleSteerItem(item, message)}
                           mobileActions={[
+                            ...(canClearWait
+                              ? [
+                                  {
+                                    id: "clear-merge-wait",
+                                    label: "Clear merge wait & resume",
+                                    icon: <PlayIcon className="size-4" />,
+                                    disabled: pendingItemIds.has(item.itemId),
+                                    onSelect: () => void handleClearMergeWait(item),
+                                  },
+                                ]
+                              : []),
                             {
                               id: "return-queue",
                               label: "Stop & return to queue",

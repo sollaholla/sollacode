@@ -58,6 +58,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_terminals",
   "vibe_board",
   "vibe_ci_receipts",
+  "vibe_merge_wait",
   "vibe_report_progress",
   "vibe_resource_lease",
   "vibe_submit_deploy_result",
@@ -918,6 +919,8 @@ export function describeSollaToolCall(
           return described("task", "Acknowledged a release deploy failure");
         case "revoke_resource_lease":
           return described("task", "Revoked a host resource lease");
+        case "clear_merge_wait":
+          return described("task", "Cleared a merge wait");
         case "check_verification_config":
           return described("task", "Checked the verification runner settings");
         default:
@@ -928,6 +931,18 @@ export function describeSollaToolCall(
       return described("task", "Inspected attested CI receipts");
     case "vibe_report_progress":
       return described("task", "Noted progress on the board", text(args, "note"));
+    case "vibe_merge_wait": {
+      const waitAction = text(args, "action");
+      const targetItemId = text(args, "itemId");
+      const reason = text(args, "reason");
+      if (waitAction === "wait") {
+        return described("task", "Waiting on another item to merge", reason ?? targetItemId);
+      }
+      if (waitAction === "clear") {
+        return described("task", "Cleared merge wait");
+      }
+      return described("task", "Checked merge wait status");
+    }
     case "vibe_resource_lease": {
       const leaseAction = text(args, "action");
       const resource = text(args, "resource");

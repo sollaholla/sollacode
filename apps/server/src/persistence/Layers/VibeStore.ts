@@ -32,6 +32,8 @@ import {
   VibeHostResourceConfig,
   VibeHostResourceName,
   VibeItemId,
+  type VibeItemMergeWaitResolution,
+  type VibeItemMergeWaitState,
   VibeItemPriority,
   VibeItemStatus,
   VibeItemType,
@@ -70,6 +72,7 @@ import {
   VibeStoredDeployStatus,
   VibeWorkspaceSettings,
   type VibeStoredBoard,
+  type VibeMergeWaitRow,
   type VibeProcessSessionInfo,
   type VibeResourceLeaseRow,
   VibeStore,
@@ -3720,6 +3723,348 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
       `.pipe(
           Effect.map((rows) => rows.length > 0),
           Effect.mapError(mapStoreError("VibeStore.hasUninspectedPreviousEpochLeaseSessions")),
+        ),
+      listMergeWaits: (projectId) =>
+        (projectId === undefined
+          ? sql<{
+              readonly seq: number;
+              readonly projectId: string;
+              readonly itemId: string;
+              readonly targetItemId: string;
+              readonly targetItemTitle: string;
+              readonly reason: string | null;
+              readonly state: VibeItemMergeWaitState;
+              readonly resolution: VibeItemMergeWaitResolution | null;
+              readonly mergedCommit: string | null;
+              readonly mergedBranch: string | null;
+              readonly requestedAt: string;
+              readonly readyAt: string | null;
+            }>`
+            SELECT
+              seq,
+              project_id AS "projectId",
+              item_id AS "itemId",
+              target_item_id AS "targetItemId",
+              target_item_title AS "targetItemTitle",
+              reason,
+              state,
+              resolution,
+              merged_commit AS "mergedCommit",
+              merged_branch AS "mergedBranch",
+              requested_at AS "requestedAt",
+              ready_at AS "readyAt"
+            FROM vibe_merge_waits
+            ORDER BY seq ASC
+          `
+          : sql<{
+              readonly seq: number;
+              readonly projectId: string;
+              readonly itemId: string;
+              readonly targetItemId: string;
+              readonly targetItemTitle: string;
+              readonly reason: string | null;
+              readonly state: VibeItemMergeWaitState;
+              readonly resolution: VibeItemMergeWaitResolution | null;
+              readonly mergedCommit: string | null;
+              readonly mergedBranch: string | null;
+              readonly requestedAt: string;
+              readonly readyAt: string | null;
+            }>`
+            SELECT
+              seq,
+              project_id AS "projectId",
+              item_id AS "itemId",
+              target_item_id AS "targetItemId",
+              target_item_title AS "targetItemTitle",
+              reason,
+              state,
+              resolution,
+              merged_commit AS "mergedCommit",
+              merged_branch AS "mergedBranch",
+              requested_at AS "requestedAt",
+              ready_at AS "readyAt"
+            FROM vibe_merge_waits
+            WHERE project_id = ${projectId}
+            ORDER BY seq ASC
+          `
+        ).pipe(
+          Effect.map(
+            (rows): ReadonlyArray<VibeMergeWaitRow> =>
+              rows.map((row) => ({
+                seq: Number(row.seq),
+                projectId: ProjectId.make(row.projectId),
+                itemId: VibeItemId.make(row.itemId),
+                targetItemId: VibeItemId.make(row.targetItemId),
+                targetItemTitle: row.targetItemTitle,
+                reason: row.reason,
+                state: row.state,
+                resolution: row.resolution,
+                mergedCommit: row.mergedCommit,
+                mergedBranch: row.mergedBranch,
+                requestedAt: IsoDateTime.make(row.requestedAt),
+                readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
+              })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listMergeWaits")),
+        ),
+      getMergeWait: (itemId) =>
+        sql<{
+          readonly seq: number;
+          readonly projectId: string;
+          readonly itemId: string;
+          readonly targetItemId: string;
+          readonly targetItemTitle: string;
+          readonly reason: string | null;
+          readonly state: VibeItemMergeWaitState;
+          readonly resolution: VibeItemMergeWaitResolution | null;
+          readonly mergedCommit: string | null;
+          readonly mergedBranch: string | null;
+          readonly requestedAt: string;
+          readonly readyAt: string | null;
+        }>`
+        SELECT
+          seq,
+          project_id AS "projectId",
+          item_id AS "itemId",
+          target_item_id AS "targetItemId",
+          target_item_title AS "targetItemTitle",
+          reason,
+          state,
+          resolution,
+          merged_commit AS "mergedCommit",
+          merged_branch AS "mergedBranch",
+          requested_at AS "requestedAt",
+          ready_at AS "readyAt"
+        FROM vibe_merge_waits
+        WHERE item_id = ${itemId}
+        LIMIT 1
+      `.pipe(
+          Effect.map((rows) => {
+            const row = rows[0];
+            if (!row) return Option.none<VibeMergeWaitRow>();
+            return Option.some<VibeMergeWaitRow>({
+              seq: Number(row.seq),
+              projectId: ProjectId.make(row.projectId),
+              itemId: VibeItemId.make(row.itemId),
+              targetItemId: VibeItemId.make(row.targetItemId),
+              targetItemTitle: row.targetItemTitle,
+              reason: row.reason,
+              state: row.state,
+              resolution: row.resolution,
+              mergedCommit: row.mergedCommit,
+              mergedBranch: row.mergedBranch,
+              requestedAt: IsoDateTime.make(row.requestedAt),
+              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
+            });
+          }),
+          Effect.mapError(mapStoreError("VibeStore.getMergeWait")),
+        ),
+      upsertMergeWait: (input) =>
+        sql<{
+          readonly seq: number;
+          readonly projectId: string;
+          readonly itemId: string;
+          readonly targetItemId: string;
+          readonly targetItemTitle: string;
+          readonly reason: string | null;
+          readonly state: VibeItemMergeWaitState;
+          readonly resolution: VibeItemMergeWaitResolution | null;
+          readonly mergedCommit: string | null;
+          readonly mergedBranch: string | null;
+          readonly requestedAt: string;
+          readonly readyAt: string | null;
+        }>`
+        INSERT INTO vibe_merge_waits (
+          project_id,
+          item_id,
+          target_item_id,
+          target_item_title,
+          reason,
+          state,
+          resolution,
+          merged_commit,
+          merged_branch,
+          requested_at,
+          ready_at
+        ) VALUES (
+          ${input.projectId},
+          ${input.itemId},
+          ${input.targetItemId},
+          ${input.targetItemTitle},
+          ${input.reason},
+          'waiting',
+          NULL,
+          NULL,
+          NULL,
+          ${input.requestedAt},
+          NULL
+        )
+        ON CONFLICT(item_id) DO UPDATE SET
+          project_id = excluded.project_id,
+          target_item_id = excluded.target_item_id,
+          target_item_title = excluded.target_item_title,
+          reason = excluded.reason,
+          state = 'waiting',
+          resolution = NULL,
+          merged_commit = NULL,
+          merged_branch = NULL,
+          requested_at = excluded.requested_at,
+          ready_at = NULL
+        RETURNING
+          seq,
+          project_id AS "projectId",
+          item_id AS "itemId",
+          target_item_id AS "targetItemId",
+          target_item_title AS "targetItemTitle",
+          reason,
+          state,
+          resolution,
+          merged_commit AS "mergedCommit",
+          merged_branch AS "mergedBranch",
+          requested_at AS "requestedAt",
+          ready_at AS "readyAt"
+      `.pipe(
+          Effect.flatMap((rows) => {
+            const row = rows[0];
+            if (!row) {
+              return Effect.fail(
+                toPersistenceSqlError("VibeStore.upsertMergeWait")(
+                  new Error("Upsert did not return a merge wait row."),
+                ),
+              );
+            }
+            return Effect.succeed<VibeMergeWaitRow>({
+              seq: Number(row.seq),
+              projectId: ProjectId.make(row.projectId),
+              itemId: VibeItemId.make(row.itemId),
+              targetItemId: VibeItemId.make(row.targetItemId),
+              targetItemTitle: row.targetItemTitle,
+              reason: row.reason,
+              state: row.state,
+              resolution: row.resolution,
+              mergedCommit: row.mergedCommit,
+              mergedBranch: row.mergedBranch,
+              requestedAt: IsoDateTime.make(row.requestedAt),
+              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
+            });
+          }),
+          Effect.mapError(mapStoreError("VibeStore.upsertMergeWait")),
+        ),
+      updateMergeWait: (input) =>
+        sql`
+        UPDATE vibe_merge_waits
+        SET target_item_title = ${input.targetItemTitle},
+            state = ${input.state},
+            resolution = ${input.resolution},
+            merged_commit = ${input.mergedCommit},
+            merged_branch = ${input.mergedBranch},
+            ready_at = ${input.readyAt}
+        WHERE item_id = ${input.itemId}
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.updateMergeWait"))),
+      deleteMergeWait: (itemId) =>
+        sql<{
+          readonly seq: number;
+          readonly projectId: string;
+          readonly itemId: string;
+          readonly targetItemId: string;
+          readonly targetItemTitle: string;
+          readonly reason: string | null;
+          readonly state: VibeItemMergeWaitState;
+          readonly resolution: VibeItemMergeWaitResolution | null;
+          readonly mergedCommit: string | null;
+          readonly mergedBranch: string | null;
+          readonly requestedAt: string;
+          readonly readyAt: string | null;
+        }>`
+        DELETE FROM vibe_merge_waits
+        WHERE item_id = ${itemId}
+        RETURNING
+          seq,
+          project_id AS "projectId",
+          item_id AS "itemId",
+          target_item_id AS "targetItemId",
+          target_item_title AS "targetItemTitle",
+          reason,
+          state,
+          resolution,
+          merged_commit AS "mergedCommit",
+          merged_branch AS "mergedBranch",
+          requested_at AS "requestedAt",
+          ready_at AS "readyAt"
+      `.pipe(
+          Effect.map((rows) => {
+            const row = rows[0];
+            if (!row) return Option.none<VibeMergeWaitRow>();
+            return Option.some<VibeMergeWaitRow>({
+              seq: Number(row.seq),
+              projectId: ProjectId.make(row.projectId),
+              itemId: VibeItemId.make(row.itemId),
+              targetItemId: VibeItemId.make(row.targetItemId),
+              targetItemTitle: row.targetItemTitle,
+              reason: row.reason,
+              state: row.state,
+              resolution: row.resolution,
+              mergedCommit: row.mergedCommit,
+              mergedBranch: row.mergedBranch,
+              requestedAt: IsoDateTime.make(row.requestedAt),
+              readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
+            });
+          }),
+          Effect.mapError(mapStoreError("VibeStore.deleteMergeWait")),
+        ),
+      listReadyMergeWaiters: (projectId) =>
+        sql<{
+          readonly seq: number;
+          readonly projectId: string;
+          readonly itemId: string;
+          readonly targetItemId: string;
+          readonly targetItemTitle: string;
+          readonly reason: string | null;
+          readonly state: VibeItemMergeWaitState;
+          readonly resolution: VibeItemMergeWaitResolution | null;
+          readonly mergedCommit: string | null;
+          readonly mergedBranch: string | null;
+          readonly requestedAt: string;
+          readonly readyAt: string | null;
+        }>`
+        SELECT
+          w.seq,
+          w.project_id AS "projectId",
+          w.item_id AS "itemId",
+          w.target_item_id AS "targetItemId",
+          w.target_item_title AS "targetItemTitle",
+          w.reason,
+          w.state,
+          w.resolution,
+          w.merged_commit AS "mergedCommit",
+          w.merged_branch AS "mergedBranch",
+          w.requested_at AS "requestedAt",
+          w.ready_at AS "readyAt"
+        FROM vibe_merge_waits AS w
+        JOIN vibe_items AS i ON i.item_id = w.item_id
+        WHERE w.project_id = ${projectId}
+          AND w.state = 'ready'
+          AND i.status = 'waiting-merge'
+        ORDER BY i.merge_priority DESC, COALESCE(w.ready_at, w.requested_at) ASC, w.seq ASC
+      `.pipe(
+          Effect.map(
+            (rows): ReadonlyArray<VibeMergeWaitRow> =>
+              rows.map((row) => ({
+                seq: Number(row.seq),
+                projectId: ProjectId.make(row.projectId),
+                itemId: VibeItemId.make(row.itemId),
+                targetItemId: VibeItemId.make(row.targetItemId),
+                targetItemTitle: row.targetItemTitle,
+                reason: row.reason,
+                state: row.state,
+                resolution: row.resolution,
+                mergedCommit: row.mergedCommit,
+                mergedBranch: row.mergedBranch,
+                requestedAt: IsoDateTime.make(row.requestedAt),
+                readyAt: row.readyAt ? IsoDateTime.make(row.readyAt) : null,
+              })),
+          ),
+          Effect.mapError(mapStoreError("VibeStore.listReadyMergeWaiters")),
         ),
     };
     return store;

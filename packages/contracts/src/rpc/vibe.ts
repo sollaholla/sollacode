@@ -294,3 +294,10 @@ export const WsVibeResourceLeaseRevokeRpc = Rpc.make(WS_METHODS.vibeResourceLeas
   success: VibeBoardSnapshot,
   error: VibeRpcError,
 });
+
+/** Clears an item's merge wait so it resumes work on the next free slot ahead of queued items. */
+export const WsVibeItemClearMergeWaitRpc = Rpc.make(WS_METHODS.vibeItemClearMergeWait, {
+  payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});

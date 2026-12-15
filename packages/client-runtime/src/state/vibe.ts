@@ -198,5 +198,10 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeResourceLeaseRevoke,
       scheduler: mutationScheduler,
     }),
+    clearMergeWait: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-clear-merge-wait",
+      tag: WS_METHODS.vibeItemClearMergeWait,
+      scheduler: mutationScheduler,
+    }),
   };
 }

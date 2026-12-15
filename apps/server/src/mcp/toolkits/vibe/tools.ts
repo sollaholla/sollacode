@@ -10,6 +10,8 @@ import {
   CiLookupResult,
   VibeBoardToolInput,
   VibeBoardToolResult,
+  VibeMergeWaitInput,
+  VibeMergeWaitResult,
   VibeReportProgressInput,
   VibeResourceLeaseInput,
   VibeResourceLeaseResult,
@@ -141,8 +143,23 @@ export const VibeResourceLeaseTool = Tool.make("vibe_resource_lease", {
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+export const VibeMergeWaitTool = Tool.make("vibe_merge_wait", {
+  description:
+    "Wait for another Vibe item on this same board to merge into the target branch instead of asking the user to coordinate or holding a concurrency slot idle. Supports action='wait' (with target itemId and optional short reason), action='status', and action='clear'. When wait returns status='waiting', end your turn with AGENT_STOP so Solla frees your board concurrency slot and resumes this chat automatically as soon as the dependency merges (or wakes you if it is deleted/cancelled). When wait returns status='already_merged', merge the target branch into your worktree and continue immediately.",
+  parameters: VibeMergeWaitInput,
+  success: VibeMergeWaitResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Wait on Vibe item merge")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
 export const VibeToolkit = Toolkit.make(
   CiReceiptsTool,
+  VibeMergeWaitTool,
   VibeReportProgressTool,
   VibeResourceLeaseTool,
   VibeSubmitWorkTool,

@@ -29,6 +29,7 @@ import {
   type VibeHostResourceName,
   type VibeItem,
   type VibeItemId,
+  type VibeItemMergeWait,
   type VibeItemResourceWait,
   type VibeItemStatus,
   type VibeReleaseApprovalMode,
@@ -518,6 +519,7 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
       return "queue";
     case "working":
     case "waiting-resource":
+    case "waiting-merge":
       return "in-progress";
     case "reviewing":
       return "in-review";
@@ -544,6 +546,29 @@ export function formatVibeResourceWaitLabel(
     return `${wait.resource} granted · next slot`;
   }
   return `Waiting on ${wait.resource} (position ${Math.max(1, wait.position)})`;
+}
+
+/** Human-readable badge label for an item waiting on another board item to merge. */
+export function formatVibeMergeWaitLabel(
+  wait: Pick<VibeItemMergeWait, "targetItemTitle" | "state" | "resolution"> | null | undefined,
+): string {
+  if (!wait) return "Waiting on merge";
+  if (wait.state === "ready") {
+    switch (wait.resolution) {
+      case "merged":
+      case "done":
+        return `${wait.targetItemTitle} merged · next slot`;
+      case "deleted":
+        return `${wait.targetItemTitle} deleted · next slot`;
+      case "cancelled":
+        return `${wait.targetItemTitle} cancelled · next slot`;
+      case "cleared":
+        return "Merge wait cleared · next slot";
+      default:
+        return "Ready to resume · next slot";
+    }
+  }
+  return `Waiting on ${wait.targetItemTitle} to merge`;
 }
 
 /** Validates and deduplicates owner-configured host resource definitions for a board. */
