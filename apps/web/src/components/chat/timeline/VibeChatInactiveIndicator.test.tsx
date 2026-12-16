@@ -94,12 +94,15 @@ describe("VibeChatInactiveIndicator", () => {
     }
   });
 
-  it("offers no action when only the board can hand the chat its next prompt", async () => {
+  it("states the reason inline and offers no action when only the board can continue", async () => {
     for (const remedy of ["wait", "ended"] as const) {
-      const view = await render({ remedy, message: "This Vibe chat's work has ended.", threadRef });
+      const message = "This Vibe chat's work has ended. The item is finished.";
+      const view = await render({ remedy, message, threadRef });
       try {
         expect(view.host.querySelector("button")).toBeNull();
-        expect(view.host.textContent).toContain("Not sent");
+        expect(view.host.querySelector('[role="status"]')?.textContent).toBe(
+          `Not sent. ${message}`,
+        );
       } finally {
         await view.unmount();
       }
@@ -114,6 +117,7 @@ describe("VibeChatInactiveIndicator", () => {
     });
     try {
       expect(view.host.querySelector("button")).toBeNull();
+      expect(view.host.textContent).toBe(`Not sent. ${reason}`);
     } finally {
       await view.unmount();
     }

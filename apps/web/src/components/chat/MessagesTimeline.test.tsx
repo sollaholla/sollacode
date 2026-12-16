@@ -593,7 +593,7 @@ describe("MessagesTimeline", () => {
         />,
       );
       expect(markup).toContain("Not sent");
-      expect(markup).toContain(`aria-label="Not sent: ${reason.replaceAll("'", "&#x27;")}"`);
+      expect(markup).toContain(reason.replaceAll("'", "&#x27;"));
       expect(markup).not.toContain("Send again");
       expect(markup).not.toContain("ProviderService.startSession");
       expect(markup.includes("Retry item")).toBe(offersRetry);

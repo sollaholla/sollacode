@@ -843,6 +843,30 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         forgetProcessSession(reviewer, next);
       }),
   );
+  it.effect("keeps the plain ownership refusal when the item state cannot be read", () =>
+    Effect.gen(function* () {
+      const { sql } = yield* fixture;
+      yield* sql`UPDATE vibe_items SET status='done' WHERE item_id='a'`;
+      let explanationReads = 0;
+      // Fail only the explanation read; the ownership lookup itself succeeds.
+      const failing = new Proxy(sql, {
+        apply: (target, self, args: unknown[]) => {
+          const strings = args[0];
+          if (Array.isArray(strings) && strings.join("?").includes("LEFT JOIN vibe_reviews r")) {
+            explanationReads++;
+            return Effect.fail(new FixtureFailure({ reason: "database locked" }));
+          }
+          return Reflect.apply(target, self, args);
+        },
+      });
+      const error = yield* Effect.flip(
+        makeProcessRegistry(failing, "first").start("vibe-review:a", NodePath.resolve("fixture")),
+      );
+      assert.equal(explanationReads, 1);
+      assert.equal(error._tag, "VibeProcessError");
+      assert.equal(error.message, "Inactive Vibe owner");
+    }),
+  );
   it.effect("explains every inactive Vibe chat with one remedy", () =>
     Effect.sync(() => {
       const item = (status: string, extra: Partial<InactiveVibeChatState> = {}) => ({

@@ -53,6 +53,15 @@ import type {
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
+/**
+ * Vibe ownership refusals only change when the board does, so retrying them
+ * every 15 seconds just repeats the same failure.
+ */
+export const isNonRetryableVibeOwnershipFailure = (reason: string) =>
+  reason.includes("Cannot verify Vibe process ownership") ||
+  reason.includes("Cannot verify Vibe job recovery") ||
+  parseVibeChatInactiveDetail(reason) !== null;
+
 export function makeRecoverySupervision(
   ctx: ProviderCommandReactorContext,
   options?: ProviderCommandReactorLiveOptions,
@@ -316,11 +325,6 @@ export function makeRecoverySupervision(
       );
     return undefined;
   });
-
-  const isNonRetryableVibeOwnershipFailure = (reason: string) =>
-    reason.includes("Cannot verify Vibe process ownership") ||
-    reason.includes("Cannot verify Vibe job recovery") ||
-    parseVibeChatInactiveDetail(reason) !== null;
 
   const retryFailureWork = (
     reason: string,
