@@ -284,7 +284,6 @@ import {
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
-  checkoutFromFingerprint,
   countOrphanedVibeWorktreeDirs,
   findLandedVibeCommit,
   findUntrackedVibeArchives,
@@ -310,7 +309,6 @@ import {
   vibeReviewWorktreePath,
   workspaceFingerprint,
   type VibeGitRunner,
-  type VibeLandingEvidence,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
 import {
@@ -698,9 +696,28 @@ export interface VibeBoardsShape {
     ProjectionRepositoryError
   >;
   /**
+   * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
+   * deploy holds cleared and its release member outcome (`cancelled` for an
+   * empty merge). Runs inside the caller's transaction.
+   */
+  readonly recordLandedItem: (
+    item: VibeItemRecord,
+    landing: {
+      readonly targetBranch: string;
+      readonly commit: string;
+      readonly noChanges?: boolean;
+    },
+    now: string,
+    legacyScope?: VibeReleaseDeployScopeOptions,
+  ) => Effect.Effect<
+    { readonly done: VibeItemRecord; readonly autoDeployQueued: boolean },
+    ProjectionRepositoryError
+  >;
+  /**
    * The commit a release item already landed on `targetBranch` without Vibe
-   * recording it, or `null` when it still has something to merge. Retry and the
-   * merge step use it so a landed item is recorded as merged, never merged again.
+   * recording it, or `null` when it still has something to merge or no work of
+   * its own. Retry and the merge step use it so a landed item is recorded as
+   * merged, never merged again. Fails when Git cannot answer.
    */
   readonly findAlreadyLandedCommit: (input: {
     readonly item: VibeItemRecord;
@@ -1469,7 +1486,7 @@ const CLEARED_RELEASE_STATE = {
 } as const satisfies Partial<VibeItemRecord>;
 
 /** The Done record for an item whose commit landed on `targetBranch`. */
-export const landedVibeItem = (
+const landedVibeItem = (
   item: VibeItemRecord,
   targetBranch: string,
   commit: string,
@@ -5898,40 +5915,50 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const findAlreadyLandedCommit: VibeBoardsShape["findAlreadyLandedCommit"] = Effect.fn(
-    "VibeBoards.findAlreadyLandedCommit",
-  )(function* ({ item, repositoryRoot, worktreePath, targetBranch }) {
-    const audit = item.releaseAudit;
-    const auditedTargetCommit =
-      audit?.targetBranch === targetBranch ? (audit.targetCommit ?? null) : null;
-    let approved: VibeLandingEvidence["approved"] = null;
-    if (item.branch !== null) {
-      const latest = Option.getOrNull(
-        yield* store
-          .latestReview(item.itemId)
-          .pipe(Effect.mapError(storeFailure("reading the approved review"))),
+  const findAlreadyLandedCommit: VibeBoardsShape["findAlreadyLandedCommit"] = ({
+    item,
+    repositoryRoot,
+    worktreePath,
+    targetBranch,
+  }) =>
+    item.branch === null
+      ? Effect.succeed(null)
+      : findLandedVibeCommit(git, {
+          root: repositoryRoot,
+          worktree: worktreePath,
+          targetBranch,
+          branch: item.branch,
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: `Checking whether the merge already landed on ${targetBranch}`,
+                detail: error.detail,
+              }),
+          ),
+        );
+
+  const recordLandedItem: VibeBoardsShape["recordLandedItem"] = (item, landing, now, legacyScope) =>
+    Effect.gen(function* () {
+      const done = landedVibeItem(item, landing.targetBranch, landing.commit, now);
+      yield* store.saveItem(done);
+      yield* store.deleteDeployHoldsForItem(done.itemId);
+      const recorded = yield* recordReleaseMember(
+        done,
+        landing.noChanges === true
+          ? { itemId: done.itemId, status: "cancelled" }
+          : { itemId: done.itemId, status: "landed", commit: landing.commit },
+        now,
+        legacyScope,
       );
-      const commit =
-        checkoutFromFingerprint(item.ownerAcceptedFingerprint ?? null)?.head ??
-        (latest?.status === "passed" ? latest.reviewedCommit : null);
-      if (commit) approved = { commit, branch: item.branch };
-    }
-    if (auditedTargetCommit === null && approved === null) return null;
-    return yield* findLandedVibeCommit(git, {
-      root: repositoryRoot,
-      worktree: worktreePath,
-      targetBranch,
-      evidence: { auditedTargetCommit, approved },
-    }).pipe(
-      Effect.mapError(
-        (error) =>
-          new VibeOperationError({
-            operation: `Checking whether the merge already landed on ${targetBranch}`,
-            detail: error.detail,
-          }),
-      ),
-    );
-  });
+      return {
+        done:
+          recorded.releaseVersion === done.releaseVersion
+            ? done
+            : { ...done, releaseVersion: recorded.releaseVersion },
+        autoDeployQueued: recorded.autoDeployQueued,
+      };
+    });
 
   const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (
     item,
@@ -6762,8 +6789,9 @@ export const make = Effect.gen(function* () {
    * target): checks the landed commit on the target and records the item as
    * merged, with a landed release outcome. It never moves the item back to
    * merging, clears its release audit or merges again. Returns `null` when
-   * nothing landed, so the caller retries the audit and merge as before. If Git
-   * cannot answer, the item stays in Needs you with the reason and Retry.
+   * nothing landed, so the caller retries the audit and merge as before. Like
+   * the merge step, it never merges without an answer: if Git cannot answer, the
+   * item stays in Needs you with the reason and Retry.
    */
   const retryLandedMerge = Effect.fn("VibeBoards.retryLandedMerge")(function* (
     item: VibeItemRecord,
@@ -6789,7 +6817,7 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.result);
     if (checked._tag === "Failure") {
       const detail = "detail" in checked.failure ? checked.failure.detail : String(checked.failure);
-      const message = `Could not check whether this item already landed on ${targetBranch}, so it was not merged again: ${clip(detail.replace(/\s+/gu, " "), 400)} Retry to check again.`;
+      const message = `Could not check ${targetBranch} for this item's merge before merging: ${clip(detail.replace(/\s+/gu, " "), 400)} Retry checks again.`;
       const blocked: VibeItemRecord = {
         ...item,
         attention: { kind: item.attention?.kind ?? "merge-blocked", message, at: now },
@@ -6804,29 +6832,15 @@ export const make = Effect.gen(function* () {
     const commit = checked.success;
     if (commit === null) return null;
     const legacyScope = yield* releaseLegacyScope(board, context.value);
-    const done = landedVibeItem(item, targetBranch, commit, now);
-    const recorded = yield* store
-      .withTransaction(
-        Effect.gen(function* () {
-          yield* store.saveItem(done);
-          yield* store.deleteDeployHoldsForItem(done.itemId);
-          return yield* recordReleaseMember(
-            done,
-            { itemId: done.itemId, status: "landed", commit },
-            now,
-            legacyScope,
-          );
-        }),
-      )
+    const { done } = yield* store
+      .withTransaction(recordLandedItem(item, { targetBranch, commit }, now, legacyScope))
       .pipe(Effect.mapError(storeFailure("recording the landed merge")));
     yield* addNote({
       item,
       kind: "system",
-      text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${recorded.releaseVersion ? ` (${recorded.releaseVersion})` : ""} without another release audit or merge.`,
+      text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${done.releaseVersion ? ` (${done.releaseVersion})` : ""} without another release audit or merge.`,
     });
-    return recorded.releaseVersion === done.releaseVersion
-      ? done
-      : { ...done, releaseVersion: recorded.releaseVersion };
+    return done;
   });
 
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
@@ -7121,7 +7135,10 @@ export const make = Effect.gen(function* () {
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
-      // A retry that found the merge already landed finishes the item here.
+      // A retry that found the merge already landed finishes the item here. Both
+      // steps are best-effort (`reconcileMergeWaits` ignores its failures), so a
+      // landed retry never reports an error after it was recorded. The scheduler
+      // settles its chats and retires its worktree on the next sweep.
       Effect.tap((item) =>
         item.status === "done"
           ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))
@@ -12047,6 +12064,7 @@ export const make = Effect.gen(function* () {
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,
     recordReleaseMember,
+    recordLandedItem,
     findAlreadyLandedCommit,
     releaseVersionContext,
     releaseLegacyScope,

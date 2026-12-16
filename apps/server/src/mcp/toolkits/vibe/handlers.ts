@@ -852,9 +852,11 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         detail:
           item.status === "done"
             ? `"${item.title}" had already landed${item.mergedCommit ? ` at ${item.mergedCommit.slice(0, 10)}` : ""}; recorded it as merged without merging again.`
-            : input.stashTargetChanges === true
-              ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
-              : `Scheduled "${item.title}" to retry.`,
+            : item.status === "needs-you"
+              ? `"${item.title}" still needs you: ${item.attention?.message ?? "the retry could not start."}`
+              : input.stashTargetChanges === true
+                ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
+                : `Scheduled "${item.title}" to retry.`,
         item,
       };
     }

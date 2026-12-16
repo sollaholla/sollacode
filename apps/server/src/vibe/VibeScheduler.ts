@@ -155,7 +155,6 @@ import {
   clearCancelledVibeDeploy,
   releaseLabel,
   hasBuilderDelivery,
-  landedVibeItem,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   nowIso,
@@ -5632,13 +5631,16 @@ export const make = Effect.gen(function* () {
       // A merge that moved the target but stopped before it was recorded (a
       // timed-out or failed step, a restart) is finished below, before any
       // release check, audit or second merge. Only admission and an approved
-      // landing can follow such a stop. If Git cannot answer, the usual path
-      // runs and reports its own error.
+      // landing can follow such a stop. Nothing merges until Git answers: a
+      // failed check fails the step like any other merge step.
       const alreadyLanded =
         atAdmission || item.releaseDecision === "approved"
-          ? yield* boards
-              .findAlreadyLandedCommit({ item, repositoryRoot, worktreePath, targetBranch })
-              .pipe(Effect.orElseSucceed(() => null))
+          ? yield* boards.findAlreadyLandedCommit({
+              item,
+              repositoryRoot,
+              worktreePath,
+              targetBranch,
+            })
           : null;
       if (alreadyLanded === null && (atAdmission || item.releaseDecision === "approved")) {
         const latest = Option.getOrNull(
@@ -5763,25 +5765,14 @@ export const make = Effect.gen(function* () {
                     latest.acceptedReleaseId === item.acceptedReleaseId &&
                     latest.releaseApprovedAt === item.releaseApprovedAt;
                   if (latest.status !== "merging" && !landedAfterStop) return null;
-                  const now = yield* nowIso;
-                  const done = landedVibeItem(latest, targetBranch, commit, now);
-                  yield* store.saveItem(done);
-                  yield* store.deleteDeployHoldsForItem(done.itemId);
-                  const recorded = yield* boards.recordReleaseMember(
-                    done,
-                    noChanges
-                      ? { itemId: item.itemId, status: "cancelled" }
-                      : { itemId: item.itemId, status: "landed", commit },
-                    now,
+                  const recorded = yield* boards.recordLandedItem(
+                    latest,
+                    { targetBranch, commit, noChanges },
+                    yield* nowIso,
                     legacyScope,
                   );
-                  const finalDone =
-                    recorded.releaseVersion !== done.releaseVersion
-                      ? { ...done, releaseVersion: recorded.releaseVersion }
-                      : done;
                   return {
-                    done: finalDone,
-                    autoDeployQueued: recorded.autoDeployQueued,
+                    ...recorded,
                     landedAfterStop: landedAfterStop
                       ? isVibeMergeCancelled(latest)
                         ? ("cancel" as const)
@@ -8618,7 +8609,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "merge-blocked",
-            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. If the stopped step still lands, the item finishes as merged on its own. Retry checks ${mergeTargetLabel(item)} first: a merge that already landed is recorded without merging again, otherwise the merge runs again. Or delete the item.`,
+            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. Retry checks ${mergeTargetLabel(item)} first and records the merge if it already landed; otherwise it merges again.`,
           ).pipe(
             Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
             Effect.ignoreCause({ log: true }),

@@ -2509,27 +2509,29 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
 });
 
 /**
- * What shows that an item's commits are its own work rather than something its
- * target already had. Either is enough:
- *
- * - `auditedTargetCommit`: the target commit the release audit merged against.
- *   Work not already on it is the item's own.
- * - `approved`: the commit the owner or a passing review approved, on the
- *   item's `branch`. It is the item's own work when it is not on the commit the
- *   branch was created from (its oldest reflog entry). An item with no commits
- *   of its own approves that creation commit.
+ * Reflog subjects of entries that made a new commit on a branch (`commit`,
+ * `commit (amend)`, `commit (merge)`, `cherry-pick`, `revert`, a real merge),
+ * as opposed to moving it to a commit that already existed (its creation, a
+ * fast-forward, a reset or a rebase that only fast-forwarded).
  */
-export interface VibeLandingEvidence {
-  readonly auditedTargetCommit: string | null;
-  readonly approved: { readonly commit: string; readonly branch: string } | null;
-}
+const NEW_COMMIT_REFLOG_SUBJECT =
+  /^(?:commit(?: \([a-z -]+\))?|cherry-pick|revert): |: Merge made by /u;
+
+/** Newest commits made on an item branch that the landed check looks at. */
+const LANDED_CHECK_MAX_COMMITS = 16;
 
 /**
- * Returns the item's worktree HEAD when it is already on `targetBranch` as the
- * item's own work and the checkout is clean: a merge that moved the target but
- * stopped before Vibe recorded it (a timed-out or failed step, a restart).
- * Returns `null` when the item still has something to merge, has no work of its
- * own to land, or the evidence is missing.
+ * Returns the item's worktree HEAD when a merge already put the item's own work
+ * on `targetBranch` without Vibe recording it (a timed-out or failed step, a
+ * restart). Own work is a commit made on the item's `branch`, found in its
+ * reflog: no other branch has it, so finding it on the target means this
+ * branch landed. A branch that was only fast-forwarded to the target has none,
+ * so a no-op item still finishes as an empty merge. Also returns `null` when
+ * the item still has something to merge or its checkout has uncommitted
+ * changes, which the usual merge path decides. Fails when Git cannot run.
+ *
+ * Side effect: like `isVibeNoOpAgainstTarget`, adds Vibe's scratch folder to the
+ * worktree's `info/exclude` before reading its status.
  */
 export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(function* (
   git: VibeGitRunner,
@@ -2537,7 +2539,7 @@ export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(fu
     readonly root: string;
     readonly worktree: string;
     readonly targetBranch: string;
-    readonly evidence: VibeLandingEvidence;
+    readonly branch: string;
   },
 ): Effect.fn.Return<string | null, VibeGitError> {
   const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
@@ -2552,27 +2554,32 @@ export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(fu
       .pipe(Effect.map((result) => result.exitCode === 0));
   if (!(yield* contains(targetHead, itemHead))) return null;
 
-  const { auditedTargetCommit, approved } = input.evidence;
-  const ownWork = Effect.gen(function* () {
-    if (auditedTargetCommit !== null && !(yield* contains(auditedTargetCommit, itemHead))) {
-      return true;
+  const reflog = yield* git.run(input.root, [
+    "reflog",
+    "show",
+    "--format=%H%x09%gs",
+    `refs/heads/${input.branch}`,
+    "--",
+  ]);
+  if (reflog.exitCode !== 0) return null;
+  // Newest first. A commit later reset away is not in HEAD and proves nothing.
+  const made = new Set<string>();
+  for (const line of reflog.stdout.split(/\r?\n/u)) {
+    const tab = line.indexOf("\t");
+    if (tab > 0 && NEW_COMMIT_REFLOG_SUBJECT.test(line.slice(tab + 1))) {
+      made.add(line.slice(0, tab));
+      if (made.size === LANDED_CHECK_MAX_COMMITS) break;
     }
-    if (approved === null || !(yield* contains(targetHead, approved.commit))) return false;
-    const reflog = yield* git.run(input.root, [
-      "reflog",
-      "show",
-      "--format=%H",
-      `refs/heads/${approved.branch}`,
-      "--",
-    ]);
-    const created = reflog.stdout.trim().split(/\r?\n/u).at(-1)?.trim() ?? "";
-    return (
-      reflog.exitCode === 0 && created.length > 0 && !(yield* contains(created, approved.commit))
-    );
-  });
-  if (!(yield* ownWork)) return null;
+  }
+  let ownWorkLanded = false;
+  for (const commit of made) {
+    if (yield* contains(itemHead, commit)) {
+      ownWorkLanded = true;
+      break;
+    }
+  }
+  if (!ownWorkLanded) return null;
 
-  // Uncommitted changes were never part of the landing; the usual path decides them.
   yield* ensureVibeScratchExcluded(git, input.worktree);
   const status = yield* git.run(input.worktree, [
     "status",

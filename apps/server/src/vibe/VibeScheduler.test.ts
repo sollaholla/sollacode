@@ -21078,19 +21078,24 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         const repo = world.workspaceRoot;
         const item = yield* mergingItem(world, "Add a sidebar");
 
-        // Hold the step at the landing's first ancestry check, after its last
-        // status check. The step's first ancestry check asks whether the merge
-        // already landed, so the landing's is the second.
+        // Hold the step at the landing's first ancestry check, after it checked
+        // the worktree's status. The already-landed check before it asks its
+        // ancestry questions without reading the status while nothing has landed.
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        let ancestryChecks = 0;
-        world.onGitExecute = ({ args }) =>
-          args[0] === "merge-base" && args[1] === "--is-ancestor" && ++ancestryChecks === 2
+        let checkedStatus = false;
+        let paused = false;
+        world.onGitExecute = ({ cwd, args }) => {
+          if (args[0] === "status" && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath))
+            checkedStatus = true;
+          return !paused && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
             ? Effect.gen(function* () {
+                paused = true;
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
               })
             : Effect.void;
+        };
         const pass = yield* Effect.forkChild(scheduler.drain);
         yield* Deferred.await(entered);
         yield* boards.cancelMerge(item.itemId);
@@ -21243,6 +21248,33 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           status: "landed",
           commit: done.mergedCommit,
         });
+      }),
+    ),
+  );
+
+  it.effect("an item branch only fast-forwarded to main still finishes as an empty merge", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto" });
+        const item = yield* startItem(world, "Already done by its prerequisite");
+        assert.ok(item.worktreePath);
+        // A prerequisite lands on main and the Builder fast-forwards to it,
+        // making no commits of its own, so its branch tip is already on main.
+        git(repo, "commit", "--allow-empty", "--message", "Prerequisite");
+        git(item.worktreePath, "merge", "--ff-only", "main");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(done.mergedCommit, git(repo, "rev-parse", "main"));
+        const notes = yield* noteTexts(item.itemId);
+        assert.isTrue(notes.some((text) => text.includes("skipped deployment")));
+        assert.isFalse(notes.some((text) => text.includes("its merge landed before it stopped")));
       }),
     ),
   );
