@@ -1,10 +1,12 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
+import { PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "./orchestration/shared.ts";
 import {
   VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_ITEM_STATUS_MAX_LENGTH,
   VIBE_KNOWN_ITEM_STATUSES,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_OWNER_ATTESTATION_NOTE_MAX_LENGTH,
   VIBE_STEER_MESSAGE_MAX_LENGTH,
   VIBE_STEER_THREAD_ID_PREFIX,
@@ -242,10 +244,61 @@ describe("Vibe inline steering RPC contracts", () => {
     for (const invalid of [
       { itemId: "item-1", message: "" },
       { itemId: "item-1", message: "   \n\t  " },
+      { itemId: "item-1", message: "", attachments: [] },
       { itemId: "item-1", message: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1) },
     ]) {
       expect(() => decodeSteerInput(invalid)).toThrow();
     }
+  });
+
+  it("validates optional image attachments on VibeItemSteerInput", () => {
+    const validAttachment = {
+      type: "image" as const,
+      name: "mockup.png",
+      mimeType: "image/png",
+      sizeBytes: 128,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+
+    const withTextAndImage = decodeSteerInput({
+      itemId: "item-1",
+      message: "Match this spacing",
+      attachments: [validAttachment],
+    });
+    expect(withTextAndImage.attachments).toHaveLength(1);
+    expect(withTextAndImage.attachments?.[0]?.name).toBe("mockup.png");
+
+    // Image-only steering is allowed when at least one attachment is provided.
+    const imageOnly = decodeSteerInput({
+      itemId: "item-1",
+      message: "   ",
+      attachments: [validAttachment],
+    });
+    expect(imageOnly.message).toBe("");
+    expect(imageOnly.attachments).toHaveLength(1);
+
+    // Enforces max attachment count, image MIME prefix, and byte limit.
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Too many",
+        attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, () => validAttachment),
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Bad mime",
+        attachments: [{ ...validAttachment, mimeType: "application/pdf" }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeSteerInput({
+        itemId: "item-1",
+        message: "Too large",
+        attachments: [{ ...validAttachment, sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 }],
+      }),
+    ).toThrow();
   });
 
   it("decodes thread and queued delivery outcomes", () => {
@@ -564,10 +617,55 @@ describe("board-level Vibe steering contracts", () => {
     });
     expect(parsedInput.prompt).toBe("Clean up outdated tickets");
     expect(() => decodeInput({ projectId: "proj-acme", prompt: "   " })).toThrow();
+    expect(() => decodeInput({ projectId: "proj-acme", prompt: "", attachments: [] })).toThrow();
     expect(() =>
       decodeInput({
         projectId: "proj-acme",
         prompt: "x".repeat(VIBE_STEER_MESSAGE_MAX_LENGTH + 1),
+      }),
+    ).toThrow();
+
+    const validAttachment = {
+      type: "image" as const,
+      name: "board-bug.png",
+      mimeType: "image/png",
+      sizeBytes: 256,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const withAttachment = decodeInput({
+      projectId: "proj-acme",
+      prompt: "Triage the bug in this screenshot",
+      attachments: [validAttachment],
+    });
+    expect(withAttachment.attachments).toHaveLength(1);
+
+    const imageOnly = decodeInput({
+      projectId: "proj-acme",
+      prompt: "",
+      attachments: [validAttachment],
+    });
+    expect(imageOnly.prompt).toBe("");
+    expect(imageOnly.attachments).toHaveLength(1);
+
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Too many",
+        attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, () => validAttachment),
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Wrong mime",
+        attachments: [{ ...validAttachment, mimeType: "text/plain" }],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeInput({
+        projectId: "proj-acme",
+        prompt: "Too big",
+        attachments: [{ ...validAttachment, sizeBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1 }],
       }),
     ).toThrow();
 

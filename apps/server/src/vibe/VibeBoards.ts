@@ -237,7 +237,12 @@ import { ServerConfig } from "../config.ts";
 import { isForbiddenWorkspaceRootPath } from "../fileView.ts";
 import { expandHomePath } from "../pathExpansion.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
-import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
+import {
+  isModelCompatibleImageMimeType,
+  ModelImageConversionError,
+  prepareModelCompatibleImage,
+  UnsupportedModelImageTypeError,
+} from "../modelImageCompatibility.ts";
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
@@ -328,6 +333,9 @@ import {
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
 } from "./vibeReleaseVersion.ts";
+
+const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
+const isVibeOperationError = Schema.is(VibeOperationError);
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
@@ -4419,9 +4427,67 @@ export const make = Effect.gen(function* () {
       ? serverConfig.value.attachmentsDir
       : NodePath.join(NodeOS.tmpdir(), "solla-vibe-attachments");
 
+  const formatSteerAttachmentsSummary = (
+    attachments: ReadonlyArray<ChatImageAttachment>,
+  ): string => {
+    if (attachments.length === 1) {
+      return `Attached ${attachments[0]!.name}`;
+    }
+    const names = attachments.map((entry) => entry.name).join(", ");
+    return clip(`Attached ${attachments.length} images (${names})`, 240);
+  };
+
+  const validateSteerAttachments = (
+    uploads: ReadonlyArray<UploadChatImageAttachment> | undefined,
+    maxCount: number,
+    limitDetail: string,
+  ): Effect.Effect<void, VibeInvalidRequestError> =>
+    Effect.gen(function* () {
+      if (!uploads || uploads.length === 0) return;
+      if (uploads.length > maxCount) {
+        return yield* new VibeInvalidRequestError({ detail: limitDetail });
+      }
+      for (const upload of uploads) {
+        if (upload.type !== "image" || !/^image\//i.test(upload.mimeType.trim())) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only image attachments are supported right now.",
+          });
+        }
+        if (upload.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Each image must be smaller than 2 MB.",
+          });
+        }
+        const parsed = parseBase64DataUrl(upload.dataUrl);
+        if (!parsed || !parsed.mimeType.startsWith("image/")) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only image attachments are supported right now.",
+          });
+        }
+        const bytes = Buffer.from(parsed.base64, "base64");
+        if (bytes.byteLength === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: `Image '${upload.name}' is empty or could not be decoded.`,
+          });
+        }
+        if (
+          isModelCompatibleImageMimeType(parsed.mimeType) &&
+          bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Each image must be smaller than 2 MB.",
+          });
+        }
+      }
+    });
+
   const persistUploadedAttachments = (
     ownerKey: string,
     uploads: ReadonlyArray<UploadChatImageAttachment> | undefined,
+    options?: {
+      readonly exactOwnerSegment?: boolean;
+      readonly strict?: boolean;
+    },
   ) =>
     Effect.tryPromise({
       try: async (): Promise<ReadonlyArray<ChatImageAttachment>> => {
@@ -4429,38 +4495,101 @@ export const make = Effect.gen(function* () {
         const attachmentsDir = attachmentsDirectory();
         await NodeFSP.mkdir(attachmentsDir, { recursive: true });
         const persisted: Array<ChatImageAttachment> = [];
-        for (const upload of uploads) {
-          const parsed = parseBase64DataUrl(upload.dataUrl);
-          if (!parsed || !parsed.mimeType.startsWith("image/")) continue;
-          const bytes = Buffer.from(parsed.base64, "base64");
-          if (bytes.byteLength === 0) continue;
-          const prepared = await prepareModelCompatibleImage({
-            bytes,
-            mimeType: parsed.mimeType,
-            name: upload.name,
-            maxOutputBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-          });
-          const id = createAttachmentId(`vibe-${ownerKey}`);
-          if (!id) continue;
-          const attachment: ChatImageAttachment = {
-            type: "image",
-            id: id as ChatImageAttachment["id"],
-            name: prepared.name as ChatImageAttachment["name"],
-            mimeType: prepared.mimeType as ChatImageAttachment["mimeType"],
-            sizeBytes: NonNegativeInt.make(prepared.bytes.byteLength),
-          };
-          const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
-          if (!filePath) continue;
-          await NodeFSP.writeFile(filePath, prepared.bytes);
-          persisted.push(attachment);
+        try {
+          for (const upload of uploads) {
+            const parsed = parseBase64DataUrl(upload.dataUrl);
+            if (!parsed || !parsed.mimeType.startsWith("image/")) {
+              if (options?.strict) {
+                throw new VibeInvalidRequestError({
+                  detail: "Only image attachments are supported right now.",
+                });
+              }
+              continue;
+            }
+            const bytes = Buffer.from(parsed.base64, "base64");
+            if (bytes.byteLength === 0) {
+              if (options?.strict) {
+                throw new VibeInvalidRequestError({
+                  detail: `Image '${upload.name}' is empty or could not be decoded.`,
+                });
+              }
+              continue;
+            }
+            const prepared = await prepareModelCompatibleImage({
+              bytes,
+              mimeType: parsed.mimeType,
+              name: upload.name,
+              maxOutputBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+            });
+            if (prepared.bytes.byteLength > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+              if (options?.strict) {
+                throw new VibeInvalidRequestError({
+                  detail: "Each image must be smaller than 2 MB.",
+                });
+              }
+              continue;
+            }
+            const id = createAttachmentId(
+              options?.exactOwnerSegment ? ownerKey : `vibe-${ownerKey}`,
+            );
+            if (!id) {
+              if (options?.strict) {
+                throw new VibeOperationError({
+                  operation: "saving item attachments",
+                  detail: `Could not build attachment ID for '${upload.name}'.`,
+                });
+              }
+              continue;
+            }
+            const attachment: ChatImageAttachment = {
+              type: "image",
+              id: id as ChatImageAttachment["id"],
+              name: prepared.name as ChatImageAttachment["name"],
+              mimeType: prepared.mimeType as ChatImageAttachment["mimeType"],
+              sizeBytes: NonNegativeInt.make(prepared.bytes.byteLength),
+            };
+            const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
+            if (!filePath) {
+              if (options?.strict) {
+                throw new VibeOperationError({
+                  operation: "saving item attachments",
+                  detail: `Could not resolve storage path for '${upload.name}'.`,
+                });
+              }
+              continue;
+            }
+            await NodeFSP.writeFile(filePath, prepared.bytes);
+            persisted.push(attachment);
+          }
+          return persisted;
+        } catch (cause) {
+          for (const attachment of persisted) {
+            const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
+            if (filePath) {
+              await NodeFSP.unlink(filePath).catch(() => {});
+            }
+          }
+          throw cause;
         }
-        return persisted;
       },
-      catch: (cause) =>
-        new VibeOperationError({
+      catch: (cause) => {
+        if (isVibeInvalidRequestError(cause) || isVibeOperationError(cause)) {
+          return cause;
+        }
+        if (
+          options?.strict &&
+          (cause instanceof UnsupportedModelImageTypeError ||
+            cause instanceof ModelImageConversionError)
+        ) {
+          return new VibeInvalidRequestError({
+            detail: cause.message,
+          });
+        }
+        return new VibeOperationError({
           operation: "saving item attachments",
           detail: cause instanceof Error ? cause.message : "Could not save item attachments.",
-        }),
+        });
+      },
     });
 
   const removeAttachmentFiles = (attachments: ReadonlyArray<ChatImageAttachment>) =>
@@ -6655,9 +6784,10 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
         const message = input.message.trim();
-        if (message.length === 0) {
+        const uploads = input.attachments ?? [];
+        if (message.length === 0 && uploads.length === 0) {
           return yield* new VibeInvalidRequestError({
-            detail: "Enter a steering instruction before sending.",
+            detail: "Enter a steering instruction or attach an image before sending.",
           });
         }
         if (item.status === "done") {
@@ -6697,24 +6827,50 @@ export const make = Effect.gen(function* () {
           item.attention?.kind === "chat-deleted";
 
         if (shouldQueueOnItem) {
-          const nextResumeNote = appendQueuedSteeringNote(item.resumeNote, message);
+          const existingAttachments = item.attachments ?? [];
+          const remainingSlots = Math.max(
+            0,
+            VIBE_MAX_ITEM_ATTACHMENTS - existingAttachments.length,
+          );
+          const limitDetail =
+            remainingSlots === 0
+              ? `This item already has the maximum of ${VIBE_MAX_ITEM_ATTACHMENTS} attachments.`
+              : `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item (${remainingSlots} remaining).`;
+          yield* validateSteerAttachments(uploads, remainingSlots, limitDetail);
+          const persistedAttachments = yield* persistUploadedAttachments(item.itemId, uploads, {
+            strict: true,
+          });
+          const queuedSteerLine =
+            message.length > 0
+              ? persistedAttachments.length > 0
+                ? `${message} (attached: ${persistedAttachments.map((entry) => entry.name).join(", ")})`
+                : message
+              : formatSteerAttachmentsSummary(persistedAttachments);
+          const nextResumeNote = appendQueuedSteeringNote(item.resumeNote, queuedSteerLine);
           if (nextResumeNote.length > VIBE_MAX_QUEUED_STEERING_RESUME_NOTE_LENGTH) {
+            yield* removeAttachmentFiles(persistedAttachments);
             return yield* new VibeInvalidRequestError({
               detail: "Queued steering notes limit reached for this item.",
             });
           }
+          const nextAttachments =
+            persistedAttachments.length > 0
+              ? [...existingAttachments, ...persistedAttachments]
+              : existingAttachments;
           const next: VibeItemRecord = {
             ...item,
+            attachments: nextAttachments,
             resumeNote: nextResumeNote,
             updatedAt: now,
           };
-          yield* store
-            .saveItem(next)
-            .pipe(Effect.mapError(storeFailure("saving the steering note")));
+          yield* store.saveItem(next).pipe(
+            Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
+            Effect.mapError(storeFailure("saving the steering note")),
+          );
           yield* addNote({
             item: next,
             kind: "system",
-            text: `Queued steer: ${clip(message, VIBE_NOTE_MAX_LENGTH - 16)}`,
+            text: `Queued steer: ${clip(queuedSteerLine, VIBE_NOTE_MAX_LENGTH - 16)}`,
           });
           return {
             result: {
@@ -6798,6 +6954,16 @@ export const make = Effect.gen(function* () {
             shell.value.latestTurn.state === "error" ||
             shell.value.latestTurn.state === "interrupted");
 
+        yield* validateSteerAttachments(
+          uploads,
+          VIBE_MAX_ITEM_ATTACHMENTS,
+          `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per steer.`,
+        );
+        const persistedAttachments = yield* persistUploadedAttachments(targetThreadId, uploads, {
+          exactOwnerSegment: true,
+          strict: true,
+        });
+
         const messageId = MessageId.make(
           `vibe-steer:${item.itemId}:${NodeCrypto.randomBytes(6).toString("hex")}`,
         );
@@ -6810,7 +6976,7 @@ export const make = Effect.gen(function* () {
               messageId,
               role: "user",
               text: message,
-              attachments: [],
+              attachments: [...persistedAttachments],
             },
             runtimeMode: shell.value.runtimeMode,
             interactionMode: shell.value.interactionMode,
@@ -6834,10 +7000,17 @@ export const make = Effect.gen(function* () {
                   }),
                 ),
             }),
+            Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
           );
+        const steerPromptSummary =
+          message.length > 0
+            ? persistedAttachments.length > 0
+              ? `${message} (${persistedAttachments.length} ${persistedAttachments.length === 1 ? "image" : "images"})`
+              : message
+            : formatSteerAttachmentsSummary(persistedAttachments);
         const nextBuilderPromptFields = {
           promptSeq: item.promptSeq + 1,
-          promptText: message,
+          promptText: message.length > 0 ? message : steerPromptSummary,
           promptMessageId: messageId,
           promptDispatchedAt: now,
           promptAttempts: 0,
@@ -6948,7 +7121,7 @@ export const make = Effect.gen(function* () {
         yield* addNote({
           item: nextItem,
           kind: "system",
-          text: `Steered ${roleLabel}: ${clip(message, VIBE_NOTE_MAX_LENGTH - 20)}`,
+          text: `Steered ${roleLabel}: ${clip(steerPromptSummary, VIBE_NOTE_MAX_LENGTH - 20)}`,
         });
         return {
           result: {
@@ -8337,9 +8510,10 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const prompt = input.prompt.trim();
-        if (prompt.length === 0) {
+        const uploads = input.attachments ?? [];
+        if (prompt.length === 0 && uploads.length === 0) {
           return yield* new VibeInvalidRequestError({
-            detail: "Enter a board steering instruction before submitting.",
+            detail: "Enter a board steering instruction or attach an image before submitting.",
           });
         }
         if (Option.isNone(engine)) {
@@ -8374,6 +8548,12 @@ export const make = Effect.gen(function* () {
               "Choose a Builder or Advisor model on the Vibe board before starting board steering.",
           });
         }
+
+        yield* validateSteerAttachments(
+          uploads,
+          VIBE_MAX_ITEM_ATTACHMENTS,
+          `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per steer.`,
+        );
 
         const openStatuses = [
           "working",
@@ -8417,9 +8597,19 @@ export const make = Effect.gen(function* () {
         const threadId = ThreadId.make(
           `${VIBE_STEER_THREAD_ID_PREFIX}${input.projectId}:${steerId}`,
         );
-        const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? prompt;
-        const promptSummary = clip(firstLine, VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH);
-        const title = clip(`Steer: ${firstLine}`, 80);
+        // Mirror autoIntake (`intake-${intakeId}`): do not bind ownership solely to
+        // `threadId`, since board-steer attachments may be referenced by created/updated
+        // Vibe items via `attachmentIds` and must survive steering-chat deletion.
+        const persistedAttachments = yield* persistUploadedAttachments(
+          `steer-${steerId}`,
+          uploads,
+          { strict: true },
+        );
+        const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? "";
+        const summarySeed =
+          firstLine.length > 0 ? firstLine : formatSteerAttachmentsSummary(persistedAttachments);
+        const promptSummary = clip(summarySeed, VIBE_BOARD_STEER_PROMPT_SUMMARY_MAX_LENGTH);
+        const title = clip(`Steer: ${summarySeed}`, 80);
         const now = yield* nowIso;
 
         yield* engine.value
@@ -8437,6 +8627,7 @@ export const make = Effect.gen(function* () {
             createdAt: now,
           })
           .pipe(
+            Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
             Effect.mapError(
               (error) =>
                 new VibeOperationError({
@@ -8458,13 +8649,17 @@ export const make = Effect.gen(function* () {
               text: vibeBoardSteerPrompt({
                 projectTitle: context.title,
                 prompt,
+                attachments: persistedAttachments.map((entry) => ({
+                  id: entry.id,
+                  name: entry.name,
+                })),
                 boardStatus: board.status,
                 allowedTags: resolveVibeAllowedTags(board.allowedTags),
                 openItems: preloadedOpenItems,
                 openItemsTruncatedCount,
               }),
               inputOrigin: "agent-loop",
-              attachments: [],
+              attachments: [...persistedAttachments],
             },
             modelSelection,
             runtimeMode: "full-access",
@@ -8472,6 +8667,7 @@ export const make = Effect.gen(function* () {
             createdAt: now,
           })
           .pipe(
+            Effect.tapError(() => removeAttachmentFiles(persistedAttachments)),
             Effect.mapError(
               (error) =>
                 new VibeOperationError({
@@ -8480,6 +8676,8 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
+
+        recordIntakeAttachments(persistedAttachments);
 
         yield* store
           .updateBoardSteering({

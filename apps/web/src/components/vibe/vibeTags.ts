@@ -305,22 +305,30 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 export const extractClipboardImages = extractTransferImages;
 
-export async function readImageFilesToUploads(
+export interface VibeReadImageDraftEntry {
+  readonly upload: UploadChatImageAttachment;
+  readonly file: File;
+}
+
+export async function readImageFilesToDraftUploads(
   files: ReadonlyArray<File>,
   remainingSlots = VIBE_MAX_ITEM_ATTACHMENTS,
   options?: {
     readonly environmentId?: EnvironmentId | null | undefined;
     readonly convertHeic?: ((file: File) => Promise<HeicConversionResult>) | undefined;
+    readonly limitMessage?: string | undefined;
   },
 ): Promise<{
-  readonly uploads: ReadonlyArray<UploadChatImageAttachment>;
+  readonly entries: ReadonlyArray<VibeReadImageDraftEntry>;
   readonly rejectedReason: string | null;
 }> {
-  const uploads: Array<UploadChatImageAttachment> = [];
+  const entries: Array<VibeReadImageDraftEntry> = [];
   let rejectedReason: string | null = null;
+  const limitMessage =
+    options?.limitMessage ?? `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`;
   for (const rawFile of files) {
-    if (uploads.length >= remainingSlots) {
-      rejectedReason = `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`;
+    if (entries.length >= remainingSlots) {
+      rejectedReason = limitMessage;
       break;
     }
     if (!isSupportedImageFile(rawFile)) {
@@ -349,14 +357,40 @@ export async function readImageFilesToUploads(
       continue;
     }
     const dataUrl = await readFileAsDataUrl(file);
-    const name = file.name.trim() || `image-${uploads.length + 1}.png`;
-    uploads.push({
-      type: "image",
-      name: name as UploadChatImageAttachment["name"],
-      mimeType: (file.type.toLowerCase() || "image/jpeg") as UploadChatImageAttachment["mimeType"],
-      sizeBytes: NonNegativeInt.make(file.size),
-      dataUrl: dataUrl as UploadChatImageAttachment["dataUrl"],
+    const name = file.name.trim() || `image-${entries.length + 1}.png`;
+    entries.push({
+      file,
+      upload: {
+        type: "image",
+        name: name as UploadChatImageAttachment["name"],
+        mimeType: (file.type.toLowerCase() ||
+          "image/jpeg") as UploadChatImageAttachment["mimeType"],
+        sizeBytes: NonNegativeInt.make(file.size),
+        dataUrl: dataUrl as UploadChatImageAttachment["dataUrl"],
+      },
     });
   }
-  return { uploads, rejectedReason };
+  return { entries, rejectedReason };
+}
+
+export async function readImageFilesToUploads(
+  files: ReadonlyArray<File>,
+  remainingSlots = VIBE_MAX_ITEM_ATTACHMENTS,
+  options?: {
+    readonly environmentId?: EnvironmentId | null | undefined;
+    readonly convertHeic?: ((file: File) => Promise<HeicConversionResult>) | undefined;
+  },
+): Promise<{
+  readonly uploads: ReadonlyArray<UploadChatImageAttachment>;
+  readonly rejectedReason: string | null;
+}> {
+  const { entries, rejectedReason } = await readImageFilesToDraftUploads(
+    files,
+    remainingSlots,
+    options,
+  );
+  return {
+    uploads: entries.map((entry) => entry.upload),
+    rejectedReason,
+  };
 }

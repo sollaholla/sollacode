@@ -7,6 +7,7 @@ import {
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
+  TrimmedString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./orchestration/model.ts";
 import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
@@ -1403,11 +1404,23 @@ export const VibeItemStartInput = Schema.Struct({
 });
 export type VibeItemStartInput = typeof VibeItemStartInput.Type;
 
+const VibeSteerAttachments = Schema.Array(UploadChatImageAttachment).check(
+  Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS),
+);
+
 /** Sends an inline steering instruction to an existing Vibe ticket item from the board. */
 export const VibeItemSteerInput = Schema.Struct({
   itemId: VibeItemId,
-  message: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
-});
+  message: TrimmedString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+  attachments: Schema.optional(VibeSteerAttachments),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.message.length > 0 ||
+      (input.attachments !== undefined && input.attachments.length > 0) ||
+      "Enter a steering instruction or attach an image before sending.",
+  ),
+);
 export type VibeItemSteerInput = typeof VibeItemSteerInput.Type;
 
 export const VibeItemSteerDelivery = Schema.Literals(["thread", "queued"]);
@@ -1423,10 +1436,18 @@ export type VibeItemSteerResult = typeof VibeItemSteerResult.Type;
 /** Launches a project-scoped board-level steering chat with `vibe_board` management capability. */
 export const VibeBoardSteerInput = Schema.Struct({
   projectId: ProjectId,
-  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
+  prompt: TrimmedString.check(Schema.isMaxLength(VIBE_STEER_MESSAGE_MAX_LENGTH)),
   /** Optional model/account override; defaults to board Builder / project default / Advisor / latest model. */
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
-});
+  attachments: Schema.optional(VibeSteerAttachments),
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.prompt.length > 0 ||
+      (input.attachments !== undefined && input.attachments.length > 0) ||
+      "Enter a board steering instruction or attach an image before submitting.",
+  ),
+);
 export type VibeBoardSteerInput = typeof VibeBoardSteerInput.Type;
 
 export const VibeBoardSteerResult = Schema.Struct({
