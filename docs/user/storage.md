@@ -278,7 +278,8 @@ attachment, and browser-recording retention.
   CLIs, terminals, Vibe commands, and anything else it starts run without `NODE_COMPILE_CACHE`.
   One minute after the server starts, it removes the folders left by other Node versions and wipes
   the current one if it holds more than 256 MiB; the next launch compiles it again. This bound is
-  always on, independent of the setting above, and touches nothing outside that folder.
+  always on, independent of the setting above, and touches nothing outside that folder. The
+  server log records what it removed.
 
 The desktop log records cache/runtime cleanup results; the updater log records retired installers.
 Both include the measured change in available disk space, which can also reflect concurrent work.

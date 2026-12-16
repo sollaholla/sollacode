@@ -71,6 +71,51 @@ function samePath(left: string, right: string, platform: NodeJS.Platform): boole
 
 let tombstoneSequence = 0;
 
+/** Names read per pass, and unlinks in flight at once, while emptying a folder. */
+const REMOVE_BATCH_SIZE = 512;
+const REMOVE_CONCURRENCY = 2;
+
+/**
+ * Deletes `target` without following links. A folder is emptied a small batch
+ * at a time: one recursive `rm` of a 350k-file folder queues every unlink on
+ * libuv's four-thread pool and stalls the server's other file I/O for seconds.
+ */
+async function removeTree(target: string): Promise<void> {
+  let stats;
+  try {
+    stats = await NodeFSP.lstat(target);
+  } catch (cause) {
+    if (errorCode(cause) === "ENOENT") return;
+    throw cause;
+  }
+  if (!stats.isDirectory()) {
+    await NodeFSP.rm(target, { force: true });
+    return;
+  }
+  for (;;) {
+    // Re-read from the start each pass: deleting while iterating can skip names.
+    const names: Array<string> = [];
+    const directory = await NodeFSP.opendir(target, { bufferSize: 64 });
+    try {
+      for await (const entry of directory) {
+        names.push(entry.name);
+        if (names.length >= REMOVE_BATCH_SIZE) break;
+      }
+    } finally {
+      await directory.close().catch(() => undefined);
+    }
+    if (names.length === 0) break;
+    for (let index = 0; index < names.length; index += REMOVE_CONCURRENCY) {
+      await Promise.all(
+        names
+          .slice(index, index + REMOVE_CONCURRENCY)
+          .map((name) => removeTree(NodePath.join(target, name))),
+      );
+    }
+  }
+  await NodeFSP.rmdir(target);
+}
+
 /**
  * Renames `name` inside `root` to a tombstone, then deletes the tombstone.
  * The rename is atomic, so a server starting concurrently sees either the old
@@ -93,7 +138,7 @@ async function removeEntry(root: string, name: string): Promise<boolean> {
     target = tombstone;
   }
   try {
-    await NodeFSP.rm(target, { recursive: true, force: true, maxRetries: 2 });
+    await removeTree(target);
     return true;
   } catch {
     // The tombstone is swept on a later start.
@@ -187,16 +232,25 @@ export const startNodeCompileCacheRetention = Effect.gen(function* () {
   const platform = yield* HostProcessPlatform;
   const cacheRoot = nodeCompileCacheRoot(config.baseDir);
   yield* Effect.sleep(NODE_COMPILE_CACHE_SWEEP_DELAY);
+  const activeDir = NodeModule.getCompileCacheDir();
   const result = yield* Effect.tryPromise({
     try: () =>
       pruneNodeCompileCache({
         cacheRoot,
-        activeDir: NodeModule.getCompileCacheDir(),
+        activeDir,
         maxBytes: NODE_COMPILE_CACHE_MAX_BYTES,
         platform,
       }),
     catch: (cause) => new NodeCompileCachePruneError({ cacheRoot, cause }),
   });
+  if (result === null && activeDir !== undefined) {
+    // A cache set up outside Solla (or a path-form mismatch) is left alone;
+    // say so, or an unbounded cache would go unnoticed.
+    yield* Effect.logInfo("node compile cache is outside the Solla cache folder; not pruned", {
+      cacheRoot,
+      activeDir,
+    });
+  }
   if (
     result !== null &&
     (result.removedEntries > 0 || result.skippedEntries > 0 || result.wipedActive)

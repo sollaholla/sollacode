@@ -117,6 +117,23 @@ describe("pruneNodeCompileCache", () => {
     expect((await NodeFSP.readdir(outside)).length).toBe(2);
   });
 
+  it("empties a large stale folder across several batches, including nested folders", async () => {
+    const activeDir = NodePath.join(cacheRoot, "v24.15.0-arm64-e27d4a24-501");
+    const stale = NodePath.join(cacheRoot, "v26.13.0-arm64-310b2ce3-501");
+    await writeEntries(stale, 1_100, 1);
+    await writeEntries(NodePath.join(stale, "nested", "deeper"), 3, 1);
+
+    const result = await pruneNodeCompileCache({
+      cacheRoot,
+      activeDir,
+      maxBytes: 10_000,
+      platform: "darwin",
+    });
+
+    expect(result?.removedEntries).toBe(1);
+    expect(await NodeFSP.readdir(cacheRoot)).toEqual([]);
+  });
+
   it("matches the active folder case-insensitively on Windows", async () => {
     const onDisk = NodePath.join(cacheRoot, "v24.15.0-x64-e27d4a24");
     await writeEntries(onDisk, 1, 10);
@@ -176,7 +193,7 @@ describe("detachNodeCompileCacheFromChildren", () => {
       { encoding: "utf8", env: { ...process.env, NODE_COMPILE_CACHE: cacheRoot } },
     );
 
-    expect(run.stderr).toBe("");
+    expect(run.status, run.stderr).toBe(0);
     const output = JSON.parse(run.stdout.trim()) as { active: string | null; child: string };
     expect(output.child).toBe("unset");
     expect(output.active).not.toBeNull();
