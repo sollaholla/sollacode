@@ -342,10 +342,17 @@ export function ThreadProviderAssignments() {
   function assignmentLabels(row: EnvironmentThreadShell) {
     const rawSelection = row.modelSelection;
     const current = providerById.get(rawSelection.instanceId);
-    // Side chats, agents and other dedicated-only chats keep their own model.
-    const rowPools = isSharedBackendMode && isSharedBackendPoolThread(row);
-    const assignmentOptions = rowPools ? sharedAssignmentOptions : undefined;
-    const sharedLocked = Boolean(rowPools && current && isProviderSharedBackendSupported(current));
+    // Side chats, agents and chats outside the provider's pooled access modes
+    // keep their own model; assignments decide per target provider.
+    const assignmentOptions = sharedAssignmentOptions
+      ? { ...sharedAssignmentOptions, thread: row }
+      : undefined;
+    const sharedLocked = Boolean(
+      isSharedBackendMode &&
+      current &&
+      isProviderSharedBackendSupported(current) &&
+      isSharedBackendPoolThread(row, current),
+    );
     const selection =
       sharedLocked && current
         ? (resolveSharedBackendModelSelection(config?.settings, providers, current.instanceId) ??

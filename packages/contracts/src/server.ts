@@ -21,6 +21,7 @@ import {
 } from "./keybindings.ts";
 import { EditorId } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
+import { RuntimeMode } from "./orchestration/model.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerSettings } from "./settings.ts";
 
@@ -239,6 +240,12 @@ export const ServerProviderRuntimeCapabilities = Schema.Struct({
    *   so Solla cannot host one shared session for it.
    */
   sharedBackendUnsupportedReason: Schema.optionalKey(SharedBackendUnsupportedReason),
+  /**
+   * Access modes whose chats this provider's Shared Backend pool runs. Chats in
+   * any other mode keep dedicated sessions (and their own model). Absent on
+   * older servers, which pooled `full-access` and `auto` chats.
+   */
+  sharedBackendRuntimeModes: Schema.optionalKey(Schema.Array(RuntimeMode)),
 });
 export type ServerProviderRuntimeCapabilities = typeof ServerProviderRuntimeCapabilities.Type;
 

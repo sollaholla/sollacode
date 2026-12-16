@@ -37,7 +37,7 @@ Provider support is advertised through each provider's runtime capabilities (`ru
 - If a provider goes 15 minutes without reporting anything, the pool restarts its session and carries on with the same chats.
 - The pool answers its own questions: provider approval prompts are accepted in `Auto` and `Full access`, and a provider question is returned to the agent with a note to ask in the chat's reply instead.
 - Sub-agents are turned off in a pool. If the agent tries one anyway, Solla stops that step and the pool carries on with the chat itself.
-- A project's **check** script runs after every pooled turn, since a pool cannot tell Solla which files it changed.
+- A project's **check** script runs after a pooled turn that changed files in the chat's worktree, judged from that turn's checkpoint diff. A turn that only answers a question does not run it.
 
 ## Multi-worktree compatibility
 

@@ -147,7 +147,11 @@ export function useChatViewProviderAccountActions(
         providerStatuses,
       );
       const nextModelSelection = coerceSelectionForChatMode(rawNextModelSelection, {
-        settings: sharedBackendSettingsForThread(settings, activeThread),
+        settings: sharedBackendSettingsForThread(
+          settings,
+          activeThread,
+          providerStatuses.find((provider) => provider.instanceId === instanceId),
+        ),
         providers: providerStatuses,
       });
       const modelChanged =

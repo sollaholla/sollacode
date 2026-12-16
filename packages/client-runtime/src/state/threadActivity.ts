@@ -47,6 +47,7 @@ import {
   isSharedBackendChatMode,
   isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
+  type SharedBackendThreadKindLike,
 } from "./sharedBackendSelectors.ts";
 import {
   assignableProvider,
@@ -382,23 +383,22 @@ function resolveRemoteTargetForEnvironment(input: {
   readonly config: ServerConfig;
   readonly targetSelection: ModelSelection;
   readonly targetDriver: string | null;
+  /** The chat being switched; a pool only takes chats it would run. */
+  readonly thread: SharedBackendThreadKindLike;
 }): { readonly provider: ServerProvider; readonly selection: ModelSelection } | null {
   const ready = input.config.providers.filter(assignableProvider);
   const sharedBackendMode = isSharedBackendChatMode(input.config.settings);
+  const pools = (provider: ServerProvider) =>
+    isProviderSharedBackendSupported(provider) && isSharedBackendPoolThread(input.thread, provider);
 
   if (sharedBackendMode) {
     const exactShared = ready.find(
-      (provider) =>
-        provider.instanceId === input.targetSelection.instanceId &&
-        isProviderSharedBackendSupported(provider),
+      (provider) => provider.instanceId === input.targetSelection.instanceId && pools(provider),
     );
     const byDriverShared =
       exactShared !== undefined || !input.targetDriver
         ? []
-        : ready.filter(
-            (provider) =>
-              provider.driver === input.targetDriver && isProviderSharedBackendSupported(provider),
-          );
+        : ready.filter((provider) => provider.driver === input.targetDriver && pools(provider));
     const sharedProvider =
       exactShared ?? (byDriverShared.length === 1 ? byDriverShared[0] : undefined);
     if (sharedProvider) {
@@ -500,8 +500,9 @@ export function findUsageLockedSwitchTargets(input: {
   const threadsByEnvAndId = new Map<string, EnvironmentThreadShell>(
     input.threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread]),
   );
-  // Keyed by environment and whether the chat can join a Shared Backend pool:
-  // side chats, agents and other dedicated-only chats keep the chosen model.
+  // Keyed by environment and the chat's pooling inputs (kind and access mode):
+  // side chats, agents and chats outside a provider's pooled access modes keep
+  // the chosen model instead of the pool's.
   const resolvedByEnv = new Map<
     string,
     {
@@ -511,8 +512,9 @@ export function findUsageLockedSwitchTargets(input: {
     } | null
   >();
 
-  const resolveForEnv = (envId: EnvironmentId, pools: boolean) => {
-    const cacheKey = `${envId}:${pools}`;
+  const resolveForEnv = (envId: EnvironmentId, thread: EnvironmentThreadShell) => {
+    const kindPools = isSharedBackendPoolThread(thread);
+    const cacheKey = `${envId}:${kindPools}:${thread.runtimeMode}`;
     const cached = resolvedByEnv.get(cacheKey);
     if (cached !== undefined) return cached;
     const environmentConfig = input.configsByEnvironment.get(envId);
@@ -523,7 +525,7 @@ export function findUsageLockedSwitchTargets(input: {
       resolvedByEnv.set(cacheKey, null);
       return null;
     }
-    const config: ServerConfig = pools
+    const config: ServerConfig = kindPools
       ? environmentConfig
       : {
           ...environmentConfig,
@@ -536,6 +538,7 @@ export function findUsageLockedSwitchTargets(input: {
       const selection =
         isSharedBackendChatMode(config.settings) &&
         isProviderSharedBackendSupported(provider) &&
+        isSharedBackendPoolThread(thread, provider) &&
         provider
           ? (resolveSharedBackendModelSelection(
               config.settings,
@@ -555,6 +558,7 @@ export function findUsageLockedSwitchTargets(input: {
       config,
       targetSelection: input.targetSelection,
       targetDriver,
+      thread,
     });
     const resolved = remote === null ? null : { config, ...remote };
     resolvedByEnv.set(cacheKey, resolved);
@@ -584,7 +588,7 @@ export function findUsageLockedSwitchTargets(input: {
       continue;
     }
 
-    const resolved = resolveForEnv(thread.environmentId, isSharedBackendPoolThread(thread));
+    const resolved = resolveForEnv(thread.environmentId, thread);
     if (!resolved) continue;
 
     const threadInstanceId = switchSourceInstanceId(thread);

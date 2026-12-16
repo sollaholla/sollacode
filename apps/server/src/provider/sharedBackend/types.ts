@@ -26,19 +26,15 @@ import type {
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { SharedBackendThreadSurface } from "@t3tools/shared/sharedBackendSurface";
+
 import type { McpProviderSessionConfig } from "../../mcp/McpProviderSession.ts";
 
 /**
  * High-level app surface classification used by `SharedBackendEligibilityPolicy`
  * and `SharedBackendTrustBoundaryResolver`.
  */
-export type SharedBackendThreadSurface =
-  | "chat"
-  | "side-chat"
-  | "delegated"
-  | "vibe-worker"
-  | "agent"
-  | "isolated";
+export type { SharedBackendThreadSurface };
 
 /**
  * Resolved trust boundary for a Shared Backend pool.

@@ -10,11 +10,6 @@
  * @module provider/sharedBackend/eligibility
  */
 import {
-  isVibeAdvisorThreadId,
-  isVibeDeployThreadId,
-  isVibeReleaseThreadId,
-  isVibeReviewThreadId,
-  isVibeWorkerThreadId,
   type ChatMode,
   type ModelAccessPolicy,
   type ModelSelection,
@@ -27,8 +22,10 @@ import {
   type SharedBackendLane,
   type ThreadId,
 } from "@t3tools/contracts";
-import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
+import {
+  classifySharedBackendSurface,
+  DEFAULT_POOLED_SHARED_BACKEND_SURFACES,
+} from "@t3tools/shared/sharedBackendSurface";
 import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import type {
   SharedBackendPoolKey,
@@ -79,20 +76,22 @@ export interface SharedBackendEligibilityPolicy {
 }
 
 /**
- * Clients mirror the chat-kind half of this policy in
- * `isSharedBackendPoolThread` (packages/client-runtime sharedBackendSelectors)
- * so dedicated chats keep their own model in pickers. Change both together.
+ * Surface flags come from `DEFAULT_POOLED_SHARED_BACKEND_SURFACES`
+ * (`@t3tools/shared/sharedBackendSurface`), which clients read too, so a chat
+ * the server runs dedicated is never shown as pooled.
  */
 export const DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY: SharedBackendEligibilityPolicy = {
-  allowMainChats: true,
-  allowSideChats: false,
-  allowDelegatedChats: false,
-  allowVibeWorkers: false,
-  allowVmAgents: false,
+  allowMainChats: DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has("chat"),
+  allowSideChats: DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has("side-chat"),
+  allowDelegatedChats: DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has("delegated"),
+  allowVibeWorkers: DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has("vibe-worker"),
+  allowVmAgents: DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has("agent"),
   allowedRuntimeModes: new Set<RuntimeMode>(["full-access", "auto"]),
   allowedInteractionModes: new Set<ProviderInteractionMode>(["default", "agent", "plan"]),
   isolateByProject: true,
 };
+
+export { classifySharedBackendSurface };
 
 export type SharedBackendIneligibilityReason =
   | "chat_mode_standard"
@@ -161,49 +160,6 @@ export function isModelAllowedByAccessPolicy(
     (entry) => entry.instanceId === selection.instanceId && entry.model === selection.model,
   );
   return policy.mode === "allow" ? listed : !listed;
-}
-
-/** Classifies a thread into its canonical app-wide surface role. */
-export function classifySharedBackendSurface(input: {
-  readonly threadId: ThreadId;
-  readonly isSideChat?: boolean | undefined;
-  readonly isDelegatedChat?: boolean | undefined;
-  readonly isVmAgent?: boolean | undefined;
-}): {
-  readonly surface: SharedBackendThreadSurface;
-  readonly isolatedReason?: SharedBackendIneligibilityReason;
-} {
-  if (isVibeReviewThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_vibe_reviewer" };
-  }
-  if (isVibeAdvisorThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_vibe_advisor" };
-  }
-  if (isVibeReleaseThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_vibe_release" };
-  }
-  if (isVibeDeployThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_vibe_deploy" };
-  }
-  if (isOrchestratorThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_orchestrator" };
-  }
-  if (isAgentBuilderThreadId(input.threadId)) {
-    return { surface: "isolated", isolatedReason: "isolated_agent_builder" };
-  }
-  if (input.isVmAgent === true) {
-    return { surface: "agent" };
-  }
-  if (isVibeWorkerThreadId(input.threadId)) {
-    return { surface: "vibe-worker" };
-  }
-  if (input.isDelegatedChat === true || input.threadId.startsWith("delegation-worker:")) {
-    return { surface: "delegated" };
-  }
-  if (input.isSideChat === true) {
-    return { surface: "side-chat" };
-  }
-  return { surface: "chat" };
 }
 
 /**

@@ -34,6 +34,7 @@ import {
 } from "../testUtils/sharedBackendPoolHarness.ts";
 import {
   makeAdapterSharedBackendHostFactory,
+  SHARED_BACKEND_RULES_REMINDER,
   SHARED_BACKEND_UNANSWERABLE_QUESTION,
   sharedBackendSubagentToolsFor,
 } from "./AdapterSharedBackendHost.ts";
@@ -321,18 +322,16 @@ describe("AdapterSharedBackendHost", () => {
         yield* host.sendPrompt("dispatch two");
 
         // Providers without session instructions get the rules, and providers
-        // without native MCP the shell client, on every dispatch.
+        // without native MCP the shell client, on the session's first dispatch;
+        // later dispatches carry a one-line reminder instead.
         const firstInput = fake.sent[0]?.input ?? "";
         const secondInput = fake.sent[1]?.input ?? "";
-        expect(firstInput.startsWith("POOL RULES")).toBe(
-          testCase.sessionAgentContext === undefined,
-        );
-        expect(secondInput.startsWith("POOL RULES")).toBe(
-          testCase.sessionAgentContext === undefined,
-        );
-        for (const input of [firstInput, secondInput]) {
-          expect(input.includes(SHELL_INSTRUCTIONS)).toBe(!testCase.nativeHostTools);
-        }
+        const rulesInDispatch = testCase.sessionAgentContext === undefined;
+        expect(firstInput.startsWith("POOL RULES")).toBe(rulesInDispatch);
+        expect(firstInput.includes(SHELL_INSTRUCTIONS)).toBe(!testCase.nativeHostTools);
+        expect(secondInput.includes("POOL RULES")).toBe(false);
+        expect(secondInput.includes(SHELL_INSTRUCTIONS)).toBe(false);
+        expect(secondInput.startsWith(SHARED_BACKEND_RULES_REMINDER)).toBe(rulesInDispatch);
         expect(fake.sent[0]).toMatchObject({ threadId: hostThreadId, interactionMode: "default" });
 
         // Usage accumulates across turns and carries the model's window.

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
+import { describeSharedBackendPooledRuntimeModes } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   DEFAULT_SERVER_SETTINGS,
   MAX_SHARED_BACKEND_CONCURRENCY,
@@ -535,11 +536,18 @@ function SharedBackendEnvironmentCard(props: {
             </Text>
           )}
 
-          {groupDedicatedProvidersByReason(view.dedicatedProviders).map((group) => (
-            <Text key={group.reason} className="text-xs text-foreground-muted">
-              Dedicated sessions only: {group.names.join(", ")}. {group.reason}
-            </Text>
-          ))}
+          {view.dedicatedProviders.length > 0 ? (
+            <View className="gap-0.5">
+              <Text className="text-xs font-t3-semibold text-foreground-muted">
+                Dedicated sessions only
+              </Text>
+              {groupDedicatedProvidersByReason(view.dedicatedProviders).map((group) => (
+                <Text key={group.reason} className="text-xs text-foreground-muted">
+                  {group.names.join(", ")}. {group.reason}
+                </Text>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -736,6 +744,10 @@ function SharedBackendProviderCard(props: {
           </Text>
         </Pressable>
       </View>
+
+      <Text className="text-xs text-foreground-muted">
+        {describeSharedBackendPooledRuntimeModes(provider)}
+      </Text>
 
       {policyConflicts.length > 0 ? (
         <Text accessibilityRole="alert" className="text-xs text-amber-800 dark:text-amber-200">

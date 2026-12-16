@@ -26,6 +26,7 @@ import {
   findSharedBackendPolicyConflicts,
   describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
+  describeSharedBackendPooledRuntimeModes,
   isSharedBackendChatMode,
   isSharedBackendPoolThread,
   resolveSharedBackendConcurrency,
@@ -629,6 +630,53 @@ describe("sharedBackendSelectors", () => {
     // Standard environments are left alone.
     expect(sharedBackendSettingsForThread(DEFAULT_SERVER_SETTINGS, sideChat)).toBe(
       DEFAULT_SERVER_SETTINGS,
+    );
+  });
+
+  it("pools a chat only in the access modes its provider advertises", () => {
+    const capabilities = {
+      taskStop: true,
+      textGeneration: true,
+      threadRollback: true,
+      threadFork: true,
+      modelSwitchRequiresNewThread: false,
+      sharedBackend: true,
+    };
+    const adapterPool = {
+      runtimeCapabilities: { ...capabilities, sharedBackendRuntimeModes: ["full-access" as const] },
+    };
+    const acpPool = {
+      runtimeCapabilities: {
+        ...capabilities,
+        sharedBackendRuntimeModes: ["full-access" as const, "auto" as const],
+      },
+    };
+    const olderServer = { runtimeCapabilities: capabilities };
+    const dedicatedOnly = { runtimeCapabilities: { ...capabilities, sharedBackend: false } };
+    const autoChat = { id: "thread-1", projectId: "project-acme", runtimeMode: "auto" as const };
+    const fullAccessChat = { ...autoChat, runtimeMode: "full-access" as const };
+
+    expect(isSharedBackendPoolThread(fullAccessChat, adapterPool)).toBe(true);
+    expect(isSharedBackendPoolThread(autoChat, adapterPool)).toBe(false);
+    expect(isSharedBackendPoolThread(autoChat, acpPool)).toBe(true);
+    expect(isSharedBackendPoolThread(autoChat, olderServer)).toBe(true);
+    expect(
+      isSharedBackendPoolThread({ ...autoChat, runtimeMode: "approval-required" }, olderServer),
+    ).toBe(false);
+    // A provider that never pools leaves the decision to the caller's support check.
+    expect(isSharedBackendPoolThread(autoChat, dedicatedOnly)).toBe(true);
+
+    const settings = { ...DEFAULT_SERVER_SETTINGS, chatMode: "shared-backend" as const };
+    expect(
+      isSharedBackendChatMode(sharedBackendSettingsForThread(settings, autoChat, adapterPool)),
+    ).toBe(false);
+    expect(sharedBackendSettingsForThread(settings, fullAccessChat, adapterPool)).toBe(settings);
+
+    expect(describeSharedBackendPooledRuntimeModes(adapterPool)).toBe(
+      "Pools Full access chats; other chats keep dedicated sessions.",
+    );
+    expect(describeSharedBackendPooledRuntimeModes(acpPool)).toBe(
+      "Pools Full access and Auto chats; other chats keep dedicated sessions.",
     );
   });
 });

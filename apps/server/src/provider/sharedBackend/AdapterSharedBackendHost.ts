@@ -43,6 +43,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
+import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
 import {
@@ -86,7 +87,9 @@ export function sharedBackendSubagentToolsFor(
   return SUBAGENT_TOOLS_BY_DRIVER[driverKind] ?? [];
 }
 
-const FULL_ACCESS_ONLY: ReadonlySet<RuntimeMode> = new Set<RuntimeMode>(["full-access"]);
+/** Sent instead of the full pool rules on dispatches after a session's first. */
+export const SHARED_BACKEND_RULES_REMINDER =
+  "[Shared Backend pool] The pool rules from the start of this session still apply: read and answer each thread through the mux tools, work only in that thread's own directory, and start no sub-agents.";
 
 /** Answer given to a provider question on a pool session, where no person can reply. */
 export const SHARED_BACKEND_UNANSWERABLE_QUESTION =
@@ -232,6 +235,27 @@ function toolNameOf(event: ProviderRuntimeEvent): string | undefined {
   return event.payload.title;
 }
 
+/** A permission request's tool name from its structured args, when the adapter sends one. */
+function requestToolNameOf(args: unknown): string | undefined {
+  if (typeof args !== "object" || args === null) return undefined;
+  if ("toolName" in args && typeof args.toolName === "string") return args.toolName;
+  if ("tool_name" in args && typeof args.tool_name === "string") return args.tool_name;
+  if ("tool" in args && typeof args.tool === "string") return args.tool;
+  if ("name" in args && typeof args.name === "string") return args.name;
+  return undefined;
+}
+
+/** Whether a provider event says it compacted the session's context. */
+function reportsContextCompaction(event: ProviderRuntimeEvent): boolean {
+  return (
+    (event.type === "thread.state.changed" && event.payload.state === "compacted") ||
+    (event.type === "item.completed" && event.payload.itemType === "context_compaction")
+  );
+}
+
+/** How many settled or interrupted turn ids a host remembers, to drop their late events. */
+const FINISHED_TURN_MEMORY = 16;
+
 /**
  * Builds the host factory for one provider instance. The instance itself is
  * resolved again at every start, so a pool picks up account and settings
@@ -279,6 +303,19 @@ export function makeAdapterSharedBackendHostFactory(
     let inFlight: InFlightPrompt | undefined;
     let closed = false;
     let shellInstructions: string | undefined;
+    // Rules and shell instructions ride on the first dispatch of a session and
+    // again after the provider compacts its context; continuations carry a
+    // one-line reminder so the shared context does not grow by the full rules
+    // on every dispatch.
+    let fullInstructionsDue = true;
+    // Turns that already settled or were interrupted: their late events must
+    // not settle the next dispatch before its own turn id is known.
+    const finishedTurnIds: Array<TurnId> = [];
+    const rememberFinishedTurn = (turnId: TurnId | undefined) => {
+      if (turnId === undefined || finishedTurnIds.includes(turnId)) return;
+      finishedTurnIds.push(turnId);
+      if (finishedTurnIds.length > FINISHED_TURN_MEMORY) finishedTurnIds.shift();
+    };
     const mcpConfig: McpProviderSession.McpProviderSessionConfig = {
       ...input.mcpCredential,
       threadId,
@@ -292,7 +329,10 @@ export function makeAdapterSharedBackendHostFactory(
     ) => {
       const current = inFlight;
       inFlight = undefined;
-      if (current) Deferred.doneUnsafe(current.deferred, exit);
+      if (current) {
+        rememberFinishedTurn(current.turnId);
+        Deferred.doneUnsafe(current.deferred, exit);
+      }
     };
 
     const markExited = (detail: string) =>
@@ -308,15 +348,25 @@ export function makeAdapterSharedBackendHostFactory(
         if (usage.apply(event)) {
           yield* input.onUsage?.(usage.snapshot()) ?? Effect.void;
         }
+        if (reportsContextCompaction(event)) fullInstructionsDue = true;
         const current = inFlight;
         if (current !== undefined) Queue.offerUnsafe(current.activity, undefined);
+        const staleTurn = event.turnId !== undefined && finishedTurnIds.includes(event.turnId);
         const ownTurn =
           current !== undefined &&
+          !staleTurn &&
           (current.turnId === undefined ||
             event.turnId === undefined ||
             event.turnId === current.turnId);
 
         switch (event.type) {
+          case "turn.started": {
+            // Adopt the dispatch's turn id as soon as the provider names it.
+            if (ownTurn && current && current.turnId === undefined && event.turnId) {
+              current.turnId = event.turnId;
+            }
+            return;
+          }
           case "content.delta": {
             if (ownTurn && current && event.payload.streamKind === "assistant_text") {
               current.assistantText += event.payload.delta;
@@ -336,16 +386,23 @@ export function makeAdapterSharedBackendHostFactory(
                 denied: true,
               }) ?? Effect.void
             );
+            rememberFinishedTurn(event.turnId);
             yield* adapter.interruptTurn(threadId, event.turnId).pipe(Effect.ignore);
             return;
           }
           case "request.opened": {
             if (event.requestId === undefined) return;
+            // Prefer the structured tool name; the free-text detail is a fallback.
+            const requestTool = requestToolNameOf(event.payload.args);
             const decision = decisionFor({
               runtimeMode: input.runtimeMode,
               interactionMode: input.interactionMode,
               event,
-              forbidden: input.disableSubagents && isForbiddenTool(event.payload.detail),
+              forbidden:
+                input.disableSubagents &&
+                (requestTool !== undefined
+                  ? isForbiddenTool(requestTool)
+                  : isForbiddenTool(event.payload.detail)),
             });
             yield* adapter
               .respondToRequest(threadId, ApprovalRequestId.make(event.requestId), decision)
@@ -520,6 +577,18 @@ export function makeAdapterSharedBackendHostFactory(
       ),
     );
 
+    // Session instructions (Claude, Codex) carry the rules themselves; other
+    // providers get them in the dispatch text.
+    const withSessionInstructions = (text: string, full: boolean): string => {
+      const parts: Array<string> = [];
+      if (sessionAgentDelivery === undefined) {
+        parts.push(full ? input.systemPromptAppend : SHARED_BACKEND_RULES_REMINDER);
+      }
+      parts.push(text);
+      if (shellInstructions !== undefined && full) parts.push(shellInstructions);
+      return parts.join("\n\n");
+    };
+
     const sendPrompt: SharedBackendSessionHost["sendPrompt"] = Effect.fn(
       "AdapterSharedBackendHost.sendPrompt",
     )(function* (text) {
@@ -538,12 +607,8 @@ export function makeAdapterSharedBackendHostFactory(
         lastRuntimeError: undefined,
       };
       inFlight = prompt;
-      // Without session instructions the rules ride on every dispatch, so a
-      // provider's own compaction can never drop them.
-      const withRules =
-        sessionAgentDelivery !== undefined ? text : `${input.systemPromptAppend}\n\n${text}`;
-      const providerInput =
-        shellInstructions !== undefined ? `${withRules}\n\n${shellInstructions}` : withRules;
+      const providerInput = withSessionInstructions(text, fullInstructionsDue);
+      fullInstructionsDue = false;
       const started = yield* adapter
         .sendTurn({
           threadId,
@@ -613,9 +678,12 @@ export function makeAdapterSharedBackendHostFactory(
   return {
     driverKind: options.driverKind,
     forbiddenSubagentTools: subagentTools,
-    // A provider's own sandbox in Auto is scoped to the session's folder (the
-    // project root), while a pool works across thread worktrees outside it.
-    supportedRuntimeModes: FULL_ACCESS_ONLY,
+    // Full access only: a provider's own sandbox in Auto is scoped to the
+    // session's folder (the project root), while a pool works across thread
+    // worktrees outside it. Clients read the same list from the driver.
+    supportedRuntimeModes: new Set<RuntimeMode>(
+      getProviderOrchestrationCapabilities(options.driverKind).sharedBackendRuntimeModes,
+    ),
     start,
   };
 }

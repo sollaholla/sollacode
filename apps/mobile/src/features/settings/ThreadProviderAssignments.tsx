@@ -9,7 +9,6 @@ import {
   isSharedBackendChatMode,
   isSharedBackendPoolThread,
   selectInstanceSharedBackendSummary,
-  sharedBackendSettingsForThread,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   applyThreadAssignments,
@@ -356,17 +355,14 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
     byDriver: boolean,
   ) {
     void save(targets, (row) => {
-      const rowSettings = sharedBackendSettingsForThread(settings, row);
+      // Dedicated-only chats keep their own model; decided per target provider.
+      const options = { settings, providers, thread: row };
       if (byDriver && source(row)?.driver === id) {
         const current = source(row);
-        return current
-          ? assignProvider(row.modelSelection, current, { settings: rowSettings, providers })
-          : row.modelSelection;
+        return current ? assignProvider(row.modelSelection, current, options) : row.modelSelection;
       }
       const target = targetProvider(row, id, byDriver);
-      return target
-        ? assignProvider(row.modelSelection, target, { settings: rowSettings, providers })
-        : row.modelSelection;
+      return target ? assignProvider(row.modelSelection, target, options) : row.modelSelection;
     });
   }
 
@@ -562,7 +558,8 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
           renderItem={({ item: row }) => {
             const provider = source(row);
             // Side chats, agents and other dedicated-only chats keep their own model.
-            const rowSharedBackendMode = sharedBackendMode && isSharedBackendPoolThread(row);
+            const rowSharedBackendMode =
+              sharedBackendMode && isSharedBackendPoolThread(row, provider);
             const providerUsesSharedBackend =
               rowSharedBackendMode && isProviderSharedBackendSupported(provider);
             const modelSelection = providerUsesSharedBackend

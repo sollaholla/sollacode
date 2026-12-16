@@ -7,6 +7,7 @@ import {
   ThreadId,
   TurnId,
   type OrchestrationCommand,
+  type OrchestrationEvent,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
   type ProviderRuntimeEvent,
@@ -142,6 +143,23 @@ function turnCompletedEvent(
   } as unknown as ProviderRuntimeEvent;
 }
 
+/** The checkpoint diff of a turn, as the checkpoint reactor reports it. */
+function turnDiffEvent(turnId: TurnId, changedPaths: ReadonlyArray<string>): OrchestrationEvent {
+  return {
+    type: "thread.turn-diff-completed",
+    payload: {
+      threadId: THREAD_ID,
+      turnId,
+      checkpointTurnCount: 1,
+      checkpointRef: `refs/t3/checkpoints/${THREAD_ID}/turn/1`,
+      status: "ready",
+      files: changedPaths.map((path) => ({ path, kind: "modified", additions: 1, deletions: 0 })),
+      assistantMessageId: null,
+      completedAt: "2026-01-01T00:00:00.000Z",
+    },
+  } as unknown as OrchestrationEvent;
+}
+
 const runScenario = (input: {
   readonly shell?: OrchestrationThreadShell;
   readonly project?: OrchestrationProjectShell;
@@ -152,6 +170,7 @@ const runScenario = (input: {
     publish: (event: ProviderRuntimeEvent) => Effect.Effect<void>,
     setShell: (shell: OrchestrationThreadShell) => void,
     drain: Effect.Effect<void>,
+    publishDomain: (event: OrchestrationEvent) => Effect.Effect<void>,
   ) => Effect.Effect<void>;
 }) =>
   Effect.scoped(
@@ -162,10 +181,12 @@ const runScenario = (input: {
       const project = input.project ?? makeProjectShell(true);
 
       const queue = yield* Queue.unbounded<ProviderRuntimeEvent>();
+      const domainQueue = yield* Queue.unbounded<OrchestrationEvent>();
       const providerLayer = Layer.succeed(ProviderService, {
         streamEvents: Stream.fromQueue(queue),
       } as unknown as ProviderServiceShape);
       const engineLayer = Layer.succeed(OrchestrationEngineService, {
+        streamDomainEvents: Stream.fromQueue(domainQueue),
         dispatch: (command: OrchestrationCommand) =>
           Effect.sync(() => {
             dispatched.push(command);
@@ -192,7 +213,7 @@ const runScenario = (input: {
       );
 
       const drainAll = Effect.gen(function* () {
-        while ((yield* Queue.size(queue)) > 0) {
+        while ((yield* Queue.size(queue)) > 0 || (yield* Queue.size(domainQueue)) > 0) {
           yield* Effect.yieldNow;
         }
         yield* reactor.drain;
@@ -205,6 +226,7 @@ const runScenario = (input: {
           currentShell = next;
         },
         drainAll,
+        (event) => Queue.offer(domainQueue, event).pipe(Effect.asVoid),
       );
       yield* drainAll;
 
@@ -270,30 +292,67 @@ describe("ProjectCheckReactor", () => {
     }),
   );
 
-  it.effect("runs the check after a pooled Shared Backend turn, Claude included", () =>
-    Effect.gen(function* () {
-      // A pool session has no native Stop hook and reports no file changes,
-      // so every completed pooled turn is checked.
-      for (const provider of ["claudeAgent", "codex"]) {
-        const pooled = yield* runScenario({
+  it.effect(
+    "runs the check after a pooled Shared Backend turn only when its diff changed files, Claude included",
+    () =>
+      Effect.gen(function* () {
+        // A pool session has no native Stop hook and reports no file changes,
+        // so the turn's checkpoint diff decides, in either arrival order.
+        for (const provider of ["claudeAgent", "codex"]) {
+          const diffAfterTurn = yield* runScenario({
+            pooledThreads: [THREAD_ID],
+            checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
+            emit: (publish, _setShell, drain, publishDomain) =>
+              Effect.gen(function* () {
+                yield* publish(turnCompletedEvent(provider, TURN_1, `evt-${provider}`));
+                yield* drain;
+                yield* publishDomain(turnDiffEvent(TURN_1, ["src/index.ts"]));
+              }),
+          });
+          expect(diffAfterTurn.checkRuns).toBe(1);
+          expect(
+            diffAfterTurn.dispatched.some((command) => command.type === "thread.turn.start"),
+          ).toBe(true);
+
+          const diffBeforeTurn = yield* runScenario({
+            pooledThreads: [THREAD_ID],
+            checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
+            emit: (publish, _setShell, drain, publishDomain) =>
+              Effect.gen(function* () {
+                yield* publishDomain(turnDiffEvent(TURN_1, ["src/index.ts"]));
+                yield* drain;
+                yield* publish(turnCompletedEvent(provider, TURN_1, `evt-${provider}`));
+              }),
+          });
+          expect(diffBeforeTurn.checkRuns).toBe(1);
+        }
+
+        // A question-only pooled turn changes nothing, so no check and no fix-up turn.
+        const unchanged = yield* runScenario({
           pooledThreads: [THREAD_ID],
           checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
-          emit: (publish) => publish(turnCompletedEvent(provider, TURN_1, `evt-${provider}`)),
+          emit: (publish, _setShell, drain, publishDomain) =>
+            Effect.gen(function* () {
+              yield* publish(turnCompletedEvent("codex", TURN_1, "evt-1"));
+              yield* drain;
+              yield* publishDomain(turnDiffEvent(TURN_1, []));
+            }),
         });
-        expect(pooled.checkRuns).toBe(1);
-        expect(pooled.dispatched.some((command) => command.type === "thread.turn.start")).toBe(
-          true,
-        );
-      }
+        expect(unchanged.checkRuns).toBe(0);
+        expect(unchanged.dispatched).toHaveLength(0);
 
-      const interrupted = yield* runScenario({
-        pooledThreads: [THREAD_ID],
-        checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
-        emit: (publish) =>
-          publish(turnCompletedEvent("claudeAgent", TURN_1, "evt-1", "interrupted")),
-      });
-      expect(interrupted.checkRuns).toBe(0);
-    }),
+        const interrupted = yield* runScenario({
+          pooledThreads: [THREAD_ID],
+          checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
+          emit: (publish, _setShell, drain, publishDomain) =>
+            Effect.gen(function* () {
+              yield* publish(turnCompletedEvent("claudeAgent", TURN_1, "evt-1", "interrupted"));
+              yield* drain;
+              yield* publishDomain(turnDiffEvent(TURN_1, ["src/index.ts"]));
+            }),
+        });
+        expect(interrupted.checkRuns).toBe(0);
+      }),
   );
 
   it.effect("does not run the check when a turn edited no files or is a side chat", () =>

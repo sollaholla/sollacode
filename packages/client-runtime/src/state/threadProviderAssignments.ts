@@ -6,6 +6,7 @@ import {
   MessageId,
   type ModelSelection,
   type ModelAccessPolicy,
+  type RuntimeMode,
   type ServerProvider,
   type TurnId,
 } from "@t3tools/contracts";
@@ -31,6 +32,7 @@ import {
   isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
   type SharedBackendSettingsLike,
+  type SharedBackendThreadKindLike,
 } from "./sharedBackendSelectors.ts";
 
 type AssignableThreadCandidate = {
@@ -112,6 +114,20 @@ export function assignableProvider(provider: ServerProvider): boolean {
 export interface SharedBackendAssignmentOptions {
   readonly settings?: SharedBackendSettingsLike | null | undefined;
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
+  /** The chat being assigned: dedicated-only chats keep their own model. */
+  readonly thread?: SharedBackendThreadKindLike | undefined;
+}
+
+/** Whether an assignment onto `provider` is pinned to that provider's pool model. */
+function assignsSharedModel(
+  provider: ServerProvider | undefined,
+  options: SharedBackendAssignmentOptions | undefined,
+): boolean {
+  return (
+    isSharedBackendChatMode(options?.settings) &&
+    isProviderSharedBackendSupported(provider) &&
+    (options?.thread === undefined || isSharedBackendPoolThread(options.thread, provider))
+  );
 }
 
 export function assignProvider(
@@ -119,11 +135,7 @@ export function assignProvider(
   provider: ServerProvider,
   options?: SharedBackendAssignmentOptions,
 ): ModelSelection {
-  if (
-    options?.settings &&
-    isSharedBackendChatMode(options.settings) &&
-    isProviderSharedBackendSupported(provider)
-  ) {
+  if (options?.settings && assignsSharedModel(provider, options)) {
     const shared = resolveSharedBackendModelSelection(
       options.settings,
       options.providers ?? [provider],
@@ -165,12 +177,7 @@ export function assignEffort(
   value: string,
   options?: SharedBackendAssignmentOptions,
 ): ModelSelection {
-  if (
-    options?.settings &&
-    isSharedBackendChatMode(options.settings) &&
-    isProviderSharedBackendSupported(provider) &&
-    provider
-  ) {
+  if (options?.settings && provider && assignsSharedModel(provider, options)) {
     const shared = resolveSharedBackendModelSelection(
       options.settings,
       options.providers ?? [provider],
@@ -312,6 +319,7 @@ export function buildBulkThreadAssignments<
     id?: string;
     projectId?: string | null;
     isSideChat?: boolean;
+    runtimeMode?: RuntimeMode;
     modelSelection: ModelSelection;
     session?: AssignmentSession | null;
     pendingWork?: unknown;
@@ -336,15 +344,17 @@ export function buildBulkThreadAssignments<
 
   for (const row of rows) {
     const current = row.modelSelection;
-    // Side chats, agents and other dedicated-only chats keep their own model.
-    const rowSharedBackendMode =
-      sharedBackendMode &&
-      (row.id === undefined ||
-        isSharedBackendPoolThread({
-          id: row.id,
-          projectId: row.projectId,
-          isSideChat: row.isSideChat,
-        }));
+    // Side chats, agents and chats outside a provider's pooled access modes
+    // keep their own model.
+    const rowKind =
+      row.id === undefined
+        ? undefined
+        : {
+            id: row.id,
+            projectId: row.projectId,
+            isSideChat: row.isSideChat,
+            runtimeMode: row.runtimeMode,
+          };
     const eligible = ready
       .map((provider) => allowed(row, provider))
       .filter((provider) => provider.models.length > 0);
@@ -365,7 +375,11 @@ export function buildBulkThreadAssignments<
 
     let next: ModelSelection | undefined;
     for (const target of targets) {
-      if (rowSharedBackendMode && isProviderSharedBackendSupported(target)) {
+      if (
+        sharedBackendMode &&
+        isProviderSharedBackendSupported(target) &&
+        (rowKind === undefined || isSharedBackendPoolThread(rowKind, target))
+      ) {
         const sharedSelection = resolveSharedBackendModelSelection(
           options?.settings,
           providers,

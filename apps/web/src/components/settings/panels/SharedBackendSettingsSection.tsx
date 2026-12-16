@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import {
+  describeSharedBackendPooledRuntimeModes,
   describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
@@ -648,6 +649,9 @@ export function SharedBackendModelsSettings(props: {
                               </SelectPopup>
                             </Select>
                           </div>
+                          <p className="basis-full text-[11px] text-muted-foreground">
+                            {describeSharedBackendPooledRuntimeModes(provider)}
+                          </p>
                         </div>
                       ) : null}
                     </div>

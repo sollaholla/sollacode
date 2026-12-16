@@ -75,11 +75,18 @@ export function useThreadComposerMenus(input: {
     sharedBackendEnvironment.setSharedBackendInstanceModel,
   );
   const providers = serverConfig?.providers ?? EMPTY_PROVIDERS;
-  // Side chats, agents and other dedicated-only chats read Standard mode, so
-  // they keep their own model instead of the pool's.
+  // Side chats, agents and chats outside their provider's pooled access modes
+  // read Standard mode, so they keep their own model instead of the pool's.
   const policySettings = useMemo(
-    () => sharedBackendSettingsForThread(environmentPolicySettings, selectedThread),
-    [environmentPolicySettings, selectedThread],
+    () =>
+      sharedBackendSettingsForThread(
+        environmentPolicySettings,
+        selectedThread,
+        providers.find(
+          (provider) => provider.instanceId === selectedThread.modelSelection.instanceId,
+        ),
+      ),
+    [environmentPolicySettings, providers, selectedThread],
   );
   const sharedBackendMode = isSharedBackendChatMode(policySettings);
 
