@@ -12,6 +12,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { AGENT_CONTINUE_PROMPT } from "../../agentMode";
 import { RESUME_PROMPT } from "../../resumePrompt";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
+import { formatVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { perfectRequestMessage } from "@t3tools/shared/perfect";
 import { USER_INPUT_RESPONSE_PREFIX } from "@t3tools/shared/userMessagePresentation";
 
@@ -566,6 +567,36 @@ describe("MessagesTimeline", () => {
       expect(markup).toContain("Retry the item in Vibe");
       expect(markup).not.toContain("Queued for Codex");
       expect(markup).not.toContain("Send again");
+    },
+  );
+
+  it.each([
+    ["retry", true],
+    ["ended", false],
+  ] as const)(
+    "replaces Send again for a Vibe chat the board has no work for (%s)",
+    (remedy, offersRetry) => {
+      const entry = buildUserTimelineEntry("Resume");
+      const reason = formatVibeChatInactiveDetail(remedy, "Explanation.");
+      const markup = renderToStaticMarkup(
+        <MessagesTimeline
+          {...buildProps()}
+          routeThreadKey="environment-local:vibe-review:item-1"
+          timelineEntries={[entry]}
+          newestUserMessageId={entry.message.id}
+          deliveryReceiptsExpected
+          deliveryProviderName="Codex"
+          unsentMessage={{
+            messageId: entry.message.id,
+            detail: `Provider validation failed in ProviderService.startSession: ${reason}`,
+          }}
+        />,
+      );
+      expect(markup).toContain("Not sent");
+      expect(markup).toContain(`aria-label="Not sent: ${reason.replaceAll("'", "&#x27;")}"`);
+      expect(markup).not.toContain("Send again");
+      expect(markup).not.toContain("ProviderService.startSession");
+      expect(markup.includes("Retry item")).toBe(offersRetry);
     },
   );
 

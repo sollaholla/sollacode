@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { AGENT_CONTINUE_PROMPT, AGENT_CONTINUE_PROMPT_WITH_RULES } from "@t3tools/shared/agentMode";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
+import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -3026,6 +3027,35 @@ routing.layer("ProviderServiceLive routing", (it) => {
           .map((session) => session.provider),
         ["claudeAgent"],
       );
+    }),
+  );
+
+  it.effect("refuses a Reviewer chat with no running round with the item's Retry remedy", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = asThreadId("vibe-review:stopped-round");
+      const cwd = NodePath.resolve("stopped-round-fixture");
+      yield* sql`INSERT INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('stopped-round','running',1,'A',4,'now','now')`;
+      yield* sql`INSERT INTO vibe_items(item_id,project_id,title,description,status,attention_kind,attention_message,position,worktree_path,review_round_limit,created_at,updated_at)
+        VALUES('stopped-round','stopped-round','Fixture','','needs-you','stopped','Stopped.',1,${cwd},6,'now','now')`;
+      yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('stopped-round-5','stopped-round',5,${threadId},'invalid','A','[]','prompt','now')`;
+      const launches = routing.codex.startSession.mock.calls.length;
+      const refused = yield* provider
+        .startSession(threadId, {
+          threadId,
+          providerInstanceId: codexInstanceId,
+          cwd,
+          runtimeMode: "full-access",
+        })
+        .pipe(Effect.flip);
+      assert.notInclude(refused.message, "Cannot verify");
+      assert.equal(parseVibeChatInactiveDetail(refused.message)?.remedy, "retry");
+      assert.include(refused.message, "Its review round is no longer running.");
+      assert.equal(routing.codex.startSession.mock.calls.length, launches);
+      assert.isUndefined(currentSession(threadId));
     }),
   );
 

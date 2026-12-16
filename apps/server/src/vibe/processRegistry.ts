@@ -11,6 +11,7 @@ import {
   isVibeDeployThreadId,
   VIBE_MAX_NOTES_PER_ITEM,
 } from "@t3tools/contracts";
+import { formatVibeChatInactiveDetail, formatVibeItemStatusLabel } from "@t3tools/shared/vibe";
 import { Clock, DateTime, Duration, Effect, Semaphore, Schema, Option } from "effect";
 import type { SqlClient } from "effect/unstable/sql/SqlClient";
 import {
@@ -93,6 +94,81 @@ export class VibeProcessError extends Schema.TaggedErrorClass<VibeProcessError>(
   override get message() {
     return this.detail;
   }
+}
+
+/**
+ * A Vibe chat asked for a turn while the board has no work for it. Retrying
+ * cannot help: only a board change (Retry, the next round) makes it active.
+ */
+export class VibeInactiveOwnerError extends Schema.TaggedErrorClass<VibeInactiveOwnerError>()(
+  "VibeInactiveOwnerError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+/** Board state that explains why a Vibe chat has no owner. */
+export interface InactiveVibeChatState {
+  readonly status: string;
+  readonly workerThreadId: string | null;
+  readonly advisorThreadId: string | null;
+  readonly reviewStatus: string | null;
+}
+
+/** Says why a Vibe chat cannot start a turn now and what the person can do. */
+export function describeInactiveVibeChat(
+  thread: string,
+  item: InactiveVibeChatState | undefined,
+): string {
+  if (isVibeDeployThreadId(thread))
+    return formatVibeChatInactiveDetail("ended", "The deploy it ran is no longer running.");
+  if (!item) return formatVibeChatInactiveDetail("ended", "Its item is no longer on the board.");
+  const builder = isVibeWorkerThreadId(thread);
+  const reviewer = isVibeReviewThreadId(thread);
+  if (builder && item.workerThreadId !== null && item.workerThreadId !== thread)
+    return formatVibeChatInactiveDetail("ended", "The item continues in a newer Builder chat.");
+  if (item.status === "done") return formatVibeChatInactiveDetail("ended", "The item is finished.");
+  if (item.status === "needs-you")
+    return formatVibeChatInactiveDetail(
+      "retry",
+      reviewer
+        ? "Its review round is no longer running. Retry the item to continue."
+        : "Retry the item to continue.",
+    );
+  if (reviewer) {
+    if (item.status === "reviewing" && item.reviewStatus === "running")
+      return formatVibeChatInactiveDetail("ended", "The current review runs in another chat.");
+    if (item.status === "reviewing")
+      return formatVibeChatInactiveDetail(
+        "wait",
+        "The current review round is not running. The board sends its next prompt here.",
+      );
+    if (item.status === "working" || item.status === "queued")
+      return formatVibeChatInactiveDetail(
+        "wait",
+        "The item is back with its Builder. The next review round starts here after it hands in.",
+      );
+  }
+  if (builder && item.status === "queued")
+    return formatVibeChatInactiveDetail(
+      "wait",
+      "The item is queued behind other board work. It starts when the board picks it up.",
+    );
+  if (
+    isVibeAdvisorThreadId(thread) &&
+    (item.status === "working" || item.status === "reviewing") &&
+    item.advisorThreadId !== thread
+  )
+    return formatVibeChatInactiveDetail(
+      "wait",
+      "The board has not asked this Advisor for anything yet.",
+    );
+  return formatVibeChatInactiveDetail(
+    "wait",
+    `The item is ${formatVibeItemStatusLabel(item.status).toLowerCase()}. The board sends this chat its next prompt when it needs it.`,
+  );
 }
 
 const encodeEvidence = Schema.encodeSync(
@@ -379,6 +455,38 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
     `;
     return entry;
   });
+  // Refuses a chat the board has no work for, with the reason and remedy. A
+  // failed read keeps the plain refusal rather than guessing at a reason.
+  const refuseInactive = Effect.fn("VibeProcess.refuseInactive")(function* (thread: string) {
+    const itemId = isVibeDeployThreadId(thread) ? "" : (thread.split(":")[1] ?? "");
+    const rows = itemId
+      ? yield* sql<{
+          status: string;
+          worker_thread_id: string | null;
+          advisor_thread_id: string | null;
+          review_status: string | null;
+        }>`
+          SELECT i.status, i.worker_thread_id, i.advisor_thread_id,
+            r.status AS review_status
+          FROM vibe_items i
+          LEFT JOIN vibe_reviews r ON r.review_id=i.active_review_id AND r.item_id=i.item_id
+          WHERE i.item_id=${itemId} LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => null))
+      : [];
+    if (rows === null) return yield* new VibeProcessError({ detail: "Inactive Vibe owner" });
+    const row = rows[0];
+    return yield* new VibeInactiveOwnerError({
+      detail: describeInactiveVibeChat(
+        thread,
+        row && {
+          status: row.status,
+          workerThreadId: row.worker_thread_id,
+          advisorThreadId: row.advisor_thread_id,
+          reviewStatus: row.review_status,
+        },
+      ),
+    });
+  });
   const stop = Effect.fn("VibeProcess.stop")(function* (thread: string) {
     if (!trackedThread(thread)) return;
     // The startup reaper also calls stopSession to clear a stale binding.
@@ -472,15 +580,14 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         const bound = currentSession(thread);
         if (reuse && bound) {
           const entry = yield* owner(thread);
-          if (entry) {
-            const [active] = yield* sql`
-              SELECT 1 FROM vibe_process_sessions
-              WHERE token=${bound} AND thread_id=${thread} AND epoch=${epoch}
-                AND (item_id=${entry.item_id} OR release_id=${entry.release_id})
-                AND stopping=0 AND settled=0
-            `;
-            if (active) return;
-          }
+          if (!entry) return yield* refuseInactive(thread);
+          const [active] = yield* sql`
+            SELECT 1 FROM vibe_process_sessions
+            WHERE token=${bound} AND thread_id=${thread} AND epoch=${epoch}
+              AND (item_id=${entry.item_id} OR release_id=${entry.release_id})
+              AND stopping=0 AND settled=0
+          `;
+          if (active) return;
           return yield* new VibeProcessError({ detail: "Inactive Vibe process binding" });
         }
         const token = NodeCrypto.randomBytes(16).toString("hex");
@@ -498,9 +605,10 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         const register = sql.withTransaction(
           Effect.gen(function* () {
             const entry = yield* owner(thread);
-            const worktree = entry?.worktree ?? cwd;
-            if (!entry || !worktree || !NodePath.isAbsolute(worktree) || worktree.length > 4096)
-              return yield* new VibeProcessError({ detail: "Inactive Vibe owner" });
+            if (!entry) return yield* refuseInactive(thread);
+            const worktree = entry.worktree ?? cwd;
+            if (!worktree || !NodePath.isAbsolute(worktree) || worktree.length > 4096)
+              return yield* new VibeProcessError({ detail: "Invalid Vibe worktree" });
             const checkout = entry.dedicated && entry.worktree === cwd ? root : null;
             if (reuse) {
               // A board pause can retire the job without dropping the
@@ -567,15 +675,14 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
   ) {
     if (!trackedThread(thread)) return;
     const entry = yield* owner(thread);
-    if (!entry) return yield* new VibeProcessError({ detail: "Inactive Vibe session" });
+    if (!entry) return yield* refuseInactive(thread);
     const pending = yield* sql`
       SELECT 1 FROM vibe_process_sessions WHERE settled=0 AND (epoch<>${epoch} OR stopping=1)
         AND (item_id=${entry.item_id} OR release_id=${entry.release_id}) LIMIT 1
     `;
     if (pending.length) {
       yield* exclusive(reconcile(entry));
-      if (!(yield* owner(thread)))
-        return yield* new VibeProcessError({ detail: "Vibe session paused during recovery" });
+      if (!(yield* owner(thread))) return yield* refuseInactive(thread);
     }
     // A retained adapter can dispatch without going through startSession.
     if (turn) yield* start(thread, turn.cwd, Effect.succeed(true));

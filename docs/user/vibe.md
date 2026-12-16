@@ -34,6 +34,8 @@ The board keeps an item in progress while its chat is starting or waiting for an
 
 If a resumed prompt says **Not sent**, open **Needs you** in Vibe and choose **Retry now**. Vibe checks for a late provider acknowledgement before sending another prompt. You can keep working in the same checkout without deleting any messages. Deleted messages stay deleted.
 
+A message you type in a Builder, Reviewer or Advisor chat only runs while the board has work for that chat. Stopping a Reviewer before it submits grades ends its review round, so later messages in that chat say **Not sent** with the reason. Hover the label to read it. When the item needs you, the message shows **Retry item**, which does the same as **Retry now** on the board. Otherwise it explains what the chat is waiting for, such as the Builder's next hand-in, and offers no **Send again**, because sending again cannot work until the board changes.
+
 If a local builder worker times out and closes before accepting the prompt, Solla automatically retries once with the same message.
 
 If the builder cannot start after recovery ends, open the item under **Needs you**, check its chat for the provider error, and retry the item. The startup warning clears when the board confirms recovery, including after reconnecting.

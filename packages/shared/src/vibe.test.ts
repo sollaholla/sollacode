@@ -54,6 +54,9 @@ import {
   resolveVibeReleaseItemChats,
   resolveVibeReleaseLegacyFallbackScope,
   resolveVibeThreadRole,
+  formatVibeChatInactiveDetail,
+  parseVibeChatInactiveDetail,
+  vibeItemIdForThread,
   sameVibeWorkspacePath,
   validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
@@ -1280,6 +1283,38 @@ describe("vibeCheckLabel", () => {
         status: "waived",
       }),
     ).toBe("C3 · Waived · reviewer · waived");
+  });
+});
+
+describe("Vibe chat inactive refusals", () => {
+  it("reads the remedy back through a provider wrapper and drops the wrapper", () => {
+    for (const remedy of ["retry", "wait", "ended"] as const) {
+      const detail = formatVibeChatInactiveDetail(remedy, "Explanation.");
+      expect(
+        parseVibeChatInactiveDetail(
+          `Provider rejected the request as invalid: Provider validation failed in ProviderService.startSession: ${detail}`,
+        ),
+      ).toEqual({ remedy, message: detail });
+    }
+  });
+
+  it("ignores other failures and oversized text", () => {
+    expect(
+      parseVibeChatInactiveDetail(
+        "Provider validation failed in ProviderService.startSession: Cannot verify Vibe process ownership.",
+      ),
+    ).toBeNull();
+    const detail = formatVibeChatInactiveDetail("retry", "Explanation.");
+    expect(parseVibeChatInactiveDetail("x".repeat(2000) + detail)).toBeNull();
+  });
+
+  it("maps only item-scoped workflow chats to their item", () => {
+    expect(vibeItemIdForThread("vibe-review:item-1")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-advisor:item-1")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-item:item-1:3")).toBe("item-1");
+    expect(vibeItemIdForThread("vibe-deploy:release-1")).toBeNull();
+    expect(vibeItemIdForThread("vibe-review:")).toBeNull();
+    expect(vibeItemIdForThread("thread-1")).toBeNull();
   });
 });
 

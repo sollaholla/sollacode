@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { AGENT_CONTINUE_PROMPT } from "@t3tools/shared/agentMode";
+import { formatVibeChatInactiveDetail, parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import {
   buildSollaToolUpdatePrompt,
@@ -1905,6 +1906,83 @@ describe("ProviderCommandReactor", () => {
         payload: expect.objectContaining({ messageId, deliveryCancelled: true }),
       }),
     );
+  });
+
+  it("cancels a Reviewer send on its first refusal and keeps the item's Retry remedy", async () => {
+    const threadId = ThreadId.make("vibe-review:stopped-round");
+    const messageId = MessageId.make("resume-stopped-reviewer");
+    const issue = formatVibeChatInactiveDetail(
+      "retry",
+      "Its review round is no longer running. Retry the item to continue.",
+    );
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: () =>
+        Effect.fail(
+          new ProviderValidationError({ operation: "ProviderService.startSession", issue }),
+        ),
+    });
+    const now = "2026-01-01T00:00:01.000Z";
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-stopped-reviewer"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Review",
+      modelSelection,
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: "/workspace/review",
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("request-stopped-reviewer"),
+      threadId,
+      message: { messageId, role: "user", text: "Resume", attachments: [] },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      modelSelection,
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claimed = await harness.claimObligation({
+      obligationId: obligation!.obligationId,
+      now,
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    expect(claimed?.attempt).toBe(1);
+    const result = await harness.attemptWork(handlers.get(key.kind)!(claimed!));
+    // Cancelled on this first attempt, never scheduled for another retry.
+    expect(result.state).toBe("cancelled");
+    expect(
+      parseVibeChatInactiveDetail(result.state === "cancelled" ? (result.reason ?? "") : ""),
+    ).toMatchObject({ remedy: "retry" });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    const failure = (await harness.readModel()).threads
+      .find((thread) => thread.id === threadId)
+      ?.activities.find((activity) => activity.kind === "provider.turn.start.failed");
+    expect(failure?.payload).toMatchObject({ messageId, deliveryCancelled: true });
+    const detail = (failure?.payload as { readonly detail?: unknown } | undefined)?.detail;
+    expect(parseVibeChatInactiveDetail(typeof detail === "string" ? detail : "")).toEqual({
+      remedy: "retry",
+      message: issue,
+    });
   });
 
   it("sends a message past the provider input ceiling instead of failing the turn", async () => {

@@ -9,6 +9,7 @@ import {
   isProviderAuthenticationFailure,
   isTerminalProviderRefusal,
 } from "@t3tools/shared/agentMode";
+import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -318,7 +319,8 @@ export function makeRecoverySupervision(
 
   const isNonRetryableVibeOwnershipFailure = (reason: string) =>
     reason.includes("Cannot verify Vibe process ownership") ||
-    reason.includes("Cannot verify Vibe job recovery");
+    reason.includes("Cannot verify Vibe job recovery") ||
+    parseVibeChatInactiveDetail(reason) !== null;
 
   const retryFailureWork = (
     reason: string,
