@@ -3099,6 +3099,10 @@ export const make = Effect.gen(function* () {
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
+  /** Notes a change that is already saved; a lost note is logged and never fails that change. */
+  const addNoteAfterSave = (input: Parameters<VibeBoardsShape["addNote"]>[0]) =>
+    addNote(input).pipe(Effect.ignoreCause({ log: true }));
+
   const addLeaseSystemNote = (item: VibeItemRecord, text: string) =>
     writeNote({ item, kind: "system", text });
 
@@ -3236,7 +3240,7 @@ export const make = Effect.gen(function* () {
       if (yield* hasUnsettledHeldLeaseProcess(itemId)) {
         yield* store.processes.sweep;
       }
-    });
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const revokeResourceLease: VibeBoardsShape["revokeResourceLease"] = ({ projectId, leaseId }) =>
     Effect.gen(function* () {
@@ -4248,7 +4252,9 @@ export const make = Effect.gen(function* () {
     overview.pipe(Effect.map((value) => ({ kind: "snapshot" as const, overview: value }))),
   );
 
-  const finishChange = (projectId: ProjectId) => Effect.andThen(changed(projectId), wake);
+  /** Tells streams and the scheduler about a saved change; it never fails the action that made it. */
+  const finishChange = (projectId: ProjectId) =>
+    Effect.andThen(changed(projectId), wake).pipe(Effect.ignoreCause({ log: true }));
 
   const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
     withLock(
@@ -5651,7 +5657,7 @@ export const make = Effect.gen(function* () {
         repositoryRoot: item.repositoryRoot,
         worktreePath: reviewPath,
       });
-    }).pipe(Effect.ignore);
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
@@ -7035,7 +7041,7 @@ export const make = Effect.gen(function* () {
       yield* store
         .saveItem(blocked)
         .pipe(Effect.mapError(storeFailure("recording the landed-merge check")));
-      yield* addNote({ item, kind: "system", text: `Needs you: ${message}` });
+      yield* addNoteAfterSave({ item, kind: "system", text: `Needs you: ${message}` });
       return blocked;
     }
     const commit = checked.success;
@@ -7044,7 +7050,7 @@ export const make = Effect.gen(function* () {
     const { done } = yield* store
       .withTransaction(recordLandedItem(item, { targetBranch, commit }, now, legacyScope))
       .pipe(Effect.mapError(storeFailure("recording the landed merge")));
-    yield* addNote({
+    yield* addNoteAfterSave({
       item,
       kind: "system",
       text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${done.releaseVersion ? ` (${done.releaseVersion})` : ""} without another release audit or merge.`,
@@ -7053,6 +7059,7 @@ export const make = Effect.gen(function* () {
   });
 
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
+  // Notes written after a save use `addNoteAfterSave`, so they cannot fail the saved retry.
   const retryItemLocked = (
     itemId: VibeItemId,
     placement: "front" | "end",
@@ -7118,7 +7125,7 @@ export const make = Effect.gen(function* () {
             .withTransaction(resumeReviewerStart(store, item, now, true))
             .pipe(Effect.mapError(storeFailure("retrying reviewer startup")));
           if (resumed) {
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: resumed,
               kind: "system",
               text: "Resuming the same review round.",
@@ -7209,7 +7216,7 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(Effect.mapError(storeFailure("retrying the item")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item,
             kind: "system",
             text:
@@ -7243,7 +7250,7 @@ export const make = Effect.gen(function* () {
           yield* store
             .saveItem(resumed)
             .pipe(Effect.mapError(storeFailure("resuming the builder")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: resumed,
             kind: "system",
             text: "Kept the existing builder prompt and its delivery status.",
@@ -7371,7 +7378,7 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("retrying the item")));
-        yield* addNote({
+        yield* addNoteAfterSave({
           item,
           kind: "system",
           text:
@@ -7384,10 +7391,11 @@ export const make = Effect.gen(function* () {
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
-      // A retry that found the merge already landed finishes the item here. Both
-      // steps are best-effort (`reconcileMergeWaits` ignores its failures), so a
-      // landed retry never reports an error after it was recorded. The scheduler
-      // settles its chats and retires its worktree on the next sweep.
+      // The retry is saved by now, so every step below is best-effort: each one
+      // logs its own failures and defects, and none turns the saved retry into
+      // an error reply. A retry that found the merge already landed finishes the
+      // item here; the scheduler settles its chats and retires its worktree on
+      // the next sweep.
       Effect.tap((item) =>
         item.status === "done"
           ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))

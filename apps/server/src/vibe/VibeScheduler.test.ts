@@ -8736,6 +8736,48 @@ describe("VibeBoards", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
+  it.effect("keeps a saved retry when its follow-up cleanup crashes", () => {
+    const world = newWorld();
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-retry-followup-"));
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const { itemId } = yield* boards.createItem({ projectId, title: "Retry", description: "" });
+      // A leftover review checkout makes Retry's post-commit cleanup run git.
+      const worktreePath = NodePath.join(scratch, "wt-retry");
+      const reviewPath = vibeReviewWorktreePath(worktreePath, itemId);
+      assert.ok(reviewPath);
+      NodeFS.mkdirSync(reviewPath, { recursive: true });
+      yield* needsYou(itemId, {
+        workspaceKind: "worktree",
+        worktreePath,
+        repositoryRoot: scratch,
+        attention: { kind: "stopped", message: "Stopped.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      let cleanupCrashes = 0;
+      world.onGitExecute = ({ args }) =>
+        args[0] === "worktree" && args[1] === "unlock"
+          ? Effect.suspend(() => {
+              cleanupCrashes++;
+              return Effect.die(new Error("review worktree cleanup crashed"));
+            })
+          : Effect.void;
+      const retried = yield* boards.retryItem(itemId, "front");
+      world.onGitExecute = undefined;
+      assert.strictEqual(cleanupCrashes, 1);
+      const saved = yield* getItem(itemId);
+      assert.strictEqual(saved.status, "queued");
+      assert.isNull(saved.attention);
+      assert.strictEqual(retried.itemId, itemId);
+      assert.strictEqual(retried.status, saved.status);
+      assert.strictEqual(retried.position, saved.position);
+      assert.strictEqual(retried.updatedAt, saved.updatedAt);
+      assert.isNull(retried.attention);
+    }).pipe(
+      Effect.provide(makeLayer(world)),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  });
+
   it.effect("retries a blocked merge without going back to the queue", () => {
     const world = newWorld();
     return Effect.gen(function* () {
