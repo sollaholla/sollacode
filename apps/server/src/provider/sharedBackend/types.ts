@@ -26,17 +26,15 @@ import type {
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { SharedBackendThreadSurface } from "@t3tools/shared/sharedBackendSurface";
+
+import type { McpProviderSessionConfig } from "../../mcp/McpProviderSession.ts";
+
 /**
  * High-level app surface classification used by `SharedBackendEligibilityPolicy`
  * and `SharedBackendTrustBoundaryResolver`.
  */
-export type SharedBackendThreadSurface =
-  | "chat"
-  | "side-chat"
-  | "delegated"
-  | "vibe-worker"
-  | "agent"
-  | "isolated";
+export type { SharedBackendThreadSurface };
 
 /**
  * Resolved trust boundary for a Shared Backend pool.
@@ -202,6 +200,12 @@ export interface SharedBackendHostStartInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly mcpServer: SharedBackendHostMcpConfig;
+  /**
+   * The pool's full `shared-backend-mux` credential. Adapter-backed hosts bind
+   * it to their hidden host thread so the provider attaches it like a chat's
+   * own MCP session (natively or through the shell client).
+   */
+  readonly mcpCredential: McpProviderSessionConfig;
   readonly systemPromptAppend: string;
   readonly disableSubagents: boolean;
   readonly onUsage?: (usage: SharedBackendHostUsage) => Effect.Effect<void>;
@@ -232,9 +236,8 @@ export class SharedBackendHostError extends Schema.TaggedErrorClass<SharedBacken
 /**
  * Strictly driver-agnostic shared-session host interface.
  *
- * Antigravity (`agy acp`), and future Claude/Codex/Cursor/Grok/OpenCode drivers,
- * implement this interface without changing `SharedThreadMultiplexer` or
- * `SharedBackendPoolManager`.
+ * Antigravity runs its own `agy acp` host; every other built-in provider runs
+ * through `AdapterSharedBackendHost`, which drives the provider's adapter.
  */
 export interface SharedBackendSessionHost {
   readonly driverKind: ProviderDriverKind;
@@ -249,6 +252,13 @@ export interface SharedBackendSessionHost {
 
 export interface SharedBackendSessionHostFactory {
   readonly driverKind: ProviderDriverKind;
+  /** The provider's own sub-agent tool names, named in the pool's rules. */
+  readonly forbiddenSubagentTools?: ReadonlyArray<string> | undefined;
+  /**
+   * Runtime modes this host can serve, when narrower than the eligibility
+   * policy. Other turns stay on dedicated sessions (`runtime_mode_isolated`).
+   */
+  readonly supportedRuntimeModes?: ReadonlySet<RuntimeMode> | undefined;
   readonly start: (
     input: SharedBackendHostStartInput,
   ) => Effect.Effect<SharedBackendSessionHost, SharedBackendHostError>;

@@ -6,6 +6,7 @@ import {
   getProviderOrchestrationCapabilities,
   KNOWN_PROVIDER_DRIVERS,
   providerReportsAccountLimitReached,
+  sharedBackendRuntimeCapabilities,
 } from "./providerCapabilities.ts";
 
 describe("providerCapabilities", () => {
@@ -47,37 +48,39 @@ describe("providerCapabilities", () => {
     expect(unknown.reportsCacheUsage).toBe(false);
   });
 
-  it("explicitly declares supportsSharedBackend for every built-in provider driver", () => {
-    const expectedUnsupported = [
-      "claudeAgent",
-      "codex",
-      "cursor",
-      "grok",
-      "opencode",
-      "deepcode",
-      "muse",
-      "kimi",
-    ] as const;
-
+  it("declares Shared Backend support for every built-in provider driver", () => {
     expect(KNOWN_PROVIDER_DRIVERS).toEqual(
-      expect.arrayContaining(["antigravity", ...expectedUnsupported]),
+      expect.arrayContaining([
+        "antigravity",
+        "claudeAgent",
+        "codex",
+        "cursor",
+        "grok",
+        "opencode",
+        "deepcode",
+        "muse",
+        "kimi",
+      ]),
     );
-
-    expect(
-      getProviderOrchestrationCapabilities(ProviderDriverKind.make("antigravity"))
-        .supportsSharedBackend,
-    ).toBe(true);
-
-    for (const driver of expectedUnsupported) {
-      expect(
-        getProviderOrchestrationCapabilities(ProviderDriverKind.make(driver)).supportsSharedBackend,
-      ).toBe(false);
+    for (const driver of KNOWN_PROVIDER_DRIVERS) {
+      expect(getProviderOrchestrationCapabilities(driver).supportsSharedBackend).toBe(true);
+      // Antigravity's ACP host pools Auto chats too; adapter pools take Full access only.
+      expect(sharedBackendRuntimeCapabilities(driver)).toEqual({
+        sharedBackend: true,
+        sharedBackendRuntimeModes:
+          driver === "antigravity" ? ["full-access", "auto"] : ["full-access"],
+      });
     }
 
+    // Extension providers and unknown drivers stay on dedicated sessions.
     expect(getProviderOrchestrationCapabilities("unknown-driver").supportsSharedBackend).toBe(
       false,
     );
     expect(getProviderOrchestrationCapabilities(undefined).supportsSharedBackend).toBe(false);
+    expect(sharedBackendRuntimeCapabilities("unknown-driver")).toEqual({
+      sharedBackend: false,
+      sharedBackendRuntimeModes: [],
+    });
   });
 
   it("classifies deferred recovery failures at the provider boundary", () => {

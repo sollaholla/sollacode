@@ -52,6 +52,21 @@ import {
 
 const DEFAULT_MAX_CRASH_RETRIES = 2;
 const DEFAULT_MAX_STALLED_CONTINUATIONS = 3;
+/** Share of the model's context window a pool may fill before it rotates. */
+const CONTEXT_WINDOW_ROTATION_SHARE = 0.8;
+
+/**
+ * Context size at which a pool rotates: the configured threshold, lowered to
+ * 80% of the model's window when the provider reports one, so a small-window
+ * model rotates before its own compaction rewrites the shared session.
+ */
+export function effectiveContextRotationTokens(
+  configured: number,
+  contextLimitTokens: number | null,
+): number {
+  if (contextLimitTokens === null || contextLimitTokens <= 0) return configured;
+  return Math.min(configured, Math.floor(contextLimitTokens * CONTEXT_WINDOW_ROTATION_SHARE));
+}
 
 export interface SharedBackendPoolCallbacks {
   readonly emitRuntimeEvent: (event: ProviderRuntimeEvent) => Effect.Effect<void>;
@@ -507,7 +522,8 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         current.state !== "draining" &&
         current.state !== "rotating" &&
         nextContextTokens !== null &&
-        nextContextTokens >= current.contextRotationTokens;
+        nextContextTokens >=
+          effectiveContextRotationTokens(current.contextRotationTokens, nextContextLimit);
       return [
         hitThreshold,
         {
@@ -621,6 +637,7 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
       anchorCwd: input.poolKey.trustBoundary.anchorCwd,
       allowedRoots,
       mcpServerName: SHARED_BACKEND_MCP_SERVER_NAME,
+      providerSubagentTools: input.hostFactory.forbiddenSubagentTools,
     });
 
     const startedHost = yield* input.hostFactory.start({
@@ -636,6 +653,7 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         url: mcpCredential.config.endpoint,
         authorizationHeader: mcpCredential.config.authorizationHeader,
       },
+      mcpCredential: mcpCredential.config,
       systemPromptAppend,
       disableSubagents: true,
       onUsage: handleHostUsage,
@@ -937,7 +955,8 @@ export const makeSharedBackendPool = Effect.fn("SharedBackendPool.make")(functio
         current.state !== "draining" &&
         current.state !== "rotating" &&
         current.contextTokens !== null &&
-        current.contextTokens >= threshold;
+        current.contextTokens >=
+          effectiveContextRotationTokens(threshold, current.contextLimitTokens);
       return [
         hit,
         {

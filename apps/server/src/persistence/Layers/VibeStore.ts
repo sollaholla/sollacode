@@ -48,6 +48,7 @@ import {
   VibeReleaseHistoryInput,
   VibeReleaseMemberOutcome,
   VibeReleaseStatus,
+  VibeReleaseVersionSkip,
   VibeResourceLeaseId,
   VibeResourceLeaseState,
   VibeReviewId,
@@ -210,6 +211,8 @@ const ReleaseDbRow = Schema.Struct({
   projectId: ProjectId,
   baseBranch: NullableString,
   releaseVersion: NullableString,
+  // Read leniently so a value from a newer server never fails the whole row.
+  releaseVersionSkip: NullableString,
   status: VibeReleaseStatus,
   autoApproved: Schema.Number,
   itemIds: ItemIdsJson,
@@ -234,6 +237,7 @@ const ReleaseDbRow = Schema.Struct({
   deployNudgedAt: Schema.NullOr(IsoDateTime),
 });
 type ReleaseDbRow = typeof ReleaseDbRow.Type;
+const isVibeReleaseVersionSkip = Schema.is(VibeReleaseVersionSkip);
 
 const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   releaseId: row.releaseId,
@@ -249,6 +253,9 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   projectId: row.projectId,
   baseBranch: nonEmptyOrNull(row.baseBranch),
   releaseVersion: nonEmptyOrNull(row.releaseVersion) as VibeReleaseRecord["releaseVersion"],
+  ...(isVibeReleaseVersionSkip(row.releaseVersionSkip)
+    ? { releaseVersionSkip: row.releaseVersionSkip }
+    : {}),
   status: row.status,
   autoApproved: row.autoApproved !== 0,
   itemIds: row.itemIds,
@@ -629,6 +636,7 @@ const RELEASE_COLUMNS = `
   project_id AS "projectId",
   base_branch AS "baseBranch",
   release_version AS "releaseVersion",
+  release_version_skip AS "releaseVersionSkip",
   status,
   auto_approved AS "autoApproved",
   item_ids_json AS "itemIds",
@@ -3449,7 +3457,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         sql`
         INSERT INTO vibe_releases (
           deploy_not_before, deployed_commit, deploy_drain_json, workspace_root, workspace_identity, deploy_execution_json, deploy_attempt_order,
-          release_id, project_id, base_branch, release_version, status, auto_approved,
+          release_id, project_id, base_branch, release_version, release_version_skip, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
           deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
@@ -3462,7 +3470,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ${release.workspaceRoot ?? null}, ${release.workspaceIdentity ?? null}, ${release.deployExecution ? JSON.stringify(release.deployExecution) : null},
           ${initialAttemptOrder(release)},
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
-          ${release.releaseVersion ?? null}, ${release.status}, ${release.autoApproved ? 1 : 0},
+          ${release.releaseVersion ?? null}, ${release.releaseVersionSkip ?? null},
+          ${release.status}, ${release.autoApproved ? 1 : 0},
           ${JSON.stringify(release.itemIds)}, ${JSON.stringify(release.itemTitles)},
           ${JSON.stringify(release.landedCommits)}, ${JSON.stringify(release.memberOutcomes ?? [])},
           ${release.createdAt}, ${release.shippedAt},
@@ -3490,6 +3499,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           END,
           base_branch = ${release.baseBranch},
           release_version = ${release.releaseVersion ?? null},
+          release_version_skip = ${release.releaseVersionSkip ?? null},
           status = ${release.status},
           auto_approved = ${release.autoApproved ? 1 : 0},
           item_ids_json = ${JSON.stringify(release.itemIds)},

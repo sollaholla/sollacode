@@ -270,6 +270,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
   const authPty = Option.getOrUndefined(yield* Effect.serviceOption(PtyAdapter));
   const platform = yield* HostProcessPlatform;
   const serviceScope = yield* Effect.scope;
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const flowMutex = yield* Semaphore.make(1);
   const flows = new Map<ProviderInstanceId, AccountSwitchFlow>();
   yield* Effect.addFinalizer(() =>
@@ -582,6 +583,25 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
                     }),
                 ),
               );
+        },
+        onSignedOut: () => {
+          const flow = flows.get(input.instanceId);
+          // Only the first proof moves the flow on, so later sign-in progress never regresses.
+          if (!flow || flow.state.id !== input.switchId || flow.state.status !== "logging_out")
+            return;
+          flow.state = {
+            ...flow.state,
+            status: "starting_login",
+            message: "Signed out. Opening sign-in…",
+            updatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
+          };
+          // Show the account as signed out now, not only once the new sign-in finishes.
+          runFork(
+            syncAfterAccountSwitch(input.instanceId).pipe(
+              Effect.ignore,
+              Effect.forkIn(serviceScope),
+            ),
+          );
         },
       };
       let switchEffect: Effect.Effect<ProviderAccountAuthStatus, Error>;

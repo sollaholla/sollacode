@@ -68,6 +68,7 @@ import {
   providerErrorLabelFromInstanceHint,
   queuedPromotionCoveredMessageIds,
 } from "../ProviderCommandReactor.logic.ts";
+import { sharedBackendThreadCheck } from "../../../provider/sharedBackend/SharedBackendPoolManager.ts";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -102,6 +103,7 @@ export const makeProviderCommandReactorBase = () =>
     const agentContacts = yield* Effect.serviceOption(AgentContacts);
     const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
     const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
+    const isSharedBackendThread = yield* sharedBackendThreadCheck;
     const serverCommandId = (tag: string) =>
       crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
     const serverEventId = () => crypto.randomUUIDv4.pipe(Effect.map(EventId.make));
@@ -743,6 +745,7 @@ export const makeProviderCommandReactorBase = () =>
 
     return {
       processStartedAtEpochMs,
+      isSharedBackendThread,
       crypto,
       orchestrationEngine,
       projectionSnapshotQuery,

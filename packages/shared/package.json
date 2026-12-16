@@ -551,6 +551,10 @@
       "types": "./src/orchestratorIds.ts",
       "import": "./src/orchestratorIds.ts"
     },
+    "./sharedBackendSurface": {
+      "types": "./src/sharedBackendSurface.ts",
+      "import": "./src/sharedBackendSurface.ts"
+    },
     "./workspaceHtmlArtifact": {
       "types": "./src/workspaceHtmlArtifact.ts",
       "import": "./src/workspaceHtmlArtifact.ts"

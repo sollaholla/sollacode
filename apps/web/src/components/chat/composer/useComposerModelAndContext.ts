@@ -9,10 +9,15 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  formatSharedBackendAffectedChatsMessage,
+  formatSharedBackendModelLabel,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
+  sharedBackendSettingsForThread,
   selectInstanceSharedBackendSummary,
+  selectSharedBackendAffectedChats,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   DEFAULT_SHARED_BACKEND_CONTEXT_ROTATION_TOKENS,
@@ -52,7 +57,9 @@ import {
 } from "../../../providerInstances";
 import { getProviderDisplayName, getProviderInteractionModeToggle } from "../../../providerModels";
 import type { Thread } from "../../../types";
+import { readThreadShells } from "../../../state/entities";
 import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../../state/sharedBackend";
+import { confirmInApp } from "../../ui/appConfirm";
 import { describeComposerSettingsUpdate } from "../../ChatView.logic";
 import {
   providerSupportsConfigurableAutoCompaction,
@@ -180,8 +187,29 @@ export function useComposerModelAndContext(
 
   const modelPolicy = useThreadModelPolicy(environmentId, isServerThread ? activeThreadId : null);
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
-  const isSharedBackendMode = isSharedBackendChatMode(settings);
-  const sharedBackendSnapshot = useSharedBackendSnapshot(environmentId, isSharedBackendMode);
+  const environmentSharedBackendMode = isSharedBackendChatMode(settings);
+  // The chat's kind and access mode decide whether its turns can pool (a draft
+  // is a main chat). Side chats, agents, Vibe chats and chats outside the
+  // provider's pooled access modes keep their own model.
+  const poolThreadKind = useMemo(
+    () => ({
+      id: activeThread?.id ?? activeThreadId ?? "",
+      projectId: activeThread?.projectId,
+      isSideChat: activeThread?.isSideChat,
+      runtimeMode,
+    }),
+    [
+      activeThread?.id,
+      activeThread?.projectId,
+      activeThread?.isSideChat,
+      activeThreadId,
+      runtimeMode,
+    ],
+  );
+  const sharedBackendSnapshot = useSharedBackendSnapshot(
+    environmentId,
+    environmentSharedBackendMode && isSharedBackendPoolThread(poolThreadKind),
+  );
   const sharedBackendCommands = useSharedBackendCommands(environmentId);
   const onAutoCompactionThresholdChange = useCallback(
     (value: UnifiedSettings["autoCompactionThresholdPercentage"]) => {
@@ -366,6 +394,17 @@ export function useComposerModelAndContext(
     adopt: adoptSwitchedModelSelection,
   });
 
+  const selectedProviderStatus = useMemo(
+    () => selectedProviderEntry?.snapshot ?? null,
+    [selectedProviderEntry],
+  );
+  const threadPools = isSharedBackendPoolThread(poolThreadKind, selectedProviderStatus);
+  const isSharedBackendMode = environmentSharedBackendMode && threadPools;
+  const modelSettings = useMemo(
+    () => sharedBackendSettingsForThread(settings, poolThreadKind, selectedProviderStatus),
+    [settings, poolThreadKind, selectedProviderStatus],
+  );
+
   const { modelOptions: draftComposerModelOptions, selectedModel: draftSelectedModel } =
     useEffectiveComposerModelState({
       threadRef: composerDraftTarget,
@@ -374,12 +413,8 @@ export function useComposerModelAndContext(
       selectedInstanceId,
       threadModelSelection: activeThreadModelSelection,
       projectModelSelection: activeProjectDefaultModelSelection,
-      settings,
+      settings: modelSettings,
     });
-  const selectedProviderStatus = useMemo(
-    () => selectedProviderEntry?.snapshot ?? null,
-    [selectedProviderEntry],
-  );
   const activeProviderSupportsSharedBackend =
     isSharedBackendMode && isProviderSharedBackendSupported(selectedProviderStatus);
   const activeSharedBackendSelection = useMemo(() => {
@@ -408,6 +443,22 @@ export function useComposerModelAndContext(
     );
   }, [isSharedBackendMode, selectedProviderStatus, settings, sharedBackendSnapshot]);
 
+  // Read on demand (not subscribed): a shared model change reaches every chat on
+  // the pool, so it is confirmed with the affected count before it is written.
+  const previewSharedBackendAffectedChats = useCallback(
+    (instanceId: ProviderInstanceId, modelSelection: ModelSelection | null) =>
+      selectSharedBackendAffectedChats({
+        threads: readThreadShells(),
+        snapshot: sharedBackendSnapshot,
+        settings,
+        providers: providerStatuses,
+        instanceId,
+        modelSelection,
+        environmentId,
+      }),
+    [environmentId, providerStatuses, settings, sharedBackendSnapshot],
+  );
+
   const sharedBackendPickerConfig = useMemo<SharedBackendModelPickerConfig | undefined>(() => {
     if (!isSharedBackendMode) return undefined;
     return {
@@ -418,12 +469,14 @@ export function useComposerModelAndContext(
         sharedBackendCommands.setInstanceModel({ instanceId, modelSelection }),
       onSetConcurrency: (maxActiveThreads: SharedBackendConcurrency) =>
         sharedBackendCommands.setConcurrency({ maxActiveThreads }),
+      previewAffectedChats: previewSharedBackendAffectedChats,
       ...(onOpenSharedBackendSettings ? { onOpenSettings: onOpenSharedBackendSettings } : {}),
     };
   }, [
     environmentId,
     isSharedBackendMode,
     onOpenSharedBackendSettings,
+    previewSharedBackendAffectedChats,
     settings,
     sharedBackendCommands,
     sharedBackendSnapshot,
@@ -433,17 +486,32 @@ export function useComposerModelAndContext(
     if (!activeProviderSupportsSharedBackend || !selectedProviderEntry) return undefined;
     return {
       providerDisplayName: selectedProviderEntry.displayName,
-      onUpdateSharedOptions: (nextOptions) =>
-        sharedBackendCommands.setInstanceModel({
+      onUpdateSharedOptions: async (nextOptions) => {
+        const modelSelection = createModelSelection(selectedInstanceId, selectedModel, nextOptions);
+        const confirmed = await confirmInApp(
+          formatSharedBackendAffectedChatsMessage(
+            previewSharedBackendAffectedChats(selectedInstanceId, modelSelection),
+            {
+              kind: "model",
+              targetLabel: formatSharedBackendModelLabel(selectedProviderStatus, modelSelection),
+            },
+          ),
+          { confirmLabel: "Apply" },
+        );
+        if (!confirmed) return null;
+        return sharedBackendCommands.setInstanceModel({
           instanceId: selectedInstanceId,
-          modelSelection: createModelSelection(selectedInstanceId, selectedModel, nextOptions),
-        }),
+          modelSelection,
+        });
+      },
     };
   }, [
     activeProviderSupportsSharedBackend,
+    previewSharedBackendAffectedChats,
     selectedInstanceId,
     selectedModel,
     selectedProviderEntry,
+    selectedProviderStatus,
     sharedBackendCommands,
   ]);
 
@@ -477,7 +545,9 @@ export function useComposerModelAndContext(
     ? activeSharedBackendSummary.supported
       ? `Shared Backend · ${activeSharedBackendSummary.badgeText}`
       : "Shared Backend · Dedicated session"
-    : null;
+    : environmentSharedBackendMode && !threadPools
+      ? "Shared Backend · Dedicated session"
+      : null;
 
   const composerPromptInjectionState = useMemo(
     () => getComposerPromptInjectionState(prompt),

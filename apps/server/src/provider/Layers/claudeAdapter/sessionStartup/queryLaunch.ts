@@ -93,6 +93,7 @@ import {
   type PromptQueueMessageItem,
   PROVIDER,
 } from "../types.ts";
+import { readSharedBackendHostProfile } from "../../../sharedBackend/hostThreads.ts";
 
 export const makeClaudePromptStream = Effect.fn("makeClaudePromptStream")(function* (input: {
   readonly runtime: Pick<
@@ -554,10 +555,15 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
   // cached conversation. The agent or side-chat context is fixed for the
   // thread, and ProviderService repeats it on a message if it changes.
   const sessionAgentContext = SessionAgentContext.readSessionAgentContext(input.threadId);
-  const projectCheck = reviewer ? undefined : projectCheckStore?.read(input.threadId);
+  // A Shared Backend pool's session serves many chats through the pool's own
+  // tools: it gets the pool's rules instead of Solla's per-chat guidance, no
+  // project check or skills, and Claude's sub-agent tools are removed.
+  const sharedBackendHost = readSharedBackendHostProfile(input.threadId);
+  const projectCheck =
+    reviewer || sharedBackendHost ? undefined : projectCheckStore?.read(input.threadId);
   // Skills are progressive: only names and descriptions load until used.
   const sollaSkillsPlugin =
-    !reviewer && (sollaSkillsStore?.isEnabled(input.threadId) ?? false)
+    !reviewer && !sharedBackendHost && (sollaSkillsStore?.isEnabled(input.threadId) ?? false)
       ? yield* Effect.tryPromise(() =>
           resolveBundledSkillsDir().then((bundledDir) =>
             ensureSollaSkillsPlugin(serverConfig.stateDir, packageJson.version, bundledDir),
@@ -570,18 +576,28 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
           ),
         )
       : undefined;
-  const systemPromptAppend = [
-    CLAUDE_INTERRUPTED_REPLY_NOTE,
-    CLAUDE_MONITOR_LIFECYCLE_NOTE,
-    ...(mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
-    ...(reviewer ? [REVIEWER_POLICY] : []),
-    AGENT_MODE_RULES,
-    LOCAL_SERVER_POLICY,
-    WORKSPACE_STORAGE_POLICY,
-    SYSTEM_PROMPT_MEMORY_POLICY,
-    ...(sessionAgentContext ? [sessionAgentContext.text] : []),
-    ...(autoEffort ? [autoEffortSystemPrompt(mcpProxy !== undefined)] : []),
-  ].join("\n\n");
+  const systemPromptAppend = (
+    sharedBackendHost
+      ? [
+          CLAUDE_INTERRUPTED_REPLY_NOTE,
+          LOCAL_SERVER_POLICY,
+          WORKSPACE_STORAGE_POLICY,
+          sharedBackendHost.rules,
+          ...(autoEffort ? [autoEffortSystemPrompt(mcpProxy !== undefined)] : []),
+        ]
+      : [
+          CLAUDE_INTERRUPTED_REPLY_NOTE,
+          CLAUDE_MONITOR_LIFECYCLE_NOTE,
+          ...(mcpSession ? [SOLLA_MCP_AGENT_CONTEXT] : []),
+          ...(reviewer ? [REVIEWER_POLICY] : []),
+          AGENT_MODE_RULES,
+          LOCAL_SERVER_POLICY,
+          WORKSPACE_STORAGE_POLICY,
+          SYSTEM_PROMPT_MEMORY_POLICY,
+          ...(sessionAgentContext ? [sessionAgentContext.text] : []),
+          ...(autoEffort ? [autoEffortSystemPrompt(mcpProxy !== undefined)] : []),
+        ]
+  ).join("\n\n");
   SessionAgentContext.recordSessionAgentContextDelivered(input.threadId, sessionAgentContext);
   const queryOptions: ClaudeQueryOptions = {
     ...(input.cwd ? { cwd: input.cwd } : {}),
@@ -601,6 +617,9 @@ export const launchClaudeQueryRuntime = Effect.fn("launchClaudeQueryRuntime")(fu
         }
       : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(sharedBackendHost && sharedBackendHost.disallowedTools.length > 0
+      ? { disallowedTools: [...sharedBackendHost.disallowedTools] }
+      : {}),
     ...(permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
     ...(Object.keys(settings).length > 0 ? { settings } : {}),
     ...(existingResumeSessionId ? { resume: existingResumeSessionId } : {}),

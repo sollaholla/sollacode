@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { SharedBackendPoolManager } from "../provider/sharedBackend/SharedBackendPoolManager.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
   idleCompactionReadingOf,
@@ -63,6 +64,7 @@ const settle = Effect.gen(function* () {
 const harness = (options?: {
   readonly settings?: Partial<ServerSettings>;
   readonly shell?: () => unknown;
+  readonly pooled?: boolean;
 }) => {
   const compacted: Array<string> = [];
   return Effect.gen(function* () {
@@ -83,6 +85,9 @@ const harness = (options?: {
       ServerSettingsService.layerTest({
         claudeIdleCompaction: "beforeCacheExpires",
         ...options?.settings,
+      }),
+      Layer.mock(SharedBackendPoolManager)({
+        hasThread: () => Effect.succeed(options?.pooled === true),
       }),
     );
     const service = yield* makeIdleCompactionService.pipe(Effect.provide(layer));
@@ -110,6 +115,16 @@ describe("IdleCompactionService", () => {
       yield* TestClock.adjust(2 * MINUTE);
       yield* settle;
       assert.deepEqual(compacted, [THREAD]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("leaves a thread on a Shared Backend pool alone", () =>
+    Effect.gen(function* () {
+      const { publish, compacted } = yield* harness({ pooled: true });
+      yield* publish(reading(0), event("turn.completed", 1_000));
+      yield* TestClock.adjust(2 * HOUR);
+      yield* settle;
+      assert.deepEqual(compacted, []);
     }).pipe(Effect.scoped),
   );
 

@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ProviderInstanceId, SharedBackendPoolId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  SharedBackendPoolId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,6 +18,15 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../config.ts";
 import { makeAntigravityAcpSharedBackendHostFactory } from "./AntigravityAcpSharedBackendHost.ts";
 import type { SharedBackendHostUsage } from "./types.ts";
+
+const testMcpCredential = {
+  environmentId: EnvironmentId.make("env-agy-host-test"),
+  threadId: ThreadId.make("shared-backend-pool:pool-test"),
+  providerSessionId: "provider-session-test",
+  providerInstanceId: ProviderInstanceId.make("antigravity"),
+  endpoint: "http://127.0.0.1:19999/mcp",
+  authorizationHeader: "Bearer test-token",
+};
 
 const decodeJsonSync = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
 
@@ -275,6 +289,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
             url: "http://127.0.0.1:19999/mcp",
             authorizationHeader: "Bearer test-token",
           },
+          mcpCredential: testMcpCredential,
           systemPromptAppend: "IMMUTABLE SHARED PROMPT",
           disableSubagents: true,
           onUsage: (usage) => Ref.set(usageRef, usage),
@@ -352,6 +367,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
           url: "http://127.0.0.1:19999/mcp",
           authorizationHeader: "Bearer test-token",
         },
+        mcpCredential: testMcpCredential,
         systemPromptAppend: "NO SUBAGENTS",
         disableSubagents: true,
         onForbiddenToolAttempt: (attempt) => Ref.update(attemptsRef, (prev) => [...prev, attempt]),
@@ -409,6 +425,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
               url: "http://127.0.0.1:19999/mcp",
               authorizationHeader: "Bearer test-token",
             },
+            mcpCredential: testMcpCredential,
             systemPromptAppend: "TEST",
             disableSubagents: true,
           })
@@ -445,6 +462,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
             url: "http://127.0.0.1:19999/mcp",
             authorizationHeader: "Bearer test-token",
           },
+          mcpCredential: testMcpCredential,
           systemPromptAppend: "TEST",
           disableSubagents: true,
         });
@@ -495,6 +513,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
             url: "http://127.0.0.1:19999/mcp",
             authorizationHeader: "Bearer test-token",
           },
+          mcpCredential: testMcpCredential,
           systemPromptAppend: "TEST",
           disableSubagents: true,
         });
@@ -561,6 +580,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
               url: "http://127.0.0.1:19999/mcp",
               authorizationHeader: "Bearer test-token",
             },
+            mcpCredential: testMcpCredential,
             systemPromptAppend: "TEST",
             disableSubagents: true,
           })
@@ -634,6 +654,7 @@ describe("AntigravityAcpSharedBackendHost (mock ACP subprocess)", () => {
             url: "http://127.0.0.1:19999/mcp",
             authorizationHeader: "Bearer test-token",
           },
+          mcpCredential: testMcpCredential,
           systemPromptAppend: "PLAN MODE",
           disableSubagents: true,
         });

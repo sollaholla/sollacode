@@ -661,5 +661,21 @@ describe("isAssignableThread", () => {
       { settings: sharedSettings },
     );
     expect(bulkDivergent.changes).toEqual([]);
+
+    // Side chats run dedicated, so a bulk switch keeps their own model choice.
+    const sideChat = { id: "row-side", isSideChat: true, modelSelection: current };
+    const bulkSideChat = buildBulkThreadAssignments(
+      [sideChat],
+      providers,
+      (_row, candidate) => candidate,
+      { provider: "antigravity", model: "replacement" },
+      { settings: sharedSettings },
+    );
+    expect(bulkSideChat.changes).toEqual([
+      {
+        row: sideChat,
+        selection: expect.objectContaining({ instanceId: sharedInstance, model: "replacement" }),
+      },
+    ]);
   });
 });

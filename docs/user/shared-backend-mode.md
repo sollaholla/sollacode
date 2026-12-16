@@ -1,8 +1,8 @@
 # Shared Backend Chat Mode
 
-**Shared Backend** is an app-wide **Chat Mode** in Solla Code. Instead of starting a cold, separate provider process for every thread, eligible chats on supporting providers share one warm backend session pool per provider instance and trust boundary — keeping the prompt cache hot across concurrent chats, side chats, and Git worktrees while preserving each thread's independent transcript, worktree, diff, and checkpoints.
+**Shared Backend** is an app-wide **Chat Mode** in Solla Code. Instead of starting a cold, separate provider process for every thread, eligible chats on supporting providers share one warm backend session pool per provider instance and trust boundary — keeping the prompt cache hot across concurrent chats and Git worktrees while preserving each thread's independent transcript, worktree, diff, and checkpoints.
 
-Shared Backend is a core, app-wide Solla Code execution mode — not limited to Vibe. It works across ordinary project chats, follow-ups, side chats, delegated chats, and background workers on web, desktop, and mobile, across both local and connected remote/relay environments.
+Shared Backend is a core, app-wide Solla Code execution mode. It works for ordinary project chats and their follow-ups on web, desktop, and mobile, across both local and connected remote/relay environments.
 
 ## Standard vs. Shared Backend tradeoffs
 
@@ -22,12 +22,22 @@ Shared Backend is a core, app-wide Solla Code execution mode — not limited to 
 
 Provider support is advertised through each provider's runtime capabilities (`runtimeCapabilities.sharedBackend`).
 
-- **Supporting providers** (currently **Antigravity**) run eligible turns through Shared Backend pools when Chat Mode is set to **Shared Backend**.
-- **Non-supporting providers** (such as Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code, and Kimi Code) stay on **Dedicated** per-chat sessions automatically — you can keep using them side by side with no extra setup.
+- **Supporting providers:** every built-in provider — **Antigravity, Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code and Kimi Code** — runs eligible turns through Shared Backend pools when Chat Mode is set to **Shared Backend**. Each provider's pool uses the same account, binary and sign-in as its ordinary chats, so switching the account on a provider also moves its pool to the new account.
+- **Dedicated sessions only:** extension providers (external MCP provider bridges) run their own sessions, so their chats stay on dedicated sessions. Settings shows **Dedicated sessions only** with that reason on their card.
 - **Automatic per-turn isolation:** Even on a supporting provider, Solla Code fails closed to a dedicated session whenever a turn requires isolation or dedicated-only capabilities:
-  - Interactive approval runtime modes (`Approve actions` / `approval-required` and `Auto-accept edits` / `auto-accept-edits`), so Shared Backend never silently escalates privileges. Shared Backend runs for `Auto` and `Full access` chats.
-  - Strictly isolated surfaces: the Orchestrator, custom VM agents, Agent Builder, and Vibe Reviewer, Advisor, Release, and Deploy threads.
+  - Interactive approval runtime modes (`Approve actions` / `approval-required` and `Auto-accept edits` / `auto-accept-edits`), so Shared Backend never silently escalates privileges. Antigravity pools run `Auto` and `Full access` chats; every other provider pools `Full access` chats only, because its own Auto sandbox is limited to the project folder while a pool works in each chat's worktree.
+  - Chats that need Solla's chat tools: side chats, delegated workers, the Orchestrator, custom VM agents, Agent Builder, and every Vibe chat (Builders as well as Reviewer, Advisor, Release and Deploy threads). They talk to other chats or hand in work with tools a shared pool does not carry. These chats keep their own model and effort: their composer shows **Shared Backend · Dedicated session**, and Chat assignments lets you change their model as in Standard mode.
   - Turns with image/file attachments, standalone provider slash commands, live mid-turn steering into an existing dedicated turn, pending context recovery, or threads whose [Model restrictions](./model-restrictions.md) disallow the provider's configured shared model.
+  - A provider instance that is turned off or missing: its chats keep using dedicated sessions instead of failing.
+
+### What a pooled turn can and cannot do
+
+- A pooled chat works in its own worktree with the provider's own tools (files, shell, search). Solla's chat tools — the preview browser, artifacts, side-chat messaging, other chats and agents — belong to a chat's own session, so use **Standard** mode for chats that need them.
+- The pool starts in the project's main folder, so the provider reads that folder's `AGENTS.md` or `CLAUDE.md`.
+- If a provider goes 15 minutes without reporting anything, the pool restarts its session and carries on with the same chats.
+- The pool answers its own questions: provider approval prompts are accepted in `Auto` and `Full access`, and a provider question is returned to the agent with a note to ask in the chat's reply instead.
+- Sub-agents are turned off in a pool. If the agent tries one anyway, Solla stops that step and the pool carries on with the chat itself.
+- A project's **check** script runs after a pooled turn that changed files in the chat's worktree, judged from that turn's checkpoint diff. A turn that only answers a question does not run it.
 
 ## Multi-worktree compatibility
 
@@ -56,15 +66,34 @@ Chat Mode settings are server-authoritative and scoped per environment (`environ
 
 ### Configuring shared provider models and effort
 
-- Under **Settings → Chat Mode**, pick the **Shared model** and **Effort / configuration** for each supporting provider instance.
+- Under **Settings → Chat Mode**, pick the **Shared model** and **Effort / configuration** for each supporting provider instance. On web and desktop you can also give a provider its own slot limit.
 - All chats routed to that provider instance in Shared Backend mode use that single shared model and effort so the pool's prompt cache stays intact.
 - If any chat has [Model restrictions](./model-restrictions.md) that block the chosen shared model, Settings and the chat composer display a conflict warning so you can either update the restrictions or route that chat to an allowed provider.
+
+### Applying provider changes
+
+Changes to a provider's shared model, effort, or slot limit are **staged**. Nothing changes until you press **Apply**.
+
+- A provider with staged changes shows an **Unapplied** badge, and the changed controls are outlined.
+- Under the card, a preview says who the change reaches, for example **12 chats will switch to Gemini 4 Neon · High**. It also says what happens to working chats: a chat in the middle of a turn finishes that turn on the current model, and idle chats switch on their next turn. A slot-only change moves no chat to a new model; more slots start queued turns right away, and fewer slots let working turns finish before the rest queue.
+- The preview lists up to 10 chats by title, with any email, address or home path in a title hidden. Each title opens that chat. **Show all** pages through the rest, 50 at a time, so the list stays quick with hundreds of chats.
+- The preview counts open chats on that provider that run on the shared pool, plus any chat the pool is serving right now. It leaves out chats that always get their own session: side chats, delegated workers, every Vibe chat, the Orchestrator and agents, chats in an access mode the provider does not pool (Antigravity pools Full access and Auto chats; other providers pool Full access chats only), and chats whose model restrictions block the new model. A single turn with attachments or a slash command still runs on its own session; that is decided turn by turn.
+- **Apply** saves every staged change as one update. **Discard** returns to the saved values. Each provider card also has its own **Discard**.
+- **Reset** next to _Shared Backend providers_ stages the provider defaults (default model, default slot limit). You still apply or discard it.
+- Leaving the Providers settings page with staged changes, including switching to another Settings tab, asks whether to apply them, discard them, or keep editing. Switching Chat Mode to Standard asks the same first. Reloading or quitting the app drops staged changes without applying them.
+- In Standard mode nothing is listed, because no chat runs on a shared pool.
+
+These controls apply right away:
+
+- **Chat Mode** and **Backend concurrency**. Backend concurrency is also in the chat header and the command palette. It changes capacity only, not any chat's model.
+- **Rotate** and **Drain & Stop** act on the live pool. Both ask first and show how many chats they reach, including how many are mid-turn.
+- In the composer model menu, **Change shared model** stages the new model, then shows the affected-chat count and waits for **Apply**. Changing a shared provider's effort from the composer asks for confirmation with the same count. The native mobile composer keeps its existing confirmation.
 
 ### Live pool status and rolling session rotation
 
 - **Live status summary:** Settings displays live active and queued thread counts, active worktree count, context token usage, and prompt-cache hit rate (when reported by the provider) per environment and per provider instance.
-- **Automatic rolling rotation:** When a warm pool's accumulated context crosses the server's `contextRotationTokens` threshold (default `300,000` tokens; configurable from `50,000` to `1,000,000`), Solla Code stops admitting new work to the aging pool, migrates queued threads to a fresh successor pool, lets active turns finish cleanly, and closes the old process.
-- **Manual Rotate pool:** Select **Rotate pool** in Settings at any time to trigger the same safe rolling handoff on demand without interrupting running turns.
+- **Automatic rolling rotation:** When a warm pool's accumulated context crosses the server's `contextRotationTokens` threshold (default `300,000` tokens; configurable from `50,000` to `1,000,000`), or 80% of the model's context window when that is smaller (a 200k-token Claude model rotates at 160k), Solla Code stops admitting new work to the aging pool, migrates queued threads to a fresh successor pool, lets active turns finish cleanly, and closes the old process.
+- **Manual Rotate pool:** Select **Rotate pool** in Settings at any time to trigger the same safe rolling handoff on demand without interrupting running turns. Settings first shows how many chats the rotation reaches and asks you to confirm.
 
 ## Model selector, Chat assignments, and queue indicators
 

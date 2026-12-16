@@ -111,6 +111,7 @@ import {
   type VibeReleaseHistoryInput,
   type VibeReleaseHistoryPage,
   type VibeReleaseMemberOutcome,
+  type VibeReleaseVersionSkip,
   type VibeReviewerEditRef,
   type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
@@ -366,6 +367,8 @@ import {
 import {
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
+  VIBE_FIRST_RELEASE_VERSION,
+  type VibeLandedChanges,
 } from "./vibeReleaseVersion.ts";
 
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
@@ -701,22 +704,32 @@ export interface VibeBoardsShape {
   readonly inspectReviewerEdit: (
     input: VibeReviewerEditRef,
   ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
+  /**
+   * Settles `item`'s membership in its open releases. A landed member gives a
+   * release without a version the next one in its scope, unless `changes` says
+   * the landing touched no build files: then the release records that skip.
+   * Unknown changes are versioned. Runs under the caller's lock and transaction,
+   * so two landings never read the same latest version.
+   */
   readonly recordReleaseMember: (
     item: VibeItemRecord,
     outcome: VibeReleaseMemberOutcome,
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
+    changes?: VibeLandedChanges,
   ) => Effect.Effect<
     {
       readonly autoDeployQueued: boolean;
       readonly releaseVersion: VibeItemRecord["releaseVersion"];
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
     },
     ProjectionRepositoryError
   >;
   /**
    * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
    * deploy holds cleared and its release member outcome (`cancelled` for an
-   * empty merge). Runs inside the caller's transaction.
+   * empty merge). `changes` classifies what the landing changed (default
+   * `unknown`). Runs inside the caller's transaction.
    */
   readonly recordLandedItem: (
     item: VibeItemRecord,
@@ -724,11 +737,16 @@ export interface VibeBoardsShape {
       readonly targetBranch: string;
       readonly commit: string;
       readonly noChanges?: boolean;
+      readonly changes?: VibeLandedChanges;
     },
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
   ) => Effect.Effect<
-    { readonly done: VibeItemRecord; readonly autoDeployQueued: boolean },
+    {
+      readonly done: VibeItemRecord;
+      readonly autoDeployQueued: boolean;
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
+    },
     ProjectionRepositoryError
   >;
   /**
@@ -1275,6 +1293,9 @@ export function toVibeReleaseHistoryEntry(
     projectId: record.projectId,
     baseBranch: record.baseBranch,
     releaseVersion: record.releaseVersion ?? null,
+    ...(record.releaseVersion == null && record.releaseVersionSkip
+      ? { releaseVersionSkip: record.releaseVersionSkip }
+      : {}),
     status: record.status,
     autoApproved: record.autoApproved,
     itemIds: record.itemIds,
@@ -3108,6 +3129,10 @@ export const make = Effect.gen(function* () {
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
+  /** Notes a change that is already saved; a lost note is logged and never fails that change. */
+  const addNoteAfterSave = (input: Parameters<VibeBoardsShape["addNote"]>[0]) =>
+    addNote(input).pipe(Effect.ignoreCause({ log: true }));
+
   const addLeaseSystemNote = (item: VibeItemRecord, text: string) =>
     writeNote({ item, kind: "system", text });
 
@@ -3245,7 +3270,7 @@ export const make = Effect.gen(function* () {
       if (yield* hasUnsettledHeldLeaseProcess(itemId)) {
         yield* store.processes.sweep;
       }
-    });
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const revokeResourceLease: VibeBoardsShape["revokeResourceLease"] = ({ projectId, leaseId }) =>
     Effect.gen(function* () {
@@ -4389,7 +4414,9 @@ export const make = Effect.gen(function* () {
     overview.pipe(Effect.map((value) => ({ kind: "snapshot" as const, overview: value }))),
   );
 
-  const finishChange = (projectId: ProjectId) => Effect.andThen(changed(projectId), wake);
+  /** Tells streams and the scheduler about a saved change; it never fails the action that made it. */
+  const finishChange = (projectId: ProjectId) =>
+    Effect.andThen(changed(projectId), wake).pipe(Effect.ignoreCause({ log: true }));
 
   const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
     withLock(
@@ -5792,7 +5819,7 @@ export const make = Effect.gen(function* () {
         repositoryRoot: item.repositoryRoot,
         worktreePath: reviewPath,
       });
-    }).pipe(Effect.ignore);
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
@@ -6300,6 +6327,7 @@ export const make = Effect.gen(function* () {
           : { itemId: done.itemId, status: "landed", commit: landing.commit },
         now,
         legacyScope,
+        landing.changes,
       );
       return {
         done:
@@ -6307,6 +6335,7 @@ export const make = Effect.gen(function* () {
             ? done
             : { ...done, releaseVersion: recorded.releaseVersion },
         autoDeployQueued: recorded.autoDeployQueued,
+        releaseVersionSkip: recorded.releaseVersionSkip,
       };
     });
 
@@ -6315,6 +6344,7 @@ export const make = Effect.gen(function* () {
     outcome,
     now,
     legacyScope,
+    changes = "unknown",
   ) =>
     Effect.gen(function* () {
       const releases = (yield* store.listShippingReleases(item.projectId)).filter(
@@ -6323,20 +6353,28 @@ export const make = Effect.gen(function* () {
           !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
       );
       if (releases.length === 0) {
-        return { autoDeployQueued: false, releaseVersion: item.releaseVersion };
+        return {
+          autoDeployQueued: false,
+          releaseVersion: item.releaseVersion,
+          releaseVersionSkip: null,
+        };
       }
       const items = new Map(
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
       );
-      const needsMonotonicCheck =
+      // An explicit or Release Agent version always lands; otherwise only a
+      // landing that may change the build takes the next version.
+      const skipVersion = item.releaseVersion === null && changes === "non-build";
+      const needsVersion =
         outcome.status === "landed" &&
-        item.releaseVersion !== null &&
+        !skipVersion &&
         releases.some((release) => release.releaseVersion === null);
-      const existingVersionRows = needsMonotonicCheck
+      const existingVersionRows = needsVersion
         ? [...(yield* store.listReleaseVersions(item.projectId))]
         : [];
       let autoDeployQueued = false;
       let resolvedItemVersion = item.releaseVersion;
+      let resolvedVersionSkip: VibeReleaseVersionSkip | null = null;
       // Older servers could leave several open approvals across a restart.
       // The newest batch owns this member. Settle only its redundant memberships
       // so other items in a partially landed batch can still ship.
@@ -6387,11 +6425,17 @@ export const make = Effect.gen(function* () {
           autoDeployQueued = true;
         }
         let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
+        let nextVersionSkip = release.releaseVersionSkip ?? null;
         if (nextReleaseVersion !== null) {
+          nextVersionSkip = null;
           if (member.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
             resolvedItemVersion = nextReleaseVersion;
           }
-        } else if (member.status === "landed" && item.releaseVersion !== null) {
+        } else if (member.status === "landed" && skipVersion) {
+          // A later build-affecting member of the same batch still versions it.
+          nextVersionSkip = "no-build-changes";
+          resolvedVersionSkip = nextVersionSkip;
+        } else if (member.status === "landed") {
           const scope = legacyScope ?? {
             fallbackWorkspaceRoot: release.workspaceRoot,
             fallbackBranch: release.baseBranch,
@@ -6408,7 +6452,10 @@ export const make = Effect.gen(function* () {
             candidate: item.releaseVersion,
             priorVersions,
           });
-          nextReleaseVersion = resolved.version as VibeReleaseRecord["releaseVersion"];
+          // With no candidate and nothing earlier in scope, start the sequence.
+          nextReleaseVersion = (resolved.version ??
+            VIBE_FIRST_RELEASE_VERSION) as VibeReleaseRecord["releaseVersion"];
+          nextVersionSkip = null;
           resolvedItemVersion = nextReleaseVersion;
           if (nextReleaseVersion !== null) {
             existingVersionRows.unshift({
@@ -6432,6 +6479,7 @@ export const make = Effect.gen(function* () {
           memberOutcomes,
           landedCommits,
           releaseVersion: nextReleaseVersion,
+          releaseVersionSkip: nextVersionSkip,
           status,
           shippedAt: status === "shipped" ? now : null,
           deployStatus: nextDeployStatus,
@@ -6454,7 +6502,11 @@ export const make = Effect.gen(function* () {
           releaseVersion: resolvedItemVersion,
         });
       }
-      return { autoDeployQueued, releaseVersion: resolvedItemVersion };
+      return {
+        autoDeployQueued,
+        releaseVersion: resolvedItemVersion,
+        releaseVersionSkip: resolvedItemVersion === null ? resolvedVersionSkip : null,
+      };
     });
 
   const requireReviewerEdit = (item: VibeItemRecord, pauseId: string) => {
@@ -7176,7 +7228,7 @@ export const make = Effect.gen(function* () {
       yield* store
         .saveItem(blocked)
         .pipe(Effect.mapError(storeFailure("recording the landed-merge check")));
-      yield* addNote({ item, kind: "system", text: `Needs you: ${message}` });
+      yield* addNoteAfterSave({ item, kind: "system", text: `Needs you: ${message}` });
       return blocked;
     }
     const commit = checked.success;
@@ -7185,7 +7237,7 @@ export const make = Effect.gen(function* () {
     const { done } = yield* store
       .withTransaction(recordLandedItem(item, { targetBranch, commit }, now, legacyScope))
       .pipe(Effect.mapError(storeFailure("recording the landed merge")));
-    yield* addNote({
+    yield* addNoteAfterSave({
       item,
       kind: "system",
       text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${done.releaseVersion ? ` (${done.releaseVersion})` : ""} without another release audit or merge.`,
@@ -7194,6 +7246,7 @@ export const make = Effect.gen(function* () {
   });
 
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
+  // Notes written after a save use `addNoteAfterSave`, so they cannot fail the saved retry.
   const retryItemLocked = (
     itemId: VibeItemId,
     placement: "front" | "end",
@@ -7259,7 +7312,7 @@ export const make = Effect.gen(function* () {
             .withTransaction(resumeReviewerStart(store, item, now, true))
             .pipe(Effect.mapError(storeFailure("retrying reviewer startup")));
           if (resumed) {
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: resumed,
               kind: "system",
               text: "Resuming the same review round.",
@@ -7350,7 +7403,7 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(Effect.mapError(storeFailure("retrying the item")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item,
             kind: "system",
             text:
@@ -7384,7 +7437,7 @@ export const make = Effect.gen(function* () {
           yield* store
             .saveItem(resumed)
             .pipe(Effect.mapError(storeFailure("resuming the builder")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: resumed,
             kind: "system",
             text: "Kept the existing builder prompt and its delivery status.",
@@ -7512,7 +7565,7 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("retrying the item")));
-        yield* addNote({
+        yield* addNoteAfterSave({
           item,
           kind: "system",
           text:
@@ -7525,10 +7578,11 @@ export const make = Effect.gen(function* () {
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
-      // A retry that found the merge already landed finishes the item here. Both
-      // steps are best-effort (`reconcileMergeWaits` ignores its failures), so a
-      // landed retry never reports an error after it was recorded. The scheduler
-      // settles its chats and retires its worktree on the next sweep.
+      // The retry is saved by now, so every step below is best-effort: each one
+      // logs its own failures and defects, and none turns the saved retry into
+      // an error reply. A retry that found the merge already landed finishes the
+      // item here; the scheduler settles its chats and retires its worktree on
+      // the next sweep.
       Effect.tap((item) =>
         item.status === "done"
           ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))
@@ -7768,7 +7822,7 @@ export const make = Effect.gen(function* () {
           if (resumed.status === "done" || !vibeItemHoldVetoed(resumed)) return resumed;
           const reinstated = reinstateHold(resumed, yield* nowIso);
           yield* store.saveItem(reinstated).pipe(Effect.mapError(storeFailure("lifting the veto")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: reinstated,
             kind: "system",
             text: `${actor} lifted the veto to escalate this ${kind === "merge-resolution" ? "merge" : "recovery"}; the hold is in force again.`,
@@ -7781,7 +7835,7 @@ export const make = Effect.gen(function* () {
           prelude,
         );
         const startedKind = holdKindOf(started) ?? "deploy-recovery";
-        yield* addNote({
+        yield* addNoteAfterSave({
           item: started,
           kind: "system",
           text: holdDecisionNote("escalate", actor, startedKind),
@@ -7822,7 +7876,7 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveItem(next)
               .pipe(Effect.mapError(storeFailure(`recording the ${input.decision}`)));
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: next,
               kind: "system",
               text: holdDecisionNote(input.decision, actor, kind),
@@ -7862,7 +7916,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.mapError(storeFailure("cancelling the hold")));
           const heldBoard = item.mergePriority || vibeItemHoldVetoed(item);
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: next,
             kind: "system",
             text: heldBoard

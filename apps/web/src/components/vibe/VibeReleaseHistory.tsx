@@ -237,6 +237,14 @@ export function ReleaseHistoryRow({
     entry.releaseVersion === null &&
     entry.itemIds.length === 0 &&
     entry.itemTitles.length === 0;
+  // A shipped release without a version says why; releases from before Vibe
+  // versioned every landing carry no reason.
+  const missingVersionLabel =
+    entry.releaseVersion !== null || entry.status !== "shipped" || isWorkspaceDeploy
+      ? null
+      : entry.releaseVersionSkip === "no-build-changes"
+        ? "No build changes"
+        : "No version recorded";
   const unacknowledgedFailure =
     !supersededByDeploy && !blockedByNewerDeploy && hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
@@ -291,6 +299,14 @@ export function ReleaseHistoryRow({
             >
               <TagIcon className="size-2.5" aria-hidden="true" />
               {entry.releaseVersion}
+            </span>
+          ) : missingVersionLabel ? (
+            <span
+              data-slot="release-version-missing"
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground"
+            >
+              <TagIcon className="size-2.5" aria-hidden="true" />
+              {missingVersionLabel}
             </span>
           ) : null}
           <span

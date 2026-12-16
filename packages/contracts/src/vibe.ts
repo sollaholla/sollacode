@@ -1003,6 +1003,10 @@ export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
 
+/** Why a shipped release deliberately carries no version label. */
+export const VibeReleaseVersionSkip = Schema.Literal("no-build-changes");
+export type VibeReleaseVersionSkip = typeof VibeReleaseVersionSkip.Type;
+
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -1027,6 +1031,11 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Set when Vibe landed the release without a version on purpose. Absent on
+   * releases recorded before Vibe versioned every landing.
+   */
+  releaseVersionSkip: Schema.optionalKey(Schema.NullOr(VibeReleaseVersionSkip)),
   status: VibeReleaseStatus,
   autoApproved: Schema.Boolean,
   itemIds: Schema.Array(VibeItemId),

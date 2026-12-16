@@ -58,6 +58,22 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
       reason: "chat_mode_standard",
     });
 
+    // Extension providers (MCP provider bridges) are absent from the
+    // capability table and stay dedicated.
+    const extensionDecision = evaluateSharedBackendEligibility(
+      makeContext({
+        instanceId: claudeInstance,
+        driverKind: ProviderDriverKind.make("mcpBridge"),
+      }),
+    );
+    expect(extensionDecision).toEqual({
+      eligible: false,
+      surface: "chat",
+      reason: "provider_unsupported",
+    });
+  });
+
+  it("admits every built-in provider driver", () => {
     for (const driver of [
       "claudeAgent",
       "codex",
@@ -74,27 +90,32 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
           driverKind: ProviderDriverKind.make(driver),
         }),
       );
-      expect(decision).toEqual({
-        eligible: false,
-        surface: "chat",
-        reason: "provider_unsupported",
-      });
+      expect(decision.eligible).toBe(true);
     }
   });
 
-  it("routes eligible ordinary Solla Code chats (main, side, delegated) and separates Vibe workers by lane", () => {
-    const mainChat = evaluateSharedBackendEligibility(makeContext());
+  it("routes eligible chats (main, side, delegated) and separates Vibe workers by lane when a policy admits them", () => {
+    const permissive = {
+      ...DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY,
+      allowSideChats: true,
+      allowDelegatedChats: true,
+      allowVibeWorkers: true,
+    };
+    const mainChat = evaluateSharedBackendEligibility(makeContext(), permissive);
     const sideChat = evaluateSharedBackendEligibility(
       makeContext({ threadId: ThreadId.make("thread-side-1"), isSideChat: true }),
+      permissive,
     );
     const delegatedChat = evaluateSharedBackendEligibility(
       makeContext({
         threadId: ThreadId.make("delegation-worker:task-1"),
         isDelegatedChat: true,
       }),
+      permissive,
     );
     const vibeWorker = evaluateSharedBackendEligibility(
       makeContext({ threadId: ThreadId.make("vibe-item:item-123:abcd") }),
+      permissive,
     );
 
     expect(mainChat.eligible).toBe(true);
@@ -120,6 +141,23 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
     // Vibe workers run in the background lane so they never co-locate with interactive chats.
     expect(vibeWorker.lane).toBe("background");
     expect(vibeWorker.poolKey.key).not.toBe(mainChat.poolKey.key);
+  });
+
+  it("keeps chats that need Solla's chat tools on dedicated sessions by default", () => {
+    // Vibe Builders hand in work, side chats talk to their parent and delegated
+    // workers report back, all through chat tools a pooled turn does not hold.
+    for (const [overrides, surface] of [
+      [{ threadId: ThreadId.make("vibe-item:item-123:abcd") }, "vibe-worker"],
+      [{ threadId: ThreadId.make("thread-side-1"), isSideChat: true }, "side-chat"],
+      [{ threadId: ThreadId.make("delegation-worker:task-1"), isDelegatedChat: true }, "delegated"],
+    ] as const) {
+      expect(evaluateSharedBackendEligibility(makeContext(overrides))).toMatchObject({
+        eligible: false,
+        surface,
+        reason: "surface_disabled_by_policy",
+      });
+    }
+    expect(evaluateSharedBackendEligibility(makeContext()).eligible).toBe(true);
   });
 
   it("fails closed for strictly isolated roles, approval-required mode, and model policy conflicts", () => {

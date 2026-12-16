@@ -112,6 +112,8 @@ export type VibeLandResult =
       readonly commit: string;
       readonly note: string | null;
       readonly noChanges?: boolean;
+      /** Target commit this landing moved from, so callers can read what it changed. */
+      readonly previousCommit?: string;
     }
   | { readonly kind: "target-moved"; readonly detail: string }
   | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
@@ -2495,7 +2497,7 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
     ]);
     if (ancestor.exitCode !== 0) return moved;
     if (checkout) {
-      return yield* advanceCheckedOutRef(
+      const advanced = yield* advanceCheckedOutRef(
         git,
         input.worktree,
         checkout.path,
@@ -2503,16 +2505,46 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
         baseHead,
         itemHead,
       );
+      return advanced.kind === "landed" ? { ...advanced, previousCommit: baseHead } : advanced;
     }
 
+    const landed = {
+      kind: "landed",
+      commit: itemHead,
+      note: null,
+      previousCommit: baseHead,
+    } as const;
     const update = yield* git.run(input.root, ["update-ref", baseRef, itemHead, baseHead]);
     if (update.exitCode !== 0) {
       const latest = yield* localBranchHead(git, input.root, input.targetBranch);
-      if (latest === itemHead) return { kind: "landed", commit: itemHead, note: null };
+      if (latest === itemHead) return landed;
       if (latest !== baseHead) return moved;
       return { kind: "blocked", detail: `Could not move ${input.targetBranch}: ${brief(update)}` };
     }
-    return { kind: "landed", commit: itemHead, note: null };
+    return landed;
+  },
+);
+
+/** Most paths read when classifying a landing; a larger landing counts as build-affecting. */
+const LANDED_CHANGED_PATHS_MAX = 5_000;
+
+/**
+ * Paths a landing changed between `from` and `to`, or `null` when Git cannot
+ * say or the list is too long to read in full.
+ */
+export const listVibeLandedChangedPaths = Effect.fn("vibeGit.listVibeLandedChangedPaths")(
+  function* (
+    git: VibeGitRunner,
+    input: { readonly root: string; readonly from: string; readonly to: string },
+  ): Effect.fn.Return<ReadonlyArray<string> | null, VibeGitError> {
+    const diff = yield* git.run(
+      input.root,
+      ["diff", "--name-only", "--no-renames", "-z", input.from, input.to, "--"],
+      { maxOutputBytes: 1024 * 1024, allowTruncation: true },
+    );
+    if (diff.exitCode !== 0 || diff.stdoutTruncated) return null;
+    const paths = diff.stdout.split("\0").filter(Boolean);
+    return paths.length > LANDED_CHANGED_PATHS_MAX ? null : paths;
   },
 );
 

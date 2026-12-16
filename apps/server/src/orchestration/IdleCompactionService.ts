@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import { getProviderOrchestrationCapabilities } from "../provider/providerCapabilities.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
+import { sharedBackendThreadCheck } from "../provider/sharedBackend/SharedBackendPoolManager.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 
@@ -104,6 +105,7 @@ export const makeIdleCompactionService = Effect.gen(function* () {
   const providerService = yield* ProviderService;
   const settingsService = yield* ServerSettingsService;
   const projection = yield* ProjectionSnapshotQuery;
+  const isSharedBackendThread = yield* sharedBackendThreadCheck;
 
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(function* (
     driver: ProviderRuntimeEvent["provider"],
@@ -132,6 +134,9 @@ export const makeIdleCompactionService = Effect.gen(function* () {
     // Past expiry the compaction itself would re-read everything at full
     // price. The thread is compacted when its next message arrives instead.
     if (DateTime.toEpochMillis(yield* DateTime.now) >= expiresAtMs) return;
+    // A pooled thread has no session of its own to compact; its pool
+    // rotates instead.
+    if (yield* isSharedBackendThread(threadId)) return;
     const shell = yield* projection.getThreadShellById(threadId);
     if (Option.isNone(shell) || !isThreadIdleForCompaction(shell.value)) return;
 

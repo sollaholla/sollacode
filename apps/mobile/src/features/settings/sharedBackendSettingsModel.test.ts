@@ -18,6 +18,7 @@ import {
   formatCacheHitRateLabel,
   formatContextUsageLabel,
   formatSharedBackendPoolError,
+  groupDedicatedProvidersByReason,
 } from "./sharedBackendSettingsModel";
 
 function makeProvider(input: {
@@ -163,5 +164,44 @@ describe("mobile sharedBackendSettingsModel", () => {
     expect(view.aggregateCacheHitRate).toBeCloseTo(0.91);
     expect(view.hasLivePools).toBe(true);
     expect(view.supportingProviders[0]?.policyConflicts).toHaveLength(1);
+  });
+
+  it("groups dedicated-only providers under the reason they stay dedicated", () => {
+    const bridge = makeProvider({
+      instanceId: "bridge-acme",
+      driver: "mcpBridge",
+      sharedBackend: false,
+      modelSlug: "acme-default",
+      modelName: "Acme Default",
+    });
+    const extension: ServerProvider = {
+      ...bridge,
+      runtimeCapabilities: {
+        ...bridge.runtimeCapabilities!,
+        sharedBackendUnsupportedReason: "extension-provider",
+      },
+    };
+    const secondExtension: ServerProvider = {
+      ...extension,
+      instanceId: ProviderInstanceId.make("bridge-beta"),
+    };
+    const legacy = makeProvider({
+      instanceId: "codex",
+      driver: "codex",
+      sharedBackend: false,
+      modelSlug: "gpt-5",
+      modelName: "GPT-5",
+    });
+
+    const groups = groupDedicatedProvidersByReason([extension, secondExtension, legacy]);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.reason).toBe(
+      "Extension providers run their own sessions, so their chats can't share a pool.",
+    );
+    // Two instances of one driver are named once.
+    expect(groups[0]?.names).toHaveLength(1);
+    expect(groups[1]?.reason).toBe(
+      "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.",
+    );
   });
 });

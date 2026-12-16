@@ -30,7 +30,7 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { makeCursorTextGeneration } from "../../textGeneration/CursorTextGeneration.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
+import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import { makeCursorAdapter } from "../Layers/CursorAdapter.ts";
 import {
   buildInitialCursorProviderSnapshot,
@@ -99,7 +99,7 @@ const CURSOR_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
   threadRollback: false,
   threadFork: true,
   modelSwitchRequiresNewThread: false,
-  sharedBackend: getProviderOrchestrationCapabilities(DRIVER_KIND).supportsSharedBackend,
+  ...sharedBackendRuntimeCapabilities(DRIVER_KIND),
 };
 
 const withInstanceIdentity =
