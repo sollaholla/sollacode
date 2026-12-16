@@ -1,3 +1,4 @@
+import { PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY } from "@t3tools/contracts";
 import { describeRunningBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import { beginComposerImageDrag, endComposerImageDrag } from "~/lib/composerImageDrop";
 import { formatSharedBackendThreadQueueLabel } from "~/lib/sharedBackendPresentation";
@@ -317,6 +318,9 @@ export function ChatViewTimelinePane({
           pendingMessageIds={pendingMessageIds}
           deliveryProviderName={deliveryProvider.name}
           deliveryReceiptsExpected={deliveryProvider.receiptsExpected}
+          deliveryWaitingForCapacity={
+            serverPendingWork?.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
+          }
           unsentMessage={unsentMessage}
           sendingAgainMessageIds={sendingNowIdSet}
           onSendAgain={sendUnsentMessageAgain}

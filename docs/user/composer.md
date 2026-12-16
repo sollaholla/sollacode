@@ -353,10 +353,13 @@ A saved message is queued until the server admits its delivery. Web and desktop 
 **Queued for Codex** (or the selected provider), then **Starting Codex** only when
 startup has been admitted. A scheduled retry says **Waiting to retry Codex**.
 
-Explicit user sends do not wait for unrelated threads to finish under the server's
-background concurrency limits. Sends within the same thread remain serialized.
-Automatic continuations, scheduled agent tasks, and recovery work keep their limits;
-provider-side rate limits and connection failures can still delay a response.
+Explicit user sends and Vibe board prompts do not wait for unrelated threads to finish
+under the server's background concurrency limits. Sends within the same thread remain
+serialized. Automatic continuations, scheduled agent tasks, and recovery work keep their
+limits; when one of them is held because the provider is already running as many turns
+as Solla starts at once, the chat says **Waiting for a free Codex slot** instead of
+**Queued for Codex**. Provider-side rate limits and connection failures can still delay a
+response.
 
 When **Shared Backend** Chat Mode is enabled in **Settings → Chat Mode**, the model selector displays the provider's shared model and compact pool status (`Shared · active/max` or `Dedicated` for non-supporting providers), pool-scoped model or effort changes confirm before updating all chats on that provider, and threads waiting for a concurrency slot show their live queue position (`Queued #N of M on Shared Backend`) with a responsive Stop/Cancel action. See [Shared Backend Chat Mode](./shared-backend-mode.md).
 

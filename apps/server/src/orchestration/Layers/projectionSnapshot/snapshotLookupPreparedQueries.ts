@@ -248,6 +248,7 @@ export function makeSnapshotLookupPreparedQueries(sql: SqlClient.SqlClient) {
           pending_work_kind AS "pendingWorkKind",
           pending_work_state AS "pendingWorkState",
           pending_work_since AS "pendingWorkSince",
+          pending_work_waiting_for AS "pendingWorkWaitingFor",
           background_task_count AS "backgroundTaskCount",
           background_tasks_started_at AS "backgroundTasksStartedAt",
           background_tasks_activity_at AS "backgroundTasksActivityAt",
