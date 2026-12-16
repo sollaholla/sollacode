@@ -339,6 +339,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
             binaryPath,
             environment,
             timeout: probeTimeout,
+            cliVersion: parsedVersion,
           }).pipe(
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.provideService(FileSystem.FileSystem, fs),

@@ -13,6 +13,7 @@ import {
   make as makeProviderAccountSwitch,
   providerAccountSwitchInternals,
 } from "./providerAccountSwitch.ts";
+import type { ProviderInteractiveAccountAuthInput } from "./ProviderDriver.ts";
 import { ProviderInstanceRegistry } from "./Services/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
 
@@ -242,6 +243,113 @@ describe("provider account switch", () => {
         expect(finalState?.currentAccountLabel).toBe("selected@example.com");
         expect(recycled).toEqual([primaryId, siblingId]);
         expect(refreshed).toEqual([primaryId, siblingId]);
+      }),
+  );
+
+  it.live(
+    "leaves Signing out and refreshes the account as soon as the provider proves sign-out",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("antigravity");
+        const driver = ProviderDriverKind.make("antigravity");
+        const refreshed: ProviderInstanceId[] = [];
+        const firstRefresh = yield* Deferred.make<void>();
+        const finalRefresh = yield* Deferred.make<void>();
+        const proceed = yield* Deferred.make<void>();
+        const waitingForBrowser = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        const snapshot: ServerProvider = {
+          instanceId,
+          driver,
+          displayName: "Antigravity",
+          enabled: true,
+          installed: true,
+          version: "1.5.32",
+          status: "ready",
+          auth: { status: "authenticated", email: "former@example.com", type: "Google account" },
+          checkedAt: "2026-12-16T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        };
+        const instance = {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: "antigravity:instance:x" },
+          displayName: "Antigravity",
+          enabled: true,
+          snapshot: {
+            maintenanceCapabilities: {} as never,
+            getSnapshot: Effect.succeed(snapshot),
+            refresh: Effect.succeed(snapshot),
+            streamChanges: Stream.empty,
+          },
+          adapter: {
+            provider: driver,
+            capabilities: { sessionModelSwitch: "in-session" as const },
+          } as never,
+          textGeneration: {} as never,
+          accountAuth: {
+            switchAccount: (input: ProviderInteractiveAccountAuthInput) =>
+              Effect.gen(function* () {
+                input.onSignedOut?.();
+                yield* Deferred.await(proceed);
+                input.onProgress({ authUrl: "https://accounts.google.com/o/oauth2/auth?x=1" });
+                // A repeated receipt must not move a sign-in that is already under way back.
+                input.onSignedOut?.();
+                Deferred.doneUnsafe(waitingForBrowser, Effect.void);
+                yield* Deferred.await(finish);
+                return { loggedIn: true, accountLabel: "selected@example.com" };
+              }),
+          },
+        };
+        const service = yield* makeProviderAccountSwitch().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.succeed(PtyAdapter, { spawn: () => Effect.die("unused") }),
+              Layer.succeed(ProviderInstanceRegistry, {
+                listInstances: Effect.succeed([instance]),
+                listUnavailable: Effect.succeed([]),
+                getInstance: () => Effect.succeed(instance),
+                streamChanges: Stream.empty,
+                subscribeChanges: Effect.die("unused"),
+              } as never),
+              Layer.succeed(ProviderRegistry, {
+                refreshInstance: (id: ProviderInstanceId) =>
+                  Effect.sync(() => {
+                    refreshed.push(id);
+                    Deferred.doneUnsafe(
+                      refreshed.length === 1 ? firstRefresh : finalRefresh,
+                      Effect.void,
+                    );
+                    return [snapshot];
+                  }),
+              } as never),
+            ),
+          ),
+        );
+
+        const started = yield* service.start({ instanceId, intent: "reauthenticate" });
+        expect(started.status).toBe("logging_out");
+        // The provider's own signed-out screen, not a timer, ends Signing out.
+        yield* Deferred.await(firstRefresh);
+        const signedOut = yield* service.get({ instanceId, switchId: started.id });
+        expect(signedOut?.status).toBe("starting_login");
+        expect(signedOut?.message).toBe("Signed out. Opening sign-in…");
+
+        Deferred.doneUnsafe(proceed, Effect.void);
+        yield* Deferred.await(waitingForBrowser);
+        const waiting = yield* service.get({ instanceId, switchId: started.id });
+        expect(waiting?.status).toBe("waiting_for_authentication");
+
+        Deferred.doneUnsafe(finish, Effect.void);
+        yield* Deferred.await(finalRefresh);
+        // Yield once so `updateState(..., { status: "succeeded" })` commits after the refresh.
+        yield* Effect.yieldNow;
+        const final = yield* service.get({ instanceId, switchId: started.id });
+        expect(final?.status).toBe("succeeded");
+        expect(refreshed).toEqual([instanceId, instanceId]);
       }),
   );
 
