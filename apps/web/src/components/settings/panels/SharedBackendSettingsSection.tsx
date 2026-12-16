@@ -28,6 +28,7 @@ import {
   MIN_SHARED_BACKEND_CONCURRENCY,
   type ChatMode,
   type EnvironmentId,
+  type ModelSelection,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
@@ -289,20 +290,26 @@ export function SharedBackendModelsSettings(props: {
     isSharedBackend && (hasDraftChanges || poolAction !== null),
   );
   const affectedFor = useCallback(
-    (instanceId: ProviderInstanceId) =>
+    (instanceId: ProviderInstanceId, modelSelection: ModelSelection | null) =>
       selectSharedBackendAffectedChats({
         threads: threadShells,
         snapshot,
         settings,
         providers,
-        instanceIds: [instanceId],
+        instanceId,
+        modelSelection,
         environmentId,
       }),
     [environmentId, providers, settings, snapshot, threadShells],
   );
   const affectedByInstance = useMemo(
     () =>
-      new Map(draftChanges.map((change) => [change.instanceId, affectedFor(change.instanceId)])),
+      new Map(
+        draftChanges.map((change) => [
+          change.instanceId,
+          affectedFor(change.instanceId, change.nextModelSelection),
+        ]),
+      ),
     [affectedFor, draftChanges],
   );
 
@@ -597,7 +604,14 @@ export function SharedBackendModelsSettings(props: {
               confirmLabel={poolAction.kind === "rotate" ? "Rotate" : "Drain & Stop"}
               destructive={poolAction.kind === "stop"}
               environmentId={environmentId}
-              affected={affectedFor(poolAction.provider.instanceId)}
+              affected={affectedFor(
+                poolAction.provider.instanceId,
+                resolveSharedBackendModelSelection(
+                  settings,
+                  providers,
+                  poolAction.provider.instanceId,
+                ),
+              )}
               change={{ kind: poolAction.kind }}
               onConfirm={() => void runPoolAction(poolAction)}
             />

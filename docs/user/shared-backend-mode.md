@@ -67,17 +67,17 @@ Changes to a provider's shared model, effort, or slot limit are **staged**. Noth
 - A provider with staged changes shows an **Unapplied** badge, and the changed controls are outlined.
 - Under the card, a preview says who the change reaches, for example **12 chats will switch to Gemini 4 Neon · High**. It also says what happens to working chats: a chat in the middle of a turn finishes that turn on the current model, and idle chats switch on their next turn. A slot-only change moves no chat to a new model; more slots start queued turns right away, and fewer slots let working turns finish before the rest queue.
 - The preview lists up to 10 chats by title. Each title opens that chat. **Show all** pages through the rest, 50 at a time, so the list stays quick with hundreds of chats.
-- The preview counts open chats set to that provider plus any chat the live pool is serving. A turn with attachments or an isolated mode can still run on its own session; that is decided turn by turn.
+- The preview counts open chats on that provider that run on the shared pool, plus any chat the pool is serving right now. It leaves out chats that always get their own session: approval runtime modes, isolated surfaces such as the Orchestrator and agents, and chats whose model restrictions block the new model. A single turn with attachments or a slash command still runs on its own session; that is decided turn by turn.
 - **Apply** saves every staged change as one update. **Discard** returns to the saved values. Each provider card also has its own **Discard**.
 - **Reset** next to _Shared Backend providers_ stages the provider defaults (default model, default slot limit). You still apply or discard it.
-- Leaving Settings with staged changes asks whether to apply them, discard them, or keep editing. Staged changes are never applied or dropped silently.
+- Leaving Settings with staged changes asks whether to apply them, discard them, or keep editing. Switching Settings tabs or Chat Mode keeps them staged. Reloading or quitting the app drops staged changes without applying them.
 - In Standard mode nothing is listed, because no chat runs on a shared pool.
 
 These controls apply right away:
 
 - **Chat Mode** and **Backend concurrency**. Backend concurrency is also in the chat header and the command palette. It changes capacity only, not any chat's model.
 - **Rotate** and **Drain & Stop** act on the live pool. Both ask first and show how many chats they reach, including how many are mid-turn.
-- In the composer model menu, **Change shared model** stages the new model, then shows the affected-chat count and waits for **Apply**. Changing a shared provider's effort from the composer asks for confirmation with the same count.
+- In the composer model menu, **Change shared model** stages the new model, then shows the affected-chat count and waits for **Apply**. Changing a shared provider's effort from the composer asks for confirmation with the same count. The native mobile composer keeps its existing confirmation.
 
 ### Live pool status and rolling session rotation
 

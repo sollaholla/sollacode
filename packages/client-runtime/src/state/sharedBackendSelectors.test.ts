@@ -1,8 +1,10 @@
 import {
+  AGENTS_PROJECT_ID,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProjectId,
   SharedBackendPoolId,
   ThreadId,
   TurnId,
@@ -587,8 +589,10 @@ function makeThread(
 ): SharedBackendAffectedThreadLike {
   return {
     id: ThreadId.make(id),
+    projectId: ProjectId.make("project-acme"),
     title: `Chat ${id}`,
     modelSelection: { instanceId: agyInstance, model: "gemini-pro" },
+    runtimeMode: "full-access",
     archivedAt: null,
     session: null,
     updatedAt: "2026-10-01T00:00:00.000Z",
@@ -742,7 +746,7 @@ describe("selectSharedBackendAffectedChats", () => {
       snapshot,
       settings: shared,
       providers,
-      instanceIds: [agyInstance],
+      instanceId: agyInstance,
     });
 
     expect(affected.total).toBe(5);
@@ -758,6 +762,39 @@ describe("selectSharedBackendAffectedChats", () => {
     ]);
   });
 
+  it("leaves out chats the server keeps on their own session, unless the pool is serving them", () => {
+    const blockedPolicy: ModelAccessPolicy = {
+      mode: "block",
+      models: [{ instanceId: agyInstance, model: "gemini-default" }],
+    };
+    const affected = selectSharedBackendAffectedChats({
+      threads: [
+        makeThread("plain"),
+        makeThread("approval", { runtimeMode: "approval-required" }),
+        makeThread("edits", { runtimeMode: "auto-accept-edits" }),
+        makeThread("agent", { projectId: ProjectId.make(AGENTS_PROJECT_ID) }),
+        makeThread("restricted"),
+        makeThread("approval-on-pool", { runtimeMode: "approval-required" }),
+      ],
+      snapshot: {
+        chatMode: "shared-backend",
+        pools: [
+          makePool({ activeThreadIds: [ThreadId.make("approval-on-pool")], queuedThreadIds: [] }),
+        ],
+        threads: [],
+        updatedAt: "2026-10-01T00:05:00.000Z",
+      },
+      settings: { ...shared, threadModelPolicies: { restricted: blockedPolicy } },
+      providers,
+      instanceId: agyInstance,
+      modelSelection: { instanceId: agyInstance, model: "gemini-default" },
+    });
+    expect(affected.chats.map((chat) => String(chat.threadId))).toEqual([
+      "approval-on-pool",
+      "plain",
+    ]);
+  });
+
   it("excludes everything in Standard mode and for dedicated-only providers", () => {
     const threads = [
       makeThread("a"),
@@ -769,7 +806,7 @@ describe("selectSharedBackendAffectedChats", () => {
         snapshot: null,
         settings: makeSettings({ chatMode: "standard" }),
         providers,
-        instanceIds: [agyInstance],
+        instanceId: agyInstance,
       }).total,
     ).toBe(0);
     expect(
@@ -778,7 +815,7 @@ describe("selectSharedBackendAffectedChats", () => {
         snapshot: null,
         settings: shared,
         providers,
-        instanceIds: [codexInstance],
+        instanceId: codexInstance,
       }).total,
     ).toBe(0);
   });
@@ -792,7 +829,7 @@ describe("selectSharedBackendAffectedChats", () => {
       snapshot: null,
       settings: shared,
       providers,
-      instanceIds: [agyInstance],
+      instanceId: agyInstance,
     });
     expect(affected.total).toBe(612);
 

@@ -1,5 +1,9 @@
 import {
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  isVibeReleaseThreadId,
+  isVibeReviewThreadId,
   MAX_SHARED_BACKEND_CONCURRENCY,
   MIN_SHARED_BACKEND_CONCURRENCY,
   ThreadId,
@@ -8,6 +12,7 @@ import {
   type ModelSelection,
   type OrchestrationThreadShell,
   type ProviderInstanceId,
+  type RuntimeMode,
   type ServerProvider,
   type ServerSettings,
   type SharedBackendConcurrency,
@@ -26,6 +31,9 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import { modelAccessPolicyAllows } from "@t3tools/shared/modelAccessPolicy";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 
 export type SharedBackendSettingsLike = Pick<ServerSettings, "chatMode" | "sharedBackend">;
 export type SharedBackendChatModeSettingsLike = Pick<ServerSettings, "chatMode">;
@@ -898,14 +906,15 @@ export const SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT = 10;
 /** Rows per page in the "Show all" list. */
 export const SHARED_BACKEND_AFFECTED_CHATS_PAGE_SIZE = 50;
 
-/** Shown beside every preview: membership is by provider, eligibility is decided per turn. */
+/** Shown beside every preview: what the list can and cannot know ahead of a turn. */
 export const SHARED_BACKEND_AFFECTED_CHATS_SCOPE_NOTE =
-  "Lists open chats set to this provider. A turn with attachments or an isolated mode still runs on its own session.";
+  "Lists open chats on this provider that run on the shared pool. A turn with attachments or a slash command still runs on its own session.";
 
 export type SharedBackendAffectedChatState = "working" | "queued" | "idle";
 
 export interface SharedBackendAffectedChat {
   readonly threadId: ThreadId;
+  /** Chat title with any email or address in it hidden, safe to render as plain text. */
   readonly title: string;
   readonly state: SharedBackendAffectedChatState;
 }
@@ -929,8 +938,49 @@ export const EMPTY_SHARED_BACKEND_AFFECTED_CHATS: SharedBackendAffectedChats = O
 
 export type SharedBackendAffectedThreadLike = Pick<
   OrchestrationThreadShell,
-  "id" | "title" | "modelSelection" | "archivedAt" | "session" | "updatedAt"
+  | "id"
+  | "projectId"
+  | "title"
+  | "modelSelection"
+  | "runtimeMode"
+  | "archivedAt"
+  | "session"
+  | "updatedAt"
 > & { readonly environmentId?: EnvironmentId };
+
+/** Runtime modes the server lets onto a shared pool; approval modes stay dedicated. */
+const SHARED_BACKEND_RUNTIME_MODES: ReadonlySet<RuntimeMode> = new Set(["full-access", "auto"]);
+
+/**
+ * The per-chat Shared Backend rules a client can check ahead of a turn, matching
+ * the server's eligibility: approval runtime modes, isolated surfaces (Orchestrator,
+ * Agent Builder, agents, Vibe review/advisor/release/deploy) and model
+ * restrictions that block the shared model keep a chat on its own session.
+ */
+export function isChatSharedBackendCandidate(
+  thread: Pick<SharedBackendAffectedThreadLike, "id" | "projectId" | "runtimeMode">,
+  restriction?: {
+    readonly threadModelPolicies: Readonly<Record<string, ModelAccessPolicy>> | null | undefined;
+    readonly modelSelection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined;
+  },
+): boolean {
+  const id = String(thread.id);
+  if (!SHARED_BACKEND_RUNTIME_MODES.has(thread.runtimeMode)) return false;
+  if (
+    isOrchestratorThreadId(id) ||
+    isAgentBuilderThreadId(id) ||
+    isAgentsProjectId(thread.projectId) ||
+    isVibeReviewThreadId(id) ||
+    isVibeAdvisorThreadId(id) ||
+    isVibeReleaseThreadId(id) ||
+    isVibeDeployThreadId(id)
+  ) {
+    return false;
+  }
+  const policy = restriction?.threadModelPolicies?.[id];
+  const selection = restriction?.modelSelection;
+  return !(policy && selection && !modelAccessPolicyAllows(policy, selection));
+}
 
 const AFFECTED_STATE_ORDER: Readonly<Record<SharedBackendAffectedChatState, number>> = {
   working: 0,
@@ -939,38 +989,48 @@ const AFFECTED_STATE_ORDER: Readonly<Record<SharedBackendAffectedChatState, numb
 };
 
 /**
- * Selects the open chats a change to these providers' Shared Backend pools
- * reaches: chats set to one of the providers, plus any chat the live snapshot
- * places on their pools. Returns nothing in Standard mode or for providers that
- * only run dedicated sessions, because their pools serve no chat.
+ * Selects the open chats a change to one provider's Shared Backend pool
+ * reaches: chats on that provider that may use the pool (see
+ * {@link isChatSharedBackendCandidate}), plus any chat the live snapshot places
+ * on it. Returns nothing in Standard mode or for a provider that only runs
+ * dedicated sessions, because its pool serves no chat.
  */
 export function selectSharedBackendAffectedChats(input: {
   readonly threads: ReadonlyArray<SharedBackendAffectedThreadLike>;
   readonly snapshot: SharedBackendStatusSnapshot | null | undefined;
-  readonly settings: SharedBackendChatModeSettingsLike | null | undefined;
+  readonly settings:
+    | (SharedBackendChatModeSettingsLike & Partial<Pick<ServerSettings, "threadModelPolicies">>)
+    | null
+    | undefined;
   readonly providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "runtimeCapabilities">>;
-  readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
+  readonly instanceId: ProviderInstanceId;
+  /**
+   * Shared model the change leads to. Chats whose model restrictions block it
+   * fall back to their own session, so they are left out.
+   */
+  readonly modelSelection?: Pick<ModelSelection, "instanceId" | "model"> | null | undefined;
   /** When set, threads scoped to another environment are skipped. */
   readonly environmentId?: EnvironmentId | null | undefined;
 }): SharedBackendAffectedChats {
   if (!isSharedBackendChatMode(input.settings)) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
-  const pooled = new Set<string>();
-  for (const instanceId of input.instanceIds) {
-    const provider = input.providers.find((entry) => entry.instanceId === instanceId);
-    if (isProviderSharedBackendSupported(provider)) pooled.add(instanceId);
-  }
-  if (pooled.size === 0) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
+  const provider = input.providers.find((entry) => entry.instanceId === input.instanceId);
+  if (!isProviderSharedBackendSupported(provider)) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
+  const instanceId: string = input.instanceId;
+  const restriction = {
+    threadModelPolicies: input.settings?.threadModelPolicies,
+    modelSelection: input.modelSelection,
+  };
 
   const livePhase = new Map<string, SharedBackendThreadPhase>();
   for (const pool of input.snapshot?.pools ?? []) {
-    if (!pooled.has(pool.instanceId)) continue;
+    if (pool.instanceId !== instanceId) continue;
     for (const id of pool.activeThreadIds) livePhase.set(String(id), "active");
     for (const id of pool.queuedThreadIds) {
       if (!livePhase.has(String(id))) livePhase.set(String(id), "queued");
     }
   }
   for (const thread of input.snapshot?.threads ?? []) {
-    if (pooled.has(thread.instanceId)) livePhase.set(String(thread.threadId), thread.phase);
+    if (thread.instanceId === instanceId) livePhase.set(String(thread.threadId), thread.phase);
   }
 
   const rows: Array<SharedBackendAffectedChat & { readonly updatedAt: string }> = [];
@@ -985,8 +1045,15 @@ export function selectSharedBackendAffectedChats(input: {
     ) {
       continue;
     }
+    // The live pool is authoritative; otherwise go by the chat's provider and rules.
     const phase = livePhase.get(String(thread.id));
-    if (phase === undefined && !pooled.has(thread.modelSelection.instanceId)) continue;
+    if (
+      phase === undefined &&
+      (thread.modelSelection.instanceId !== instanceId ||
+        !isChatSharedBackendCandidate(thread, restriction))
+    ) {
+      continue;
+    }
     const state: SharedBackendAffectedChatState =
       phase === "active" || phase === "draining" || (thread.session?.activeTurnId ?? null) !== null
         ? "working"
@@ -995,7 +1062,12 @@ export function selectSharedBackendAffectedChats(input: {
           : "idle";
     if (state === "working") workingCount += 1;
     else if (state === "queued") queuedCount += 1;
-    rows.push({ threadId: thread.id, title: thread.title, state, updatedAt: thread.updatedAt });
+    rows.push({
+      threadId: thread.id,
+      title: redactSensitiveTextInline(thread.title),
+      state,
+      updatedAt: thread.updatedAt,
+    });
   }
   if (rows.length === 0) return EMPTY_SHARED_BACKEND_AFFECTED_CHATS;
 

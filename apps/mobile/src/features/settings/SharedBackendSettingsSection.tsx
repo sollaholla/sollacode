@@ -35,7 +35,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
@@ -204,13 +204,14 @@ function SharedBackendEnvironmentCard(props: {
   const hasDraftChanges = draftChanges.length > 0;
   const threadShells = useThreadShellsWhen(view.sharedBackendEnabled);
   const affectedFor = useCallback(
-    (instanceId: ServerProvider["instanceId"]) =>
+    (instanceId: ServerProvider["instanceId"], modelSelection: ModelSelection | null) =>
       selectSharedBackendAffectedChats({
         threads: threadShells,
         snapshot: sharedBackendState.snapshot,
         settings,
         providers: props.config.providers,
-        instanceIds: [instanceId],
+        instanceId,
+        modelSelection,
         environmentId: props.environmentId,
       }),
     [
@@ -263,34 +264,38 @@ function SharedBackendEnvironmentCard(props: {
   ]);
 
   // Leaving Settings asks first, so staged edits are never silently lost or applied.
+  // The leave waits until the draft clears, so the guard is off when it dispatches.
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   useEffect(() => {
-    if (!hasDraftChanges) return;
-    return navigation.addListener("beforeRemove", (event) => {
-      event.preventDefault();
-      Alert.alert(
-        "Apply Shared Backend changes?",
-        "Your provider model changes are not applied yet.",
-        [
-          { text: "Keep editing", style: "cancel" },
-          {
-            text: "Discard",
-            style: "destructive",
-            onPress: () => {
-              discardDraft();
-              navigation.dispatch(event.data.action);
-            },
+    if (pendingLeave === null || hasDraftChanges) return;
+    setPendingLeave(null);
+    pendingLeave();
+  }, [hasDraftChanges, pendingLeave]);
+  usePreventRemove(hasDraftChanges && busyAction !== "apply", ({ data }) => {
+    const leave = () => navigation.dispatch(data.action);
+    Alert.alert(
+      "Apply Shared Backend changes?",
+      "Your provider model changes are not applied yet.",
+      [
+        { text: "Keep editing", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            discardDraft();
+            setPendingLeave(() => leave);
           },
-          {
-            text: "Apply",
-            onPress: () =>
-              void applyDraft().then((applied) => {
-                if (applied) navigation.dispatch(event.data.action);
-              }),
-          },
-        ],
-      );
-    });
-  }, [applyDraft, discardDraft, hasDraftChanges, navigation]);
+        },
+        {
+          text: "Apply",
+          onPress: () =>
+            void applyDraft().then((applied) => {
+              if (applied) setPendingLeave(() => leave);
+            }),
+        },
+      ],
+    );
+  });
 
   async function handleSelectChatMode(nextMode: ChatMode) {
     if (nextMode === view.chatMode || busyAction !== null) return;
@@ -375,9 +380,12 @@ function SharedBackendEnvironmentCard(props: {
 
     Alert.alert(
       `Rotate ${providerTitle} pool?`,
-      formatSharedBackendAffectedChatsMessage(affectedFor(row.provider.instanceId), {
-        kind: "rotate",
-      }),
+      formatSharedBackendAffectedChatsMessage(
+        affectedFor(row.provider.instanceId, row.summary.modelSelection),
+        {
+          kind: "rotate",
+        },
+      ),
       [
         { text: "Cancel", style: "cancel" },
         { text: "Rotate pool", onPress: () => void runRotate() },
@@ -643,7 +651,11 @@ function SharedBackendEnvironmentCard(props: {
                         : row.policyConflicts.length
                     }
                     change={change}
-                    affected={change !== null ? affectedFor(row.provider.instanceId) : null}
+                    affected={
+                      change !== null
+                        ? affectedFor(row.provider.instanceId, change.nextModelSelection)
+                        : null
+                    }
                     busy={busyAction !== null}
                     rotating={busyAction === `rotate:${row.provider.instanceId}`}
                     onUpdateModel={(selection) => handleStageInstanceModel(row.provider, selection)}
@@ -1024,7 +1036,7 @@ function SharedBackendAffectedChatsList(props: {
         </Pressable>
       ))}
       {paged ? (
-        <View className="flex-row items-center justify-between pt-1">
+        <View className="flex-row flex-wrap items-center justify-between gap-2 pt-1">
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Previous page"
@@ -1048,10 +1060,20 @@ function SharedBackendAffectedChatsList(props: {
           >
             <Text className="text-xs font-t3-semibold text-foreground">Next</Text>
           </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Show fewer chats"
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+            onPress={() => setRequestedPage(null)}
+            className="active:opacity-70"
+          >
+            <Text className="text-xs font-t3-semibold text-primary">Show fewer</Text>
+          </Pressable>
         </View>
       ) : hidden > 0 ? (
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={`Show all ${props.affected.total} chats`}
           hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
           onPress={() => setRequestedPage(0)}
           className="self-start active:opacity-70"

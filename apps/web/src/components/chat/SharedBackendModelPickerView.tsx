@@ -85,7 +85,10 @@ export interface SharedBackendModelPickerConfig {
    * the change is staged so the picker never subscribes to every chat.
    */
   readonly previewAffectedChats?:
-    | ((instanceId: ProviderInstanceId) => SharedBackendAffectedChats)
+    | ((
+        instanceId: ProviderInstanceId,
+        modelSelection: ModelSelection | null,
+      ) => SharedBackendAffectedChats)
     | undefined;
 }
 
@@ -446,6 +449,11 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
 
       if (subView.kind === "change-shared-model") {
         const providerModel = subViewEntry.models.find((item) => item.slug === resolvedSlug);
+        if (resolvedSlug === subViewCurrentSharedSelection?.model) {
+          // Already the pool's model: nothing to apply.
+          setPendingSharedChange(null);
+          return;
+        }
         const nextSelection = selectModelWithHighEffort(
           subViewCurrentSharedSelection,
           { instanceId: subViewEntry.instanceId, model: resolvedSlug },
@@ -457,7 +465,8 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
           selection: nextSelection,
           resolvedSlug,
           label: formatSharedBackendModelLabel(subViewEntry, nextSelection),
-          affected: sharedBackend.previewAffectedChats?.(subViewEntry.instanceId) ?? null,
+          affected:
+            sharedBackend.previewAffectedChats?.(subViewEntry.instanceId, nextSelection) ?? null,
         });
         return;
       }

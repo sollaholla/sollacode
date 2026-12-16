@@ -416,13 +416,14 @@ export function useComposerModelAndContext(
   // Read on demand (not subscribed): a shared model change reaches every chat on
   // the pool, so it is confirmed with the affected count before it is written.
   const previewSharedBackendAffectedChats = useCallback(
-    (instanceId: ProviderInstanceId) =>
+    (instanceId: ProviderInstanceId, modelSelection: ModelSelection | null) =>
       selectSharedBackendAffectedChats({
         threads: readThreadShells(),
         snapshot: sharedBackendSnapshot,
         settings,
         providers: providerStatuses,
-        instanceIds: [instanceId],
+        instanceId,
+        modelSelection,
         environmentId,
       }),
     [environmentId, providerStatuses, settings, sharedBackendSnapshot],
@@ -459,7 +460,7 @@ export function useComposerModelAndContext(
         const modelSelection = createModelSelection(selectedInstanceId, selectedModel, nextOptions);
         const confirmed = await confirmInApp(
           formatSharedBackendAffectedChatsMessage(
-            previewSharedBackendAffectedChats(selectedInstanceId),
+            previewSharedBackendAffectedChats(selectedInstanceId, modelSelection),
             {
               kind: "model",
               targetLabel: formatSharedBackendModelLabel(selectedProviderStatus, modelSelection),
