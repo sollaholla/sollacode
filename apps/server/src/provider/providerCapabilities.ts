@@ -63,6 +63,12 @@ export interface ProviderOrchestrationCapabilities {
    * while a pool works in each chat's worktree. Advertised to clients.
    */
   readonly sharedBackendRuntimeModes: ReadonlyArray<RuntimeMode>;
+  /**
+   * The provider's pool agent can view an image by opening its file (Claude's
+   * Read, Codex's view_image, Deep Code's file tools). Image turns pool only
+   * on these providers; the rest send images natively on a dedicated session.
+   */
+  readonly sharedBackendOpensImageFiles: boolean;
   /** Task-ID prefix for child background tasks owned by the provider's local session process. */
   readonly sessionProcessOwnedBackgroundTaskPrefix: string | null;
 }
@@ -81,6 +87,7 @@ const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
   supportsIdleCompaction: false,
   supportsSharedBackend: false,
   sharedBackendRuntimeModes: [],
+  sharedBackendOpensImageFiles: false,
   sessionProcessOwnedBackgroundTaskPrefix: null,
 };
 
@@ -98,6 +105,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     supportsIdleCompaction: true,
     supportsSharedBackend: true,
     sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
+    sharedBackendOpensImageFiles: true,
   },
   codex: {
     ...DEFAULT_CAPABILITIES,
@@ -107,6 +115,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     supportsNativeHostTools: true,
     supportsSharedBackend: true,
     sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
+    sharedBackendOpensImageFiles: true,
     sessionProcessOwnedBackgroundTaskPrefix: "codex-subagent:",
   },
   cursor: {
@@ -134,6 +143,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     ...DEFAULT_CAPABILITIES,
     supportsSharedBackend: true,
     sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
+    sharedBackendOpensImageFiles: true,
   },
   muse: {
     ...DEFAULT_CAPABILITIES,

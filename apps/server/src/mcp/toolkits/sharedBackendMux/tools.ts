@@ -18,7 +18,7 @@ import {
 
 export const MuxListActiveThreadsTool = Tool.make("mux_list_active_threads", {
   description:
-    "List all currently active multiplexed threads assigned to this Shared Backend pool, including each thread's prompt, previousMessages, explicit workingDirectory, worktreePath, projectWorkspaceRoot, branch, and live concurrency window.",
+    "List all currently active multiplexed threads assigned to this Shared Backend pool, including each thread's prompt, previousMessages, attached image file paths, explicit workingDirectory, worktreePath, projectWorkspaceRoot, branch, and live concurrency window.",
   parameters: MuxListActiveThreadsInput,
   success: MuxListActiveThreadsResult,
   failure: SharedBackendMuxToolError,
@@ -32,7 +32,7 @@ export const MuxListActiveThreadsTool = Tool.make("mux_list_active_threads", {
 
 export const MuxReadThreadTool = Tool.make("mux_read_thread", {
   description:
-    "Read the full active prompt, previousMessages, workingDirectory, worktreePath, projectWorkspaceRoot, and branch metadata for one currently admitted multiplexed threadId in this Shared Backend pool, along with any newly admitted threads.",
+    "Read the full active prompt, previousMessages, attached image file paths, workingDirectory, worktreePath, projectWorkspaceRoot, and branch metadata for one currently admitted multiplexed threadId in this Shared Backend pool, along with any newly admitted threads.",
   parameters: MuxReadThreadInput,
   success: MuxReadThreadResult,
   failure: SharedBackendMuxToolError,

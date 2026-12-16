@@ -77,6 +77,17 @@ export interface SharedMuxHistoryMessage {
 }
 
 /**
+ * An image the user attached to a pooled turn. The pool agent cannot take
+ * inline image input over the mux tools, so it opens the server's saved copy
+ * at `path` with its own file tool.
+ */
+export interface SharedMuxAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly path: string;
+}
+
+/**
  * Submission payload for routing one chat turn through `SharedThreadMultiplexer`.
  * Preserves each thread's exact directory/worktree/branch metadata so file
  * operations, checkpoints, diffs, and terminals stay strictly per-thread.
@@ -97,6 +108,7 @@ export interface SharedMuxTurnSubmission {
   readonly projectId: ProjectId | null;
   readonly surface: SharedBackendThreadSurface;
   readonly previousMessages?: ReadonlyArray<SharedMuxHistoryMessage> | undefined;
+  readonly attachments?: ReadonlyArray<SharedMuxAttachment> | undefined;
   readonly submittedAt: string;
 }
 
@@ -114,6 +126,7 @@ export interface ActiveMuxThreadView {
   readonly branch: string | null;
   readonly surface: SharedBackendThreadSurface;
   readonly previousMessages: ReadonlyArray<SharedMuxHistoryMessage>;
+  readonly attachments: ReadonlyArray<SharedMuxAttachment>;
   readonly updates: ReadonlyArray<{
     readonly progress: string;
     readonly status: "working" | "waiting";

@@ -127,6 +127,7 @@ function toActiveView(entry: MuxThreadEntry): ActiveMuxThreadView {
     branch: entry.submission.branch,
     surface: entry.submission.surface,
     previousMessages: entry.submission.previousMessages ?? [],
+    attachments: entry.submission.attachments ?? [],
     updates: entry.updates,
     submittedAt: entry.submission.submittedAt,
   };

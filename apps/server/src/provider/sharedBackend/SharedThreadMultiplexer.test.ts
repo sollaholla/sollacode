@@ -37,6 +37,30 @@ function makeSubmission(
 }
 
 describe("SharedThreadMultiplexer", () => {
+  it.effect("hands attached image paths to the pool agent", () =>
+    Effect.gen(function* () {
+      const mux = yield* makeSharedThreadMultiplexer({
+        poolId,
+        instanceId,
+        initialMaxActiveThreads: 2,
+      });
+      const attachment = {
+        name: "screenshot.png",
+        mimeType: "image/png",
+        path: "/Users/me/.solla/attachments/thread-1-image.png",
+      };
+      yield* mux.submitTurn(makeSubmission(1, { prompt: "", attachments: [attachment] }));
+      yield* mux.submitTurn(makeSubmission(2));
+
+      const listed = yield* mux.listActiveThreads();
+      expect(listed.activeThreads[0]?.attachments).toEqual([attachment]);
+      expect(listed.activeThreads[1]?.attachments).toEqual([]);
+      // History-free listings still carry the current turn's images.
+      const withoutHistory = yield* mux.listActiveThreads({ includeHistory: false });
+      expect(withoutHistory.activeThreads[0]?.attachments).toEqual([attachment]);
+    }),
+  );
+
   it.effect(
     "enforces FIFO concurrency, scales UP immediately, scales DOWN gracefully with 0 ceiling violations, and tracks multi-worktree metadata",
     () =>

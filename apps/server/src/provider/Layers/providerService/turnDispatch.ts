@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 
 import { REVIEWER_POLICY } from "../../../vibe/reviewerPolicy.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../../browserControlPolicy.ts";
+import { resolveAttachmentPath } from "../../../attachmentStore.ts";
 import { ServerConfig } from "../../../config.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import {
@@ -230,6 +231,18 @@ export function makeProviderTurnDispatch(
               if (Option.isSome(instanceInfoOpt)) {
                 const candidateDriver = instanceInfoOpt.value.driverKind;
                 const persistedCwd = readPersistedCwd(currentBinding?.runtimePayload);
+                // A pooled turn hands each image to the pool agent as the
+                // server's saved copy, which the agent opens itself.
+                const attachmentsDir = Option.getOrUndefined(hostConfig)?.attachmentsDir;
+                const sharedAttachments = input.attachments.flatMap((attachment) => {
+                  const path =
+                    attachmentsDir === undefined
+                      ? null
+                      : resolveAttachmentPath({ attachmentsDir, attachment });
+                  return path === null
+                    ? []
+                    : [{ name: attachment.name, mimeType: attachment.mimeType, path }];
+                });
                 const sharedRoute = yield* resolveSharedBackendRoute({
                   threadId: input.threadId,
                   instanceId: candidateInstanceId,
@@ -240,6 +253,7 @@ export function makeProviderTurnDispatch(
                   cwd: persistedCwd,
                   isSideChat: input.isSideChat,
                   hasAttachments: input.attachments.length > 0,
+                  hasUnreadableAttachments: sharedAttachments.length < input.attachments.length,
                   isStandaloneSlashCommand: McpProviderSession.isStandaloneSlashCommandInput(
                     input.input,
                   ),
@@ -270,6 +284,7 @@ export function makeProviderTurnDispatch(
                       ...sharedRoute.routingInput,
                       prompt: input.input ?? "",
                       ...(previousMessages.length > 0 ? { previousMessages } : {}),
+                      ...(sharedAttachments.length > 0 ? { attachments: sharedAttachments } : {}),
                       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
                     })
                     .pipe(
@@ -747,6 +762,9 @@ export function makeProviderTurnDispatch(
                 status: "running",
                 ...(turn.resumeCursor !== undefined ? { resumeCursor: turn.resumeCursor } : {}),
                 runtimePayload: {
+                  // This turn runs on a dedicated session, so the thread is
+                  // no longer on a shared pool.
+                  sharedBackend: false,
                   ...(input.modelSelection !== undefined
                     ? { modelSelection: input.modelSelection }
                     : {}),

@@ -841,6 +841,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       readonly cwd?: string | undefined;
       readonly isSideChat?: boolean | undefined;
       readonly hasAttachments?: boolean | undefined;
+      readonly hasUnreadableAttachments?: boolean | undefined;
       readonly isStandaloneSlashCommand?: boolean | undefined;
       readonly hasLiveSteerTarget?: boolean | undefined;
       readonly hasPendingContextRecovery?: boolean | undefined;
@@ -930,6 +931,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         vmAgentId: owningVmAgent?.vmAgentId ?? null,
         threadModelPolicy,
         hasAttachments: input.hasAttachments,
+        hasUnreadableAttachments: input.hasUnreadableAttachments,
         isStandaloneSlashCommand: input.isStandaloneSlashCommand,
         hasLiveSteerTarget: input.hasLiveSteerTarget,
         hasPendingContextRecovery: input.hasPendingContextRecovery,

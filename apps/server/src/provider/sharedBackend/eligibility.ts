@@ -129,6 +129,8 @@ export interface SharedBackendEligibilityContext {
   readonly effectiveModelSelection: ModelSelection;
   readonly threadModelPolicy?: ModelAccessPolicy | undefined;
   readonly hasAttachments?: boolean | undefined;
+  /** An attached image has no saved file the pool agent could open. */
+  readonly hasUnreadableAttachments?: boolean | undefined;
   readonly isStandaloneSlashCommand?: boolean | undefined;
   readonly hasLiveSteerTarget?: boolean | undefined;
   readonly hasPendingContextRecovery?: boolean | undefined;
@@ -381,7 +383,15 @@ export function evaluateSharedBackendEligibility(
     };
   }
 
-  if (context.hasAttachments === true) {
+  // A pooled turn hands images over as saved file paths. Only providers whose
+  // agent can open an image file with its own tools take them that way; the
+  // rest keep image turns on their dedicated session, which sends images
+  // natively.
+  if (
+    context.hasAttachments === true &&
+    (context.hasUnreadableAttachments === true ||
+      !getProviderOrchestrationCapabilities(context.driverKind).sharedBackendOpensImageFiles)
+  ) {
     return {
       eligible: false,
       surface: classified.surface,

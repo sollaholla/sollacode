@@ -214,6 +214,28 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
     }
   });
 
+  it("pools image turns only where the agent can open the saved image file", () => {
+    const claude = {
+      instanceId: claudeInstance,
+      driverKind: ProviderDriverKind.make("claudeAgent"),
+      effectiveModelSelection: { instanceId: claudeInstance, model: "claude-sonnet-4-6" },
+    } satisfies Partial<SharedBackendEligibilityContext>;
+
+    expect(
+      evaluateSharedBackendEligibility(makeContext({ ...claude, hasAttachments: true })).eligible,
+    ).toBe(true);
+    expect(
+      evaluateSharedBackendEligibility(
+        makeContext({ ...claude, hasAttachments: true, hasUnreadableAttachments: true }),
+      ),
+    ).toMatchObject({ eligible: false, reason: "attachments_require_dedicated_session" });
+    // Antigravity sends images natively, so its image turns stay dedicated.
+    expect(evaluateSharedBackendEligibility(makeContext({ hasAttachments: true }))).toMatchObject({
+      eligible: false,
+      reason: "attachments_require_dedicated_session",
+    });
+  });
+
   it("shares ONE pool and stable anchorCwd across sibling threads in distinct Git worktrees", () => {
     const worktree1 = evaluateSharedBackendEligibility(
       makeContext({

@@ -43,7 +43,9 @@ flowchart LR
   - `runtime_mode_isolated` (`approval-required` and `auto-accept-edits` stay dedicated so interactive approvals work without privilege escalation; `full-access` and `auto` are eligible on Antigravity, and adapter-backed pools admit `full-access` only through their host's `supportedRuntimeModes`, read from `ProviderOrchestrationCapabilities.sharedBackendRuntimeModes` and advertised to clients as `runtimeCapabilities.sharedBackendRuntimeModes`, because a provider's own Auto sandbox is scoped to the session's folder while a pool works across thread worktrees outside it)
   - `interaction_mode_isolated`
   - `model_policy_disallows_shared_model` (per-thread `ModelAccessPolicy` blocks the provider's configured shared model)
-  - `attachments_require_dedicated_session`, `standalone_slash_command`, `live_steer_requires_dedicated_session`, and `pending_context_recovery`.
+  - `attachments_require_dedicated_session` (the provider's pool agent cannot open an image file, so `ProviderOrchestrationCapabilities.sharedBackendOpensImageFiles` is false, or an attached image has no saved file). Claude, Codex and Deep Code pool image turns: the mux thread view carries `attachments` (`name`, `mimeType`, and the saved copy's `path` under the attachments directory, which is one of the pool's permitted roots), and the pool agent opens each file with its own tool. Other providers send images natively, so their image turns stay dedicated.
+  - `standalone_slash_command`, `live_steer_requires_dedicated_session`, and `pending_context_recovery`.
+- **Binding mark:** a pooled turn writes `runtimePayload.sharedBackend: true` on the thread's session binding; any turn or session start on a dedicated adapter session writes `false`, so the binding never claims a fallen-back chat is pooled.
 
 ## Pool keying, trust boundaries, and multi-worktree anchoring
 

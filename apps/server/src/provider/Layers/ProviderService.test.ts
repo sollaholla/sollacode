@@ -3482,6 +3482,33 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("a turn on a dedicated session clears a stale Shared Backend mark", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("thread-stale-shared-mark");
+
+      yield* provider.startSession(threadId, {
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: codexInstanceId,
+        threadId,
+        cwd: "/tmp/project-stale-shared-mark",
+        runtimeMode: "full-access",
+      });
+      yield* directory.upsert({
+        threadId,
+        provider: ProviderDriverKind.make("codex"),
+        providerInstanceId: codexInstanceId,
+        runtimePayload: { sharedBackend: true },
+      });
+
+      yield* provider.sendTurn({ threadId, input: "runs on its own session", attachments: [] });
+
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.deepInclude(binding.runtimePayload as object, { sharedBackend: false });
+    }),
+  );
+
   it.effect("starts a fresh session when persisted resume fails during sendTurn recovery", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService.ProviderService;

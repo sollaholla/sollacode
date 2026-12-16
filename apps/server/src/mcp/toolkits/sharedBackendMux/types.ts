@@ -58,6 +58,12 @@ export const MuxHistoryMessageSchema = Schema.Struct({
   text: Schema.String,
 });
 
+export const MuxAttachmentSchema = Schema.Struct({
+  name: Schema.String,
+  mimeType: Schema.String,
+  path: Schema.String,
+});
+
 export const MuxThreadUpdateSchema = Schema.Struct({
   progress: Schema.String,
   status: Schema.Literals(["working", "waiting"]),
@@ -74,6 +80,7 @@ export const MuxActiveThreadViewSchema = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   surface: Schema.String,
   previousMessages: Schema.Array(MuxHistoryMessageSchema),
+  attachments: Schema.Array(MuxAttachmentSchema),
   updates: Schema.Array(MuxThreadUpdateSchema),
   submittedAt: Schema.String,
 });

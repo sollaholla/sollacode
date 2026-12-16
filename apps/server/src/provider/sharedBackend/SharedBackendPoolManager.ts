@@ -76,6 +76,7 @@ import { makeSharedBackendPool, type SharedBackendPoolShape } from "./SharedBack
 import type {
   SharedBackendPoolKey,
   SharedBackendSessionHostFactory,
+  SharedMuxAttachment,
   SharedMuxHistoryMessage,
   SharedMuxTurnOutcome,
 } from "./types.ts";
@@ -98,6 +99,7 @@ export interface SharedBackendThreadRoutingInput {
   readonly vmAgentId?: string | null | undefined;
   readonly threadModelPolicy?: ModelAccessPolicy | undefined;
   readonly hasAttachments?: boolean | undefined;
+  readonly hasUnreadableAttachments?: boolean | undefined;
   readonly isStandaloneSlashCommand?: boolean | undefined;
   readonly hasLiveSteerTarget?: boolean | undefined;
   readonly hasPendingContextRecovery?: boolean | undefined;
@@ -108,6 +110,7 @@ export interface SharedBackendSubmitTurnInput extends SharedBackendThreadRouting
   readonly messageId?: MessageId | undefined;
   readonly turnId?: TurnId | undefined;
   readonly previousMessages?: ReadonlyArray<SharedMuxHistoryMessage> | undefined;
+  readonly attachments?: ReadonlyArray<SharedMuxAttachment> | undefined;
 }
 
 export interface SharedBackendSubmitTurnResult {
@@ -355,6 +358,8 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
     const roots = new Set<string>([anchorCwd]);
     if (Option.isSome(serverConfigOpt)) {
       roots.add(serverConfigOpt.value.worktreesDir);
+      // Image turns hand the pool agent saved copies from here.
+      roots.add(serverConfigOpt.value.attachmentsDir);
     }
     const backupDir = settings.backupWorktreesDir.trim();
     if (backupDir.length > 0) {
@@ -613,6 +618,7 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
         effectiveModelSelection,
         threadModelPolicy: input.threadModelPolicy,
         hasAttachments: input.hasAttachments,
+        hasUnreadableAttachments: input.hasUnreadableAttachments,
         isStandaloneSlashCommand: input.isStandaloneSlashCommand,
         hasLiveSteerTarget: input.hasLiveSteerTarget,
         hasPendingContextRecovery: input.hasPendingContextRecovery,
@@ -768,6 +774,7 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
           projectId: input.projectId,
           surface: decision.surface,
           previousMessages: input.previousMessages,
+          attachments: input.attachments,
           submittedAt,
         });
 
