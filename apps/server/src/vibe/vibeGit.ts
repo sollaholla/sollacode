@@ -2509,6 +2509,88 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
   return null;
 });
 
+/**
+ * Reflog subjects of entries that made a new commit on a branch (`commit`,
+ * `commit (amend)`, `commit (merge)`, `cherry-pick`, `revert`, a real merge),
+ * as opposed to moving it to a commit that already existed (its creation, a
+ * fast-forward, a reset or a rebase that only fast-forwarded).
+ */
+const NEW_COMMIT_REFLOG_SUBJECT =
+  /^(?:commit(?: \([a-z -]+\))?|cherry-pick|revert): |: Merge made by /u;
+
+/** Newest commits made on an item branch that the landed check looks at. */
+const LANDED_CHECK_MAX_COMMITS = 16;
+
+/**
+ * Returns the item's worktree HEAD when a merge already put the item's own work
+ * on `targetBranch` without Vibe recording it (a timed-out or failed step, a
+ * restart). Own work is a commit made on the item's `branch`, found in its
+ * reflog: no other branch has it, so finding it on the target means this
+ * branch landed. A branch that was only fast-forwarded to the target has none,
+ * so a no-op item still finishes as an empty merge. Also returns `null` when
+ * the item still has something to merge or its checkout has uncommitted
+ * changes, which the usual merge path decides. Fails when Git cannot run.
+ *
+ * Side effect: like `isVibeNoOpAgainstTarget`, adds Vibe's scratch folder to the
+ * worktree's `info/exclude` before reading its status.
+ */
+export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+    readonly branch: string;
+  },
+): Effect.fn.Return<string | null, VibeGitError> {
+  const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const itemHead = firstLine(head.stdout);
+  if (head.exitCode !== 0 || itemHead.length === 0) return null;
+  const targetHead = yield* localBranchHead(git, input.root, input.targetBranch);
+  if (targetHead === null) return null;
+  /** True when `commit` is `tip` or one of its ancestors. */
+  const contains = (tip: string, commit: string) =>
+    git
+      .run(input.root, ["merge-base", "--is-ancestor", commit, tip])
+      .pipe(Effect.map((result) => result.exitCode === 0));
+  if (!(yield* contains(targetHead, itemHead))) return null;
+
+  const reflog = yield* git.run(input.root, [
+    "reflog",
+    "show",
+    "--format=%H%x09%gs",
+    `refs/heads/${input.branch}`,
+    "--",
+  ]);
+  if (reflog.exitCode !== 0) return null;
+  // Newest first. A commit later reset away is not in HEAD and proves nothing.
+  const made = new Set<string>();
+  for (const line of reflog.stdout.split(/\r?\n/u)) {
+    const tab = line.indexOf("\t");
+    if (tab > 0 && NEW_COMMIT_REFLOG_SUBJECT.test(line.slice(tab + 1))) {
+      made.add(line.slice(0, tab));
+      if (made.size === LANDED_CHECK_MAX_COMMITS) break;
+    }
+  }
+  let ownWorkLanded = false;
+  for (const commit of made) {
+    if (yield* contains(itemHead, commit)) {
+      ownWorkLanded = true;
+      break;
+    }
+  }
+  if (!ownWorkLanded) return null;
+
+  yield* ensureVibeScratchExcluded(git, input.worktree);
+  const status = yield* git.run(input.worktree, [
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+  ]);
+  return status.exitCode === 0 && status.stdout.trim().length === 0 ? itemHead : null;
+});
+
 export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
   git: VibeGitRunner,
   input: {

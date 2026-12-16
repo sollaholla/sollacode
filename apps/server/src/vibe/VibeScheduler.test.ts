@@ -21226,18 +21226,24 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         const repo = world.workspaceRoot;
         const item = yield* mergingItem(world, "Add a sidebar");
 
-        // Hold the step at the final ancestry check, after its last status check.
+        // Hold the step at the landing's first ancestry check, after it checked
+        // the worktree's status. The already-landed check before it asks its
+        // ancestry questions without reading the status while nothing has landed.
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
+        let checkedStatus = false;
         let paused = false;
-        world.onGitExecute = ({ args }) =>
-          !paused && args[0] === "merge-base" && args[1] === "--is-ancestor"
+        world.onGitExecute = ({ cwd, args }) => {
+          if (args[0] === "status" && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath))
+            checkedStatus = true;
+          return !paused && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
             ? Effect.gen(function* () {
                 paused = true;
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
               })
             : Effect.void;
+        };
         const pass = yield* Effect.forkChild(scheduler.drain);
         yield* Deferred.await(entered);
         yield* boards.cancelMerge(item.itemId);
@@ -21263,6 +21269,160 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           status: "landed",
           commit: done.mergedCommit,
         });
+      }),
+    ),
+  );
+
+  /**
+   * Moves main to the item's work outside Vibe's records, like a merge step that
+   * landed and then timed out, failed or was cut off by a restart.
+   */
+  const landUnrecorded = (world: World, worktreePath: string) => {
+    git(worktreePath, "add", "--all");
+    git(worktreePath, "commit", "--allow-empty", "--message", "Item work");
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    git(world.workspaceRoot, "merge", "--ff-only", head);
+    return head;
+  };
+
+  /** Puts a merging item in Needs you the way a timed-out merge step does. */
+  const stopMerge = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const merging = yield* getItem(itemId);
+      assert.strictEqual(merging.status, "merging");
+      yield* store.saveItem({
+        ...merging,
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: "Merging into main did not finish within 12 minutes and was stopped.",
+          at: merging.updatedAt,
+        },
+      });
+    });
+
+  const landedOutcome = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const release = Option.getOrThrow(
+        yield* store.getRelease(item.acceptedReleaseId as VibeReleaseId),
+      );
+      return release.memberOutcomes?.find((member) => member.itemId === item.itemId);
+    });
+
+  it.effect(
+    "Retry on a merge that already landed records it as merged without another audit or merge",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const item = yield* mergingItem(world, "Add a status bar");
+          const landed = landUnrecorded(world, item.worktreePath);
+          yield* stopMerge(item.itemId);
+
+          const retried = yield* boards.retryItem(item.itemId, "front");
+          assert.strictEqual(retried.status, "done");
+          assert.isNull(retried.attention);
+          assert.strictEqual(retried.mergedCommit, landed);
+          const notes = yield* noteTexts(item.itemId);
+          assert.isFalse(notes.some((text) => text.startsWith("Retrying")));
+          assert.isTrue(notes.some((text) => text.includes("already landed at")));
+          assert.deepStrictEqual(yield* landedOutcome(item), {
+            itemId: item.itemId,
+            status: "landed",
+            commit: landed,
+          });
+
+          // Nothing is left for the scheduler to merge or audit.
+          yield* scheduler.drain;
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done");
+          assert.isNull(done.releaseThreadId);
+          assert.strictEqual(git(repo, "rev-parse", "main"), landed);
+        }),
+      ),
+  );
+
+  it.effect("a merging item whose merge already landed is recorded as landed", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a breadcrumb");
+        const landed = landUnrecorded(world, item.worktreePath);
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(done.mergedCommit, landed);
+        assert.strictEqual(git(repo, "rev-parse", "main"), landed);
+        // A real landing, not an empty merge that skips deployment.
+        assert.deepStrictEqual(yield* landedOutcome(item), {
+          itemId: item.itemId,
+          status: "landed",
+          commit: landed,
+        });
+        const notes = yield* noteTexts(item.itemId);
+        assert.isTrue(notes.some((text) => text.includes("its merge landed before it stopped")));
+        assert.isFalse(notes.some((text) => text.includes("skipped deployment")));
+      }),
+    ),
+  );
+
+  it.effect("Retry on a stopped merge that never landed still merges it", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a tooltip");
+        const mainBefore = git(repo, "rev-parse", "main");
+        yield* stopMerge(item.itemId);
+
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "merging");
+        assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.ok(done.mergedCommit);
+        assert.notStrictEqual(done.mergedCommit, mainBefore);
+        assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+        assert.deepStrictEqual(yield* landedOutcome(item), {
+          itemId: item.itemId,
+          status: "landed",
+          commit: done.mergedCommit,
+        });
+      }),
+    ),
+  );
+
+  it.effect("an item branch only fast-forwarded to main still finishes as an empty merge", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto" });
+        const item = yield* startItem(world, "Already done by its prerequisite");
+        assert.ok(item.worktreePath);
+        // A prerequisite lands on main and the Builder fast-forwards to it,
+        // making no commits of its own, so its branch tip is already on main.
+        git(repo, "commit", "--allow-empty", "--message", "Prerequisite");
+        git(item.worktreePath, "merge", "--ff-only", "main");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(done.mergedCommit, git(repo, "rev-parse", "main"));
+        const notes = yield* noteTexts(item.itemId);
+        assert.isTrue(notes.some((text) => text.includes("skipped deployment")));
+        assert.isFalse(notes.some((text) => text.includes("its merge landed before it stopped")));
       }),
     ),
   );
