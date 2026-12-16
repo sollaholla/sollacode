@@ -15,7 +15,8 @@ import {
 } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { deriveServerPaths } from "../config.ts";
+import { deriveServerPaths, ServerBaseDirIsRepositoryError } from "../config.ts";
+import { resolveBaseDir } from "../os-jank.ts";
 import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
@@ -613,6 +614,93 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
       });
+    }),
+  );
+
+  const resolveWithBaseDir = (baseDir: string, env: Record<string, string> = {}) =>
+    resolveServerConfig(
+      {
+        mode: Option.some("web"),
+        port: Option.some(3773),
+        host: Option.none(),
+        baseDir: baseDir.length > 0 ? Option.some(baseDir) : Option.none(),
+        cwd: Option.none(),
+        devUrl: Option.none(),
+        noBrowser: Option.some(true),
+        bootstrapFd: Option.none(),
+        autoBootstrapProjectFromCwd: Option.none(),
+        logWebSocketEvents: Option.none(),
+        tailscaleServeEnabled: Option.none(),
+        tailscaleServePort: Option.none(),
+      },
+      Option.none(),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), NetService.layer),
+      ),
+    );
+
+  const makeCheckout = Effect.fn(function* (gitMarker: "directory" | "file") {
+    const fs = yield* FileSystem.FileSystem;
+    const { join } = yield* Path.Path;
+    const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-checkout-" });
+    if (gitMarker === "directory") {
+      yield* fs.makeDirectory(join(checkout, ".git"));
+    } else {
+      // A linked worktree marks its root with a `.git` file.
+      yield* fs.writeFileString(join(checkout, ".git"), "gitdir: /repo/.git/worktrees/x\n");
+    }
+    return checkout;
+  });
+
+  const assertNoSkeleton = Effect.fn(function* (checkout: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const { join } = yield* Path.Path;
+    for (const entry of ["userdata", "dev", "caches", "worktrees"]) {
+      assert.isFalse(yield* fs.exists(join(checkout, entry)), `${entry} was scaffolded`);
+    }
+  });
+
+  it.effect("refuses an explicit --base-dir that is a checkout root and scaffolds nothing", () =>
+    Effect.gen(function* () {
+      const checkout = yield* makeCheckout("directory");
+      const error = yield* Effect.flip(resolveWithBaseDir(checkout));
+      assert.instanceOf(error, ServerBaseDirIsRepositoryError);
+      assert.strictEqual(error.baseDir, checkout);
+      assert.include(error.message, "root of a git checkout");
+      yield* assertNoSkeleton(checkout);
+    }),
+  );
+
+  it.effect("refuses T3CODE_HOME pointing at a linked worktree root", () =>
+    Effect.gen(function* () {
+      const checkout = yield* makeCheckout("file");
+      const error = yield* Effect.flip(resolveWithBaseDir("", { T3CODE_HOME: checkout }));
+      assert.instanceOf(error, ServerBaseDirIsRepositoryError);
+      yield* assertNoSkeleton(checkout);
+    }),
+  );
+
+  it.effect("keeps the worktree-local <checkout>/.t3 dev home working", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const checkout = yield* makeCheckout("file");
+      const home = join(checkout, ".t3");
+      const resolved = yield* resolveWithBaseDir(home);
+      assert.strictEqual(resolved.baseDir, home);
+      assert.isTrue(yield* fs.exists(resolved.stateDir));
+      yield* assertNoSkeleton(checkout);
+    }),
+  );
+
+  it.effect("treats an empty or blank base dir as unset, not as the cwd", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const defaultHome = join(NodeOS.homedir(), ".t3");
+      assert.strictEqual(yield* resolveBaseDir(undefined), defaultHome);
+      assert.strictEqual(yield* resolveBaseDir(""), defaultHome);
+      assert.strictEqual(yield* resolveBaseDir("   "), defaultHome);
     }),
   );
 });
