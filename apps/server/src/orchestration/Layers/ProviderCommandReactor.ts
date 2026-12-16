@@ -254,7 +254,9 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       if (
         getProviderOrchestrationCapabilities(thread.session?.providerName)
           .supportsStopMonitorsOnAgentStop &&
-        emittedAgentStop(assistantText)
+        emittedAgentStop(assistantText) &&
+        // A pooled turn's monitors belong to the shared session, not this chat.
+        !(yield* ctx.isSharedBackendThread(event.payload.threadId))
       ) {
         yield* stopOpenClaudeMonitorsOnAgentStop({
           threadId: event.payload.threadId,

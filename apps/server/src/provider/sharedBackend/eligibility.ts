@@ -47,7 +47,11 @@ export interface SharedBackendEligibilityPolicy {
   readonly allowSideChats: boolean;
   /** Delegated project/worker chats (non-isolated). */
   readonly allowDelegatedChats: boolean;
-  /** Vibe board worker chats (separated into the `background` lane). */
+  /**
+   * Vibe board worker chats (separated into the `background` lane). Off by
+   * default: a Builder must call `vibe_submit_work` and its other chat tools,
+   * and a pooled turn only holds the pool's mux tools.
+   */
   readonly allowVibeWorkers: boolean;
   /** Custom / VM agent chats (default false to keep private agent context/tools isolated). */
   readonly allowVmAgents: boolean;
@@ -71,7 +75,7 @@ export const DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY: SharedBackendEligibility
   allowMainChats: true,
   allowSideChats: true,
   allowDelegatedChats: true,
-  allowVibeWorkers: true,
+  allowVibeWorkers: false,
   allowVmAgents: false,
   allowedRuntimeModes: new Set<RuntimeMode>(["full-access", "auto"]),
   allowedInteractionModes: new Set<ProviderInteractionMode>(["default", "agent", "plan"]),

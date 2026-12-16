@@ -4,9 +4,11 @@
  * side chats, delegated chats, background workers) and multiple concurrent Git
  * worktrees per pool.
  *
- * Strictly driver-agnostic: new providers plug in by registering a
- * `SharedBackendSessionHostFactory` without modifying the multiplexer or pool
- * manager. Zero coupling to `apps/server/src/vibe/`.
+ * Strictly driver-agnostic. Each pool gets its host from
+ * `resolveHostFactory`: Antigravity runs its own ACP host, every other
+ * provider instance runs through `AdapterSharedBackendHost` on the instance's
+ * adapter. A thread whose instance has no host stays on a dedicated session.
+ * Zero coupling to `apps/server/src/vibe/`.
  *
  * @module provider/sharedBackend/SharedBackendPoolManager
  */
@@ -50,8 +52,14 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+
 import { ServerConfig } from "../../config.ts";
+import { createMcpShellBridge, removeMcpShellBridge } from "../../mcp/McpShellBridge.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { ANTIGRAVITY_DRIVER_KIND } from "../antigravityRuntime.ts";
+import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
+import { makeAdapterSharedBackendHostFactory } from "./AdapterSharedBackendHost.ts";
 import { makeAntigravityAcpSharedBackendHostFactory } from "./AntigravityAcpSharedBackendHost.ts";
 import {
   buildSharedBackendPoolKey,
@@ -198,6 +206,24 @@ export class SharedBackendPoolManager extends Context.Service<
   SharedBackendPoolManagerShape
 >()("t3/provider/sharedBackend/SharedBackendPoolManager") {}
 
+/**
+ * Resolves a check for "this thread currently runs through a Shared Backend
+ * pool". Reactors that rely on a dedicated session's behaviour (Claude's
+ * native project-check hook, idle compaction, message-delivery receipts,
+ * monitor cleanup, model-change restarts) skip those assumptions for pooled
+ * threads. A thread stays pooled from its first shared turn until it is
+ * routed back to a dedicated session or Chat Mode returns to Standard.
+ */
+export const sharedBackendThreadCheck: Effect.Effect<
+  (threadId: ThreadId) => Effect.Effect<boolean>
+> = Effect.serviceOption(SharedBackendPoolManager).pipe(
+  Effect.map((manager) =>
+    Option.isSome(manager)
+      ? (threadId: ThreadId) => manager.value.hasThread(threadId)
+      : () => Effect.succeed(false),
+  ),
+);
+
 export interface SharedBackendPoolManagerOptions {
   readonly policy?: SharedBackendEligibilityPolicy | undefined;
   readonly hostFactories?:
@@ -228,23 +254,78 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
     options.neutralAnchorDir ??
     (Option.isSome(serverConfigOpt) ? serverConfigOpt.value.quickChatWorkspaceDir : process.cwd());
 
-  const hostFactories = new Map<ProviderDriverKind, SharedBackendSessionHostFactory>(
-    options.hostFactories ?? [],
-  );
-
-  if (hostFactories.size === 0) {
+  // Tests pin their own factories by driver kind; nothing else is consulted then.
+  const pinnedHostFactories = options.hostFactories;
+  let antigravityHostFactory: SharedBackendSessionHostFactory | undefined;
+  if (pinnedHostFactories === undefined) {
     const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
     const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOpt = yield* Effect.serviceOption(Path.Path);
     if (Option.isSome(spawnerOpt) && Option.isSome(fsOpt) && Option.isSome(pathOpt)) {
-      const agyFactory = yield* makeAntigravityAcpSharedBackendHostFactory().pipe(
+      antigravityHostFactory = yield* makeAntigravityAcpSharedBackendHostFactory().pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerOpt.value),
         Effect.provideService(FileSystem.FileSystem, fsOpt.value),
         Effect.provideService(Path.Path, pathOpt.value),
       );
-      hostFactories.set(agyFactory.driverKind, agyFactory);
     }
   }
+  const instanceRegistryOpt =
+    pinnedHostFactories === undefined
+      ? yield* Effect.serviceOption(ProviderInstanceRegistry)
+      : Option.none();
+  const hostPlatform = yield* HostProcessPlatform;
+  const adapterHostFactories = new Map<ProviderInstanceId, SharedBackendSessionHostFactory>();
+
+  const adapterHostFactoryFor = (
+    registry: ProviderInstanceRegistry["Service"],
+    instanceId: ProviderInstanceId,
+    driverKind: ProviderDriverKind,
+  ): SharedBackendSessionHostFactory => {
+    const cached = adapterHostFactories.get(instanceId);
+    if (cached !== undefined && cached.driverKind === driverKind) return cached;
+    const stateDir = Option.isSome(serverConfigOpt) ? serverConfigOpt.value.stateDir : undefined;
+    const factory = makeAdapterSharedBackendHostFactory({
+      instanceId,
+      driverKind,
+      resolveInstance: registry.getInstance(instanceId),
+      subscribeInstanceChanges: registry.subscribeChanges,
+      ...(stateDir !== undefined
+        ? {
+            createShellBridge: (config) =>
+              Effect.tryPromise(() => createMcpShellBridge(config, stateDir, hostPlatform)).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("shared-backend.shell-bridge.create-failed", {
+                    instanceId,
+                    cause,
+                  }).pipe(Effect.as(undefined)),
+                ),
+              ),
+            removeShellBridge: (config) =>
+              Effect.tryPromise(() => removeMcpShellBridge(config, stateDir)).pipe(Effect.ignore),
+          }
+        : {}),
+    });
+    adapterHostFactories.set(instanceId, factory);
+    return factory;
+  };
+
+  /**
+   * The host a pool on this instance runs, or undefined when none can run it.
+   * Adapter hosts need a live, enabled instance of the same driver.
+   */
+  const resolveHostFactory = Effect.fn("SharedBackendPoolManager.resolveHostFactory")(function* (
+    instanceId: ProviderInstanceId,
+    driverKind: ProviderDriverKind,
+  ) {
+    if (pinnedHostFactories !== undefined) return pinnedHostFactories.get(driverKind);
+    if (driverKind === ANTIGRAVITY_DRIVER_KIND) return antigravityHostFactory;
+    if (Option.isNone(instanceRegistryOpt)) return undefined;
+    const instance = yield* instanceRegistryOpt.value.getInstance(instanceId);
+    if (instance === undefined || !instance.enabled || instance.driverKind !== driverKind) {
+      return undefined;
+    }
+    return adapterHostFactoryFor(instanceRegistryOpt.value, instanceId, driverKind);
+  });
 
   const runtimeEventPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<ProviderRuntimeEvent>(),
@@ -319,10 +400,10 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
     poolKey: SharedBackendPoolKey,
     settings: ServerSettings,
   ) {
-    const hostFactory = hostFactories.get(poolKey.driverKind);
+    const hostFactory = yield* resolveHostFactory(poolKey.instanceId, poolKey.driverKind);
     if (!hostFactory) {
       return yield* toSharedBackendError(
-        `No Shared Backend session host driver is registered for '${poolKey.driverKind}'.`,
+        `No Shared Backend session host can run provider instance '${poolKey.instanceId}'.`,
       );
     }
     const poolId = SharedBackendPoolId.make(
@@ -509,15 +590,15 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
     }
   });
 
-  const evaluateRoute: SharedBackendPoolManagerShape["evaluateRoute"] = Effect.fn(
-    "SharedBackendPoolManager.evaluateRoute",
-  )(function* (input) {
-    const settings = yield* readSettings().pipe(Effect.orDie);
-    const effectiveModelSelection = resolveEffectiveSharedModelSelection(
-      settings,
-      input.instanceId,
-      input.modelSelection,
-    );
+  /**
+   * Eligibility under current settings, failing closed to a dedicated session
+   * when no host can run the thread's provider instance.
+   */
+  const decideRoute = Effect.fn("SharedBackendPoolManager.decideRoute")(function* (
+    input: SharedBackendThreadRoutingInput,
+    settings: ServerSettings,
+    effectiveModelSelection: ModelSelection,
+  ) {
     const decision = evaluateSharedBackendEligibility(
       {
         chatMode: settings.chatMode,
@@ -543,6 +624,27 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
       },
       policy,
     );
+    if (!decision.eligible) return decision;
+    if ((yield* resolveHostFactory(input.instanceId, input.driverKind)) !== undefined) {
+      return decision;
+    }
+    return {
+      eligible: false,
+      surface: decision.surface,
+      reason: "provider_unsupported",
+    } satisfies SharedBackendEligibilityDecision;
+  });
+
+  const evaluateRoute: SharedBackendPoolManagerShape["evaluateRoute"] = Effect.fn(
+    "SharedBackendPoolManager.evaluateRoute",
+  )(function* (input) {
+    const settings = yield* readSettings().pipe(Effect.orDie);
+    const effectiveModelSelection = resolveEffectiveSharedModelSelection(
+      settings,
+      input.instanceId,
+      input.modelSelection,
+    );
+    const decision = yield* decideRoute(input, settings, effectiveModelSelection);
     return { decision, effectiveModelSelection };
   });
 
@@ -609,31 +711,7 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
           input.instanceId,
           input.modelSelection,
         );
-        const decision = evaluateSharedBackendEligibility(
-          {
-            chatMode: settings.chatMode,
-            threadId: input.threadId,
-            instanceId: input.instanceId,
-            driverKind: input.driverKind,
-            runtimeMode: input.runtimeMode,
-            interactionMode: input.interactionMode,
-            projectId: input.projectId,
-            projectWorkspaceRoot: input.projectWorkspaceRoot,
-            worktreePath: input.worktreePath,
-            isSideChat: input.isSideChat,
-            isDelegatedChat: input.isDelegatedChat,
-            isVmAgent: input.isVmAgent,
-            vmAgentId: input.vmAgentId,
-            effectiveModelSelection,
-            threadModelPolicy: input.threadModelPolicy,
-            hasAttachments: input.hasAttachments,
-            isStandaloneSlashCommand: input.isStandaloneSlashCommand,
-            hasLiveSteerTarget: input.hasLiveSteerTarget,
-            hasPendingContextRecovery: input.hasPendingContextRecovery,
-            neutralAnchorDir,
-          },
-          policy,
-        );
+        const decision = yield* decideRoute(input, settings, effectiveModelSelection);
 
         if (!decision.eligible) {
           return yield* toSharedBackendError(

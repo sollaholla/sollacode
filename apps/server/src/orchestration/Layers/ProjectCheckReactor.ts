@@ -46,6 +46,7 @@ import {
   type ProjectCheckReactorShape,
 } from "../Services/ProjectCheckReactor.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
+import { sharedBackendThreadCheck } from "../../provider/sharedBackend/SharedBackendPoolManager.ts";
 
 interface ThreadGateEntry {
   readonly signature: string;
@@ -66,6 +67,7 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
     const engine = yield* OrchestrationEngineService;
     const snapshotQuery = yield* Effect.serviceOption(ProjectionSnapshotQuery);
     const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
+    const isSharedBackendThread = yield* sharedBackendThreadCheck;
     const runCheck = options?.runCheck ?? runProjectCheck;
 
     const editedThreads = new Set<ThreadId>();
@@ -243,9 +245,32 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
       }
     });
 
+    // A pooled turn runs on a Shared Backend session: no native Stop hook runs
+    // the check there, and the pool reports no file-change items, so every
+    // completed pooled turn is checked here.
     const handleRuntimeEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> => {
-      if (getProviderOrchestrationCapabilities(event.provider).runsNativeProjectCheckHooks) {
-        return Effect.void;
+      const nativeHooks = getProviderOrchestrationCapabilities(
+        event.provider,
+      ).runsNativeProjectCheckHooks;
+      const needsRouteCheck =
+        nativeHooks ||
+        (event.type === "turn.completed" &&
+          event.payload.state === "completed" &&
+          !editedThreads.has(event.threadId));
+      if (!needsRouteCheck) return handlePooledOrDedicatedEvent(event, false);
+      return isSharedBackendThread(event.threadId).pipe(
+        Effect.flatMap((pooled) =>
+          nativeHooks && !pooled ? Effect.void : handlePooledOrDedicatedEvent(event, pooled),
+        ),
+      );
+    };
+
+    const handlePooledOrDedicatedEvent = (
+      event: ProviderRuntimeEvent,
+      pooled: boolean,
+    ): Effect.Effect<void> => {
+      if (pooled && event.type === "turn.completed" && event.payload.state === "completed") {
+        editedThreads.add(event.threadId);
       }
 
       if (

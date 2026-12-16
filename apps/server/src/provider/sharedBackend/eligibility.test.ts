@@ -95,6 +95,7 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
     );
     const vibeWorker = evaluateSharedBackendEligibility(
       makeContext({ threadId: ThreadId.make("vibe-item:item-123:abcd") }),
+      { ...DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY, allowVibeWorkers: true },
     );
 
     expect(mainChat.eligible).toBe(true);
@@ -120,6 +121,17 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
     // Vibe workers run in the background lane so they never co-locate with interactive chats.
     expect(vibeWorker.lane).toBe("background");
     expect(vibeWorker.poolKey.key).not.toBe(mainChat.poolKey.key);
+  });
+
+  it("keeps Vibe workers on dedicated sessions by default, since they need their chat tools", () => {
+    const decision = evaluateSharedBackendEligibility(
+      makeContext({ threadId: ThreadId.make("vibe-item:item-123:abcd") }),
+    );
+    expect(decision).toMatchObject({
+      eligible: false,
+      surface: "vibe-worker",
+      reason: "surface_disabled_by_policy",
+    });
   });
 
   it("fails closed for strictly isolated roles, approval-required mode, and model policy conflicts", () => {

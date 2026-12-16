@@ -48,6 +48,7 @@ import {
   withSollaKnownToolsForProvider,
   type ProviderServiceMethod,
 } from "./bindingHelpers.ts";
+import { isSharedBackendHostThreadId } from "../../sharedBackend/hostThreads.ts";
 import type { ProviderServiceRuntime } from "./serviceRuntime.ts";
 
 export interface RecoverSessionForThreadInput {
@@ -877,7 +878,11 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           ),
         ),
       );
-      const activeDedicatedSessions = sessionsByProvider.flatMap((sessions) => sessions);
+      // A Shared Backend pool's hidden host thread is not a chat; its pooled
+      // chats are listed through their virtual sessions below.
+      const activeDedicatedSessions = sessionsByProvider
+        .flatMap((sessions) => sessions)
+        .filter((session) => !isSharedBackendHostThreadId(session.threadId));
       const sharedVirtualSessions =
         sharedBackendPoolManager !== undefined
           ? yield* sharedBackendPoolManager.listVirtualSessions()
@@ -986,19 +991,27 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
           })),
         ),
       ),
-    ).pipe(Effect.map((sessionsByAdapter) => sessionsByAdapter.flatMap((sessions) => sessions)));
+    ).pipe(
+      Effect.map((sessionsByAdapter) =>
+        sessionsByAdapter
+          .flatMap((sessions) => sessions)
+          .filter((session) => !isSharedBackendHostThreadId(session.threadId)),
+      ),
+    );
     // Stop provider runtimes before persistence and telemetry work. During an
     // intentional server shutdown their pipes can close while those slower
     // steps are running; without this ordering the adapters misclassify that
     // teardown as a provider stream failure and paint a false red error before
     // startup auto-resume takes over.
+    // Pools first: their hosts run on adapter sessions, and a pool that saw
+    // its host die under adapter.stopAll would try to restart it.
+    if (sharedBackendPoolManager !== undefined) {
+      yield* sharedBackendPoolManager.stopAll.pipe(Effect.ignore);
+    }
     yield* Effect.forEach(currentAdapters, ([, adapter]) => adapter.stopAll(), {
       concurrency: "unbounded",
       discard: true,
     });
-    if (sharedBackendPoolManager !== undefined) {
-      yield* sharedBackendPoolManager.stopAll.pipe(Effect.ignore);
-    }
     yield* Effect.forEach(activeSessions, (session) =>
       Effect.flatMap(nowIso, (lastRuntimeEventAt) =>
         upsertSessionBinding(session, session.threadId, {

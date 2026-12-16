@@ -46,6 +46,7 @@ import {
   type ProviderRuntimeBinding,
 } from "../Services/ProviderSessionDirectory.ts";
 import { SharedBackendService } from "../Services/SharedBackendService.ts";
+import { DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY } from "./eligibility.ts";
 import { SharedBackendMuxBrokerLive } from "./SharedBackendMuxBroker.ts";
 import {
   makeSharedBackendPoolManagerLive,
@@ -566,7 +567,14 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           expect(poolIds.size).toBe(4);
 
           yield* poolManager.stopAll;
-        }).pipe(Effect.scoped, Effect.provide(makeIntegrationLayer(hostFactory)));
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            makeIntegrationLayer(hostFactory, {
+              policy: { ...DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY, allowVibeWorkers: true },
+            }),
+          ),
+        );
       }),
   );
 
