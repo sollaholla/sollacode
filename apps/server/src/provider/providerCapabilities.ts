@@ -45,7 +45,12 @@ export interface ProviderOrchestrationCapabilities {
   readonly supportsNativeHostTools: boolean;
   /** Provider supports proactive pre-expiry idle session compaction. */
   readonly supportsIdleCompaction: boolean;
-  /** Provider supports app-wide Shared Backend Chat Mode session multiplexing. */
+  /**
+   * Provider supports app-wide Shared Backend Chat Mode session multiplexing.
+   * Antigravity runs its own ACP host; every other built-in driver runs its
+   * pool session through its adapter (`AdapterSharedBackendHost`). Extension
+   * providers are not in this table and stay dedicated-only.
+   */
   readonly supportsSharedBackend: boolean;
   /** Task-ID prefix for child background tasks owned by the provider's local session process. */
   readonly sessionProcessOwnedBackgroundTaskPrefix: string | null;
@@ -77,7 +82,7 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
     supportsIdleCompaction: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   codex: {
     ...DEFAULT_CAPABILITIES,
@@ -85,20 +90,20 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     tracksRestartedSessionIdentity: true,
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
     sessionProcessOwnedBackgroundTaskPrefix: "codex-subagent:",
   },
   cursor: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   grok: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   opencode: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   antigravity: {
     ...DEFAULT_CAPABILITIES,
@@ -107,17 +112,17 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
   },
   deepcode: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   muse: {
     ...DEFAULT_CAPABILITIES,
     replacesStreamedAssistantWithSnapshots: true,
     supportsTranscriptReplayRecovery: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
   kimi: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
   },
 };
 

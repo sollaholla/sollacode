@@ -22,12 +22,21 @@ Shared Backend is a core, app-wide Solla Code execution mode — not limited to 
 
 Provider support is advertised through each provider's runtime capabilities (`runtimeCapabilities.sharedBackend`).
 
-- **Supporting providers** (currently **Antigravity**) run eligible turns through Shared Backend pools when Chat Mode is set to **Shared Backend**.
-- **Non-supporting providers** (such as Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code, and Kimi Code) stay on **Dedicated** per-chat sessions automatically — you can keep using them side by side with no extra setup.
+- **Supporting providers:** every built-in provider — **Antigravity, Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code and Kimi Code** — runs eligible turns through Shared Backend pools when Chat Mode is set to **Shared Backend**. Each provider's pool uses the same account, binary and sign-in as its ordinary chats, so switching the account on a provider also moves its pool to the new account.
+- **Dedicated sessions only:** extension providers (external MCP provider bridges) run their own sessions, so their chats stay on dedicated sessions. Settings shows **Dedicated sessions only** with that reason on their card.
 - **Automatic per-turn isolation:** Even on a supporting provider, Solla Code fails closed to a dedicated session whenever a turn requires isolation or dedicated-only capabilities:
   - Interactive approval runtime modes (`Approve actions` / `approval-required` and `Auto-accept edits` / `auto-accept-edits`), so Shared Backend never silently escalates privileges. Shared Backend runs for `Auto` and `Full access` chats.
-  - Strictly isolated surfaces: the Orchestrator, custom VM agents, Agent Builder, and Vibe Reviewer, Advisor, Release, and Deploy threads.
+  - Strictly isolated surfaces: the Orchestrator, custom VM agents, Agent Builder, and every Vibe chat (Builders as well as Reviewer, Advisor, Release and Deploy threads). A Builder has to hand in its work with Solla's chat tools, which a shared pool does not carry.
   - Turns with image/file attachments, standalone provider slash commands, live mid-turn steering into an existing dedicated turn, pending context recovery, or threads whose [Model restrictions](./model-restrictions.md) disallow the provider's configured shared model.
+  - A provider instance that is turned off or missing: its chats keep using dedicated sessions instead of failing.
+
+### What a pooled turn can and cannot do
+
+- A pooled chat works in its own worktree with the provider's own tools (files, shell, search). Solla's chat tools — the preview browser, artifacts, side-chat messaging, other chats and agents — belong to a chat's own session, so use **Standard** mode for chats that need them.
+- The pool starts in the project's main folder, so the provider reads that folder's `AGENTS.md` or `CLAUDE.md`.
+- The pool answers its own questions: provider approval prompts are accepted in `Auto` and `Full access`, and a provider question is returned to the agent with a note to ask in the chat's reply instead.
+- Sub-agents are turned off in a pool. If the agent tries one anyway, Solla stops that step and the pool carries on with the chat itself.
+- A project's **check** script runs after every pooled turn, since a pool cannot tell Solla which files it changed.
 
 ## Multi-worktree compatibility
 
@@ -63,7 +72,7 @@ Chat Mode settings are server-authoritative and scoped per environment (`environ
 ### Live pool status and rolling session rotation
 
 - **Live status summary:** Settings displays live active and queued thread counts, active worktree count, context token usage, and prompt-cache hit rate (when reported by the provider) per environment and per provider instance.
-- **Automatic rolling rotation:** When a warm pool's accumulated context crosses the server's `contextRotationTokens` threshold (default `300,000` tokens; configurable from `50,000` to `1,000,000`), Solla Code stops admitting new work to the aging pool, migrates queued threads to a fresh successor pool, lets active turns finish cleanly, and closes the old process.
+- **Automatic rolling rotation:** When a warm pool's accumulated context crosses the server's `contextRotationTokens` threshold (default `300,000` tokens; configurable from `50,000` to `1,000,000`), or 80% of the model's context window when that is smaller (a 200k-token Claude model rotates at 160k), Solla Code stops admitting new work to the aging pool, migrates queued threads to a fresh successor pool, lets active turns finish cleanly, and closes the old process.
 - **Manual Rotate pool:** Select **Rotate pool** in Settings at any time to trigger the same safe rolling handoff on demand without interrupting running turns.
 
 ## Model selector, Chat assignments, and queue indicators

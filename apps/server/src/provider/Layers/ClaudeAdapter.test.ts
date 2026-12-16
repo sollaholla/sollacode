@@ -73,6 +73,10 @@ import {
 } from "./ClaudeTokenOptimizerProxy.ts";
 import { ProjectCheckStore, ProjectCheckStoreLive } from "../projectCheckHook.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
+import {
+  clearSharedBackendHostProfile,
+  setSharedBackendHostProfile,
+} from "../sharedBackend/hostThreads.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../sideChatContext.ts";
 import { markProcessShuttingDown, resetProcessShutdownForTesting } from "../processShutdown.ts";
 import {
@@ -678,6 +682,44 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(adapter.capabilities.sessionAgentContext, "session-start");
     }).pipe(
       Effect.ensuring(Effect.sync(() => SessionAgentContext.clearSessionAgentContext(threadId))),
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("gives a Shared Backend pool session the pool's rules and no sub-agents", () => {
+    const threadId = ThreadId.make("shared-backend-pool:pool-acme:host-1");
+    const harness = makeHarness();
+    const rules = "POOL RULES: serve every admitted thread yourself.";
+    return Effect.gen(function* () {
+      setSharedBackendHostProfile(threadId, { rules, disallowedTools: ["Task", "Agent"] });
+      SessionAgentContext.setSessionAgentContext(threadId, { kind: "agent", text: rules });
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        cwd: "/Users/me/acme",
+        runtimeMode: "full-access",
+      });
+      const options = harness.getLastCreateQueryInput()?.options;
+      const systemPrompt = options?.systemPrompt;
+      const append =
+        typeof systemPrompt === "object" && systemPrompt !== null && "append" in systemPrompt
+          ? String(systemPrompt.append)
+          : "";
+      assert.include(append, rules);
+      // The rules appear once, and Solla's per-chat guidance is left out.
+      assert.equal(append.split(rules).length, 2);
+      assert.notInclude(append, AGENT_MODE_RULES);
+      assert.deepEqual(options?.disallowedTools, ["Task", "Agent"]);
+      assert.isUndefined(options?.hooks);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          clearSharedBackendHostProfile(threadId);
+          SessionAgentContext.clearSessionAgentContext(threadId);
+        }),
+      ),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );

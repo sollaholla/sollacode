@@ -143,6 +143,7 @@ function descriptorSnapshot(input: {
     runtimeCapabilities: {
       ...descriptor.capabilities,
       sharedBackend: false,
+      sharedBackendUnsupportedReason: "extension-provider",
     },
   };
 }
@@ -182,6 +183,7 @@ function unavailableSnapshot(input: {
       threadFork: false,
       modelSwitchRequiresNewThread: true,
       sharedBackend: false,
+      sharedBackendUnsupportedReason: "extension-provider",
     },
   };
 }

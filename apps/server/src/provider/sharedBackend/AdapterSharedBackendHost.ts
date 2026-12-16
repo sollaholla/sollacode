@@ -268,8 +268,8 @@ export function makeAdapterSharedBackendHostFactory(
       Effect.gen(function* () {
         if (closed) return;
         closed = true;
-        settle(Exit.fail(hostError(detail, true, "PROCESS_EXITED")));
         yield* input.onUnexpectedExit?.(detail) ?? Effect.void;
+        settle(Exit.fail(hostError(detail, true, "PROCESS_EXITED")));
       });
 
     const handleEvent = (event: ProviderRuntimeEvent): Effect.Effect<void> =>

@@ -58,6 +58,22 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
       reason: "chat_mode_standard",
     });
 
+    // Extension providers (MCP provider bridges) are absent from the
+    // capability table and stay dedicated.
+    const extensionDecision = evaluateSharedBackendEligibility(
+      makeContext({
+        instanceId: claudeInstance,
+        driverKind: ProviderDriverKind.make("mcpBridge"),
+      }),
+    );
+    expect(extensionDecision).toEqual({
+      eligible: false,
+      surface: "chat",
+      reason: "provider_unsupported",
+    });
+  });
+
+  it("admits every built-in provider driver", () => {
     for (const driver of [
       "claudeAgent",
       "codex",
@@ -74,11 +90,7 @@ describe("SharedBackendEligibilityPolicy & SharedBackendTrustBoundary", () => {
           driverKind: ProviderDriverKind.make(driver),
         }),
       );
-      expect(decision).toEqual({
-        eligible: false,
-        surface: "chat",
-        reason: "provider_unsupported",
-      });
+      expect(decision.eligible).toBe(true);
     }
   });
 

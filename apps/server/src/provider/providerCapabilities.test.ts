@@ -47,33 +47,25 @@ describe("providerCapabilities", () => {
     expect(unknown.reportsCacheUsage).toBe(false);
   });
 
-  it("explicitly declares supportsSharedBackend for every built-in provider driver", () => {
-    const expectedUnsupported = [
-      "claudeAgent",
-      "codex",
-      "cursor",
-      "grok",
-      "opencode",
-      "deepcode",
-      "muse",
-      "kimi",
-    ] as const;
-
+  it("declares Shared Backend support for every built-in provider driver", () => {
     expect(KNOWN_PROVIDER_DRIVERS).toEqual(
-      expect.arrayContaining(["antigravity", ...expectedUnsupported]),
+      expect.arrayContaining([
+        "antigravity",
+        "claudeAgent",
+        "codex",
+        "cursor",
+        "grok",
+        "opencode",
+        "deepcode",
+        "muse",
+        "kimi",
+      ]),
     );
-
-    expect(
-      getProviderOrchestrationCapabilities(ProviderDriverKind.make("antigravity"))
-        .supportsSharedBackend,
-    ).toBe(true);
-
-    for (const driver of expectedUnsupported) {
-      expect(
-        getProviderOrchestrationCapabilities(ProviderDriverKind.make(driver)).supportsSharedBackend,
-      ).toBe(false);
+    for (const driver of KNOWN_PROVIDER_DRIVERS) {
+      expect(getProviderOrchestrationCapabilities(driver).supportsSharedBackend).toBe(true);
     }
 
+    // Extension providers and unknown drivers stay on dedicated sessions.
     expect(getProviderOrchestrationCapabilities("unknown-driver").supportsSharedBackend).toBe(
       false,
     );

@@ -90,6 +90,7 @@ import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { SOLLA_MCP_SERVER_INSTRUCTIONS } from "../../mcp/McpServerInstructions.ts";
 import { T3_BROWSER_CONTROL_POLICY } from "../../browserControlPolicy.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { registerSharedBackendHostEventSink } from "../sharedBackend/hostThreads.ts";
 
 const defaultServerSettingsLayer = ServerSettings.ServerSettingsService.layerTest();
 
@@ -850,6 +851,90 @@ it.effect("ProviderServiceLive writes canonical events to the emitting thread se
     assert.equal(canonicalEvents.length, 1);
     assert.equal(canonicalEvents[0]?.threadId, "thread-canonical-thread-segment");
     assert.deepEqual(canonicalThreadIds, ["thread-canonical-thread-segment"]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("ProviderServiceLive hands Shared Backend host-thread events to the pool's host", () =>
+  Effect.gen(function* () {
+    const codex = makeFakeCodexAdapter();
+    const canonicalEvents: ProviderRuntimeEvent[] = [];
+    const hostEvents: ProviderRuntimeEvent[] = [];
+    const registry = makeAdapterRegistryMock({
+      [ProviderDriverKind.make("codex")]: codex.adapter,
+    });
+    const runtimeRepositoryLayer = ProviderSessionRuntime.layer.pipe(
+      Layer.provide(SqlitePersistenceMemory),
+    );
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
+    const providerLayer = makeProviderServiceLive({
+      canonicalEventLogger: {
+        filePath: "memory://provider-canonical-events",
+        write: (event) => {
+          canonicalEvents.push(event as ProviderRuntimeEvent);
+          return Effect.void;
+        },
+        close: () => Effect.void,
+      },
+    }).pipe(
+      Layer.provide(Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistry, registry)),
+      Layer.provide(directoryLayer),
+      Layer.provide(defaultServerSettingsLayer),
+      Layer.provide(AnalyticsService.layerTest),
+      Layer.provide(
+        Layer.succeed(
+          ProviderEventLoggers.ProviderEventLoggers,
+          ProviderEventLoggers.NoOpProviderEventLoggers,
+        ),
+      ),
+    );
+    const hostThreadId = asThreadId("shared-backend-pool:pool-acme:host-1");
+    const unregister = registerSharedBackendHostEventSink(hostThreadId, (event) =>
+      Effect.sync(() => {
+        hostEvents.push(event);
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const providerService = yield* ProviderService.ProviderService;
+      yield* advanceTestClock(10);
+      yield* codex.adapter.startSession({
+        threadId: hostThreadId,
+        provider: CODEX_DRIVER,
+        cwd: "/Users/me/acme",
+        runtimeMode: "full-access",
+      });
+      codex.emit({
+        eventId: asEventId("evt-host-turn-completed"),
+        provider: CODEX_DRIVER,
+        threadId: hostThreadId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        type: "turn.completed",
+        payload: { state: "completed" },
+      });
+      codex.emit({
+        eventId: asEventId("evt-host-rate-limits"),
+        provider: CODEX_DRIVER,
+        threadId: hostThreadId,
+        createdAt: "2026-01-01T00:00:01.000Z",
+        type: "account.rate-limits.updated",
+        payload: { rateLimits: {} },
+      });
+      yield* advanceTestClock(20);
+
+      // The pool's session is not a chat: it never shows up as one.
+      const sessions = yield* providerService.listSessions();
+      assert.isFalse(sessions.some((session) => session.threadId === hostThreadId));
+    }).pipe(Effect.provide(providerLayer), Effect.ensuring(Effect.sync(unregister)));
+
+    assert.deepEqual(
+      hostEvents.map((event) => event.type),
+      ["turn.completed", "account.rate-limits.updated"],
+    );
+    // Only the account-wide event reaches chat ingestion.
+    assert.deepEqual(
+      canonicalEvents.map((event) => event.type),
+      ["account.rate-limits.updated"],
+    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

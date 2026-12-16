@@ -15,7 +15,7 @@ flowchart LR
   PM["SharedBackendPoolManager"]
   POOL["SharedBackendPool<br/>+ SharedThreadMultiplexer"]
   MCP["McpHttpServer /mcp<br/>(shared-backend-mux toolkit)"]
-  HOST["SharedBackendSessionHost<br/>(e.g. AntigravityAcpSharedBackendHost)"]
+  HOST["SharedBackendSessionHost<br/>(AntigravityAcpSharedBackendHost or<br/>AdapterSharedBackendHost)"]
   DED["Dedicated Per-Chat<br/>ProviderAdapter"]
 
   Clients <--> WS
@@ -34,11 +34,11 @@ flowchart LR
 [`eligibility.ts`](../../apps/server/src/provider/sharedBackend/eligibility.ts) centralizes all admission, isolation, lane, and trust-boundary decisions in pure functions governed by `SharedBackendEligibilityPolicy`:
 
 - **App-wide surface classification:** `classifySharedBackendSurface` classifies each thread as `chat`, `side-chat`, `delegated`, `vibe-worker`, `agent`, or `isolated`.
-  - Default policy (`DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY`) allows `chat`, `side-chat`, `delegated`, and `vibe-worker` (in the separate `background` lane), and isolates `vm-agent` (`allowVmAgents: false`).
+  - Default policy (`DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY`) allows `chat`, `side-chat`, and `delegated`, and keeps `vibe-worker` (`allowVibeWorkers: false`) and `vm-agent` (`allowVmAgents: false`) on dedicated sessions. A pooled turn only holds the pool's mux tools, and a Vibe Builder must call `vibe_submit_work` and its other chat tools. A policy that admits Vibe workers puts them in the separate `background` lane.
   - Orchestrator, Agent Builder, and Vibe Reviewer/Advisor/Release/Deploy threads are always `isolated`.
 - **Fail-closed fallbacks:** Any turn that does not meet eligibility routes transparently to a dedicated per-chat provider session with a typed `SharedBackendIneligibilityReason`:
   - `chat_mode_standard` (`ServerSettings.chatMode !== "shared-backend"`)
-  - `provider_unsupported` (`providerCapabilities.supportsSharedBackend !== true`)
+  - `provider_unsupported` (`providerCapabilities.supportsSharedBackend !== true`, which is every extension provider, or no host can run the thread's instance because it is missing, disabled or of another driver; `SharedBackendPoolManager.decideRoute` checks this before admitting, so the turn falls back instead of failing)
   - `runtime_mode_isolated` (`approval-required` and `auto-accept-edits` stay dedicated so interactive approvals work without privilege escalation; `full-access` and `auto` are eligible)
   - `interaction_mode_isolated`
   - `model_policy_disallows_shared_model` (per-thread `ModelAccessPolicy` blocks the provider's configured shared model)
@@ -92,11 +92,41 @@ To ensure the single warm shared backend genuinely multiplexes threads itself ra
 
 ## Rolling context rotation and crash recovery
 
-- **Rolling context rotation:** `SharedBackendPool` tracks cumulative `contextTokens`, `contextLimitTokens`, and `cacheHitRate` from host usage reports. When `contextTokens >= contextRotationTokens` (default `300,000`, configurable `50,000..1,000,000`) — or when a user invokes `sharedBackend.rotatePool` or switches Chat Mode back to `standard` — `SharedBackendPoolManager`:
+- **Rolling context rotation:** `SharedBackendPool` tracks cumulative `contextTokens`, `contextLimitTokens`, and `cacheHitRate` from host usage reports. When `contextTokens` reaches `contextRotationTokens` (default `300,000`, configurable `50,000..1,000,000`), lowered to 80% of the model's context window when the provider reports one (`effectiveContextRotationTokens`, so a 200k-window model rotates before its own compaction rewrites the shared session) — or when a user invokes `sharedBackend.rotatePool` or switches Chat Mode back to `standard` — `SharedBackendPoolManager`:
   1. Calls `pool.beginDraining("rotating" | "draining", { extractQueued })` to stop new admissions on the outgoing pool.
   2. Migrates queued turns (preserving their completion deferreds) into a fresh successor pool on rotation.
   3. Lets all active turns in the outgoing pool finish cleanly, then closes the outgoing host and revokes its scoped MCP credential.
 - **Event-driven dispatch & crash recovery:** `SharedBackendPool` uses an Effect `Queue`-driven dispatch loop (zero polling or timer sleeps). On transient crashes or unexpected exits, it retries up to `DEFAULT_MAX_CRASH_RETRIES` (2) times with a fresh `SharedBackendSessionHost` and a `recovery` dispatch prompt listing uncompleted active threads; stalled completions retry up to `DEFAULT_MAX_STALLED_CONTINUATIONS` (3) times before failing pending turns explicitly. On shutdown, the Antigravity host sends graceful `session/close` before closing stdin or tearing down the child process.
+
+## Adapter-backed hosts (every built-in provider except Antigravity)
+
+[`AdapterSharedBackendHost.ts`](../../apps/server/src/provider/sharedBackend/AdapterSharedBackendHost.ts) runs a pool's warm session through the provider instance's own adapter, so Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code and Kimi pools reuse everything their dedicated sessions already do: the instance's binary, account home and environment, model and effort mapping, MCP attachment and failure text. `SharedBackendPoolManager.resolveHostFactory` picks the host per instance: Antigravity keeps its ACP host, every other instance gets an adapter host built on `ProviderInstanceRegistry`.
+
+- **Hidden host thread.** The session runs on a thread id starting with `shared-backend-pool:` ([`hostThreads.ts`](../../apps/server/src/provider/sharedBackend/hostThreads.ts)). No chat exists for it. ProviderService's adapter event consumer hands that thread's events to the host instead of ingesting them; account-wide events (`account.rate-limits.updated`, `account.updated`, `auth.status`) still reach ProviderService so usage bars stay current. `ProviderService.listSessions` and `stopAll` never report the host thread as a chat, and `stopAll` closes pools before stopping provider sessions so a pool never restarts a host during shutdown.
+- **Mux credential.** The host binds the pool's `shared-backend-mux` credential as the host thread's `McpProviderSession`. Adapters with native host tools (Claude, Codex) attach it natively. Every other provider also gets a pool-scoped shell MCP client (`createMcpShellBridge`, mux-only instructions) on each dispatch prompt, the same fallback its dedicated chats use. The client file is removed when the host closes.
+- **Pool rules.** Claude reads the host profile (`readSharedBackendHostProfile`) and replaces Solla's per-chat system prompt (which names chat tools the pool credential does not grant) with the pool's rules. Codex receives them as its every-turn agent context. Providers without session instructions receive them at the top of the first dispatch prompt.
+- **Project instructions.** The session starts at the pool's anchor, the project's main checkout, so the provider loads that checkout's `AGENTS.md` / `CLAUDE.md`. Thread worktrees of the same project normally carry the same files. (Antigravity runs from its hook workspace instead.)
+- **Nobody watches the thread.** Approval requests are answered by the host (`acceptForSession` in `full-access`/`auto` outside plan mode, `decline` otherwise, reads always allowed); structured questions get a fixed answer telling the agent to decide from the thread's instructions or ask through `mux_complete_thread`. A dispatch that never ends times out after 30 minutes as a retryable error.
+- **Turn results.** `sendPrompt` resolves on the host thread's `turn.completed`. A failed turn keeps the provider's own error text, so threads pause for usage limits or sign-in exactly as they do on dedicated sessions; only `failureKind: "retryable-upstream"` is retried. `session.exited` is a retryable crash. Usage is accumulated from `turn.completed.turnUsage` and `thread.token-usage.updated` (which also reports the model's window).
+- **Instance rebuilds.** An account switch or settings change rebuilds the provider instance. The host watches `ProviderInstanceRegistry` changes and ends itself as a retryable exit, so the pool restarts its session on the rebuilt adapter with the new credentials.
+
+### Sub-agents on adapter-backed hosts
+
+Each provider's own sub-agent tools (`sharedBackendSubagentToolsFor`: Claude `Task`/`Agent`, Codex `spawn_agent` and friends, OpenCode and Cursor `task`, Kimi `Task`/`CreateSubagent`, and `task`/`spawn_agent` for Grok, Muse and Deep Code) are named in the pool's rules. Claude also removes them from the session (`disallowedTools`). For every provider the host interrupts the dispatch as soon as a `collab_agent_tool_call` item or one of those tool names starts, and reports it through `onForbiddenToolAttempt`; the pool then re-dispatches, and repeated attempts end in its stalled-continuation limit.
+
+### Reactors on pooled threads
+
+Some reactors assume a dedicated session. They ask `sharedBackendThreadCheck` (a thread counts as pooled from its first shared turn until it goes back to a dedicated session or Chat Mode returns to Standard) and adjust:
+
+- `ProjectCheckReactor` runs the project's check after every completed pooled turn. Claude's native Stop hook is not on a pool session, and the pool reports no file-change items.
+- `IdleCompactionService` skips pooled threads; their pool rotates instead.
+- The provider command reactor does not carry "undelivered" earlier messages into a pooled turn (pools record no delivery receipts), does not stop Claude monitors on `AGENT_STOP`, and does not restart a session when the model selection changes.
+
+Side chats keep their standing side-chat context on each pooled message, since the pool session holds no per-chat instructions.
+
+## Dedicated-only providers
+
+`ServerProviderRuntimeCapabilities.sharedBackendUnsupportedReason` says why a provider stays dedicated. Today the only value is `extension-provider`: an external MCP provider bridge owns its own sessions, so Solla cannot host one shared session for it. Clients turn it into Settings copy with `describeSharedBackendUnsupportedReason`; an older server sends no reason and gets the generic sentence.
 
 ## Driver-agnostic `SharedBackendSessionHost` boundary
 
@@ -115,8 +145,8 @@ export interface SharedBackendSessionHost {
 }
 ```
 
-- **Current implementation:** [`AntigravityAcpSharedBackendHost.ts`](../../apps/server/src/provider/sharedBackend/AntigravityAcpSharedBackendHost.ts) runs one warm `agy acp --stdio` process per pool, attaches Solla's Streamable HTTP `/mcp` server via ACP `mcpServers`, maps model/effort options, streams usage/cache telemetry, and enforces sub-agent denial.
-- **Adding future drivers:** Supporting Shared Backend on Claude, Codex, Cursor, Grok, or OpenCode requires only implementing a `SharedBackendSessionHostFactory`, registering it with `SharedBackendPoolManager`, and setting `supportsSharedBackend: true` in [`providerCapabilities.ts`](../../apps/server/src/provider/providerCapabilities.ts) — with no changes required in `SharedThreadMultiplexer`, `SharedBackendPool`, contracts, or client surfaces.
+- **Implementations:** [`AntigravityAcpSharedBackendHost.ts`](../../apps/server/src/provider/sharedBackend/AntigravityAcpSharedBackendHost.ts) runs one warm `agy acp --stdio` process per pool, attaches Solla's Streamable HTTP `/mcp` server via ACP `mcpServers`, maps model/effort options, streams usage/cache telemetry, and enforces sub-agent denial. [`AdapterSharedBackendHost.ts`](../../apps/server/src/provider/sharedBackend/AdapterSharedBackendHost.ts) serves every other built-in provider through its adapter (above).
+- **Adding a driver:** a new built-in driver gets a pool through its adapter once its adapter honours the host thread's `McpProviderSession` and `SessionAgentContext` like a chat's, its sub-agent tool names are added to `sharedBackendSubagentToolsFor`, and `supportsSharedBackend` is `true` in [`providerCapabilities.ts`](../../apps/server/src/provider/providerCapabilities.ts). An adapter that builds its own system prompt should also read the host profile, as Claude's does. A provider that cannot run a session without a chat attached needs its own `SharedBackendSessionHostFactory` in `resolveHostFactory`, or stays dedicated with a `sharedBackendUnsupportedReason`.
 
 ## Wire contracts and client runtime
 

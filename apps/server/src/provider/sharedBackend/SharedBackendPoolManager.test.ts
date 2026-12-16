@@ -1,5 +1,3 @@
-import { NodeHttpServer } from "@effect/platform-node";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -22,22 +20,14 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpBody, HttpClient, HttpRouter } from "effect/unstable/http";
 
-import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
-import * as ServerConfig from "../../config.ts";
-import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
-import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
-import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as ResourceAttribution from "../../resourceTelemetry/ResourceAttribution.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import * as ProviderEventLoggers from "../Layers/ProviderEventLoggers.ts";
 import { ProviderServiceLive } from "../Layers/ProviderService.ts";
-import { SharedBackendServiceLive } from "../Layers/SharedBackendService.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
 import { ProviderAdapterRegistry } from "../Services/ProviderAdapterRegistry.ts";
 import { ProviderService } from "../Services/ProviderService.ts";
@@ -46,10 +36,12 @@ import {
   type ProviderRuntimeBinding,
 } from "../Services/ProviderSessionDirectory.ts";
 import { SharedBackendService } from "../Services/SharedBackendService.ts";
-import { DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY } from "./eligibility.ts";
-import { SharedBackendMuxBrokerLive } from "./SharedBackendMuxBroker.ts";
 import {
-  makeSharedBackendPoolManagerLive,
+  callPoolMcpTool,
+  makeSharedBackendPoolTestLayer,
+} from "../testUtils/sharedBackendPoolHarness.ts";
+import { DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY } from "./eligibility.ts";
+import {
   SharedBackendPoolManager,
   type SharedBackendPoolManagerOptions,
 } from "./SharedBackendPoolManager.ts";
@@ -72,128 +64,17 @@ const defaultModel: ModelSelection = {
   options: [{ id: "effort", value: "medium" }],
 };
 
-const decodeJsonSync = Schema.decodeUnknownSync(Schema.UnknownFromJsonString);
-const encodeJsonSync = Schema.encodeSync(Schema.UnknownFromJsonString);
-
-const mcpSessionIdsByAuth = new Map<string, string>();
-
-const ensureMcpSessionIdEffect = (mcpServer: {
-  readonly url: string;
-  readonly authorizationHeader: string;
-}) =>
-  Effect.gen(function* () {
-    const key = `${mcpServer.url}|${mcpServer.authorizationHeader}`;
-    const existing = mcpSessionIdsByAuth.get(key);
-    if (existing) return existing;
-    const httpClient = yield* HttpClient.HttpClient;
-    const initRes = yield* httpClient.post(mcpServer.url, {
-      headers: {
-        authorization: mcpServer.authorizationHeader,
-        accept: "application/json, text/event-stream",
-      },
-      body: HttpBody.text(
-        encodeJsonSync({
-          jsonrpc: "2.0",
-          id: 0,
-          method: "initialize",
-          params: {
-            protocolVersion: "2025-03-26",
-            capabilities: {},
-            clientInfo: { name: "mock-shared-host", version: "1.0.0" },
-          },
-        }),
-        "application/json",
-      ),
-    });
-    const sid = initRes.headers["mcp-session-id"];
-    if (!sid) {
-      return yield* Effect.die(
-        new Error(`Expected mcp-session-id from initialize (status=${initRes.status})`),
-      );
-    }
-    mcpSessionIdsByAuth.set(key, sid);
-    return sid;
-  });
-
-function callPoolMcpTool<T>(
-  mcpServer: { readonly url: string; readonly authorizationHeader: string },
-  name: string,
-  args: Record<string, unknown>,
-): Effect.Effect<T> {
-  return Effect.gen(function* () {
-    const sessionId = yield* ensureMcpSessionIdEffect(mcpServer);
-    const httpClient = yield* HttpClient.HttpClient;
-    const response = yield* httpClient.post(mcpServer.url, {
-      headers: {
-        authorization: mcpServer.authorizationHeader,
-        accept: "application/json, text/event-stream",
-        "mcp-session-id": sessionId,
-      },
-      body: HttpBody.text(
-        encodeJsonSync({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name, arguments: args },
-        }),
-        "application/json",
-      ),
-    });
-    const responseText = yield* response.text;
-    const payload = decodeJsonSync(responseText) as {
-      result?: { content?: Array<{ text?: string }> };
-      error?: { message?: string };
-    };
-    if (payload.error) {
-      return yield* Effect.die(new Error(`MCP error for ${name}: ${payload.error.message}`));
-    }
-    const rawText = payload.result?.content?.[0]?.text ?? "{}";
-    return decodeJsonSync(rawText) as T;
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie);
-}
-
 function makeIntegrationLayer(
   hostFactory: SharedBackendSessionHostFactory,
   options?: Omit<SharedBackendPoolManagerOptions, "hostFactories">,
 ) {
-  const envLayer = Layer.succeed(
-    ServerEnvironment.ServerEnvironment,
-    ServerEnvironment.ServerEnvironment.of({
-      getEnvironmentId: Effect.succeed(environmentId),
-      getDescriptor: Effect.die("unused"),
-    }),
-  );
-  const configLayer = Layer.fresh(
-    ServerConfig.layerTest("/Users/me/acme", {
-      prefix: "t3-shared-pool-mgr-",
-    }),
-  );
-  const settingsLayer = ServerSettingsModule.layer.pipe(
-    Layer.provideMerge(ServerSecretStore.layer),
-    Layer.provideMerge(configLayer),
-  );
-  const poolManagerLayer = makeSharedBackendPoolManagerLive({
-    ...options,
-    hostFactories: new Map([[agyDriver, hostFactory]]),
-  }).pipe(Layer.provideMerge(SharedBackendMuxBrokerLive), Layer.provideMerge(settingsLayer));
-  const sharedBackendServiceLayer = SharedBackendServiceLive.pipe(
-    Layer.provideMerge(poolManagerLayer),
-    Layer.provideMerge(settingsLayer),
-  );
-  const mcpRoutes = Layer.mergeAll(
-    McpHttpServer.SharedBackendMuxToolkitRegistrationLive,
-    McpHttpServer.McpTransportLive,
-  );
-  const httpServed = HttpRouter.serve(mcpRoutes, { disableLogger: true });
-
-  return httpServed.pipe(
-    Layer.provideMerge(McpSessionRegistry.layer),
-    Layer.provideMerge(sharedBackendServiceLayer),
-    Layer.provideMerge(poolManagerLayer),
-    Layer.provideMerge(envLayer),
-    Layer.provideMerge(NodeHttpServer.layerTest),
-    Layer.provideMerge(NodeServices.layer),
-  );
+  return makeSharedBackendPoolTestLayer({
+    environmentId,
+    poolManagerOptions: {
+      ...options,
+      hostFactories: new Map([[agyDriver, hostFactory]]),
+    },
+  });
 }
 
 describe("SharedBackendPoolManager end-to-end lifecycle", () => {

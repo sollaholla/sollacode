@@ -145,6 +145,21 @@ export function isProviderSharedBackendSupported(
 }
 
 /**
+ * Why a provider stays on dedicated per-chat sessions in Shared Backend mode,
+ * as one sentence for Settings. Older servers send no reason.
+ */
+export function describeSharedBackendUnsupportedReason(
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
+): string {
+  switch (provider?.runtimeCapabilities?.sharedBackendUnsupportedReason) {
+    case "extension-provider":
+      return "Extension providers run their own sessions, so their chats can't share a pool.";
+    default:
+      return "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.";
+  }
+}
+
+/**
  * Resolves the effective concurrency ceiling for Shared Backend execution:
  * a provider-instance override when configured, otherwise the global default.
  */

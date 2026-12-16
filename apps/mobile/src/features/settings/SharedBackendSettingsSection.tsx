@@ -42,6 +42,7 @@ import {
   formatCacheHitRateLabel,
   formatContextUsageLabel,
   formatSharedBackendPoolError,
+  groupDedicatedProvidersByReason,
   SHARED_BACKEND_CONCURRENCY_PRESETS,
   type SharedBackendProviderSettingsRow,
 } from "./sharedBackendSettingsModel";
@@ -534,16 +535,11 @@ function SharedBackendEnvironmentCard(props: {
             </Text>
           )}
 
-          {view.dedicatedProviders.length > 0 ? (
-            <Text className="text-xs text-foreground-muted">
-              Dedicated sessions only:{" "}
-              {view.dedicatedProviders
-                .map((provider) => formatAssignmentProviderName(provider.driver))
-                .filter((name, idx, all) => all.indexOf(name) === idx)
-                .join(", ")}
-              .
+          {groupDedicatedProvidersByReason(view.dedicatedProviders).map((group) => (
+            <Text key={group.reason} className="text-xs text-foreground-muted">
+              Dedicated sessions only: {group.names.join(", ")}. {group.reason}
             </Text>
-          ) : null}
+          ))}
         </View>
       ) : null}
 

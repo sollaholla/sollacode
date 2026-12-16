@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import {
+  describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
   resolveSharedBackendConcurrency,
@@ -466,8 +467,7 @@ export function SharedBackendModelsSettings(props: {
                               </div>
                             ) : (
                               <p className="mt-0.5 text-xs text-muted-foreground">
-                                Runs dedicated per-chat sessions even when Shared Backend mode is
-                                enabled.
+                                {describeSharedBackendUnsupportedReason(provider)}
                               </p>
                             )}
                             <SharedBackendPoolError error={summary.lastError} className="text-xs" />

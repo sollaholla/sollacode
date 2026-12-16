@@ -37,6 +37,10 @@ import {
   ProjectionSnapshotQuery,
   type ProjectionSnapshotQueryShape,
 } from "../Services/ProjectionSnapshotQuery.ts";
+import {
+  SharedBackendPoolManager,
+  type SharedBackendPoolManagerShape,
+} from "../../provider/sharedBackend/SharedBackendPoolManager.ts";
 import { makeProjectCheckReactor } from "./ProjectCheckReactor.ts";
 
 const THREAD_ID = ThreadId.make("thread-check-1");
@@ -142,6 +146,8 @@ const runScenario = (input: {
   readonly shell?: OrchestrationThreadShell;
   readonly project?: OrchestrationProjectShell;
   readonly checkResult: (attempt: number) => ProjectCheckResult;
+  /** Threads the Shared Backend pool manager reports as pooled. */
+  readonly pooledThreads?: ReadonlyArray<ThreadId>;
   readonly emit: (
     publish: (event: ProviderRuntimeEvent) => Effect.Effect<void>,
     setShell: (shell: OrchestrationThreadShell) => void,
@@ -171,12 +177,19 @@ const runScenario = (input: {
         getProjectShellById: () => Effect.succeed(Option.some(project)),
       } as unknown as ProjectionSnapshotQueryShape);
 
+      const poolManagerLayer = Layer.succeed(SharedBackendPoolManager, {
+        hasThread: (threadId: ThreadId) =>
+          Effect.succeed(input.pooledThreads?.includes(threadId) ?? false),
+      } as unknown as SharedBackendPoolManagerShape);
+
       const reactor = yield* makeProjectCheckReactor({
         runCheck: async () => {
           checkRuns += 1;
           return input.checkResult(checkRuns);
         },
-      }).pipe(Effect.provide(Layer.mergeAll(providerLayer, engineLayer, snapshotLayer)));
+      }).pipe(
+        Effect.provide(Layer.mergeAll(providerLayer, engineLayer, snapshotLayer, poolManagerLayer)),
+      );
 
       const drainAll = Effect.gen(function* () {
         while ((yield* Queue.size(queue)) > 0) {
@@ -254,6 +267,32 @@ describe("ProjectCheckReactor", () => {
 
       expect(checkRuns).toBe(0);
       expect(dispatched).toHaveLength(0);
+    }),
+  );
+
+  it.effect("runs the check after a pooled Shared Backend turn, Claude included", () =>
+    Effect.gen(function* () {
+      // A pool session has no native Stop hook and reports no file changes,
+      // so every completed pooled turn is checked.
+      for (const provider of ["claudeAgent", "codex"]) {
+        const pooled = yield* runScenario({
+          pooledThreads: [THREAD_ID],
+          checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
+          emit: (publish) => publish(turnCompletedEvent(provider, TURN_1, `evt-${provider}`)),
+        });
+        expect(pooled.checkRuns).toBe(1);
+        expect(pooled.dispatched.some((command) => command.type === "thread.turn.start")).toBe(
+          true,
+        );
+      }
+
+      const interrupted = yield* runScenario({
+        pooledThreads: [THREAD_ID],
+        checkResult: () => ({ exitCode: 1, output: "boom", timedOut: false }),
+        emit: (publish) =>
+          publish(turnCompletedEvent("claudeAgent", TURN_1, "evt-1", "interrupted")),
+      });
+      expect(interrupted.checkRuns).toBe(0);
     }),
   );
 

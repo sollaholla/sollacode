@@ -16,6 +16,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   findSharedBackendPolicyConflicts,
+  describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
   resolveSharedBackendConcurrency,
@@ -160,6 +161,27 @@ describe("sharedBackendSelectors", () => {
     expect(
       isProviderSharedBackendSupported(makeProvider(agyInstance, { sharedBackend: true })),
     ).toBe(true);
+  });
+
+  it("explains why a provider stays on dedicated sessions", () => {
+    const extension = makeProvider(codexInstance, { sharedBackend: false });
+    const withReason: ServerProvider = {
+      ...extension,
+      runtimeCapabilities: {
+        ...extension.runtimeCapabilities!,
+        sharedBackendUnsupportedReason: "extension-provider",
+      },
+    };
+    expect(describeSharedBackendUnsupportedReason(withReason)).toBe(
+      "Extension providers run their own sessions, so their chats can't share a pool.",
+    );
+    // Older servers send no reason.
+    expect(describeSharedBackendUnsupportedReason(extension)).toBe(
+      "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.",
+    );
+    expect(describeSharedBackendUnsupportedReason(null)).toBe(
+      "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.",
+    );
   });
 
   it("resolves global and per-instance concurrency overrides with clean fallback", () => {

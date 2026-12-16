@@ -165,6 +165,10 @@ An app-wide Solla Code Chat Mode (`"shared-backend"`) that multiplexes eligible 
 
 One live multiplexed provider session managed by [SharedBackendPoolManager.ts](../../apps/server/src/provider/sharedBackend/SharedBackendPoolManager.ts) and [SharedBackendPool.ts](../../apps/server/src/provider/sharedBackend/SharedBackendPool.ts), keyed by provider instance, effective shared model, and `SharedBackendTrustBoundary` (anchored outside ephemeral worktrees at `anchorCwd`), communicating over scoped `shared-backend-mux` MCP tools ([tools.ts](../../apps/server/src/mcp/toolkits/sharedBackendMux/tools.ts)) and a driver-agnostic `SharedBackendSessionHost`. Live state streams to clients through `sharedBackend.subscribe` ([sharedBackend.ts](../../packages/contracts/src/sharedBackend.ts)).
 
+#### Shared Backend host thread
+
+The hidden thread (id prefix `shared-backend-pool:`) on which an adapter-backed Shared Backend Pool runs its provider session through the provider's own adapter ([AdapterSharedBackendHost.ts](../../apps/server/src/provider/sharedBackend/AdapterSharedBackendHost.ts), [hostThreads.ts](../../apps/server/src/provider/sharedBackend/hostThreads.ts)). It is not a chat: ProviderService hands its events to the pool instead of ingesting them and never lists it as a session.
+
 #### Backend Concurrency
 
 The maximum number of simultaneously active threads admitted to a Shared Backend Pool (`SharedBackendConcurrency`, `1–32`, default `4`, configured globally in `ServerSettings.sharedBackend.maxActiveThreads` or per provider instance and updated live via `sharedBackend.setConcurrency`). Additional turns queue in FIFO order with 1-based position reporting until a slot opens or the user cancels them.
