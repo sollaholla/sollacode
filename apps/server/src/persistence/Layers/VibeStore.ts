@@ -2736,7 +2736,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           FROM projection_thread_messages AS msg
           JOIN projection_threads AS t ON t.thread_id = msg.thread_id
           WHERE t.deleted_at IS NULL
-            AND t.thread_id LIKE 'vibe-intake:%'
+            AND (t.thread_id LIKE 'vibe-intake:%' OR t.thread_id LIKE 'vibe-steer:%')
             AND msg.role = 'user'
             AND msg.attachments_json IS NOT NULL
             AND msg.attachments_json != '[]'
@@ -2747,18 +2747,38 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           }
           return referenced;
         }).pipe(Effect.mapError(mapStoreError("VibeStore.listReferencedAttachmentIds"))),
+      listThreadUserAttachmentIds: (threadId) =>
+        sql<{ readonly attachmentsJson: string }>`
+          SELECT attachments_json AS "attachmentsJson"
+          FROM projection_thread_messages
+          WHERE thread_id = ${threadId}
+            AND role = 'user'
+            AND attachments_json IS NOT NULL
+            AND attachments_json != '[]'
+        `.pipe(
+          Effect.map((rows) => {
+            const ids = new Set<string>();
+            for (const row of rows) {
+              const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+              for (const entry of parsed) ids.add(entry.id);
+            }
+            return ids;
+          }),
+          Effect.mapError(mapStoreError("VibeStore.listThreadUserAttachmentIds")),
+        ),
       findIntakeAttachmentsByIds: (projectId, ids) =>
         Effect.gen(function* () {
           if (ids.length === 0) return [];
           const wanted = new Set(ids);
           const found = new Map<string, ChatImageAttachment>();
           const intakePrefix = `vibe-intake:${projectId}:%`;
+          const steerPrefix = `vibe-steer:${projectId}:%`;
           const msgRows = yield* sql<{ readonly attachmentsJson: string }>`
           SELECT msg.attachments_json AS "attachmentsJson"
           FROM projection_thread_messages AS msg
           JOIN projection_threads AS t ON t.thread_id = msg.thread_id
           WHERE t.deleted_at IS NULL
-            AND t.thread_id LIKE ${intakePrefix}
+            AND (t.thread_id LIKE ${intakePrefix} OR t.thread_id LIKE ${steerPrefix})
             AND msg.role = 'user'
             AND msg.attachments_json IS NOT NULL
             AND msg.attachments_json != '[]'

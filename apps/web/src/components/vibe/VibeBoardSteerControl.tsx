@@ -1,8 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
 import {
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_MESSAGE_MAX_LENGTH,
   type EnvironmentId,
+  type UploadChatImageAttachment,
   type VibeBoardSteeringState,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
@@ -10,6 +12,7 @@ import {
   CompassIcon,
   ExternalLinkIcon,
   MessageSquareIcon,
+  PaperclipIcon,
   SendHorizontalIcon,
   SquareIcon,
 } from "lucide-react";
@@ -24,7 +27,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import {
@@ -40,12 +43,16 @@ import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_CARD_LINK_CONTROL_CLASS,
 } from "./vibeCardControls";
+import { useVibeSteerAttachments, VibeSteerAttachmentStrip } from "./vibeSteerAttachments";
 
 export type VibeBoardSteerOutcome =
   | { readonly ok: true; readonly steering: VibeBoardSteeringState }
   | { readonly ok: false; readonly error: string };
 
-export type VibeBoardSteerHandler = (prompt: string) => Promise<VibeBoardSteerOutcome>;
+export type VibeBoardSteerHandler = (
+  prompt: string,
+  attachments?: ReadonlyArray<UploadChatImageAttachment>,
+) => Promise<VibeBoardSteerOutcome>;
 
 export interface VibeBoardSteeringThreadShell {
   readonly archivedAt: string | null;
@@ -295,6 +302,19 @@ export function VibeBoardSteerDialog({
   const onSteerRef = useRef(onSteer);
   onSteerRef.current = onSteer;
 
+  const clearError = useCallback(() => {
+    setError((current) => (current ? null : current));
+  }, []);
+
+  const attachmentState = useVibeSteerAttachments({
+    maxAttachments: VIBE_MAX_ITEM_ATTACHMENTS,
+    disabled: submitting,
+    environmentId,
+    limitMessage: `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per steer.`,
+    onError: setError,
+    onClearError: clearError,
+  });
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -324,7 +344,8 @@ export function VibeBoardSteerDialog({
   const handleSubmit = useCallback(async () => {
     if (submittingRef.current || steering?.active) return;
     const trimmed = draftRef.current.trim();
-    if (trimmed.length === 0) return;
+    const pendingUploads = attachmentState.attachmentsRef.current.map((entry) => entry.upload);
+    if (trimmed.length === 0 && pendingUploads.length === 0) return;
 
     submittingRef.current = true;
     setSubmitting(true);
@@ -332,7 +353,10 @@ export function VibeBoardSteerDialog({
 
     let outcome: VibeBoardSteerOutcome;
     try {
-      outcome = await onSteerRef.current(trimmed);
+      outcome =
+        pendingUploads.length > 0
+          ? await onSteerRef.current(trimmed, pendingUploads)
+          : await onSteerRef.current(trimmed);
     } catch (caught) {
       outcome = {
         ok: false,
@@ -358,13 +382,23 @@ export function VibeBoardSteerDialog({
     flushSync(() => {
       setSubmitting(false);
       setDraft("");
+      attachmentState.clearAttachments();
       setError(null);
     });
     onOpenChange(false);
-  }, [onOpenChange, steering?.active]);
+  }, [
+    attachmentState.attachmentsRef,
+    attachmentState.clearAttachments,
+    onOpenChange,
+    steering?.active,
+  ]);
 
-  const trimmedEmpty = draft.trim().length === 0;
+  const canSubmit = draft.trim().length > 0 || attachmentState.attachments.length > 0;
   const isActive = Boolean(steering?.active);
+  const atAttachmentLimit = attachmentState.attachments.length >= VIBE_MAX_ITEM_ATTACHMENTS;
+  const isMac =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform || navigator.userAgent);
+  const pasteShortcutLabel = isMac ? "⌘V" : "Ctrl+V";
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (
@@ -373,7 +407,7 @@ export function VibeBoardSteerDialog({
       (!event.shiftKey || event.metaKey || event.ctrlKey)
     ) {
       event.preventDefault();
-      if (!trimmedEmpty && !submitting) {
+      if (canSubmit && !submitting) {
         void handleSubmit();
       }
     }
@@ -504,23 +538,86 @@ export function VibeBoardSteerDialog({
                 <label htmlFor={textareaId} className="block text-xs font-medium text-foreground">
                   Board steering request
                 </label>
-                <textarea
-                  ref={textareaRef}
-                  id={textareaId}
-                  rows={4}
-                  maxLength={VIBE_STEER_MESSAGE_MAX_LENGTH}
-                  value={draft}
-                  disabled={submitting}
-                  placeholder="e.g., Clean up unneeded or outdated tickets, reprioritize queued work, or audit the board…"
-                  aria-invalid={error !== null ? true : undefined}
-                  aria-describedby={error ? errorId : hintId}
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    if (error !== null) setError(null);
-                  }}
-                  onKeyDown={handleKeyDown}
-                  className="w-full resize-none rounded-lg border border-border/80 bg-background px-3 py-2 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-xs"
-                />
+                <div
+                  data-slot="vibe-board-steer-composer"
+                  data-drag-over={attachmentState.isDragOver ? "true" : undefined}
+                  onDragOver={attachmentState.handleDragOver}
+                  onDragLeave={attachmentState.handleDragLeave}
+                  onDrop={attachmentState.handleDrop}
+                  className={cn(
+                    "relative flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/80 bg-background transition-shadow focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/25",
+                    attachmentState.isDragOver &&
+                      "border-primary/70 bg-primary/5 ring-2 ring-ring/30",
+                  )}
+                >
+                  <input
+                    ref={attachmentState.fileInputRef}
+                    type="file"
+                    accept="image/*,.heic,.heif"
+                    multiple
+                    disabled={submitting}
+                    aria-hidden="true"
+                    tabIndex={-1}
+                    onChange={attachmentState.handleFileInputChange}
+                    className="hidden"
+                  />
+                  <VibeSteerAttachmentStrip
+                    attachments={attachmentState.attachments}
+                    maxAttachments={VIBE_MAX_ITEM_ATTACHMENTS}
+                    disabled={submitting}
+                    onRemove={attachmentState.removeAttachment}
+                  />
+                  <textarea
+                    ref={textareaRef}
+                    id={textareaId}
+                    rows={4}
+                    maxLength={VIBE_STEER_MESSAGE_MAX_LENGTH}
+                    value={draft}
+                    disabled={submitting}
+                    placeholder="e.g., Clean up unneeded or outdated tickets, reprioritize queued work, or audit the board…"
+                    aria-invalid={error !== null ? true : undefined}
+                    aria-describedby={error ? errorId : hintId}
+                    onChange={(event) => {
+                      setDraft(event.target.value);
+                      if (error !== null) setError(null);
+                    }}
+                    onPaste={attachmentState.handlePaste}
+                    onKeyDown={handleKeyDown}
+                    className="w-full resize-none bg-transparent px-3 py-2 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-none disabled:opacity-60 md:text-xs"
+                  />
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-t border-border/60 bg-muted/20 px-2 py-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={submitting || atAttachmentLimit}
+                        onClick={attachmentState.openFilePicker}
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        <PaperclipIcon className="size-3" aria-hidden="true" />
+                        <span>Add images</span>
+                      </Button>
+                      {attachmentState.attachments.length > 0 ? (
+                        <span
+                          data-slot="vibe-steer-attachment-count"
+                          className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-foreground/85 tabular-nums"
+                        >
+                          {attachmentState.attachments.length}/{VIBE_MAX_ITEM_ATTACHMENTS}
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:pointer-fine:inline">
+                      {pasteShortcutLabel} or drop images
+                    </span>
+                  </div>
+                  <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {attachmentState.statusAnnouncement}
+                  </span>
+                </div>
                 {error ? (
                   <p id={errorId} role="alert" className="text-xs leading-snug text-destructive">
                     {error}
@@ -564,7 +661,7 @@ export function VibeBoardSteerDialog({
               <Button
                 type="submit"
                 size="sm"
-                disabled={submitting || trimmedEmpty}
+                disabled={submitting || !canSubmit}
                 className="gap-1.5"
               >
                 <SendHorizontalIcon className="size-3.5" aria-hidden="true" />

@@ -2,7 +2,7 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
 import { interactionModeConfig, interactionModeOptions } from "./interactionModes";
 import { runtimeModeConfig, runtimeModeDangerClasses, runtimeModeOptions } from "./runtimeModes";
 import { memo, type ReactNode } from "react";
-import { EllipsisIcon, ListTodoIcon } from "lucide-react";
+import { EllipsisIcon, LayersIcon, ListTodoIcon, Settings2Icon } from "lucide-react";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -22,6 +22,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   showInteractionModeToggle: boolean;
   traitsMenuContent?: ReactNode;
+  sharedBackendStatusLabel?: string | undefined;
+  onOpenSharedBackendSettings?: (() => void) | undefined;
   onInteractionModeChange: (mode: ProviderInteractionMode) => void;
   onTogglePlanSidebar: () => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -41,6 +43,24 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         <EllipsisIcon aria-hidden="true" className="size-4" />
       </MenuTrigger>
       <MenuPopup align="start">
+        {props.sharedBackendStatusLabel ? (
+          <>
+            <div
+              data-compact-composer-shared-backend="true"
+              className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-foreground"
+            >
+              <LayersIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span className="truncate">{props.sharedBackendStatusLabel}</span>
+            </div>
+            {props.onOpenSharedBackendSettings ? (
+              <MenuItem onClick={props.onOpenSharedBackendSettings}>
+                <Settings2Icon className="size-4 shrink-0" aria-hidden="true" />
+                Shared Backend settings
+              </MenuItem>
+            ) : null}
+            <MenuDivider />
+          </>
+        ) : null}
         {props.traitsMenuContent ? (
           <>
             {props.traitsMenuContent}

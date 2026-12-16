@@ -4,6 +4,10 @@ import {
   RuntimeTaskId,
   type TurnId,
 } from "@t3tools/contracts";
+import {
+  isSharedBackendChatMode,
+  selectThreadSharedBackendState,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { isSideChatSessionPreparing } from "@t3tools/client-runtime/state/thread-activity";
 import { backgroundSendInterruption } from "@t3tools/shared/heldMessages";
 import { proposedPlanStatus } from "@t3tools/shared/proposedPlans";
@@ -23,6 +27,7 @@ import {
   findPanelProposedPlan,
   findWaitingProposedPlan,
 } from "../../session-logic";
+import { useSharedBackendSnapshot } from "../../state/sharedBackend";
 import { type TurnDiffSummary } from "../../types";
 import {
   deriveResumableAssistantMessageId,
@@ -110,10 +115,20 @@ export function useChatViewTimelineState(
   const phase = isSideChatSessionPreparing(activeThread)
     ? "ready"
     : derivePhase(activeThread?.session ?? null);
-  const isThreadInterruptible = isThreadWorkInterruptible({
-    phase,
-    pendingWork: routeServerThreadShell?.pendingWork,
-  });
+  const sharedBackendSnapshot = useSharedBackendSnapshot(
+    environmentId,
+    isSharedBackendChatMode(serverConfig?.settings),
+  );
+  const threadSharedBackendState = useMemo(
+    () =>
+      activeThreadId ? selectThreadSharedBackendState(sharedBackendSnapshot, activeThreadId) : null,
+    [activeThreadId, sharedBackendSnapshot],
+  );
+  const isThreadInterruptible =
+    isThreadWorkInterruptible({
+      phase,
+      pendingWork: routeServerThreadShell?.pendingWork,
+    }) || threadSharedBackendState?.phase === "queued";
   const threadActivities = activeThread?.activities ?? EMPTY_ACTIVITIES;
   const contextCompactionActivityCount = useMemo(
     () => threadActivities.filter((activity) => activity.kind === "context-compaction").length,
@@ -749,6 +764,7 @@ export function useChatViewTimelineState(
     ...heldMessagesState,
     visibleAgentAutoResumePending,
     timelineIsWorking,
+    threadSharedBackendState,
     showsBackgroundWork,
     timelineWorkStartedAt,
     timelineEntries,

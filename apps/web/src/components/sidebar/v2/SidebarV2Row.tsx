@@ -9,6 +9,7 @@ import {
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
+  ClockIcon,
   GitBranchIcon,
   MessageSquareIcon,
   PauseIcon,
@@ -55,6 +56,8 @@ export interface SidebarV2RowProps {
   settlementSupported: boolean;
   // Same contract for thread.snooze/unsnooze.
   snoozeSupported: boolean;
+  /** True when the thread's hosting environment is running in Shared Backend Chat Mode. */
+  sharedBackendMode?: boolean;
   // Compact wake countdown ("2h") for rows in the snoozed shelf.
   snoozeWakeLabelText: string | null;
   // When a snooze ended (timer or early wake); drives the Woke pill until
@@ -124,6 +127,8 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     isInFlight,
     shouldRecede,
     topStatus,
+    isQueuedForSharedBackend,
+    sharedBackendQueueLabel,
     gitStatus,
     branchMismatch,
     pr,
@@ -148,6 +153,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     onTerminalWorkingChange,
     sideChatActivity: props.sideChatActivity,
     startupResumeStartedAt: props.startupResumeStartedAt,
+    sharedBackendMode: props.sharedBackendMode ?? false,
   });
 
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
@@ -164,6 +170,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
       modelLabel={modelLabel}
       branchMismatch={branchMismatch}
       sideChatActivity={props.sideChatActivity}
+      sharedBackendQueueLabel={sharedBackendQueueLabel}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
       fallbackProviders={props.fallbackProviders}
     />
@@ -672,6 +679,8 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                       />
                       {topStatus.icon === "working" ? (
                         <CircleDashedIcon aria-hidden className="size-4 shrink-0" />
+                      ) : topStatus.icon === "queued" ? (
+                        <ClockIcon aria-hidden className="size-3.5 shrink-0" />
                       ) : topStatus.icon === "done" ? (
                         <CircleCheckIcon aria-hidden className="size-4 shrink-0" />
                       ) : topStatus.icon === "woke" ? (
@@ -688,7 +697,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                           <span className="sr-only"> for provider usage</span>
                         ) : null}
                       </span>
-                      {status === "working" ? (
+                      {status === "working" && !isQueuedForSharedBackend ? (
                         <span aria-hidden>
                           <WorkingDuration startedAt={workingStartedAt} />
                         </span>
@@ -761,7 +770,8 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     data-testid="sidebar-v2-row-latest-tool"
                     className="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
                   >
-                    {status === "working" ? "Thinking…" : "No tool calls yet"}
+                    {sharedBackendQueueLabel ??
+                      (status === "working" ? "Thinking…" : "No tool calls yet")}
                   </span>
                 );
               })()}

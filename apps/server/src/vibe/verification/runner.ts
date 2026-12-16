@@ -667,6 +667,10 @@ export async function runVerification(request: RunRequest): Promise<Verification
           "worktree",
           "add",
           "--detach",
+          // Doubled: a crash mid-add can leave an initializing-locked
+          // registration for this freshly created slot path with its folder
+          // already swept; a single --force refuses locked-but-missing paths.
+          "--force",
           "--force",
           layout.work,
           identity.commit,
@@ -943,11 +947,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
       signal,
       request.adHoc ? { skipSubmodules: true } : undefined,
     );
-    runRoot = createRunRootDirectory(
-      runsRoot,
-      receipt.receiptId,
-      runSlotScope(project.repositoryRoot),
-    );
+    // Sandbox runs keep per-run random names: their LOCALAPPDATA and TEMP are
+    // already private per run (no external cache to key on the path), and a
+    // unique path keeps anything that escaped an earlier run from writing into
+    // a later run's snapshot. Slot reuse is a host-worktree concern.
+    runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
     activeRunPaths.add(runRoot);
     checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
     runTmp =

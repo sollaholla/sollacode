@@ -829,12 +829,14 @@ export function vibeAutoTagPrompt(input: {
 export function vibeBoardSteerPrompt(input: {
   readonly projectTitle: string;
   readonly prompt: string;
+  readonly attachments?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly boardStatus: string;
   readonly allowedTags?: ReadonlyArray<string> | null;
   readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
   readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
+  const attachments = input.attachments ?? [];
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
   const hasPreloadedBoard = input.openItems !== undefined;
   const openItemsBlock = hasPreloadedBoard
@@ -863,7 +865,14 @@ export function vibeBoardSteerPrompt(input: {
     `You are handling a board-level Vibe steering request for project "${input.projectTitle}".`,
     "",
     "Board steering directive:",
-    trimmed,
+    trimmed.length > 0 ? trimmed : "(See attached media.)",
+    ...(attachments.length > 0
+      ? [
+          "",
+          "Attached media (already attached to this message; pass these exact `attachmentIds` when creating or updating a Vibe item):",
+          ...attachments.map((entry) => `- ${entry.id} (${entry.name})`),
+        ]
+      : []),
     ...openItemsBlock,
     "",
     "Instructions:",

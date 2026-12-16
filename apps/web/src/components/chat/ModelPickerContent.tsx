@@ -1,5 +1,10 @@
+import { isSharedBackendChatMode } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { useEnvironment } from "../../state/environments";
 import type { RequestProviderAccountAction } from "./providerAccountActions";
+import {
+  SharedBackendModelPickerView,
+  type SharedBackendModelPickerConfig,
+} from "./SharedBackendModelPickerView";
 import {
   type EnvironmentId,
   type ProviderInstanceId,
@@ -205,7 +210,7 @@ export function resolveInitialModelPickerInstanceId(input: {
   return activeIsSelectable ? input.activeInstanceId : fallbackInstanceId;
 }
 
-export const ModelPickerContent = memo(function ModelPickerContent(props: {
+export interface ModelPickerContentProps {
   /** The instance currently selected in the composer (combobox "value"). */
   activeInstanceId: ProviderInstanceId;
   model: string;
@@ -243,7 +248,41 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onSwitchProviderAccount?: RequestProviderAccountAction;
   /** Opens the thread's model restrictions. Renders the footer link when set. */
   onManageModelRestrictions?: () => void;
-}) {
+  /** Opt-in Shared Backend configuration for chat composers; omitted for non-chat pickers. */
+  sharedBackend?: SharedBackendModelPickerConfig | undefined;
+}
+
+export const ModelPickerContent = memo(function ModelPickerContent(props: ModelPickerContentProps) {
+  if (props.sharedBackend && isSharedBackendChatMode(props.sharedBackend.settings)) {
+    return (
+      <SharedBackendModelPickerView
+        activeInstanceId={props.activeInstanceId}
+        model={props.model}
+        lockedProvider={props.lockedProvider}
+        lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+        instanceEntries={props.instanceEntries}
+        keybindings={props.keybindings ?? []}
+        modelOptionsByInstance={props.modelOptionsByInstance}
+        terminalOpen={props.terminalOpen}
+        {...(props.fullScreen !== undefined ? { fullScreen: props.fullScreen } : {})}
+        {...(props.onRequestClose ? { onRequestClose: props.onRequestClose } : {})}
+        {...(props.getModelDisabledReason
+          ? { getModelDisabledReason: props.getModelDisabledReason }
+          : {})}
+        onInstanceModelChange={props.onInstanceModelChange}
+        {...(props.onManageModelRestrictions
+          ? { onManageModelRestrictions: props.onManageModelRestrictions }
+          : {})}
+        sharedBackend={props.sharedBackend}
+      />
+    );
+  }
+  return <StandardModelPickerContent {...props} />;
+});
+
+const StandardModelPickerContent = memo(function StandardModelPickerContent(
+  props: ModelPickerContentProps,
+) {
   const {
     keybindings: providedKeybindings,
     modelOptionsByInstance,

@@ -33,6 +33,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     settings.textGenerationModelSelection ?? null,
     DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
   );
+  const isSharedBackendDirty = !Equal.equals(
+    settings.sharedBackend,
+    DEFAULT_UNIFIED_SETTINGS.sharedBackend,
+  );
   const isBackgroundActivityDirty = hasChangedBackgroundActivitySettings(settings);
 
   const changedSettingLabels = useMemo(
@@ -86,6 +90,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.defaultThreadEnvMode !== DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode
         ? ["New thread mode"]
         : []),
+      ...(settings.chatMode !== DEFAULT_UNIFIED_SETTINGS.chatMode ? ["Chat Mode"] : []),
+      ...(isSharedBackendDirty ? ["Shared Backend"] : []),
       ...(settings.newWorktreesStartFromOrigin !==
       DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin
         ? ["New worktrees start from origin"]
@@ -115,7 +121,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ],
     [
       isTextGenerationModelDirty,
+      isSharedBackendDirty,
       isBackgroundActivityDirty,
+      settings.chatMode,
       settings.autoOpenPlanSidebar,
       settings.followUpSuggestionsEnabled,
       settings.agentModeAnswers,
@@ -177,6 +185,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       automaticGitFetchInterval: DEFAULT_UNIFIED_SETTINGS.automaticGitFetchInterval,
       providerHealthRefreshInterval: DEFAULT_UNIFIED_SETTINGS.providerHealthRefreshInterval,
       defaultThreadEnvMode: DEFAULT_UNIFIED_SETTINGS.defaultThreadEnvMode,
+      chatMode: DEFAULT_UNIFIED_SETTINGS.chatMode,
+      sharedBackend: DEFAULT_UNIFIED_SETTINGS.sharedBackend,
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       backupWorktreesDir: DEFAULT_UNIFIED_SETTINGS.backupWorktreesDir,

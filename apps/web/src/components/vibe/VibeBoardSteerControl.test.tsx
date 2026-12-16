@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   ThreadId,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_THREAD_ID_PREFIX,
   type VibeBoardSteeringState,
 } from "@t3tools/contracts";
@@ -64,6 +65,35 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
     value,
   );
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function makePngFile(name: string, content = "png-bytes"): File {
+  return new File([content], name, { type: "image/png" });
+}
+
+function dispatchImagePaste(target: HTMLElement, files: ReadonlyArray<File>): Event {
+  const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(pasteEvent, "clipboardData", {
+    value: {
+      files,
+      items: files.map((file) => ({
+        kind: "file",
+        type: file.type,
+        getAsFile: () => file,
+      })),
+    },
+  });
+  target.dispatchEvent(pasteEvent);
+  return pasteEvent;
+}
+
+async function waitForCondition(predicate: () => boolean, maxTicks = 80) {
+  for (let i = 0; i < maxTicks; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
 }
 
 let container: HTMLDivElement | null = null;
@@ -382,5 +412,133 @@ describe("VibeBoardSteerDialog", () => {
       stopBtn.click();
     });
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports pasting, previewing, removing, max-count validation, and submitting images with object URL cleanup", async () => {
+    const createdUrls: Array<string> = [];
+    const revokedUrls: Array<string> = [];
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      const url = `blob:board-steer-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const onOpenChange = vi.fn();
+      let nextOutcome: VibeBoardSteerOutcome = { ok: false, error: "Temporary board error." };
+      const onSteer = vi.fn<VibeBoardSteerHandler>(async () => nextOutcome);
+
+      await act(async () => {
+        root!.render(
+          <VibeBoardSteerDialog
+            open
+            onOpenChange={onOpenChange}
+            environmentId={ENV_ID}
+            projectTitle="Acme"
+            steering={null}
+            onSteer={onSteer}
+          />,
+        );
+      });
+
+      const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
+      const submitBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.type === "submit",
+      )!;
+      expect(submitBtn.disabled).toBe(true);
+
+      // Plain text paste is not intercepted.
+      let textPaste!: Event;
+      await act(async () => {
+        textPaste = dispatchImagePaste(textarea, []);
+      });
+      expect(textPaste.defaultPrevented).toBe(false);
+
+      // Pasting two screenshots prevents default (no junk text) and shows compact thumbnail chips.
+      let imagePaste!: Event;
+      await act(async () => {
+        imagePaste = dispatchImagePaste(textarea, [
+          makePngFile("layout-bug.png"),
+          makePngFile("mobile-view.png"),
+        ]);
+      });
+      await waitForCondition(
+        () => document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]').length === 2,
+      );
+      expect(imagePaste.defaultPrevented).toBe(true);
+      expect(textarea.value).toBe("");
+      expect(submitBtn.disabled).toBe(false);
+
+      const chips = document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]');
+      expect(chips).toHaveLength(2);
+      const firstImg = chips[0]!.querySelector("img")!;
+      expect(firstImg.getAttribute("src")).toBe("blob:board-steer-1");
+      expect(firstImg.getAttribute("alt")).toBe("layout-bug.png");
+      expect(document.querySelector('[data-slot="vibe-steer-attachment-count"]')?.textContent).toBe(
+        `2/${VIBE_MAX_ITEM_ATTACHMENTS}`,
+      );
+
+      // Removing an attached image removes the chip and revokes its object URL immediately.
+      const removeFirst = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove layout-bug.png"]',
+      )!;
+      expect(removeFirst.className).not.toMatch(/\b(?:min-h-11|h-11|min-w-11|size-11)\b/);
+      await act(async () => {
+        removeFirst.click();
+      });
+      expect(document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(1);
+      expect(revokedUrls).toEqual(["blob:board-steer-1"]);
+
+      // Enforcing max attachment count caps at VIBE_MAX_ITEM_ATTACHMENTS with inline alert error.
+      const overflowFiles = Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS }, (_, i) =>
+        makePngFile(`batch-${i + 1}.png`),
+      );
+      await act(async () => {
+        dispatchImagePaste(textarea, overflowFiles);
+      });
+      await waitForCondition(
+        () =>
+          document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]').length ===
+            VIBE_MAX_ITEM_ATTACHMENTS && document.querySelector('[role="alert"]') !== null,
+      );
+      expect(document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(
+        VIBE_MAX_ITEM_ATTACHMENTS,
+      );
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments`,
+      );
+
+      // Failed submit preserves draft and pending attachments without revoking object URLs.
+      const revokedCountBeforeError = revokedUrls.length;
+      await act(async () => {
+        setTextareaValue(textarea, "Triage these screenshots");
+      });
+      await act(async () => {
+        submitBtn.click();
+      });
+      expect(onSteer).toHaveBeenCalledTimes(1);
+      expect(onSteer.mock.calls[0]?.[0]).toBe("Triage these screenshots");
+      expect(onSteer.mock.calls[0]?.[1]).toHaveLength(VIBE_MAX_ITEM_ATTACHMENTS);
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe("Temporary board error.");
+      expect(document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(
+        VIBE_MAX_ITEM_ATTACHMENTS,
+      );
+      expect(revokedUrls.length).toBe(revokedCountBeforeError);
+
+      // Successful submit clears pending attachments, revokes all remaining object URLs, and closes dialog.
+      nextOutcome = { ok: true, steering: makeSteering({ active: true }) };
+      await act(async () => {
+        submitBtn.click();
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(document.querySelectorAll('[data-slot="vibe-steer-attachment-chip"]')).toHaveLength(0);
+      expect(new Set(revokedUrls)).toEqual(new Set(createdUrls));
+    } finally {
+      createObjectURLSpy.mockRestore();
+      revokeObjectURLSpy.mockRestore();
+    }
   });
 });

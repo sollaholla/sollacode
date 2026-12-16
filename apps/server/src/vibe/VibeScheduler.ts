@@ -1989,16 +1989,29 @@ export const make = Effect.gen(function* () {
           if (Option.isSome(item)) {
             if (item.value.status === "queued") return;
             // Agent-loop messages are excluded from the provider's carry walk.
-            // Include the current images on every brief until this chat accepts one.
+            // Include the current images on every brief until this chat accepts one,
+            // and include any newly added item attachments (e.g. from queued steering
+            // while paused/returned to queue) that have not yet been sent to this thread.
             const current = item.value;
             if (
               current.workerThreadId === input.threadId &&
               current.attachments?.length &&
               input.messageId ===
-                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}` &&
-              !(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}`
             ) {
-              attachments = current.attachments;
+              if (!(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))) {
+                attachments = current.attachments;
+              } else {
+                const deliveredIds = yield* store
+                  .listThreadUserAttachmentIds(input.threadId)
+                  .pipe(Effect.orElseSucceed((): ReadonlySet<string> => new Set()));
+                const undelivered = current.attachments.filter(
+                  (entry) => !deliveredIds.has(entry.id),
+                );
+                if (undelivered.length > 0) {
+                  attachments = undelivered;
+                }
+              }
             }
             if (item.value.status === "needs-you" || item.value.mergePriority) {
               const gate = yield* boards.activationGate(item.value.projectId);

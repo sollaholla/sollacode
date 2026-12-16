@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   isVibeDeployThreadId,
   NonNegativeInt,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   ProjectId,
   MessageId,
@@ -49,6 +50,7 @@ import {
 import { journalPath } from "./vibeSparse.ts";
 import {
   noRunnerGate,
+  resolveVerificationRunsDirectory,
   type RunnerGate,
   VibeVerification,
 } from "./verification/VibeVerification.ts";
@@ -11960,6 +11962,86 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "cleanupStorage sweeps orphaned verification sandboxes and prunes stale locked review registrations",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-vr-sweep-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+
+        // An abandoned verification sandbox folder from an interrupted run.
+        const runsDir = resolveVerificationRunsDirectory(stateDir, stateDir);
+        const staleRun = NodePath.join(runsDir, "a1b2c3-0");
+        NodeFS.mkdirSync(NodePath.join(staleRun, "w"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(staleRun, "w", "left.txt"), "leftover\n");
+
+        // An interrupted review checkout: registration locked `initializing`
+        // by Git itself during the add, its folder already gone.
+        const bucket = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucket, { recursive: true });
+        const reviewPath = NodePath.join(bucket, "vibe-review-stale123");
+        git(repo, "worktree", "add", "--detach", "--force", reviewPath, "main");
+        git(repo, "worktree", "lock", "--reason", "initializing", reviewPath);
+        NodeFS.rmSync(reviewPath, { recursive: true, force: true });
+        assert.include(git(repo, "worktree", "list"), "vibe-review-stale123");
+
+        const result = yield* boards.cleanupStorage({ projectId });
+        assert.isFalse(NodeFS.existsSync(staleRun));
+        assert.notInclude(git(repo, "worktree", "list"), "vibe-review-stale123");
+        assert.isTrue(
+          result.notes.some((note) => note.includes("verification sandbox")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+        assert.isTrue(
+          result.notes.some((note) => note.includes("stale locked Git worktree registration")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
 });
 
 describe("Vibe review acceptance cutoff across merge conflicts and deploy errors", () => {
@@ -18926,6 +19008,226 @@ describe("inline item steering (steerItem)", () => {
         );
         assert.include(cancelledErr.message, "Cancelled items cannot be steered");
       }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "delivers attached images to an active worker thread and validates steer attachment limits/mime/size",
+    () => {
+      const stateDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "solla-vibe-live-steer-img-"),
+      );
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const world = newWorld();
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        ...mockupUpload,
+        name: name as UploadChatImageAttachment["name"],
+      });
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world, "Steer active worker with images");
+          assert.ok(item.workerThreadId);
+
+          const beforeTurns = turnStarts(world).length;
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Match the padding in this screenshot.",
+            attachments: [makeUpload("padding.png")],
+          });
+          assert.strictEqual(steered.delivery, "thread");
+          assert.strictEqual(steered.threadId, item.workerThreadId);
+          assert.strictEqual(turnStarts(world).length, beforeTurns + 1);
+          const steerTurn = lastTurnStart(world);
+          assert.strictEqual(steerTurn.threadId, item.workerThreadId);
+          assert.strictEqual(steerTurn.message.text, "Match the padding in this screenshot.");
+          assert.strictEqual(steerTurn.message.attachments.length, 1);
+          assert.strictEqual(steerTurn.message.attachments[0]?.name, "padding.png");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
+
+          // Image-only live steer succeeds and delivers the image attachment.
+          const imageOnly = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "",
+            attachments: [makeUpload("only-image.png")],
+          });
+          assert.strictEqual(imageOnly.delivery, "thread");
+          const imageOnlyTurn = lastTurnStart(world);
+          assert.strictEqual(imageOnlyTurn.message.text, "");
+          assert.strictEqual(imageOnlyTurn.message.attachments.length, 1);
+          assert.strictEqual(imageOnlyTurn.message.attachments[0]?.name, "only-image.png");
+
+          // Validation errors reject cleanly without dispatching turns or writing orphan files.
+          const filesBeforeInvalid = NodeFS.readdirSync(attachmentsDir).length;
+          const turnsBeforeInvalid = turnStarts(world).length;
+          const tooManyErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Too many",
+              attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, (_, i) =>
+                makeUpload(`extra-${i}.png`),
+              ),
+            }),
+          );
+          assert.strictEqual(tooManyErr._tag, "VibeInvalidRequestError");
+
+          const badMimeErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Bad mime",
+              attachments: [
+                {
+                  ...makeUpload("bad.txt"),
+                  mimeType: "text/plain" as UploadChatImageAttachment["mimeType"],
+                  dataUrl:
+                    "data:text/plain;base64,aGVsbG8=" as UploadChatImageAttachment["dataUrl"],
+                },
+              ],
+            }),
+          );
+          assert.strictEqual(badMimeErr._tag, "VibeInvalidRequestError");
+
+          const tooBigErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Too big",
+              attachments: [
+                {
+                  ...makeUpload("huge.png"),
+                  sizeBytes: NonNegativeInt.make(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1),
+                },
+              ],
+            }),
+          );
+          assert.strictEqual(tooBigErr._tag, "VibeInvalidRequestError");
+
+          assert.strictEqual(turnStarts(world).length, turnsBeforeInvalid);
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, filesBeforeInvalid);
+        }).pipe(Effect.provide(makeLayer(world).pipe(Layer.provideMerge(testServerConfig)))),
+        Effect.sync(() => {
+          NodeFS.rmSync(stateDir, { recursive: true, force: true });
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "persists attached images on queued item steering without losing existing attachments, enforces per-item cap, and delivers them on start and resume",
+    () => {
+      const stateDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "solla-vibe-queued-steer-img-"),
+      );
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const world = newWorld();
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        ...mockupUpload,
+        name: name as UploadChatImageAttachment["name"],
+      });
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+
+          // 1. Fresh queued item with an existing attachment receives queued steer image.
+          const queued = yield* boards.createItem({
+            projectId,
+            title: "Queued ticket with images",
+            description: "Build from original and steered mockups.",
+            attachments: [makeUpload("original.png")],
+          });
+          assert.strictEqual(queued.attachments?.length, 1);
+
+          const steered = yield* boards.steerItem({
+            itemId: queued.itemId,
+            message: "Also match this hover state.",
+            attachments: [makeUpload("hover-state.png")],
+          });
+          assert.strictEqual(steered.delivery, "queued");
+          assert.isNull(steered.threadId);
+          assert.deepStrictEqual(
+            steered.item.attachments?.map((entry) => entry.name),
+            ["original.png", "hover-state.png"],
+          );
+
+          // Enforcing per-item cap when existing + new exceeds VIBE_MAX_ITEM_ATTACHMENTS.
+          const overflowErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: queued.itemId,
+              message: "Overflowing attachments",
+              attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS - 1 }, (_, i) =>
+                makeUpload(`overflow-${i}.png`),
+              ),
+            }),
+          );
+          assert.strictEqual(overflowErr._tag, "VibeInvalidRequestError");
+          assert.strictEqual((yield* getItem(queued.itemId)).attachments?.length, 2);
+
+          // Starting the queued item delivers both the original and queued-steer images.
+          yield* boards.startItem(queued.itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const startTurn = lastTurnStart(world);
+          assert.include(startTurn.message.text, "Also match this hover state.");
+          assert.deepStrictEqual(
+            startTurn.message.attachments.map((entry) => entry.name),
+            ["original.png", "hover-state.png"],
+          );
+
+          // Record delivery of the initial prompt before pausing/returning to queue,
+          // then verify resuming sends only the newly attached queued-steer image.
+          yield* settleTurn(world, {
+            threadId: startTurn.threadId,
+            messageId: startTurn.message.messageId,
+            state: "interrupted",
+          });
+
+          // 2. Return active item to queue, queue another steer with a new image, then resume:
+          // only the newly attached undelivered steer image is sent on resume without losing prior attachments.
+          yield* boards.moveItem({
+            itemId: queued.itemId,
+            beforeItemId: null,
+            pauseAutoDequeue: true,
+          });
+          const resumeSteered = yield* boards.steerItem({
+            itemId: queued.itemId,
+            message: "Update dark mode border too.",
+            attachments: [makeUpload("dark-border.png")],
+          });
+          assert.strictEqual(resumeSteered.delivery, "queued");
+          assert.deepStrictEqual(
+            resumeSteered.item.attachments?.map((entry) => entry.name),
+            ["original.png", "hover-state.png", "dark-border.png"],
+          );
+
+          yield* boards.startItem(queued.itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const resumeTurn = lastTurnStart(world);
+          assert.include(resumeTurn.message.text, "Update dark mode border too.");
+          assert.deepStrictEqual(
+            resumeTurn.message.attachments.map((entry) => entry.name),
+            ["dark-border.png"],
+          );
+        }).pipe(Effect.provide(makeLayer(world).pipe(Layer.provideMerge(testServerConfig)))),
+        Effect.sync(() => {
+          NodeFS.rmSync(stateDir, { recursive: true, force: true });
+        }),
+      );
     },
   );
 
