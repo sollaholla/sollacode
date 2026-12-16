@@ -2157,6 +2157,115 @@ export const isCleanZeroDriftReviewedWorktree = Effect.fn(
   return ancestor.exitCode === 0;
 });
 
+/** Release prep adds at most one leftover commit plus a merge per target move; anything longer is not ours. */
+const RELEASE_PREP_MAX_COMMITS = 32;
+
+/**
+ * True when the only thing between the reviewed checkout and the current one is
+ * Vibe's own release preparation, so the review still describes the content:
+ *
+ * - the current checkout is clean (index and files equal HEAD's tree);
+ * - HEAD already belongs to `targetBranch`, or its first-parent chain reaches
+ *   the reviewed HEAD within a few commits, where each commit is either
+ *   - the leftover commit `prepareVibeMergeInWorktree` makes first, directly on
+ *     the reviewed HEAD with exactly the reviewed worktree's tree, or
+ *   - a two-parent merge of a commit already on `targetBranch` whose tree is
+ *     exactly what `git merge-tree` computes for its parents (no edits).
+ *
+ * Any other commit, a hand-resolved or amended merge, a dirty checkout, an
+ * unparsable fingerprint or a Git failure answers false, so real post-review
+ * edits still stop the release.
+ */
+export const isReleasePrepOnlyCheckout = Effect.fn("vibeGit.isReleasePrepOnlyCheckout")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+    readonly reviewedFingerprint: string | null;
+    readonly currentFingerprint: string | null;
+  },
+): Effect.fn.Return<boolean, VibeGitError> {
+  const reviewed = checkoutFromFingerprint(input.reviewedFingerprint);
+  const current = checkoutFromFingerprint(input.currentFingerprint);
+  if (reviewed === null || current === null || current.head === reviewed.head) return false;
+  if (current.indexTree !== current.worktreeTree) return false;
+  const target = yield* localBranchHead(git, input.root, input.targetBranch);
+  if (target === null) return false;
+  const isAncestor = (commit: string, of: string) =>
+    git
+      .run(input.root, ["merge-base", "--is-ancestor", commit, of])
+      .pipe(Effect.map((result) => result.exitCode === 0));
+  const treeOf = (commit: string) =>
+    git
+      .run(input.root, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`])
+      .pipe(Effect.map((result) => (result.exitCode === 0 ? firstLine(result.stdout) : null)));
+
+  if ((yield* treeOf(current.head)) !== current.worktreeTree) return false;
+  if (!(yield* isAncestor(reviewed.head, current.head))) return false;
+  // Reviewed files that were never committed must arrive through the leftover commit.
+  const reviewedClean =
+    reviewed.indexTree === reviewed.worktreeTree &&
+    (yield* treeOf(reviewed.head)) === reviewed.worktreeTree;
+  // A fast-forward onto the target adds nothing the target does not already have.
+  if (reviewedClean && (yield* isAncestor(current.head, target))) return true;
+
+  const walk = yield* git.run(input.root, [
+    "rev-list",
+    "--first-parent",
+    `--max-count=${RELEASE_PREP_MAX_COMMITS + 1}`,
+    current.head,
+    `^${reviewed.head}`,
+  ]);
+  if (walk.exitCode !== 0) return false;
+  const commits = walk.stdout
+    .trim()
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0);
+  if (commits.length === 0 || commits.length > RELEASE_PREP_MAX_COMMITS) return false;
+  // Read every parent separately: `--first-parent` output need not list second parents.
+  const parents = yield* git.run(input.root, [
+    "rev-list",
+    "--no-walk=unsorted",
+    "--parents",
+    ...commits,
+  ]);
+  if (parents.exitCode !== 0) return false;
+  const parentsOf = new Map(
+    parents.stdout
+      .trim()
+      .split(/\r?\n/u)
+      .map((line) => line.split(" "))
+      .map(([commit, ...rest]) => [commit, rest] as const),
+  );
+  const chain = commits.map((commit) => [commit, ...(parentsOf.get(commit) ?? [])]);
+
+  for (let index = 0; index < chain.length; index += 1) {
+    const [commit, firstParent, secondParent, ...extra] = chain[index]!;
+    const below = index + 1 < chain.length ? chain[index + 1]![0] : reviewed.head;
+    if (!commit || !firstParent || firstParent !== below || extra.length > 0) return false;
+    const tree = yield* treeOf(commit);
+    if (tree === null) return false;
+    if (secondParent === undefined) {
+      // Only the leftover commit, directly on the reviewed HEAD, holding the reviewed files.
+      if (reviewedClean || firstParent !== reviewed.head || tree !== reviewed.worktreeTree) {
+        return false;
+      }
+      continue;
+    }
+    if (!reviewedClean && firstParent === reviewed.head) return false;
+    if (!(yield* isAncestor(secondParent, target))) return false;
+    const merged = yield* git.run(input.root, [
+      "merge-tree",
+      "--write-tree",
+      firstParent,
+      secondParent,
+    ]);
+    if (merged.exitCode !== 0 || firstLine(merged.stdout) !== tree) return false;
+  }
+  return true;
+});
+
 /**
  * Phase 2 of a Release Agent merge: fast-forwards `targetBranch` to the already-prepared
  * and Release-Agent-approved commit in `worktree`.

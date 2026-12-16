@@ -97,6 +97,7 @@ import {
 } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
+  VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_OWNER_QUESTION_BOUND_MS,
@@ -2977,6 +2978,7 @@ describe("Vibe repository selection", () => {
           [141, "VibeBoardSteering"],
           [142, "VibeItemSchedules"],
           [143, "VibeItemRoleModels"],
+          [144, "VibeItemOwnerAcceptedFingerprint"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -20032,5 +20034,346 @@ describe("automatic finished Vibe worktree lifecycle cleanup", () => {
         ),
       );
     },
+  );
+});
+
+describe("release gate after the release-prep merge", () => {
+  const fallbackModel: ModelSelection = {
+    instanceId: ProviderInstanceId.make("provider-b"),
+    model: "gemini-4-neon",
+  };
+  const advanceMain = (world: World, file: string) => {
+    NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, file), `${file} landed\n`);
+    gitOutput(world.workspaceRoot, "add", "--all");
+    gitOutput(world.workspaceRoot, "commit", "--message", `main: ${file}`);
+  };
+  const isMergeCommit = (checkout: string) =>
+    gitOutput(checkout, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length === 3;
+  const builderTurns = (world: World, threadId: ThreadId | null) =>
+    turnStarts(world).filter((command) => command.threadId === threadId).length;
+
+  /** Builds and passes an item, then lets `main` move so review has a real merge to prepare. */
+  const passReview = Effect.fn("test.passReview")(function* (world: World) {
+    const item = yield* startItem(world, "Release-prep merge item");
+    assert.ok(item.worktreePath);
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "reviewed work\n");
+    const review = yield* handInAndOpenReview(world, item.itemId);
+    advanceMain(world, "main.txt");
+    yield* gradeAndSettle(world, review, passingGrades);
+    return { item, worktree: item.worktreePath, review };
+  });
+
+  /** Runs the scheduler until the Release Agent audit holds a prompt on the prepared merge. */
+  const auditPrepared = Effect.fn("test.auditPrepared")(function* (
+    itemId: VibeItemId,
+    worktree: string,
+  ) {
+    const scheduler = yield* VibeScheduler;
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const auditing = yield* getItem(itemId);
+    assert.strictEqual(auditing.status, "merging", auditing.attention?.message);
+    assert.ok(auditing.releaseThreadId && auditing.releasePromptMessageId);
+    assert.isTrue(isMergeCommit(worktree), "release prep merged main into the worktree");
+    return auditing;
+  });
+
+  /** Approves the current audit and lands the item on main. */
+  const approveAndLand = Effect.fn("test.approveAndLand")(function* (
+    world: World,
+    itemId: VibeItemId,
+  ) {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const auditing = yield* getItem(itemId);
+    assert.strictEqual(auditing.status, "merging", auditing.attention?.message);
+    assert.ok(auditing.releaseThreadId);
+    yield* boards.submitReleaseDecision({
+      threadId: auditing.releaseThreadId,
+      verdict: "approve",
+      summary: "Release approved.",
+    });
+    yield* scheduler.drain;
+    const done = yield* getItem(itemId);
+    assert.strictEqual(done.status, "done", done.attention?.message);
+    assert.strictEqual(gitOutput(world.workspaceRoot, "rev-parse", "main"), done.mergedCommit);
+    return done;
+  });
+
+  /** The Release Agent hits a usage limit and the owner switches its model. */
+  const pauseOnUsageAndSwitchModel = Effect.fn("test.pauseOnUsageAndSwitchModel")(function* (
+    world: World,
+    itemId: VibeItemId,
+  ) {
+    const boards = yield* VibeBoards;
+    const auditing = yield* getItem(itemId);
+    assert.ok(auditing.releaseThreadId && auditing.releasePromptMessageId);
+    yield* settleTurn(world, {
+      threadId: auditing.releaseThreadId,
+      messageId: auditing.releasePromptMessageId,
+      state: "error",
+      lastError: "You've hit your usage limit. Resets at 5pm.",
+    });
+    yield* drainSettled;
+    const paused = yield* getItem(itemId);
+    assert.strictEqual(paused.attention?.kind, "usage-limit");
+    assert.match(paused.attention?.message ?? "", /^Release Agent paused/u);
+    yield* boards.updateBoard({ projectId, releaseModelSelection: fallbackModel });
+    const revived = yield* getItem(itemId);
+    assert.strictEqual(revived.status, "merging");
+    assert.isNull(revived.releaseThreadId, "the audit restarts from admission");
+    assert.isNull(revived.releaseAudit ?? null);
+  });
+
+  /** Puts the item where the previous release gate left it: paused, its passing round invalidated. */
+  const legacyPause = Effect.fn("test.legacyPause")(function* (itemId: VibeItemId) {
+    const store = yield* VibeStore;
+    const current = yield* getItem(itemId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* store.saveItem({
+      ...current,
+      status: "needs-you",
+      releaseThreadId: null,
+      releaseDecision: null,
+      releasePromptMessageId: null,
+      releasePromptDispatchedAt: null,
+      releasePromptAttempts: NonNegativeInt.make(0),
+      releaseWorkspaceFingerprint: null,
+      releaseAudit: null,
+      reviewInvalidatedThroughRound: NonNegativeInt.make(current.reviewRound),
+      attention: {
+        kind: "merge-blocked",
+        message: "Retest before release. The checkout no longer matches the reviewed revision",
+        at: now,
+      },
+      updatedAt: now,
+    });
+  });
+
+  it.effect("C1: a model change after the release-prep merge re-audits instead of pausing", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        const first = yield* auditPrepared(item.itemId, worktree);
+        yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const reaudit = yield* getItem(item.itemId);
+        assert.strictEqual(reaudit.status, "merging", reaudit.attention?.message);
+        assert.isNull(reaudit.attention);
+        assert.ok(reaudit.releasePromptMessageId);
+        assert.notStrictEqual(reaudit.releasePromptMessageId, first.releasePromptMessageId);
+        assert.isNull(reaudit.reviewInvalidatedThroughRound ?? null, "the passing review stands");
+
+        const done = yield* approveAndLand(world, item.itemId);
+        assert.strictEqual(
+          gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:feature.txt`),
+          "reviewed work",
+        );
+      }),
+    ),
+  );
+
+  it.effect("C2: Retry on an item the old gate paused lands without a new Builder round", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        yield* auditPrepared(item.itemId, worktree);
+        yield* legacyPause(item.itemId);
+        const builderTurnsBefore = builderTurns(world, item.workerThreadId);
+
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "merging");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const reaudit = yield* getItem(item.itemId);
+        assert.strictEqual(reaudit.status, "merging", reaudit.attention?.message);
+        assert.ok(reaudit.releaseThreadId);
+
+        yield* approveAndLand(world, item.itemId);
+        assert.strictEqual(builderTurns(world, item.workerThreadId), builderTurnsBefore);
+      }),
+    ),
+  );
+
+  it.effect("C3: Accept as-is on an item the old gate paused lands it without pausing again", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        yield* auditPrepared(item.itemId, worktree);
+        yield* legacyPause(item.itemId);
+
+        // The passing round is invalidated, so clients accept the checkout without a reviewId.
+        const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+        assert.strictEqual(accepted.status, "merging");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const next = yield* getItem(item.itemId);
+        assert.notStrictEqual(next.status, "needs-you", next.attention?.message);
+        if (next.status !== "done") yield* approveAndLand(world, item.itemId);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+      }),
+    ),
+  );
+
+  for (const releaseApproval of ["auto", "manual"] as const) {
+    it.effect(
+      `C3/C4: a real edit after review pauses with a way out, and Accept as-is ships it (${releaseApproval})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            yield* boards.updateBoard({ projectId, releaseApproval });
+            const { item, worktree } = yield* passReview(world);
+            if (releaseApproval === "manual") {
+              assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+              // Shipping a passed item from Release is not an override: the edit still stops it.
+              NodeFS.writeFileSync(NodePath.join(worktree, "feature.txt"), "edited after review\n");
+              yield* boards.shipRelease({ projectId });
+              yield* scheduler.drain;
+            } else {
+              yield* auditPrepared(item.itemId, worktree);
+              yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+              // An edit on top of the release-prep merge is still an edit.
+              NodeFS.writeFileSync(NodePath.join(worktree, "stray.txt"), "untracked edit\n");
+              yield* scheduler.drain;
+            }
+            const paused = yield* getItem(item.itemId);
+            assert.strictEqual(paused.status, "needs-you");
+            assert.strictEqual(paused.attention?.kind, "merge-blocked");
+            assert.strictEqual(paused.attention?.message, VIBE_CHECKOUT_CHANGED_AFTER_REVIEW);
+            assert.include(paused.attention?.message ?? "", "Move to end of queue");
+            assert.include(paused.attention?.message ?? "", "Accept as Staged");
+
+            // Retry cannot clear it while the edit is still there.
+            yield* boards.retryItem(item.itemId, "front");
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+
+            // Accept as Staged ships exactly the checkout the owner accepted.
+            const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+            if (releaseApproval === "manual") {
+              assert.strictEqual(accepted.status, "ready-to-release");
+              yield* boards.shipRelease({ projectId });
+            }
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const next = yield* getItem(item.itemId);
+            assert.notStrictEqual(next.status, "needs-you", next.attention?.message);
+            const done = next.status === "done" ? next : yield* approveAndLand(world, item.itemId);
+            const shipped =
+              releaseApproval === "manual"
+                ? gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:feature.txt`)
+                : gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:stray.txt`);
+            assert.strictEqual(
+              shipped,
+              releaseApproval === "manual" ? "edited after review" : "untracked edit",
+            );
+          }),
+        ),
+    );
+  }
+
+  for (const releaseApproval of ["auto", "manual"] as const) {
+    it.effect(
+      `C4: Accept as-is covers only the accepted checkout, not a later edit (${releaseApproval})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            yield* boards.updateBoard({ projectId, releaseApproval });
+            const { item, worktree } = yield* passReview(world);
+            const edited = NodePath.join(worktree, "feature.txt");
+            if (releaseApproval === "manual") {
+              NodeFS.writeFileSync(edited, "edited after review\n");
+              yield* boards.shipRelease({ projectId });
+            } else {
+              yield* auditPrepared(item.itemId, worktree);
+              yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+              NodeFS.writeFileSync(edited, "edited after review\n");
+            }
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+
+            yield* boards.acceptItem({ itemId: item.itemId });
+            assert.ok((yield* getItem(item.itemId)).ownerAcceptedFingerprint);
+            // A change after the owner accepted is neither reviewed nor accepted.
+            NodeFS.writeFileSync(edited, "edited after acceptance\n");
+            if (releaseApproval === "manual") yield* boards.shipRelease({ projectId });
+            yield* scheduler.drain;
+            const paused = yield* getItem(item.itemId);
+            assert.strictEqual(paused.status, "needs-you");
+            assert.strictEqual(paused.attention?.message, VIBE_CHECKOUT_CHANGED_AFTER_REVIEW);
+
+            // Retry merge keeps the acceptance but still refuses the unaccepted edit.
+            yield* boards.retryItem(item.itemId, "front");
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "ls-tree", "--name-only", "main", "feature.txt"),
+              "",
+              "nothing from the item reached main",
+            );
+          }),
+        ),
+    );
+  }
+
+  it.effect("C4: reverting the edit lets Retry continue, and requeue sends it to the Builder", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+        const { item, worktree } = yield* passReview(world);
+        const edited = NodePath.join(worktree, "feature.txt");
+        NodeFS.writeFileSync(edited, "edited after review\n");
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          (yield* getItem(item.itemId)).attention?.message,
+          VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+        );
+
+        NodeFS.writeFileSync(edited, "reviewed work\n");
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "merging", resumed.attention?.message);
+        assert.ok(resumed.releaseThreadId, "the release audit started");
+
+        // The same pause, then Move to end of queue: back to the Builder.
+        yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+        NodeFS.writeFileSync(edited, "edited again\n");
+        yield* scheduler.drain;
+        assert.strictEqual(
+          (yield* getItem(item.itemId)).attention?.message,
+          VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+        );
+        assert.strictEqual((yield* boards.retryItem(item.itemId, "end")).status, "queued");
+        const requeued = yield* getItem(item.itemId);
+        assert.isNull(requeued.releaseApprovedAt);
+        assert.include(requeued.resumeNote ?? "", "changed after the passing review");
+      }),
+    ),
   );
 });

@@ -71,6 +71,12 @@ export const VibeReleaseAudit = Schema.Struct({
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+  /**
+   * Checkout fingerprint the owner shipped with Accept as Staged. The release
+   * gate treats exactly this checkout (plus Vibe's own release-prep merges) as
+   * approved even when it differs from the last passing review.
+   */
+  ownerAcceptedFingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeReviewId: Schema.NullOr(Schema.String),
   reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),

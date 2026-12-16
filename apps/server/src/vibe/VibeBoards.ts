@@ -291,6 +291,7 @@ import {
   resetVibeWorktreeToCommit,
   vibeItemIdSuffix,
   vibeReviewWorktreePath,
+  workspaceFingerprint,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
@@ -1356,6 +1357,7 @@ const CLEARED_RELEASE_AUDIT_FIELDS = {
 
 const CLEARED_RELEASE_STATE = {
   ...CLEARED_RELEASE_AUDIT_FIELDS,
+  ownerAcceptedFingerprint: null,
   mergePriority: false,
   releaseApprovedAt: null,
   releaseSummary: null,
@@ -7204,7 +7206,7 @@ export const make = Effect.gen(function* () {
           }
           if (isVibeReviewInvalidatedForAccept(item, targetReview)) {
             return yield* new VibeInvalidRequestError({
-              detail: `Review round ${targetReview.round} cannot be accepted because it occurred before or at a merge conflict or deployment error.`,
+              detail: `Review round ${targetReview.round} cannot be accepted because it occurred before or at a merge conflict, deployment error, or failed release check.`,
             });
           }
         } else {
@@ -7285,6 +7287,14 @@ export const make = Effect.gen(function* () {
         }
 
         const isWorktree = item.workspaceKind === "worktree";
+        // The release gate ships exactly this checkout, even when it differs from the
+        // last passing review. Unreadable means no override: the gate stays strict.
+        const ownerAcceptedFingerprint =
+          isWorktree && item.worktreePath !== null
+            ? yield* workspaceFingerprint(git, item.worktreePath).pipe(
+                Effect.orElseSucceed(() => null),
+              )
+            : null;
         const shouldMergeNow =
           isWorktree &&
           (board.releaseApproval === "auto" ||
@@ -7304,6 +7314,7 @@ export const make = Effect.gen(function* () {
           ...CLEARED_RELEASE_AUDIT_FIELDS,
           status: nextStatus,
           attention: null,
+          ownerAcceptedFingerprint,
           releaseApprovedAt: shouldMergeNow ? now : null,
           releaseTargetBranch: shouldMergeNow ? releaseTargetBranch : null,
           completedAt: nextStatus === "done" ? now : item.completedAt,
@@ -11203,6 +11214,7 @@ export const make = Effect.gen(function* () {
                   attention: null,
                   mergedCommit: null,
                   acceptedReleaseId: null,
+                  ownerAcceptedFingerprint: null,
                   releaseApprovedAt: null,
                   releaseThreadId: null,
                   releaseDecision: null,

@@ -33,6 +33,7 @@ import {
   inspectVibeWorktreeCleanupStatus,
   isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
+  isReleasePrepOnlyCheckout,
   isVibeNoOpAgainstTarget,
   isVibeWorktreeOfRepository,
   itemWorkingDirectory,
@@ -3609,6 +3610,165 @@ describe("stale locked worktree registrations", () => {
       });
       expect(NodeFS.existsSync(reviewPath)).toBe(false);
       expect(git(repo, "worktree", "list")).not.toContain("vibe-review-abc12345");
+    }),
+  );
+});
+
+describe("isReleasePrepOnlyCheckout", () => {
+  const advanceMain = (file: string, text: string) => {
+    write(repo, file, text);
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", `main: ${file}`);
+  };
+  // A reviewed item commit, then `main` moves and release prep merges it in.
+  const reviewedThenPrepared = Effect.gen(function* () {
+    initRepo();
+    const worktree = makeItemWorktree();
+    write(worktree, "feature.txt", "reviewed work\n");
+    git(worktree, "add", "--all");
+    git(worktree, "commit", "--message", "feature");
+    const reviewed = yield* workspaceFingerprint(runner, worktree);
+    advanceMain("main.txt", "landed meanwhile\n");
+    const prepared = yield* prepareVibeMergeInWorktree(runner, {
+      root: repo,
+      worktree,
+      targetBranch: "main",
+      title: "Feature",
+    });
+    expect(prepared.kind).toBe("clean");
+    return { worktree, reviewed };
+  });
+  const check = (worktree: string, reviewed: string | null, current?: string | null) =>
+    Effect.gen(function* () {
+      return yield* isReleasePrepOnlyCheckout(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        reviewedFingerprint: reviewed,
+        currentFingerprint:
+          current === undefined ? yield* workspaceFingerprint(runner, worktree) : current,
+      });
+    });
+
+  it.effect("accepts the clean release-prep merge of the target", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      // HEAD is a real two-parent merge, so this exercises the merge-tree comparison.
+      expect(git(worktree, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts stacked release-prep merges after the target moved again", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      advanceMain("later.txt", "landed later\n");
+      const again = yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(again.kind).toBe("clean");
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts a fast-forward onto the target for a clean reviewed checkout", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      advanceMain("main.txt", "landed meanwhile\n");
+      yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts the leftover commit of a dirty reviewed checkout, and only that", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "reviewed but uncommitted\n");
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      advanceMain("main.txt", "landed meanwhile\n");
+      yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(yield* check(worktree, reviewed)).toBe(true);
+
+      // The same merge without the reviewed files must not pass for that review.
+      const reviewedHead = git(worktree, "rev-parse", "HEAD~1~1");
+      git(worktree, "reset", "--hard", reviewedHead);
+      git(worktree, "merge", "--no-edit", "--no-ff", "main");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a commit made after the release-prep merge", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "feature.txt", "edited after review\n");
+      git(worktree, "commit", "--all", "--message", "sneaky");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a merge commit whose tree was edited", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "feature.txt", "folded into the merge\n");
+      git(worktree, "commit", "--all", "--amend", "--no-edit");
+      expect(git(worktree, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects tracked and untracked edits left in the checkout", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "notes.txt", "untracked\n");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+      NodeFS.unlinkSync(NodePath.join(worktree, "notes.txt"));
+      expect(yield* check(worktree, reviewed)).toBe(true);
+      write(worktree, "feature.txt", "tracked edit\n");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a merge of a branch that is not on the target", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "reviewed work\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "feature");
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      git(repo, "branch", "side", "main");
+      git(repo, "checkout", "side");
+      advanceMain("side.txt", "never reviewed\n");
+      git(repo, "checkout", "main");
+      git(worktree, "merge", "--no-edit", "--no-ff", "side");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("fails closed on unparsable or identical fingerprints", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      expect(yield* check(worktree, null)).toBe(false);
+      expect(yield* check(worktree, "tree-v1:not-a-fingerprint")).toBe(false);
+      expect(yield* check(worktree, reviewed, null)).toBe(false);
+      expect(yield* check(worktree, reviewed, reviewed)).toBe(false);
     }),
   );
 });

@@ -605,7 +605,7 @@ export const VibeItem = Schema.Struct({
   reviewRound: NonNegativeInt,
   /** Legacy persisted field; review rounds are unlimited. */
   reviewRoundLimit: NonNegativeInt,
-  /** Highest review round invalidated by a merge conflict or deploy failure; rounds <= this cannot be accepted. */
+  /** Highest review round invalidated by a merge conflict, deploy failure or failed release check; rounds <= this cannot be accepted. */
   reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** What the worker said it did when it last handed the work in. */
   submittedSummary: Schema.NullOr(Schema.String),
