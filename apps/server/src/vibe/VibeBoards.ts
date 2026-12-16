@@ -253,6 +253,7 @@ import * as Stream from "effect/Stream";
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { isChatReplySupersedeableUserInputRequestId } from "../agentMode/openUserInputRequests.ts";
 import { agentModeAnswersFrom } from "../agentMode/agentModeSettings.ts";
+import { AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS } from "../agentMode/autoAnswerSchedule.ts";
 import { agentModeAnswersForRequest } from "@t3tools/shared/agentMode";
 import { vibeQuestionDecision, vibeQuestionPrompts, vibeQuestionRole } from "./questionPolicy.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
@@ -658,7 +659,7 @@ export interface VibeBoardsShape {
     readonly item: VibeItemRecord;
     readonly kind: VibeNoteKind;
     readonly text: string;
-    /** A stable id for a note that must be written once, such as an automatic answer's record. */
+    /** A stable id for a note written once, such as an automatic answer's record; repeats are ignored. */
     readonly noteId?: VibeNoteId;
   }) => Effect.Effect<void, VibeError>;
 
@@ -3828,6 +3829,7 @@ export const make = Effect.gen(function* () {
     const answering = Option.isSome(retentionSettings)
       ? yield* agentModeAnswersFrom(retentionSettings.value)
       : false;
+    const nowMs = yield* Clock.currentTimeMillis;
     const reviewerThreads = new Map<string, ThreadId>(
       reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
     );
@@ -3872,8 +3874,14 @@ export const make = Effect.gen(function* () {
           if (request.requestId.length > VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH) continue;
           const { prompts, truncated } = vibeQuestionPrompts(request.payload);
           const decision = vibeQuestionDecision(request.payload);
+          // The countdown's own rule: an old card may have none (replayed
+          // history), so it reads as waiting on the owner rather than promising
+          // an answer that never comes. The panel shows a live countdown anyway.
           const auto =
-            answering && decision.kind === "answer" && shell.value.interactionMode === "agent";
+            answering &&
+            decision.kind === "answer" &&
+            shell.value.interactionMode === "agent" &&
+            nowMs - Date.parse(request.createdAt) <= AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS;
           questions.push({
             threadId,
             requestId: request.requestId,

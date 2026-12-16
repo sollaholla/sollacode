@@ -3,15 +3,20 @@
  * Agent mode, and the bounded copy of an open question the board shows.
  *
  * Agent mode's answerer has no model of its own: it picks the option the
- * asking agent marked "(Recommended)". For a Vibe role that is only safe when
- * the question stays inside the item's brief, so this gate fails closed. A
- * question goes to the owner unless every question in the card has a marked
- * recommendation and nothing in its text (headers, questions, option labels
- * and descriptions) touches the safety boundary: writes outside the checkout,
- * destructive or live-data changes, consequential external actions, secrets
- * and sign-ins, or the owner's own decisions and `[owner]` criteria. Anything
- * the patterns cannot read with confidence, such as an absolute path anywhere
- * in the text, is treated as outside the boundary.
+ * asking agent marked "(Recommended)", and it cannot read the item's brief.
+ * So the gate is an allowlist, and it fails closed. A card is answered only
+ * when all three hold:
+ *
+ * 1. Every question carries {@link VIBE_IN_BRIEF_MARKER} in its header or
+ *    text: the role asserts the brief and acceptance criteria already settle
+ *    it. Anything else (a product or scope choice the brief leaves open, say)
+ *    is the owner's, however it is worded.
+ * 2. Every question has a recommended option, so nothing is guessed.
+ * 3. Nothing in the card (headers, questions, option labels and descriptions)
+ *    names a location, data store or credential, or touches the rest of the
+ *    boundary: destructive changes, consequential external actions, or the
+ *    owner's own decisions and `[owner]` criteria. These words decline even a
+ *    marked card, because the marker is the asking agent's own claim.
  */
 import {
   isVibeAdvisorThreadId,
@@ -44,9 +49,13 @@ export function vibeQuestionRole(threadId: string): VibeQuestionRole | null {
 /** Text longer than this is not read for the boundary at all; it goes to the owner. */
 const POLICY_TEXT_MAX_LENGTH = 16_000;
 
+/** The role's claim that the brief settles a question; required on every question. */
+export const VIBE_IN_BRIEF_MARKER = "(In brief)";
+const IN_BRIEF = /\(in brief\)/u;
+
 type BoundaryReason = Exclude<
   VibeQuestionOwnerReason,
-  "auto-answer-off" | "no-recommendation" | "unsupported"
+  "auto-answer-off" | "no-recommendation" | "outside-brief" | "unsupported"
 >;
 
 /**
@@ -59,7 +68,7 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
   [
     "secrets",
     [
-      /\b(?:secrets?|credentials?|passwords?|passphrases?|passcodes?|api[ _-]?keys?|(?:access|auth|bearer|refresh)[ _-]?tokens?|tokens?|private keys?|ssh keys?|keychain|certificates?|env file|oauth|2fa|mfa|otp|one-time code|sign(?:ing)?[ -]?(?:in|on)|log(?:ging)?[ -]?in|login)\b/u,
+      /\b(?:secrets?|credentials?|passwords?|passphrases?|passcodes?|keys?|api[ _-]?keys?|(?:access|auth|bearer|refresh)[ _-]?tokens?|private[ _-]?keys?|ssh[ _-]?keys?|keychain|vaults?|tokens?|certificates?|certs?|env file|oauth|2fa|mfa|otp|one-time code|sign(?:ing)?[ -]?(?:in|on)|log(?:ging)?[ -]?in|login)\b/u,
       /(?:^|[\s"'`/\\])\.env\b/u,
     ],
   ],
@@ -76,7 +85,7 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
   [
     "destructive",
     [
-      /\b(?:delete|deletes|deleting|remove|removes|removing|wipe|wipes|wiping|purge|purges|purging|erase|erases|erasing|overwrite|overwrites|overwriting|truncate|truncating|discard|discarding|destroy|destroying)\b/u,
+      /\b(?:delete|deletes|deleting|remove|removes|removing|wipe|wipes|wiping|purge|purges|purging|erase|erases|erasing|overwrite|overwrites|overwriting|truncate|truncating|discard|discarding|destroy|destroying|clear|clears|clearing|replace|replaces|replacing|reset|resets|resetting)\b/u,
       /\bdrop(?:ping)? (?:the |a )?(?:table|database|db|schema|branch|stash)\b/u,
       /\brm -[a-z]*[rf]|\breset --hard\b|\bclean -[a-z]*f|\bforce[- ]?push|--force\b/u,
       /\buserdata\b|\bstate\.sqlite\b|\blive (?:data|database|db|install|installation|state|app)\b|\bproduction\b|\bprod (?:data|db|database)\b|\.solla-code\b/u,
@@ -96,6 +105,10 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
       /\b(?:outside|beyond) (?:of )?(?:the |this |its |my |your |our )?(?:assigned )?(?:worktree|checkout|repo|repository|workspace|project|sandbox)\b/u,
       /\b(?:another|different|separate|second|external|other) (?:drive|disk|volume|partition|folder|directory|location|path|machine|host|checkout|worktree)\b/u,
       /\bwrite (?:scope|access|permission)|\ballow-?list(?:ed)?\b|\bwhitelist(?:ed)?\b/u,
+      // Any place to put things is a location choice, wherever it is.
+      /\b(?:folders?|director(?:y|ies)|dirs?|caches?|cached|scratch|drives?|volumes?|disks?|partitions?|paths?|mounts?|locations?|box(?:es)?|machines?|servers?|hosts?|buckets?|shares?|storage)\b/u,
+      /\b(?:instead of|rather than|other than|in place of)\b[^.?!]*\b(?:checkout|worktree|repo|repository|workspace)\b/u,
+      /\b(?:shared|common|team(?:'s)?|global|system-wide)\b[^.?!]*\b(?:folder|director|cache|location|area|space|output|build)/u,
     ],
   ],
   [
@@ -195,6 +208,10 @@ export function vibeQuestionDecision(payload: unknown): VibeQuestionDecision {
   if (questions.some((question) => selectRecommendedOption(question.options) === null)) {
     return { kind: "owner", reason: "no-recommendation" };
   }
+  // Only what the role marks as settled by the brief; option text cannot carry the marker.
+  const inBrief = (question: ParsedQuestion) =>
+    IN_BRIEF.test(`${question.header}\n${question.question}`.normalize("NFKC").toLowerCase());
+  if (!questions.every(inBrief)) return { kind: "owner", reason: "outside-brief" };
   return { kind: "answer", requestId, answers: agentAnswer.answers };
 }
 

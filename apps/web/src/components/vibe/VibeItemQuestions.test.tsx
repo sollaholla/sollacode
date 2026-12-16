@@ -124,6 +124,34 @@ describe("VibeItemQuestionsSection", () => {
     expect(answerButton(container)?.disabled).toBe(true);
   });
 
+  it("reopens a sent answer whose card stays open, and resends it under its own command id", async () => {
+    vi.useFakeTimers();
+    try {
+      const container = await render(
+        <VibeItemQuestionsSection environmentId={environmentId} item={item([question()])} />,
+      );
+      const option = container.querySelector<HTMLInputElement>("input[type=radio]")!;
+      await act(async () => option.click());
+      await act(async () => answerButton(container)!.click());
+      expect(answerButton(container)?.textContent).toBe("Sent");
+      // The card is still on the board well after the answer went out.
+      await act(async () => {
+        vi.advanceTimersByTime(20_000);
+      });
+      expect(answerButton(container)?.textContent).toBe("Answer");
+      expect(container.querySelector("[role=alert]")?.textContent).toContain(
+        "has not taken that answer yet",
+      );
+      await act(async () => answerButton(container)!.click());
+      expect(fixture.respond).toHaveBeenCalledTimes(2);
+      // The first send shares the chat's command id; a resend must not be deduplicated away.
+      expect(fixture.respond.mock.calls[0]?.[0].input.commandId).toBeUndefined();
+      expect(fixture.respond.mock.calls[1]?.[0].input.commandId).toContain("vibe-board:1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends a typed answer instead of a choice", async () => {
     const container = await render(
       <VibeItemQuestionsSection environmentId={environmentId} item={item([question()])} />,

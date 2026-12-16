@@ -1,5 +1,12 @@
 import { USER_INPUT_RESPONSE_ID_PREFIX } from "@t3tools/shared/userMessagePresentation";
-import { CommandId, EventId, MessageId, ThreadId, RuntimeTaskId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ThreadId,
+  RuntimeTaskId,
+  type OrchestrationThreadActivity,
+} from "@t3tools/contracts";
 import {
   ACTION_APPROVAL_RESPONSE_MESSAGE_ID_PREFIX,
   isActionApprovalRequestId,
@@ -248,42 +255,46 @@ export function makeApprovalAndForkHandlers(
       event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
     ) {
       const { threadId, requestId, answers, createdAt } = event.payload;
-      const recordAutoAnswer = Effect.fn("ProviderCommandReactor.recordAutoAnswer")(function* () {
-        if (event.commandId !== `server:agent-mode-answer:${requestId}`) return;
-        const detail = Object.values(answers)
-          .flatMap((answer) => (Array.isArray(answer) ? answer : [answer]))
-          .filter(
-            (answer): answer is string => typeof answer === "string" && answer.trim().length > 0,
-          )
-          .join("\n")
-          .slice(0, 4_000);
-        if (!detail) return;
-        // The question it answered, so the record reads on its own (Vibe notes it on the item).
-        const asked = (yield* resolveThread(threadId))?.activities.findLast(
-          (activity) =>
-            activity.kind === "user-input.requested" &&
-            (activity.payload as { readonly requestId?: unknown } | null)?.requestId === requestId,
-        );
-        const question =
-          asked && typeof asked.payload === "object" && asked.payload !== null
-            ? userInputRequestText(asked.payload as Record<string, unknown>)?.slice(0, 4_000)
-            : undefined;
-        yield* orchestrationEngine.dispatch({
-          type: "thread.activity.append",
-          commandId: CommandId.make(`server:agent-mode-answer-recorded:${requestId}`),
-          threadId,
-          activity: {
-            id: EventId.make(`agent-mode-answer-recorded:${requestId}`),
-            tone: "info",
-            kind: "user-input.auto-answered",
-            summary: "Answered by Agent mode",
-            payload: { requestId, detail, ...(question ? { question } : {}) },
-            turnId: null,
+      /** `loaded` is the thread this handler already read; only the broker path reads it here. */
+      const recordAutoAnswer = Effect.fn("ProviderCommandReactor.recordAutoAnswer")(
+        function* (loaded?: { readonly activities: ReadonlyArray<OrchestrationThreadActivity> }) {
+          if (event.commandId !== `server:agent-mode-answer:${requestId}`) return;
+          const detail = Object.values(answers)
+            .flatMap((answer) => (Array.isArray(answer) ? answer : [answer]))
+            .filter(
+              (answer): answer is string => typeof answer === "string" && answer.trim().length > 0,
+            )
+            .join("\n")
+            .slice(0, 4_000);
+          if (!detail) return;
+          // The question it answered, so the record reads on its own (Vibe notes it on the item).
+          const asked = (loaded ?? (yield* resolveThread(threadId)))?.activities.findLast(
+            (activity) =>
+              activity.kind === "user-input.requested" &&
+              (activity.payload as { readonly requestId?: unknown } | null)?.requestId ===
+                requestId,
+          );
+          const question =
+            asked && typeof asked.payload === "object" && asked.payload !== null
+              ? userInputRequestText(asked.payload as Record<string, unknown>)?.slice(0, 4_000)
+              : undefined;
+          yield* orchestrationEngine.dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make(`server:agent-mode-answer-recorded:${requestId}`),
+            threadId,
+            activity: {
+              id: EventId.make(`agent-mode-answer-recorded:${requestId}`),
+              tone: "info",
+              kind: "user-input.auto-answered",
+              summary: "Answered by Agent mode",
+              payload: { requestId, detail, ...(question ? { question } : {}) },
+              turnId: null,
+              createdAt,
+            },
             createdAt,
-          },
-          createdAt,
-        });
-      });
+          });
+        },
+      );
       const brokerResolution = yield* actionApprovalBroker.resolve({
         threadId: event.payload.threadId,
         requestId: event.payload.requestId,
@@ -377,7 +388,7 @@ export function makeApprovalAndForkHandlers(
             },
             createdAt: event.payload.createdAt,
           });
-          yield* recordAutoAnswer();
+          yield* recordAutoAnswer(thread);
         }
 
         const proposal = findDurableActionApprovalProposal(
@@ -429,7 +440,7 @@ export function makeApprovalAndForkHandlers(
             },
             createdAt: event.payload.createdAt,
           });
-          yield* recordAutoAnswer();
+          yield* recordAutoAnswer(thread);
         }
 
         const questions = findDurableUserInputQuestions(thread.activities, event.payload.requestId);
@@ -602,7 +613,7 @@ export function makeApprovalAndForkHandlers(
           answers: event.payload.answers,
           createdAt: event.payload.createdAt,
         });
-        return yield* recordAutoAnswer();
+        return yield* recordAutoAnswer(thread);
       }
       const hasSession = thread.session && thread.session.status !== "stopped";
       if (!hasSession) {
@@ -614,7 +625,7 @@ export function makeApprovalAndForkHandlers(
           answers: event.payload.answers,
           createdAt: event.payload.createdAt,
         });
-        return yield* recordAutoAnswer();
+        return yield* recordAutoAnswer(thread);
       }
 
       const delivered = yield* providerService
@@ -663,7 +674,7 @@ export function makeApprovalAndForkHandlers(
             });
           }),
         );
-      if (delivered) yield* recordAutoAnswer();
+      if (delivered) yield* recordAutoAnswer(thread);
     },
   );
 

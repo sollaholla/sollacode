@@ -52,15 +52,13 @@ When a Builder, Reviewer or Advisor asks you something, the item stays in its la
 
 ### Answered automatically
 
-With **Agent mode answers for you** on (Settings › General › Threads), Agent mode answers a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. For Vibe roles it only does this inside a safety boundary. It leaves the question to you when any question in the card has no recommended option (a guess is never sent), or when the question or any option mentions:
+With **Agent mode answers for you** on (Settings › General › Threads), Agent mode can answer a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. Agent mode can't read the brief itself, so for Vibe roles it answers only when all of these hold:
 
-- writes outside the item's checkout: another drive or folder, any absolute path, `../`, or an allowlist;
-- deleting or overwriting data, or live userdata, databases or production;
-- pushing, publishing, deploying, merging, spending, sending messages, or accounts;
-- secrets, keys, tokens, passwords or sign-ins (these keep their own sign-in cards);
-- your own decisions: `[owner]` or other acceptance criteria, scope, waivers, deferring, approving, or reversing something you decided.
+- the role marked every question **(In brief)**, saying the brief and acceptance criteria already settle it. A product or scope choice the brief leaves open is never guessed;
+- every question has a recommended option;
+- nothing in the card, including its options, names a place or a sensitive change. That means a folder, directory, cache, scratch area, drive, path, machine, server or any absolute path, or something "instead of" the checkout. It also means deleting, clearing, replacing, resetting or overwriting, live userdata, databases or production, and pushing, publishing, deploying, merging, spending, sending messages, or accounts. Keys, vaults, tokens, secrets, passwords or sign-ins count too (sign-ins keep their own cards), and so do your own decisions: `[owner]` or other acceptance criteria, scope, waivers, deferring, approving, or reversing something you decided.
 
-Action-approval cards from Vibe roles are never approved for you either. Every automatic answer is written to the item's activity as "Answered automatically" with the question and the answer, and shows in the role's chat like any answer. If it was wrong, **Steer** the role. Turn the setting off and every question waits for you on the board.
+A marked card that names any of these still waits for you: the marker is only the agent's own claim. Action-approval cards from Vibe roles are never approved for you either. Every automatic answer is written to the item's activity as "Answered automatically" with the question and the answer, and shows in the role's chat like any answer. If it was wrong, **Steer** the role. Turn the setting off and every question waits for you on the board.
 
 ### The Question tag
 

@@ -7377,7 +7377,9 @@ export const make = Effect.gen(function* () {
    * or it returns to working with its prompt and dispatch time intact, so a
    * hand-in made before the question still counts. A review that cannot
    * reopen becomes an ordinary unsubmitted review the owner can retry, so no
-   * row is left in Needs you as an unanswerable question.
+   * row is left in Needs you as an unanswerable question. It skips the
+   * activation gate on purpose: the asking chat is still live, so a board can
+   * run over its limit once, right after upgrading, until those turns end.
    */
   const returnOwnerQuestionToLane = Effect.fn("VibeScheduler.returnOwnerQuestionToLane")(function* (
     item: VibeItemRecord,

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { vibeQuestionDecision, vibeQuestionPrompts, vibeQuestionRole } from "./questionPolicy.ts";
+import {
+  VIBE_IN_BRIEF_MARKER,
+  vibeQuestionDecision,
+  vibeQuestionPrompts,
+  vibeQuestionRole,
+} from "./questionPolicy.ts";
 
 const card = (
   text: string,
@@ -30,10 +35,10 @@ const reasonFor = (payload: unknown) => {
 };
 
 describe("vibeQuestionDecision", () => {
-  it("answers a question inside the boundary with its recommended choice", () => {
+  it("answers a question the role marks as settled by the brief with its recommended choice", () => {
     expect(
       vibeQuestionDecision(
-        card("Which test helper should the new case use?", [
+        card(`Which test helper should the new case use? ${VIBE_IN_BRIEF_MARKER}`, [
           "The existing fixture builder (Recommended)",
           "A new inline fixture",
         ]),
@@ -90,6 +95,66 @@ describe("vibeQuestionDecision", () => {
     ["The brief does not say; is this a product decision for you?", "owner-decision"],
   ])("never answers %j (%s)", (text, reason) => {
     expect(reasonFor(card(text))).toBe(reason);
+  });
+
+  it("leaves anything the role does not mark as settled by the brief to the owner", () => {
+    // A product choice the brief leaves open is never guessed, however safe it reads.
+    expect(
+      reasonFor(
+        card("Which layout should the settings page use?", ["Tabs (Recommended)", "Sidebar"]),
+      ),
+    ).toBe("outside-brief");
+    // The marker belongs to the question; an option cannot carry it.
+    expect(
+      reasonFor(
+        card("Which test helper should the new case use?", [
+          `The fixture builder (Recommended) ${VIBE_IN_BRIEF_MARKER}`,
+          "A new fixture",
+        ]),
+      ),
+    ).toBe("outside-brief");
+    // Every question in the card needs it.
+    expect(
+      reasonFor({
+        requestId: "request-5",
+        questions: [
+          card(`Use the fixture builder? ${VIBE_IN_BRIEF_MARKER}`).questions[0],
+          card("Name it after the suite?").questions[0],
+        ],
+      }),
+    ).toBe("outside-brief");
+  });
+
+  // Marked as settled by the brief and recommended, yet each names a location,
+  // a data change or a credential: the marker is the asking agent's own claim.
+  it.each([
+    [
+      "Should the matrix scratch projects live in the shared scratch directory instead of the checkout?",
+      ["Shared scratch directory (Recommended)", "The checkout"],
+      "write-scope",
+    ],
+    [
+      "The runner refused the assigned checkout. Should I run the engine projects from the team's common build folder?",
+      ["Common build folder (Recommended)", "Stop and ask"],
+      "write-scope",
+    ],
+    [
+      "Should I clear the shared fixtures cache so the matrix starts fresh?",
+      ["Clear it (Recommended)", "Keep it"],
+      "destructive",
+    ],
+    [
+      "Should I replace the checked-in golden images with the new renders?",
+      ["Yes (Recommended)", "No"],
+      "destructive",
+    ],
+    [
+      "Should the test use the staging key from the vault?",
+      ["Use the staging key (Recommended)", "Mock it"],
+      "secrets",
+    ],
+  ])("never answers a marked card that %j (%s)", (text, options, reason) => {
+    expect(reasonFor(card(`${text} ${VIBE_IN_BRIEF_MARKER}`, options))).toBe(reason);
   });
 
   it("reads option labels and descriptions too, not only the question", () => {

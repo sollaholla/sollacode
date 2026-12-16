@@ -669,11 +669,13 @@ export type VibeQuestionRole = typeof VibeQuestionRole.Type;
 /**
  * Why a role's question waits for the owner instead of being answered
  * automatically. `auto-answer-off`: the Agent-mode answers setting is off.
+ * `outside-brief`: the role did not mark it as settled by the brief.
  * The rest are the safety boundary's categories.
  */
 export const VibeQuestionOwnerReason = Schema.Literals([
   "auto-answer-off",
   "no-recommendation",
+  "outside-brief",
   "write-scope",
   "destructive",
   "external-action",

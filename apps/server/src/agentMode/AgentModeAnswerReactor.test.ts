@@ -504,7 +504,7 @@ it.effect(
           yield* vibeAsk(
             threadId,
             `safe-${threadId}`,
-            "Which test helper should the new case use?",
+            "Which test helper should the new case use? (In brief)",
             ["The existing fixture builder (Recommended)", "A new inline fixture"],
           ),
         );
@@ -601,7 +601,7 @@ it.effect(
         );
       // Calls ring the owner for what only they can answer.
       expect(yield* rings(otherDriveQuestion)).toBe(false);
-      expect(yield* rings("Use the existing fixture builder?")).toBe(true);
+      expect(yield* rings("Use the existing fixture builder? (In brief)")).toBe(true);
     }).pipe(Effect.scoped),
 );
 
@@ -610,7 +610,7 @@ it.effect("leaves a safe Vibe question to the owner while Agent mode answers are
     const world = yield* harness({ answersOn: false });
     yield* world.setMode(vibeWorker, "agent");
     yield* world.askEvent(
-      yield* vibeAsk(vibeWorker, "safe-off", "Use the existing fixture builder?", [
+      yield* vibeAsk(vibeWorker, "safe-off", "Use the existing fixture builder? (In brief)", [
         "Yes (Recommended)",
         "No",
       ]),

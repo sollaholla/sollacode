@@ -11,13 +11,14 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   ApprovalRequestId,
+  CommandId,
   type EnvironmentId,
   type VibeItem,
   type VibeItemQuestion,
   type VibeQuestionOwnerReason,
 } from "@t3tools/contracts";
 import { MessageCircleQuestionIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import {
@@ -40,9 +41,17 @@ import { VIBE_CARD_TAG_PILL_CLASS } from "./vibeCardControls";
 
 const ROLE_LABELS = { builder: "Builder", reviewer: "Reviewer", advisor: "Advisor" } as const;
 
+/**
+ * How long a sent answer may leave its card open before the form reopens. The
+ * card normally leaves with the next board push; one still here after this was
+ * not taken (the provider refused it, say).
+ */
+const SENT_ANSWER_GRACE_MS = 20_000;
+
 const OWNER_REASON_LABELS: Record<VibeQuestionOwnerReason, string> = {
   "auto-answer-off": "Agent mode answers are off",
   "no-recommendation": "No recommended answer to pick",
+  "outside-brief": "Not settled by the item's brief",
   "write-scope": "Writes outside the item's checkout",
   destructive: "Deletes or overwrites data",
   "external-action": "An external or consequential action",
@@ -131,6 +140,17 @@ function VibeItemQuestionCard({
   const [status, setStatus] = useState<"idle" | "sending" | "sent">("idle");
   const sending = status !== "idle";
   const [error, setError] = useState<string | null>(null);
+  // The first answer uses the chat's command id, so both places deduplicate;
+  // a resend needs its own, or the engine would treat it as the same command.
+  const attemptRef = useRef(0);
+  useEffect(() => {
+    if (status !== "sent") return;
+    const timer = window.setTimeout(() => {
+      setStatus("idle");
+      setError(`The ${role} has not taken that answer yet. Send it again, or answer in its chat.`);
+    }, SENT_ANSWER_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [role, status]);
   const canAnswer = !question.answerInChat && question.questions.length > 0;
   const autoAnswer = useAgentModeAutoAnswer(environmentId, question.requestId);
   // Agent mode's countdown waits while the owner is reading or answering here.
@@ -141,17 +161,27 @@ function VibeItemQuestionCard({
     counting: autoAnswer !== null && !sending,
   });
   const answers = canAnswer ? buildPendingUserInputAnswers(question.questions, drafts) : null;
+  // A live countdown is the ground truth; the board's label covers the moment before it arrives.
+  const waitsOnOwner = autoAnswer === null && question.waitingOn === "owner";
 
   const submit = async () => {
     if (answers === null || sending) return;
     setStatus("sending");
     setError(null);
+    const attempt = attemptRef.current++;
     const result = await respond({
       environmentId,
       input: {
         threadId: question.threadId,
         requestId: ApprovalRequestId.make(question.requestId),
         answers,
+        ...(attempt > 0
+          ? {
+              commandId: CommandId.make(
+                `thread.user-input.respond:vibe-board:${attempt}:${JSON.stringify([question.threadId, question.requestId])}`,
+              ),
+            }
+          : {}),
       },
     });
     if (result._tag === "Success") {
@@ -168,9 +198,7 @@ function VibeItemQuestionCard({
     <div
       className={cn(
         "flex flex-col gap-2.5 rounded-lg border px-3 py-2.5 text-sm",
-        question.waitingOn === "owner"
-          ? "border-amber-500/30 bg-amber-500/6"
-          : "border-border bg-muted/30",
+        waitsOnOwner ? "border-amber-500/30 bg-amber-500/6" : "border-border bg-muted/30",
       )}
       {...hold.cardProps}
     >
@@ -178,15 +206,13 @@ function VibeItemQuestionCard({
         <MessageCircleQuestionIcon
           className={cn(
             "size-4 shrink-0",
-            question.waitingOn === "owner"
-              ? "text-amber-700 dark:text-amber-300"
-              : "text-muted-foreground",
+            waitsOnOwner ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground",
           )}
           aria-hidden="true"
         />
         <h3 className="font-medium text-foreground">The {role} asked</h3>
         <span className="text-xs text-muted-foreground">
-          {question.waitingOn === "owner"
+          {waitsOnOwner
             ? `Waiting on you · ${OWNER_REASON_LABELS[question.ownerReason ?? "unsupported"]}`
             : "Agent mode will answer this"}
         </span>
