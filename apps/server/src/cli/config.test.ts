@@ -715,6 +715,20 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("layerTest refuses the process cwd as a base dir before touching disk", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(Layer.build(layerTest(process.cwd(), process.cwd())));
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        const defect = Cause.findDefect(exit.cause);
+        assert.isTrue(Result.isSuccess(defect));
+        if (Result.isSuccess(defect)) {
+          assert.include(String(defect.success), "is the process cwd");
+        }
+      }
+    }),
+  );
+
   it.effect("treats an empty or blank base dir as unset, not as the cwd", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;

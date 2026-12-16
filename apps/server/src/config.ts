@@ -167,7 +167,7 @@ export class ServerBaseDirIsRepositoryError extends Schema.TaggedErrorClass<Serv
   { baseDir: Schema.String },
 ) {
   override get message(): string {
-    return `Refusing to use ${this.baseDir} as the Solla Code data directory: it is the root of a git checkout. Point T3CODE_HOME or --base-dir at a directory outside the repository (or a gitignored subdirectory such as .t3).`;
+    return `Refusing to use ${this.baseDir} as the Solla Code data directory: it is the root of a git checkout. Point T3CODE_HOME, --base-dir or the dev runner's --home-dir at a directory outside the repository (or a gitignored subdirectory such as .t3).`;
   }
 }
 
@@ -220,6 +220,20 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
 ) {
   const devUrl = undefined;
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // The process cwd is whatever directory the test runner started in: the
+  // repository root or a package root. Never scaffold a home there, even when
+  // it holds no `.git` (`vp run --filter t3 test` runs from apps/server).
+  if (
+    typeof baseDirOrPrefix === "string" &&
+    path.resolve(baseDirOrPrefix) === path.resolve(process.cwd())
+  ) {
+    return yield* Effect.die(
+      new Error(
+        `ServerConfig.layerTest: base dir ${baseDirOrPrefix} is the process cwd; pass { prefix } for a scoped temp directory.`,
+      ),
+    );
+  }
   const baseDir =
     typeof baseDirOrPrefix === "string"
       ? baseDirOrPrefix
