@@ -29,6 +29,7 @@ import {
   type ProviderInstanceId,
   type ProviderRuntimeEvent,
   type ProviderUserInputAnswers,
+  type RuntimeMode,
   type TurnId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -59,7 +60,8 @@ import {
   type SharedBackendSessionHostFactory,
 } from "./types.ts";
 
-const DEFAULT_PROMPT_TIMEOUT = Duration.minutes(30);
+/** How long a dispatch may go without any event from the provider before it is restarted. */
+const DEFAULT_INACTIVITY_TIMEOUT = Duration.minutes(15);
 
 /**
  * Each provider's own sub-agent tool names. The pool's rules forbid them, the
@@ -84,6 +86,8 @@ export function sharedBackendSubagentToolsFor(
   return SUBAGENT_TOOLS_BY_DRIVER[driverKind] ?? [];
 }
 
+const FULL_ACCESS_ONLY: ReadonlySet<RuntimeMode> = new Set<RuntimeMode>(["full-access"]);
+
 /** Answer given to a provider question on a pool session, where no person can reply. */
 export const SHARED_BACKEND_UNANSWERABLE_QUESTION =
   "Nobody can answer questions inside a Shared Backend pool. Decide from the thread's own instructions, or say what you need from the person in that thread's mux_complete_thread response.";
@@ -104,7 +108,8 @@ export interface AdapterSharedBackendHostOptions {
   readonly removeShellBridge?:
     | ((config: McpProviderSession.McpProviderSessionConfig) => Effect.Effect<void>)
     | undefined;
-  readonly promptTimeout?: Duration.Input | undefined;
+  /** A dispatch with no provider event for this long is interrupted as retryable. */
+  readonly inactivityTimeout?: Duration.Input | undefined;
 }
 
 interface InFlightPrompt {
@@ -112,6 +117,8 @@ interface InFlightPrompt {
     { readonly stopReason: string; readonly assistantText: string },
     SharedBackendHostError
   >;
+  /** Signalled by every host-thread event, so a busy dispatch never times out. */
+  readonly activity: Queue.Queue<void>;
   turnId: TurnId | undefined;
   assistantText: string;
   lastRuntimeError: string | undefined;
@@ -147,47 +154,72 @@ function answersFor(
   );
 }
 
-/** Usage counters accumulated across a host session's turns. */
+/**
+ * Usage counters accumulated across a host session's turns.
+ *
+ * The pool hands a token delta to each chat when it completes, which happens
+ * mid-turn, so per-request readings (`last*Tokens` on a usage update) count as
+ * soon as they arrive. A turn's own total replaces them when the turn ends, so
+ * providers that only report usage then still add up exactly.
+ */
 function makeUsageAccumulator() {
   let contextTokens: number | null = null;
   let contextLimitTokens: number | null = null;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cachedReadTokens = 0;
-  let cachedWriteTokens = 0;
-  let thoughtTokens = 0;
+  const settled = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0, thought: 0 };
+  const turn = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0, thought: 0 };
   const snapshot = (): SharedBackendHostUsage => {
+    const inputTokens = settled.input + turn.input;
+    const cachedReadTokens = settled.cachedRead + turn.cachedRead;
     const denominator = inputTokens + cachedReadTokens;
     return {
       contextTokens,
       contextLimitTokens,
       inputTokens,
-      outputTokens,
+      outputTokens: settled.output + turn.output,
       cachedReadTokens,
-      cachedWriteTokens,
-      thoughtTokens,
+      cachedWriteTokens: settled.cachedWrite + turn.cachedWrite,
+      thoughtTokens: settled.thought + turn.thought,
       cacheHitRate: denominator > 0 ? cachedReadTokens / denominator : null,
     };
+  };
+  const resetTurn = () => {
+    turn.input = 0;
+    turn.output = 0;
+    turn.cachedRead = 0;
+    turn.cachedWrite = 0;
+    turn.thought = 0;
   };
   return {
     snapshot,
     /** Returns true when the event changed the counters. */
     apply(event: ProviderRuntimeEvent): boolean {
       if (event.type === "thread.token-usage.updated") {
-        contextTokens = event.payload.usage.usedTokens;
-        if (event.payload.usage.maxTokens !== undefined) {
-          contextLimitTokens = event.payload.usage.maxTokens;
-        }
+        const reading = event.payload.usage;
+        contextTokens = reading.usedTokens;
+        if (reading.maxTokens !== undefined) contextLimitTokens = reading.maxTokens;
+        turn.input += reading.lastInputTokens ?? 0;
+        turn.cachedRead += reading.lastCachedInputTokens ?? 0;
+        turn.output += reading.lastOutputTokens ?? 0;
+        turn.thought += reading.lastReasoningOutputTokens ?? 0;
         return true;
       }
       if (event.type === "turn.completed" && event.payload.turnUsage !== undefined) {
         const usage = event.payload.turnUsage;
-        inputTokens += usage.inputTokens;
-        outputTokens += usage.outputTokens;
-        cachedReadTokens += usage.cachedInputTokens;
-        cachedWriteTokens += usage.cacheWriteTokens;
-        thoughtTokens += usage.reasoningTokens ?? 0;
+        settled.input += Math.max(usage.inputTokens, turn.input);
+        settled.output += Math.max(usage.outputTokens, turn.output);
+        settled.cachedRead += Math.max(usage.cachedInputTokens, turn.cachedRead);
+        settled.cachedWrite += Math.max(usage.cacheWriteTokens, turn.cachedWrite);
+        settled.thought += Math.max(usage.reasoningTokens ?? 0, turn.thought);
+        resetTurn();
         return true;
+      }
+      if (event.type === "turn.completed") {
+        settled.input += turn.input;
+        settled.output += turn.output;
+        settled.cachedRead += turn.cachedRead;
+        settled.cachedWrite += turn.cachedWrite;
+        settled.thought += turn.thought;
+        resetTurn();
       }
       return false;
     },
@@ -208,7 +240,7 @@ function toolNameOf(event: ProviderRuntimeEvent): string | undefined {
 export function makeAdapterSharedBackendHostFactory(
   options: AdapterSharedBackendHostOptions,
 ): SharedBackendSessionHostFactory {
-  const promptTimeout = options.promptTimeout ?? DEFAULT_PROMPT_TIMEOUT;
+  const inactivityTimeout = options.inactivityTimeout ?? DEFAULT_INACTIVITY_TIMEOUT;
   const subagentTools = sharedBackendSubagentToolsFor(options.driverKind);
   const forbiddenNames = new Set(subagentTools);
   const isForbiddenTool = (name: string | undefined) =>
@@ -246,7 +278,6 @@ export function makeAdapterSharedBackendHostFactory(
     const nativeHostTools = adapter.capabilities.nativeHostTools === true;
     let inFlight: InFlightPrompt | undefined;
     let closed = false;
-    let rulesDelivered = sessionAgentDelivery !== undefined;
     let shellInstructions: string | undefined;
     const mcpConfig: McpProviderSession.McpProviderSessionConfig = {
       ...input.mcpCredential,
@@ -278,6 +309,7 @@ export function makeAdapterSharedBackendHostFactory(
           yield* input.onUsage?.(usage.snapshot()) ?? Effect.void;
         }
         const current = inFlight;
+        if (current !== undefined) Queue.offerUnsafe(current.activity, undefined);
         const ownTurn =
           current !== undefined &&
           (current.turnId === undefined ||
@@ -390,12 +422,11 @@ export function makeAdapterSharedBackendHostFactory(
 
     const close: Effect.Effect<void> = Effect.uninterruptible(
       Effect.gen(function* () {
-        const wasClosed = closed;
         closed = true;
         settle(Exit.fail(hostError("Shared Backend host closed.", true, "SESSION_CLOSED")));
-        if (!wasClosed) {
-          yield* adapter.stopSession(threadId).pipe(Effect.ignore);
-        }
+        // Stopped even after an exit: a rebuilt instance or a crash can leave
+        // the old session registered with its adapter.
+        yield* adapter.stopSession(threadId).pipe(Effect.ignore);
         yield* Scope.close(hostScope, Exit.void);
         yield* cleanupRegistrations;
         if (shellInstructions !== undefined) {
@@ -501,12 +532,16 @@ export function makeAdapterSharedBackendHostFactory(
       >();
       const prompt: InFlightPrompt = {
         deferred,
+        activity: yield* Queue.sliding<void>(1),
         turnId: undefined,
         assistantText: "",
         lastRuntimeError: undefined,
       };
       inFlight = prompt;
-      const withRules = rulesDelivered ? text : `${input.systemPromptAppend}\n\n${text}`;
+      // Without session instructions the rules ride on every dispatch, so a
+      // provider's own compaction can never drop them.
+      const withRules =
+        sessionAgentDelivery !== undefined ? text : `${input.systemPromptAppend}\n\n${text}`;
       const providerInput =
         shellInstructions !== undefined ? `${withRules}\n\n${shellInstructions}` : withRules;
       const started = yield* adapter
@@ -524,24 +559,31 @@ export function makeAdapterSharedBackendHostFactory(
             }),
           ),
         );
-      rulesDelivered = true;
       if (prompt.turnId === undefined) prompt.turnId = started.turnId;
 
-      const result = yield* Deferred.await(deferred).pipe(
+      const awaitResult: Effect.Effect<
+        { readonly stopReason: string; readonly assistantText: string },
+        SharedBackendHostError
+      > = Effect.raceFirst(
+        Deferred.await(deferred).pipe(Effect.map((value) => ({ done: true as const, value }))),
+        Queue.take(prompt.activity).pipe(Effect.as({ done: false as const })),
+      ).pipe(
         Effect.timeoutOrElse({
-          duration: promptTimeout,
+          duration: inactivityTimeout,
           orElse: () =>
             Effect.gen(function* () {
               if (inFlight === prompt) inFlight = undefined;
               yield* adapter.interruptTurn(threadId, started.turnId).pipe(Effect.ignore);
               return yield* hostError(
-                "The Shared Backend dispatch timed out.",
+                "The Shared Backend dispatch stopped making progress.",
                 true,
                 "PROMPT_TIMEOUT",
               );
             }),
         }),
+        Effect.flatMap((outcome) => (outcome.done ? Effect.succeed(outcome.value) : awaitResult)),
       );
+      const result = yield* awaitResult;
       return { ...result, usage: usage.snapshot() };
     });
 
@@ -571,6 +613,9 @@ export function makeAdapterSharedBackendHostFactory(
   return {
     driverKind: options.driverKind,
     forbiddenSubagentTools: subagentTools,
+    // A provider's own sandbox in Auto is scoped to the session's folder (the
+    // project root), while a pool works across thread worktrees outside it.
+    supportedRuntimeModes: FULL_ACCESS_ONLY,
     start,
   };
 }

@@ -8,7 +8,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpBody, HttpClient, HttpRouter } from "effect/unstable/http";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -18,6 +20,8 @@ import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import { SharedBackendServiceLive } from "../Layers/SharedBackendService.ts";
+import type { ProviderInstance } from "../ProviderDriver.ts";
+import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import { SharedBackendMuxBrokerLive } from "../sharedBackend/SharedBackendMuxBroker.ts";
 import {
   makeSharedBackendPoolManagerLive,
@@ -107,14 +111,31 @@ export function callPoolMcpTool<T>(
   }).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie);
 }
 
+/** A provider instance registry holding exactly `instances`. */
+export function makeProviderInstanceRegistryStub(instances: ReadonlyArray<ProviderInstance>) {
+  return Layer.effect(
+    ProviderInstanceRegistry,
+    Effect.gen(function* () {
+      const changes = yield* PubSub.unbounded<void>();
+      return ProviderInstanceRegistry.of({
+        getInstance: (id) =>
+          Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+        listInstances: Effect.succeed(instances),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.fromPubSub(changes),
+        subscribeChanges: PubSub.subscribe(changes),
+      });
+    }),
+  );
+}
+
 /**
  * Pool manager, Shared Backend service and the mux MCP endpoint on a test HTTP
- * server. `extraLayer` supplies services the manager reads optionally, such as
- * a provider instance registry.
+ * server, with a provider instance registry holding `instances`.
  */
-export function makeSharedBackendPoolTestLayer<ROut = never>(input: {
+export function makeSharedBackendPoolTestLayer(input: {
   readonly poolManagerOptions?: SharedBackendPoolManagerOptions;
-  readonly extraLayer?: Layer.Layer<ROut>;
+  readonly instances?: ReadonlyArray<ProviderInstance>;
   readonly environmentId?: EnvironmentId;
 }) {
   const environmentId = input.environmentId ?? EnvironmentId.make("env-shared-pool-test");
@@ -134,8 +155,10 @@ export function makeSharedBackendPoolTestLayer<ROut = never>(input: {
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(configLayer),
   );
-  const managerDependencies =
-    input.extraLayer === undefined ? settingsLayer : Layer.merge(settingsLayer, input.extraLayer);
+  const managerDependencies = Layer.merge(
+    settingsLayer,
+    makeProviderInstanceRegistryStub(input.instances ?? []),
+  );
   const poolManagerLayer = makeSharedBackendPoolManagerLive(input.poolManagerOptions).pipe(
     Layer.provideMerge(SharedBackendMuxBrokerLive),
     Layer.provideMerge(managerDependencies),

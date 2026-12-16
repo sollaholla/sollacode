@@ -43,9 +43,16 @@ import type {
 export interface SharedBackendEligibilityPolicy {
   /** Ordinary main project chats and follow-ups. */
   readonly allowMainChats: boolean;
-  /** Interactive side chats forked from regular chats. */
+  /**
+   * Interactive side chats forked from regular chats. Off by default: a side
+   * chat coordinates with its parent through `thread_collaboration`, which a
+   * pooled turn does not hold.
+   */
   readonly allowSideChats: boolean;
-  /** Delegated project/worker chats (non-isolated). */
+  /**
+   * Delegated worker chats (non-isolated). Off by default: they report back
+   * through Solla's collaboration tools.
+   */
   readonly allowDelegatedChats: boolean;
   /**
    * Vibe board worker chats (separated into the `background` lane). Off by
@@ -73,8 +80,8 @@ export interface SharedBackendEligibilityPolicy {
 
 export const DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY: SharedBackendEligibilityPolicy = {
   allowMainChats: true,
-  allowSideChats: true,
-  allowDelegatedChats: true,
+  allowSideChats: false,
+  allowDelegatedChats: false,
   allowVibeWorkers: false,
   allowVmAgents: false,
   allowedRuntimeModes: new Set<RuntimeMode>(["full-access", "auto"]),

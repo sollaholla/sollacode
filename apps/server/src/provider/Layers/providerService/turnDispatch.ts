@@ -265,20 +265,10 @@ export function makeProviderTurnDispatch(
                     currentMessageId: input.messageId,
                     currentPrompt: input.input,
                   });
-                  // The pool session holds no per-chat instructions, so a
-                  // side chat's standing context rides on its own message.
-                  const sharedPrompt =
-                    SessionAgentContext.withSessionAgentContextForRoute(input.input, {
-                      threadId: input.threadId,
-                      context: sessionContext,
-                      delivery: undefined,
-                      vmAgentIdentity,
-                      includeBrowserPolicy: false,
-                    }) ?? "";
                   const submitted = yield* sharedBackendPoolManager
                     .submitTurn({
                       ...sharedRoute.routingInput,
-                      prompt: sharedPrompt,
+                      prompt: input.input ?? "",
                       ...(previousMessages.length > 0 ? { previousMessages } : {}),
                       ...(input.messageId !== undefined ? { messageId: input.messageId } : {}),
                     })

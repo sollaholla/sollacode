@@ -1239,7 +1239,11 @@ describe("SharedBackendPoolManager end-to-end lifecycle", () => {
           Layer.provideMerge(AnalyticsService.layerTest),
           Layer.provideMerge(ProviderEventLoggers.layer),
           Layer.provideMerge(ResourceAttribution.layer),
-          Layer.provideMerge(makeIntegrationLayer(sharedHostFactory)),
+          Layer.provideMerge(
+            makeIntegrationLayer(sharedHostFactory, {
+              policy: { ...DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY, allowSideChats: true },
+            }),
+          ),
         );
 
         yield* Effect.gen(function* () {

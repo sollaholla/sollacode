@@ -28,7 +28,6 @@ import * as ServerSettingsModule from "../../serverSettings.ts";
 import type { ProviderAdapterError } from "../Errors.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import type { ProviderAdapterShape } from "../Services/ProviderAdapter.ts";
-import { ProviderInstanceRegistry } from "../Services/ProviderInstanceRegistry.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
 import {
   callPoolMcpTool,
@@ -322,14 +321,16 @@ describe("AdapterSharedBackendHost", () => {
         expect(first.assistantText).toBe("all threads done");
         yield* host.sendPrompt("dispatch two");
 
-        // Providers without session instructions get the rules on the first
-        // prompt only; providers without native MCP get the shell client each time.
+        // Providers without session instructions get the rules, and providers
+        // without native MCP the shell client, on every dispatch.
         const firstInput = fake.sent[0]?.input ?? "";
         const secondInput = fake.sent[1]?.input ?? "";
         expect(firstInput.startsWith("POOL RULES")).toBe(
           testCase.sessionAgentContext === undefined,
         );
-        expect(secondInput.startsWith("dispatch two")).toBe(true);
+        expect(secondInput.startsWith("POOL RULES")).toBe(
+          testCase.sessionAgentContext === undefined,
+        );
         for (const input of [firstInput, secondInput]) {
           expect(input.includes(SHELL_INSTRUCTIONS)).toBe(!testCase.nativeHostTools);
         }
@@ -576,39 +577,25 @@ function poolAgentTurn(gate: Ref.Ref<Deferred.Deferred<void> | null>, seen: Map<
       }>(endpoint, "mux_list_active_threads", {});
       for (const thread of listed.activeThreads) {
         seen.set(thread.threadId, thread.workingDirectory);
+        // One model request per thread, reported as it happens.
+        yield* emit(
+          event(input.threadId, turnId, "thread.token-usage.updated", {
+            usage: {
+              usedTokens: 20_000,
+              maxTokens: 400_000,
+              lastInputTokens: 200,
+              lastCachedInputTokens: 600,
+              lastOutputTokens: 50,
+            },
+          }),
+        );
         yield* callPoolMcpTool(endpoint, "mux_complete_thread", {
           threadId: thread.threadId,
           response: `Completed ${thread.threadId} in ${thread.workingDirectory}`,
         });
       }
-      yield* emit(
-        event(input.threadId, turnId, "turn.completed", {
-          state: "completed",
-          turnUsage: {
-            inputTokens: 500,
-            cachedInputTokens: 1_500,
-            cacheWriteTokens: 0,
-            outputTokens: 100,
-          },
-        }),
-      );
+      yield* emit(event(input.threadId, turnId, "turn.completed", { state: "completed" }));
     });
-}
-
-function makeRegistryLayer(instance: ProviderInstance) {
-  return Layer.effect(
-    ProviderInstanceRegistry,
-    Effect.gen(function* () {
-      const changes = yield* PubSub.unbounded<void>();
-      return ProviderInstanceRegistry.of({
-        getInstance: (id) => Effect.succeed(id === instance.instanceId ? instance : undefined),
-        listInstances: Effect.succeed([instance]),
-        listUnavailable: Effect.succeed([]),
-        streamChanges: Stream.fromPubSub(changes),
-        subscribeChanges: PubSub.subscribe(changes),
-      });
-    }),
-  );
 }
 
 describe("Shared Backend pools on adapter-backed providers", () => {
@@ -641,6 +628,42 @@ describe("Shared Backend pools on adapter-backed providers", () => {
             yield* settings.updateSettings({
               chatMode: "shared-backend",
               sharedBackend: { maxActiveThreads: 1 },
+            });
+            const poolEvents: ProviderRuntimeEvent[] = [];
+            const firstTwoCompleted = yield* Deferred.make<void>();
+            yield* Stream.runForEach(poolManager.streamEvents, (poolEvent) =>
+              Effect.gen(function* () {
+                poolEvents.push(poolEvent);
+                const completed = poolEvents.filter((e) => e.type === "turn.completed");
+                if (completed.length >= 2) {
+                  yield* Deferred.succeed(firstTwoCompleted, undefined);
+                }
+              }),
+            ).pipe(Effect.forkScoped);
+            yield* Effect.yieldNow;
+
+            // A provider instance that is missing or in Auto mode stays dedicated.
+            const route = (overrides: { instanceId?: ProviderInstanceId; auto?: boolean }) =>
+              poolManager.evaluateRoute({
+                threadId: ThreadId.make("thread-route"),
+                instanceId: overrides.instanceId ?? instanceId,
+                driverKind,
+                runtimeMode: overrides.auto ? "auto" : "full-access",
+                interactionMode: "default",
+                modelSelection,
+                projectId: PROJECT,
+                projectWorkspaceRoot: "/Users/me/acme",
+                worktreePath: null,
+                branch: null,
+                workingDirectory: "/Users/me/acme",
+              });
+            expect((yield* route({})).decision.eligible).toBe(true);
+            expect(
+              (yield* route({ instanceId: ProviderInstanceId.make("removed-login") })).decision,
+            ).toMatchObject({ eligible: false, reason: "provider_unsupported" });
+            expect((yield* route({ auto: true })).decision).toMatchObject({
+              eligible: false,
+              reason: "runtime_mode_isolated",
             });
 
             const submit = (threadId: string, worktree: string) =>
@@ -685,6 +708,17 @@ describe("Shared Backend pools on adapter-backed providers", () => {
               status: "completed",
               response: `Completed thread-beta in ${WORKTREES.beta}`,
             });
+            // Each chat is charged for its own request as it completes.
+            yield* Deferred.await(firstTwoCompleted);
+            for (const threadId of ["thread-alpha", "thread-beta"]) {
+              const completed = poolEvents.find(
+                (poolEvent) =>
+                  poolEvent.threadId === threadId && poolEvent.type === "turn.completed",
+              );
+              expect(
+                completed?.type === "turn.completed" ? completed.payload.turnUsage : undefined,
+              ).toMatchObject({ inputTokens: 200, cachedInputTokens: 600, outputTokens: 50 });
+            }
             expect(Object.fromEntries(seen)).toEqual({
               "thread-alpha": WORKTREES.alpha,
               "thread-beta": WORKTREES.beta,
@@ -717,11 +751,7 @@ describe("Shared Backend pools on adapter-backed providers", () => {
             expect(McpProviderSession.readMcpProviderSession(hostThreadId)).toBeUndefined();
           }).pipe(
             Effect.scoped,
-            Effect.provide(
-              makeSharedBackendPoolTestLayer({
-                extraLayer: makeRegistryLayer(fake.instance),
-              }),
-            ),
+            Effect.provide(makeSharedBackendPoolTestLayer({ instances: [fake.instance] })),
           );
         });
       },

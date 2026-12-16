@@ -258,6 +258,11 @@ export interface SharedBackendSessionHostFactory {
   readonly driverKind: ProviderDriverKind;
   /** The provider's own sub-agent tool names, named in the pool's rules. */
   readonly forbiddenSubagentTools?: ReadonlyArray<string> | undefined;
+  /**
+   * Runtime modes this host can serve, when narrower than the eligibility
+   * policy. Other turns stay on dedicated sessions (`runtime_mode_isolated`).
+   */
+  readonly supportedRuntimeModes?: ReadonlySet<RuntimeMode> | undefined;
   readonly start: (
     input: SharedBackendHostStartInput,
   ) => Effect.Effect<SharedBackendSessionHost, SharedBackendHostError>;

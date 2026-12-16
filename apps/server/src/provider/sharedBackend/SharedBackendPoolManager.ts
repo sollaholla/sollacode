@@ -269,10 +269,7 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
       );
     }
   }
-  const instanceRegistryOpt =
-    pinnedHostFactories === undefined
-      ? yield* Effect.serviceOption(ProviderInstanceRegistry)
-      : Option.none();
+  const instanceRegistry = yield* ProviderInstanceRegistry;
   const hostPlatform = yield* HostProcessPlatform;
   const adapterHostFactories = new Map<ProviderInstanceId, SharedBackendSessionHostFactory>();
 
@@ -318,13 +315,12 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
     driverKind: ProviderDriverKind,
   ) {
     if (pinnedHostFactories !== undefined) return pinnedHostFactories.get(driverKind);
-    if (driverKind === ANTIGRAVITY_DRIVER_KIND) return antigravityHostFactory;
-    if (Option.isNone(instanceRegistryOpt)) return undefined;
-    const instance = yield* instanceRegistryOpt.value.getInstance(instanceId);
+    const instance = yield* instanceRegistry.getInstance(instanceId);
     if (instance === undefined || !instance.enabled || instance.driverKind !== driverKind) {
       return undefined;
     }
-    return adapterHostFactoryFor(instanceRegistryOpt.value, instanceId, driverKind);
+    if (driverKind === ANTIGRAVITY_DRIVER_KIND) return antigravityHostFactory;
+    return adapterHostFactoryFor(instanceRegistry, instanceId, driverKind);
   });
 
   const runtimeEventPubSub = yield* Effect.acquireRelease(
@@ -625,14 +621,25 @@ export const makeSharedBackendPoolManager = Effect.fn("SharedBackendPoolManager.
       policy,
     );
     if (!decision.eligible) return decision;
-    if ((yield* resolveHostFactory(input.instanceId, input.driverKind)) !== undefined) {
-      return decision;
+    const hostFactory = yield* resolveHostFactory(input.instanceId, input.driverKind);
+    if (hostFactory === undefined) {
+      return {
+        eligible: false,
+        surface: decision.surface,
+        reason: "provider_unsupported",
+      } satisfies SharedBackendEligibilityDecision;
     }
-    return {
-      eligible: false,
-      surface: decision.surface,
-      reason: "provider_unsupported",
-    } satisfies SharedBackendEligibilityDecision;
+    if (
+      hostFactory.supportedRuntimeModes !== undefined &&
+      !hostFactory.supportedRuntimeModes.has(input.runtimeMode)
+    ) {
+      return {
+        eligible: false,
+        surface: decision.surface,
+        reason: "runtime_mode_isolated",
+      } satisfies SharedBackendEligibilityDecision;
+    }
+    return decision;
   });
 
   const evaluateRoute: SharedBackendPoolManagerShape["evaluateRoute"] = Effect.fn(
