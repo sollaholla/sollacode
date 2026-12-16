@@ -5902,27 +5902,26 @@ export const make = Effect.gen(function* () {
     "VibeBoards.findAlreadyLandedCommit",
   )(function* ({ item, repositoryRoot, worktreePath, targetBranch }) {
     const audit = item.releaseAudit;
-    let evidence: VibeLandingEvidence | null =
-      audit?.targetBranch === targetBranch && audit.targetCommit
-        ? { kind: "audited", targetCommit: audit.targetCommit }
-        : null;
-    if (evidence === null && item.startedAt !== null) {
+    const auditedTargetCommit =
+      audit?.targetBranch === targetBranch ? (audit.targetCommit ?? null) : null;
+    let approved: VibeLandingEvidence["approved"] = null;
+    if (item.branch !== null) {
       const latest = Option.getOrNull(
         yield* store
           .latestReview(item.itemId)
           .pipe(Effect.mapError(storeFailure("reading the approved review"))),
       );
-      const work =
+      const commit =
         checkoutFromFingerprint(item.ownerAcceptedFingerprint ?? null)?.head ??
         (latest?.status === "passed" ? latest.reviewedCommit : null);
-      if (work) evidence = { kind: "work", commit: work, notBefore: item.startedAt };
+      if (commit) approved = { commit, branch: item.branch };
     }
-    if (evidence === null) return null;
+    if (auditedTargetCommit === null && approved === null) return null;
     return yield* findLandedVibeCommit(git, {
       root: repositoryRoot,
       worktree: worktreePath,
       targetBranch,
-      evidence,
+      evidence: { auditedTargetCommit, approved },
     }).pipe(
       Effect.mapError(
         (error) =>

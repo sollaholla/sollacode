@@ -21078,14 +21078,15 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         const repo = world.workspaceRoot;
         const item = yield* mergingItem(world, "Add a sidebar");
 
-        // Hold the step at the final ancestry check, after its last status check.
+        // Hold the step at the landing's first ancestry check, after its last
+        // status check. The step's first ancestry check asks whether the merge
+        // already landed, so the landing's is the second.
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
-        let paused = false;
+        let ancestryChecks = 0;
         world.onGitExecute = ({ args }) =>
-          !paused && args[0] === "merge-base" && args[1] === "--is-ancestor"
+          args[0] === "merge-base" && args[1] === "--is-ancestor" && ++ancestryChecks === 2
             ? Effect.gen(function* () {
-                paused = true;
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
               })

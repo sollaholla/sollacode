@@ -2509,24 +2509,27 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
 });
 
 /**
- * What shows that an item's commit is its own work rather than something its
- * target already had, so a commit found on the target counts as landed:
+ * What shows that an item's commits are its own work rather than something its
+ * target already had. Either is enough:
  *
- * - `audited`: the target commit the release audit merged against. Only work
- *   that was not already on it can have landed since.
- * - `work`: the commit the owner or a passing review approved, which must be
- *   on the target too and made no earlier than the item started (an item with
- *   no commits of its own approves the older commit it started from).
+ * - `auditedTargetCommit`: the target commit the release audit merged against.
+ *   Work not already on it is the item's own.
+ * - `approved`: the commit the owner or a passing review approved, on the
+ *   item's `branch`. It is the item's own work when it is not on the commit the
+ *   branch was created from (its oldest reflog entry). An item with no commits
+ *   of its own approves that creation commit.
  */
-export type VibeLandingEvidence =
-  | { readonly kind: "audited"; readonly targetCommit: string }
-  | { readonly kind: "work"; readonly commit: string; readonly notBefore: string };
+export interface VibeLandingEvidence {
+  readonly auditedTargetCommit: string | null;
+  readonly approved: { readonly commit: string; readonly branch: string } | null;
+}
 
 /**
  * Returns the item's worktree HEAD when it is already on `targetBranch` as the
- * item's own work: a merge that moved the target but stopped before Vibe
- * recorded it (a timed-out or failed step, a restart). Returns `null` when the
- * item still has something to merge or has no work of its own to land.
+ * item's own work and the checkout is clean: a merge that moved the target but
+ * stopped before Vibe recorded it (a timed-out or failed step, a restart).
+ * Returns `null` when the item still has something to merge, has no work of its
+ * own to land, or the evidence is missing.
  */
 export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(function* (
   git: VibeGitRunner,
@@ -2542,25 +2545,42 @@ export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(fu
   if (head.exitCode !== 0 || itemHead.length === 0) return null;
   const targetHead = yield* localBranchHead(git, input.root, input.targetBranch);
   if (targetHead === null) return null;
+  /** True when `commit` is `tip` or one of its ancestors. */
   const contains = (tip: string, commit: string) =>
     git
       .run(input.root, ["merge-base", "--is-ancestor", commit, tip])
       .pipe(Effect.map((result) => result.exitCode === 0));
   if (!(yield* contains(targetHead, itemHead))) return null;
-  const { evidence } = input;
-  if (evidence.kind === "audited") {
-    return (yield* contains(evidence.targetCommit, itemHead)) ? null : itemHead;
-  }
-  if (!(yield* contains(targetHead, evidence.commit))) return null;
-  const committed = yield* git.run(input.root, ["show", "-s", "--format=%ct", evidence.commit]);
-  const committedAt = firstLine(committed.stdout);
-  const startedAtSeconds = Math.floor(Date.parse(evidence.notBefore) / 1000);
-  return committed.exitCode === 0 &&
-    /^\d+$/u.test(committedAt) &&
-    Number.isFinite(startedAtSeconds) &&
-    Number(committedAt) >= startedAtSeconds
-    ? itemHead
-    : null;
+
+  const { auditedTargetCommit, approved } = input.evidence;
+  const ownWork = Effect.gen(function* () {
+    if (auditedTargetCommit !== null && !(yield* contains(auditedTargetCommit, itemHead))) {
+      return true;
+    }
+    if (approved === null || !(yield* contains(targetHead, approved.commit))) return false;
+    const reflog = yield* git.run(input.root, [
+      "reflog",
+      "show",
+      "--format=%H",
+      `refs/heads/${approved.branch}`,
+      "--",
+    ]);
+    const created = reflog.stdout.trim().split(/\r?\n/u).at(-1)?.trim() ?? "";
+    return (
+      reflog.exitCode === 0 && created.length > 0 && !(yield* contains(created, approved.commit))
+    );
+  });
+  if (!(yield* ownWork)) return null;
+
+  // Uncommitted changes were never part of the landing; the usual path decides them.
+  yield* ensureVibeScratchExcluded(git, input.worktree);
+  const status = yield* git.run(input.worktree, [
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+  ]);
+  return status.exitCode === 0 && status.stdout.trim().length === 0 ? itemHead : null;
 });
 
 export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
