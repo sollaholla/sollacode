@@ -48,9 +48,27 @@ This guides the agent’s decisions. It grants no access and leaves approval pro
 
 ## When an agent asks you
 
-Builder, Reviewer and Advisor chats run in Agent mode, but **Agent mode answers for you** never answers their questions or approves their action requests. (A chat in Full access still approves its own action requests, as it does everywhere.) Those decisions are yours (accept, pause, grant access), so the card waits for you. A Builder waiting on you does not hand in: no review round starts while its question is open.
+When a Builder, Reviewer or Advisor asks you something, the item stays in its lane (**In progress** or **In review**). It keeps its slot, never moves to **Needs you**, and is never treated as stalled or retried while it waits. Only the turn that asked waits on the card. A Builder waiting on you does not hand in: no review round starts while its question is open.
 
-If a Builder's, Reviewer's or Advisor's question is still open after two minutes, the item moves to **Needs you** with the question shown on the card, and its slot goes to the next queued item. Answer the question via its card, by replying directly in that chat, or with **Steer** on the card, and the item goes back to where it left off: a Builder or Advisor keeps working, and a review continues in the same round. A hand-in made before the question still counts. If the question closes without an answer (after a restart, say), the item also goes back, and the usual checks pick up from there. While the item waits there is no setting to keep its slot.
+### Answered automatically
+
+With **Agent mode answers for you** on (Settings › General › Threads), Agent mode answers a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. For Vibe roles it only does this inside a safety boundary. It leaves the question to you when any question in the card has no recommended option (a guess is never sent), or when the question or any option mentions:
+
+- writes outside the item's checkout: another drive or folder, any absolute path, `../`, or an allowlist;
+- deleting or overwriting data, or live userdata, databases or production;
+- pushing, publishing, deploying, merging, spending, sending messages, or accounts;
+- secrets, keys, tokens, passwords or sign-ins (these keep their own sign-in cards);
+- your own decisions: `[owner]` or other acceptance criteria, scope, waivers, deferring, approving, or reversing something you decided.
+
+Action-approval cards from Vibe roles are never approved for you either. Every automatic answer is written to the item's activity as "Answered automatically" with the question and the answer, and shows in the role's chat like any answer. If it was wrong, **Steer** the role. Turn the setting off and every question waits for you on the board.
+
+### The Question tag
+
+A question that waits for you shows a **Question** tag on the item's card. The board header shows a **Questions** count; select it to see only items with an open question, and again to show everything (on the phone layout it is in the board menu). A question Agent mode is about to answer shows a muted tag.
+
+Open the item to read the question in full: who asked, each question, its choices and why it waits for you. Pick a choice or type your own answer and choose **Answer**. This answers the same card in the role's chat, so answering in either place clears both, and an answer that lands second is ignored. Pointing at or typing in the card holds Agent mode's countdown. Sign-in cards, and cards too large for the board, are answered in the chat. Replying directly in the chat, or with **Steer**, also counts as the answer. Steer goes to the Reviewer or Advisor that asked, so it never abandons a review. If the question closes another way (cancelled, or its turn ends), the tag goes away.
+
+Items that an earlier version parked under **Needs you** with a question move back to their lane on their own, with the tag if the question is still open.
 
 ## Quick Start, Stop & Reordering
 

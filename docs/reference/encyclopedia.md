@@ -225,6 +225,10 @@ A point-in-time view of state. The word is used in multiple layers, including or
 
 In a chat in Agent mode, with Settings › Agent mode answers for you on, the server answers an open question with its recommended choice 30 seconds after it was raised ([AgentModeAnswerReactor.ts](../../apps/server/src/agentMode/AgentModeAnswerReactor.ts), book in [autoAnswerSchedule.ts](../../apps/server/src/agentMode/autoAnswerSchedule.ts)). Clients show it from `agentMode.autoAnswers.subscribe` ([agentModeAutoAnswer.ts](../../packages/contracts/src/agentModeAutoAnswer.ts)) and hold it with `agentMode.autoAnswer.hold` heartbeats while the person is on the card; Spark carries it as `autoAnswer` on its question cards and holds it with `POST /threads/:threadId/hold`. Leaving Agent mode or turning the setting off cancels it. See [composer.md](../user/composer.md#approve-external-actions).
 
+#### Vibe question tag
+
+A Vibe Builder, Reviewer or Advisor question keeps its item in its lane. The board snapshot carries each open card as `VibeItem.openQuestions` ([vibe.ts](../../packages/contracts/src/vibe.ts)), derived from the role chats when the board is read, and the board answers it through `thread.user-input.respond`. The Agent mode countdown answers a role's question only inside the safety boundary in [questionPolicy.ts](../../apps/server/src/vibe/questionPolicy.ts). See [vibe.md](../user/vibe.md#when-an-agent-asks-you).
+
 #### Waiting on you
 
 Spark's list of every question and approval open on the host, from agents' chats and ordinary chats ([SparkInbox.ts](../../apps/server/src/spark/SparkInbox.ts), `GET /inbox`). See [spark.md](../user/spark.md#channels).

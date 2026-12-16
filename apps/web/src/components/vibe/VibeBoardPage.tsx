@@ -135,6 +135,7 @@ import {
   HammerIcon,
   InboxIcon,
   LayersIcon,
+  MessageCircleQuestionIcon,
   MessageSquareIcon,
   PaperclipIcon,
   PauseIcon,
@@ -263,6 +264,7 @@ import {
 import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
+import { VibeItemQuestionChip } from "./VibeItemQuestions";
 import {
   VibeItemRoleModelChip,
   type VibeItemRoleModelConfig,
@@ -1207,7 +1209,10 @@ function VibeItemCard({
   const resolvedFastMode = resolveVibeItemFastMode(item, { fastMode: useVibeBoardFastMode() });
   // Done items run no more rounds, so a later board default says nothing about them.
   const fastMode = item.status === "done" ? { ...resolvedFastMode, fast: false } : resolvedFastMode;
-  const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0 || fastMode.fast);
+  const hasOpenQuestion = (item.openQuestions?.length ?? 0) > 0;
+  const hasTagRow = Boolean(
+    item.priority || item.itemType || tags.length > 0 || fastMode.fast || hasOpenQuestion,
+  );
   const hasMetadataRow = Boolean(
     item.reviewRound > 0 ||
     (lowest && item.status !== "done") ||
@@ -1406,6 +1411,7 @@ function VibeItemCard({
 
       {hasTagRow ? (
         <div className="flex flex-wrap items-center gap-1">
+          <VibeItemQuestionChip item={item} />
           <VibeFastModeBadge fast={fastMode.fast} inherited={fastMode.inherited} />
           {item.priority ? (
             <span
@@ -2679,6 +2685,7 @@ export function VibeBoardPage({
   const [pendingDoneDropItem, setPendingDoneDropItem] = useState<VibeItem | null>(null);
   const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
   const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
+  const [questionsOnly, setQuestionsOnly] = useState(false);
   const [desktopFilterOpen, setDesktopFilterOpen] = useState(false);
   const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
@@ -2855,11 +2862,22 @@ export function VibeBoardPage({
     return map;
   }, [snapshot?.reviews]);
 
+  /** Items with a role's question open, for the board's Questions filter. */
+  const openQuestionItemCount = useMemo(
+    () => (snapshot?.items ?? []).filter((item) => (item.openQuestions?.length ?? 0) > 0).length,
+    [snapshot?.items],
+  );
+  // The filter switches itself off once no question is left, so the board cannot sit empty.
+  const filteringQuestions = questionsOnly && openQuestionItemCount > 0;
   const filteredItems = useMemo(() => {
     const items = snapshot?.items ?? [];
-    if (!hasActiveVibeTagFilter(tagFilter)) return items;
-    return items.filter((item) => itemMatchesVibeTagFilter(item, tagFilter));
-  }, [snapshot?.items, tagFilter]);
+    const tagged = hasActiveVibeTagFilter(tagFilter)
+      ? items.filter((item) => itemMatchesVibeTagFilter(item, tagFilter))
+      : items;
+    return filteringQuestions
+      ? tagged.filter((item) => (item.openQuestions?.length ?? 0) > 0)
+      : tagged;
+  }, [filteringQuestions, snapshot?.items, tagFilter]);
 
   const serverColumns = useMemo(() => {
     const queued: VibeItem[] = [];
@@ -5333,6 +5351,37 @@ export function VibeBoardPage({
                           ) : null}
                         </div>
 
+                        {openQuestionItemCount > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="vibe-board-mobile-questions-toggle"
+                            aria-pressed={filteringQuestions}
+                            className={MOBILE_MENU_ROW_CLASS}
+                            onClick={() => {
+                              setMobileMenuOpen(false);
+                              setQuestionsOnly((prev) => !prev);
+                            }}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <MessageCircleQuestionIcon
+                                className={cn(
+                                  "size-3.5 shrink-0",
+                                  filteringQuestions
+                                    ? "text-amber-700 dark:text-amber-300"
+                                    : "text-muted-foreground",
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {filteringQuestions ? "Show every item" : "Only open questions"}
+                              </span>
+                            </span>
+                            <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                              {openQuestionItemCount}
+                            </span>
+                          </button>
+                        ) : null}
+
                         {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                           <button
                             type="button"
@@ -5821,6 +5870,31 @@ export function VibeBoardPage({
                         : `Auto-apply tags (${untaggedItemCount} untagged)`}
                     </TooltipPopup>
                   </Tooltip>
+                ) : null}
+                {openQuestionItemCount > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="vibe-board-questions-toggle"
+                    aria-pressed={filteringQuestions}
+                    title={
+                      filteringQuestions
+                        ? "Show every item"
+                        : "Show only items with an open question"
+                    }
+                    onClick={() => setQuestionsOnly((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      filteringQuestions
+                        ? "border-amber-500/50 bg-amber-500/12 text-foreground"
+                        : "border-[var(--line-strong)] bg-background/80 text-muted-foreground hover:border-foreground/60 hover:bg-background hover:text-foreground",
+                    )}
+                  >
+                    <MessageCircleQuestionIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Questions</span>
+                    <span className="inline-flex h-4 items-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-amber-900 dark:text-amber-100">
+                      {openQuestionItemCount}
+                    </span>
+                  </button>
                 ) : null}
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <button

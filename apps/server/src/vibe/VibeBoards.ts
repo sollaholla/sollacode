@@ -3898,6 +3898,34 @@ export const make = Effect.gen(function* () {
     return byItem;
   });
 
+  /** The Reviewer or Advisor chat of an in-lane item that waits on a question card. */
+  const askingRoleThread = Effect.fn("VibeBoards.askingRoleThread")(function* (
+    item: VibeItemRecord,
+  ) {
+    const candidates: Array<{
+      readonly threadId: ThreadId;
+      readonly role: "reviewer" | "advisor";
+    }> = [];
+    if (item.status === "reviewing" && item.activeReviewId !== null) {
+      const review = yield* store
+        .getReview(VibeReviewId.make(item.activeReviewId))
+        .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+      if (Option.isSome(review) && review.value.status === "running") {
+        candidates.push({ threadId: review.value.reviewerThreadId, role: "reviewer" });
+      }
+    }
+    if (item.status === "working" && item.advisorThreadId !== null) {
+      candidates.push({ threadId: item.advisorThreadId, role: "advisor" });
+    }
+    for (const candidate of candidates) {
+      const shell = yield* projections
+        .getThreadShellById(candidate.threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      if (Option.isSome(shell) && shell.value.hasPendingUserInput) return candidate;
+    }
+    return null;
+  });
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
       const storedBoard = yield* ensureBoard(projectId);
@@ -7984,6 +8012,14 @@ export const make = Effect.gen(function* () {
         } else if (isOwnerQuestion && item.advisorThreadId !== null) {
           targetThreadId = item.advisorThreadId;
           roleLabel = "advisor";
+        } else if (!isOwnerQuestion) {
+          // A Reviewer or Advisor waiting on a question takes the steer as its
+          // answer, so steering never abandons a review that only waits on you.
+          const asking = yield* askingRoleThread(item);
+          if (asking !== null) {
+            targetThreadId = asking.threadId;
+            roleLabel = asking.role;
+          }
         }
         if (targetThreadId === null) {
           return yield* new VibeInvalidRequestError({

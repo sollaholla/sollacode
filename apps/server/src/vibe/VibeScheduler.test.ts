@@ -14767,6 +14767,31 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     );
 
     it.effect(
+      "routes Steer to a Reviewer waiting on a question instead of abandoning its review",
+      () => {
+        const world = newWorld();
+        return Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          const item = yield* startItem(world, "Steer the asking reviewer");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* askOwner(world, review.reviewerThreadId, "user-question:rev-steer");
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Yes, staging is in scope.",
+          });
+          assert.strictEqual(steered.delivery, "thread");
+          assert.strictEqual(steered.threadId, review.reviewerThreadId);
+          assert.strictEqual(steered.item.status, "reviewing");
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "running",
+          );
+        }).pipe(Effect.provide(makeLayer(world)));
+      },
+    );
+
+    it.effect(
       "never reports a Builder that ended its turn on an open card as having stopped without handing in",
       () => {
         const world = newWorld();
