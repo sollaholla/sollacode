@@ -2508,6 +2508,61 @@ export const isVibeNoOpAgainstTarget = Effect.fn("vibeGit.isVibeNoOpAgainstTarge
   return null;
 });
 
+/**
+ * What shows that an item's commit is its own work rather than something its
+ * target already had, so a commit found on the target counts as landed:
+ *
+ * - `audited`: the target commit the release audit merged against. Only work
+ *   that was not already on it can have landed since.
+ * - `work`: the commit the owner or a passing review approved, which must be
+ *   on the target too and made no earlier than the item started (an item with
+ *   no commits of its own approves the older commit it started from).
+ */
+export type VibeLandingEvidence =
+  | { readonly kind: "audited"; readonly targetCommit: string }
+  | { readonly kind: "work"; readonly commit: string; readonly notBefore: string };
+
+/**
+ * Returns the item's worktree HEAD when it is already on `targetBranch` as the
+ * item's own work: a merge that moved the target but stopped before Vibe
+ * recorded it (a timed-out or failed step, a restart). Returns `null` when the
+ * item still has something to merge or has no work of its own to land.
+ */
+export const findLandedVibeCommit = Effect.fn("vibeGit.findLandedVibeCommit")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+    readonly evidence: VibeLandingEvidence;
+  },
+): Effect.fn.Return<string | null, VibeGitError> {
+  const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const itemHead = firstLine(head.stdout);
+  if (head.exitCode !== 0 || itemHead.length === 0) return null;
+  const targetHead = yield* localBranchHead(git, input.root, input.targetBranch);
+  if (targetHead === null) return null;
+  const contains = (tip: string, commit: string) =>
+    git
+      .run(input.root, ["merge-base", "--is-ancestor", commit, tip])
+      .pipe(Effect.map((result) => result.exitCode === 0));
+  if (!(yield* contains(targetHead, itemHead))) return null;
+  const { evidence } = input;
+  if (evidence.kind === "audited") {
+    return (yield* contains(evidence.targetCommit, itemHead)) ? null : itemHead;
+  }
+  if (!(yield* contains(targetHead, evidence.commit))) return null;
+  const committed = yield* git.run(input.root, ["show", "-s", "--format=%ct", evidence.commit]);
+  const committedAt = firstLine(committed.stdout);
+  const startedAtSeconds = Math.floor(Date.parse(evidence.notBefore) / 1000);
+  return committed.exitCode === 0 &&
+    /^\d+$/u.test(committedAt) &&
+    Number.isFinite(startedAtSeconds) &&
+    Number(committedAt) >= startedAtSeconds
+    ? itemHead
+    : null;
+});
+
 export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
   git: VibeGitRunner,
   input: {

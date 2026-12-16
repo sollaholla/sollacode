@@ -155,6 +155,7 @@ import {
   clearCancelledVibeDeploy,
   releaseLabel,
   hasBuilderDelivery,
+  landedVibeItem,
   makeInitialReleaseRecord,
   nextInvalidatedReviewRound,
   nowIso,
@@ -5628,7 +5629,18 @@ export const make = Effect.gen(function* () {
       // Release preparation can merge the target into the worktree. Compare the
       // original tree at admission, then use the release audit's own fingerprint.
       const atAdmission = !item.releaseThreadId && !item.releaseAudit && !item.releaseDecision;
-      if (atAdmission || item.releaseDecision === "approved") {
+      // A merge that moved the target but stopped before it was recorded (a
+      // timed-out or failed step, a restart) is finished below, before any
+      // release check, audit or second merge. Only admission and an approved
+      // landing can follow such a stop. If Git cannot answer, the usual path
+      // runs and reports its own error.
+      const alreadyLanded =
+        atAdmission || item.releaseDecision === "approved"
+          ? yield* boards
+              .findAlreadyLandedCommit({ item, repositoryRoot, worktreePath, targetBranch })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+      if (alreadyLanded === null && (atAdmission || item.releaseDecision === "approved")) {
         const latest = Option.getOrNull(
           yield* store
             .latestReview(item.itemId)
@@ -5752,21 +5764,7 @@ export const make = Effect.gen(function* () {
                     latest.releaseApprovedAt === item.releaseApprovedAt;
                   if (latest.status !== "merging" && !landedAfterStop) return null;
                   const now = yield* nowIso;
-                  const done: VibeItemRecord = {
-                    ...latest,
-                    status: "done",
-                    attention: null,
-                    baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
-                    mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
-                    mergePriority: false,
-                    releaseAudit: null,
-                    reviewAcknowledgment: null,
-                    promptText: null,
-                    resumeNote: null,
-                    releaseConflictFiles: [],
-                    completedAt: now,
-                    updatedAt: now,
-                  };
+                  const done = landedVibeItem(latest, targetBranch, commit, now);
                   yield* store.saveItem(done);
                   yield* store.deleteDeployHoldsForItem(done.itemId);
                   const recorded = yield* boards.recordReleaseMember(
@@ -5819,6 +5817,14 @@ export const make = Effect.gen(function* () {
             for (const text of cleanup) yield* note(item, text);
           }
         });
+
+      if (alreadyLanded !== null) {
+        yield* note(
+          item,
+          `${targetBranch} already has this item at ${alreadyLanded.slice(0, 10)}: its merge landed before it stopped. Recording it as merged without another release audit or merge.`,
+        );
+        return yield* finalizeLanded(alreadyLanded);
+      }
 
       const routeMergeConflictToBuilder = Effect.fn("VibeScheduler.routeMergeConflictToBuilder")(
         function* (targetItem: VibeItemRecord, files: ReadonlyArray<string>, noteText: string) {
@@ -8612,7 +8618,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "merge-blocked",
-            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. If it had already landed, the item finishes as merged on its own. Retry merge, or delete the item.`,
+            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. If the stopped step still lands, the item finishes as merged on its own. Retry checks ${mergeTargetLabel(item)} first: a merge that already landed is recorded without merging again, otherwise the merge runs again. Or delete the item.`,
           ).pipe(
             Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
             Effect.ignoreCause({ log: true }),
