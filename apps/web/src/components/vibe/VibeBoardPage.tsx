@@ -2688,6 +2688,15 @@ export function VibeBoardPage({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileMenuHasOpened, setMobileMenuHasOpened] = useState(false);
   const desktopSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
+  const boardScrollportRef = useRef<HTMLDivElement>(null);
+  // Board scroll offset captured just before the phone settings panel hides the lanes. Keyed
+  // by board so switching projects while the panel is open never scrolls the next board.
+  const savedBoardScrollRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly top: number;
+  } | null>(null);
+  const settingsHeadingId = useId();
   const desktopFilterToggleRef = useRef<HTMLButtonElement | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
   const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<OptimisticQueueOrder | null>(
@@ -2997,6 +3006,24 @@ export function VibeBoardPage({
   );
   const projectDefaultSelection = project?.defaultModelSelection ?? fallbackModelSelection;
   const board = snapshot?.board;
+  // On phones the open settings panel replaces the board lanes, so one flag drives both.
+  const settingsExpanded = Boolean(board) && modelsSettingsOpen;
+
+  // Hiding the lanes clamps the scrollport to the top; put the board back where it was on close.
+  useLayoutEffect(() => {
+    if (settingsExpanded) return;
+    const saved = savedBoardScrollRef.current;
+    savedBoardScrollRef.current = null;
+    if (
+      saved &&
+      saved.environmentId === environmentId &&
+      saved.projectId === projectId &&
+      boardScrollportRef.current
+    ) {
+      boardScrollportRef.current.scrollTop = saved.top;
+    }
+  }, [environmentId, projectId, settingsExpanded]);
+
   const effectiveBuilderSelection =
     (draftBuilder !== undefined ? draftBuilder : board?.modelSelection) ?? projectDefaultSelection;
   const effectiveReviewerSelection =
@@ -5041,10 +5068,24 @@ export function VibeBoardPage({
   const boardLiveDataChip = renderBoardLiveDataChip(false);
   const boardLiveDataChipIconOnly = renderBoardLiveDataChip(true);
 
+  // Return focus to whichever toggle opened the settings panel. On phones the toggle sits in
+  // the header at the top of the scrollport, so focusing it must not undo the scroll restore.
+  const collapseModelsSettings = () => {
+    setModelsSettingsOpen(false);
+    queueMicrotask(() => {
+      if (mobileLayout) {
+        mobileMenuToggleRef.current?.focus({ preventScroll: true });
+      } else {
+        desktopSettingsToggleRef.current?.focus();
+      }
+    });
+  };
+
   const page = (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
         <div
+          ref={boardScrollportRef}
           data-slot="vibe-board-scrollport"
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto md:[[data-sidebar-state=collapsed]_&]:mt-[var(--workspace-topbar-height)]"
         >
@@ -5451,6 +5492,13 @@ export function VibeBoardPage({
                           )}
                           onClick={() => {
                             setMobileMenuOpen(false);
+                            if (!modelsSettingsOpen && boardScrollportRef.current) {
+                              savedBoardScrollRef.current = {
+                                environmentId,
+                                projectId,
+                                top: boardScrollportRef.current.scrollTop,
+                              };
+                            }
                             setModelsSettingsOpen((prev) => !prev);
                           }}
                         >
@@ -5867,12 +5915,36 @@ export function VibeBoardPage({
           ) : null}
 
           {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
-          {board && modelsSettingsOpen ? (
+          {/* Phones: the open panel fills the space below the header and the lanes below are hidden */}
+          {board && settingsExpanded ? (
             <div
               id="vibe-board-model-settings"
               ref={settingsScrollRef}
-              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-4 2xl:px-5"
+              role={mobileLayout ? "region" : undefined}
+              aria-labelledby={mobileLayout ? settingsHeadingId : undefined}
+              className="flex min-w-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 overflow-y-auto max-md:min-h-0 max-md:flex-1 max-md:overscroll-y-contain max-md:pt-0 max-md:scroll-pt-12 md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:shrink-0 md:px-4 2xl:px-5"
             >
+              {mobileLayout ? (
+                <div
+                  data-slot="vibe-board-settings-bar"
+                  className="sticky top-0 z-10 -mx-3 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3"
+                >
+                  <h2 id={settingsHeadingId} className="text-xs font-semibold text-foreground">
+                    Models &amp; settings
+                  </h2>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-label="Collapse models and board settings"
+                    className="shrink-0"
+                    onClick={collapseModelsSettings}
+                  >
+                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    <span>Hide</span>
+                  </Button>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {snapshot ? (
@@ -5954,61 +6026,56 @@ export function VibeBoardPage({
                   ) : null}
                 </div>
 
-                <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
-                  {dirtyRoleCount > 0 ? (
-                    <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
-                      <span className="font-medium text-foreground">
-                        {dirtyRoleCount === 1
-                          ? "1 role modified"
-                          : `${dirtyRoleCount} roles modified`}
-                      </span>
+                {!mobileLayout || dirtyRoleCount > 0 ? (
+                  <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+                    {dirtyRoleCount > 0 ? (
+                      <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                        <span className="font-medium text-foreground">
+                          {dirtyRoleCount === 1
+                            ? "1 role modified"
+                            : `${dirtyRoleCount} roles modified`}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={applyingModels}
+                          className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+                          onClick={revertAllModelDrafts}
+                        >
+                          <Undo2Icon className="size-3" />
+                          Revert
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={applyingModels}
+                          className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "px-2.5")}
+                          onClick={applyAllModelDrafts}
+                        >
+                          <CheckIcon className="size-3" />
+                          {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                        </Button>
+                      </div>
+                    ) : null}
+                    {mobileLayout ? null : (
                       <Button
                         type="button"
                         size="xs"
                         variant="ghost"
-                        disabled={applyingModels}
-                        className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
-                        onClick={revertAllModelDrafts}
+                        aria-label="Collapse models and board settings"
+                        className={cn(
+                          VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                          "inline-flex px-1.5 text-muted-foreground hover:text-foreground",
+                        )}
+                        onClick={collapseModelsSettings}
                       >
-                        <Undo2Icon className="size-3" />
-                        Revert
+                        <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                        <span>Hide</span>
                       </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={applyingModels}
-                        className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, "px-2.5")}
-                        onClick={applyAllModelDrafts}
-                      >
-                        <CheckIcon className="size-3" />
-                        {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
-                      </Button>
-                    </div>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-label="Collapse models and board settings"
-                    className={cn(
-                      VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
-                      "inline-flex px-1.5 text-muted-foreground hover:text-foreground",
                     )}
-                    onClick={() => {
-                      setModelsSettingsOpen(false);
-                      queueMicrotask(() => {
-                        if (mobileLayout) {
-                          mobileMenuToggleRef.current?.focus();
-                        } else {
-                          desktopSettingsToggleRef.current?.focus();
-                        }
-                      });
-                    }}
-                  >
-                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
-                    <span>Hide</span>
-                  </Button>
-                </div>
+                  </div>
+                ) : null}
               </div>
 
               <div
@@ -6271,7 +6338,7 @@ export function VibeBoardPage({
               aria-label="Board alerts"
               data-slot="vibe-board-alerts"
               data-testid="vibe-board-alerts"
-              className="flex shrink-0 flex-col"
+              className={cn("flex shrink-0 flex-col", settingsExpanded && "max-md:hidden")}
             >
               {/* Priority 0: the scheduler loop is stuck, so no board on this host advances */}
               {schedulerStall ? (
@@ -6534,34 +6601,36 @@ export function VibeBoardPage({
             </section>
           ) : null}
 
-          {snapshot?.hostResources && snapshot.hostResources.length > 0 ? (
-            <VibeHostResourcesStrip
-              environmentId={environmentId}
-              projectId={projectId}
-              resources={snapshot.hostResources}
-              onSelectItem={(itemId) => openItem(itemId)}
-            />
-          ) : null}
+          <div className={cn("contents", settingsExpanded && "max-md:hidden")}>
+            {snapshot?.hostResources && snapshot.hostResources.length > 0 ? (
+              <VibeHostResourcesStrip
+                environmentId={environmentId}
+                projectId={projectId}
+                resources={snapshot.hostResources}
+                onSelectItem={(itemId) => openItem(itemId)}
+              />
+            ) : null}
 
-          {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
-          {snapshot ? (
-            <VibeTagFilterBar
-              environmentId={environmentId}
-              projectId={projectId}
-              items={snapshot.items}
-              filteredCount={filteredItems.length}
-              tagStyles={board?.tagStyles}
-              allowedTags={board?.allowedTags}
-              filter={tagFilter}
-              onChangeFilter={setTagFilter}
-              onOpenManageTags={() => setManageTagsOpen(true)}
-              desktopOpen={desktopFilterOpen}
-              onDesktopOpenChange={setDesktopFilterOpen}
-              desktopToggleRef={desktopFilterToggleRef}
-              mobilePopupOpen={mobileTagFilterOpen}
-              onMobilePopupOpenChange={setMobileTagFilterOpen}
-            />
-          ) : null}
+            {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
+            {snapshot ? (
+              <VibeTagFilterBar
+                environmentId={environmentId}
+                projectId={projectId}
+                items={snapshot.items}
+                filteredCount={filteredItems.length}
+                tagStyles={board?.tagStyles}
+                allowedTags={board?.allowedTags}
+                filter={tagFilter}
+                onChangeFilter={setTagFilter}
+                onOpenManageTags={() => setManageTagsOpen(true)}
+                desktopOpen={desktopFilterOpen}
+                onDesktopOpenChange={setDesktopFilterOpen}
+                desktopToggleRef={desktopFilterToggleRef}
+                mobilePopupOpen={mobileTagFilterOpen}
+                onMobilePopupOpenChange={setMobileTagFilterOpen}
+              />
+            ) : null}
+          </div>
 
           {/* Mobile column switcher */}
           {snapshot ? (
@@ -6591,7 +6660,10 @@ export function VibeBoardPage({
                 setMobileColumn(next);
                 document.getElementById(`${columnId}-tab-${next}`)?.focus();
               }}
-              className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden"
+              className={cn(
+                "flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden",
+                settingsExpanded && "max-md:hidden",
+              )}
             >
               {mobileColumnTabs.map((tab) => {
                 const active = effectiveMobileColumn === tab.key;
@@ -6650,7 +6722,12 @@ export function VibeBoardPage({
             onDragCancel={() => setDraggingItemId(null)}
             onDragEnd={handleBoardDragEnd}
           >
-            <div className="flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5">
+            <div
+              className={cn(
+                "flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5",
+                settingsExpanded && "max-md:hidden",
+              )}
+            >
               {!snapshot ? (
                 boardLoadError ? (
                   <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
