@@ -122,12 +122,14 @@ export const recoveryKind = (kind: ThreadWorkKind): boolean => kind === "authent
 // toward capacity, so automatic background work cannot expand while the
 // provider is already busy.
 //
-// Vibe prompts (`vibe:`) are bounded by their board's own concurrency setting.
-// Capping them here as well held every new Builder, Reviewer, Advisor and
-// Release chat on a bare "Queued" whenever six long Vibe turns ran on one
-// provider, however much usage it had left (2026-12-16: waits of 2–6 minutes
-// per chat). Scheduled VM-agent task runs (`vm-task:`) stay capped: they fire
-// unattended on timers, and nothing else bounds how many fire at once.
+// Vibe prompts (`vibe:`) have their own bound: Builder, Reviewer, Advisor and
+// Release chats only run while their item holds one of its board's Max
+// concurrent agents slots, and deploy, intake, tag and steer chats are one-off
+// board work. Capping them here as well held every new Vibe chat on a bare
+// "Queued" whenever six long Vibe turns ran on one provider, however much
+// usage it had left (2026-12-16: waits of 2–6 minutes per chat, and a typed
+// message queued behind one of them waited 16 minutes). Scheduled VM-agent
+// task runs (`vm-task:`) fire unattended on timers and keep the cap.
 export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   if (obligation.kind !== "active-turn-recovery") return false;
   const messageId = activeTurnMessageIdFromSourceTurnId(obligation.sourceTurnId);
