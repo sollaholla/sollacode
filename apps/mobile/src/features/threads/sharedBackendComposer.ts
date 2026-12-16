@@ -67,7 +67,7 @@ export function formatComposerModelPillBadge(input: {
   }
   if (summary.queuedThreadCount > 0) {
     return {
-      text: `Shared · ${summary.activeThreadCount}/${summary.maxActiveThreads} · ${summary.queuedThreadCount}q`,
+      text: `Shared · ${summary.activeThreadCount}/${summary.maxActiveThreads} · +${summary.queuedThreadCount}q`,
       tone: "warning",
     };
   }

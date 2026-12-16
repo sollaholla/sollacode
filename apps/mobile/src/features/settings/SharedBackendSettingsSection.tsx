@@ -41,6 +41,7 @@ import {
   clampSharedBackendConcurrencyStep,
   formatCacheHitRateLabel,
   formatContextUsageLabel,
+  formatSharedBackendPoolError,
   SHARED_BACKEND_CONCURRENCY_PRESETS,
   type SharedBackendProviderSettingsRow,
 } from "./sharedBackendSettingsModel";
@@ -611,6 +612,7 @@ function SharedBackendProviderCard(props: {
     provider.displayName.trim() !== driverName;
   const cacheLabel = formatCacheHitRateLabel(summary.cacheHitRate);
   const contextLabel = formatContextUsageLabel(summary.contextTokens, summary.contextLimitTokens);
+  const poolError = formatSharedBackendPoolError(summary.lastError);
 
   return (
     <View className="gap-2 rounded-xl border border-border bg-card p-3">
@@ -744,9 +746,9 @@ function SharedBackendProviderCard(props: {
         </Text>
       ) : null}
 
-      {summary.lastError ? (
-        <Text accessibilityRole="alert" className="text-xs text-danger">
-          {summary.lastError}
+      {poolError ? (
+        <Text accessibilityRole="alert" numberOfLines={2} className="text-xs text-danger">
+          {poolError}
         </Text>
       ) : null}
     </View>

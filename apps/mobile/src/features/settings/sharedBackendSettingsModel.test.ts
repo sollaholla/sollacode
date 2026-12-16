@@ -17,6 +17,7 @@ import {
   clampSharedBackendConcurrencyStep,
   formatCacheHitRateLabel,
   formatContextUsageLabel,
+  formatSharedBackendPoolError,
 } from "./sharedBackendSettingsModel";
 
 function makeProvider(input: {
@@ -70,6 +71,21 @@ describe("mobile sharedBackendSettingsModel", () => {
     expect(formatContextUsageLabel(120_400, 300_000)).toBe("120k / 300k ctx");
     expect(formatContextUsageLabel(1_200_000, 2_000_000)).toBe("1.2M / 2M ctx");
     expect(formatContextUsageLabel(null, 300_000)).toBeNull();
+  });
+
+  it("redacts hosts, IPs, and emails in pool errors and collapses stack dumps", () => {
+    const raw =
+      "agy exited: connect ECONNREFUSED 10.0.0.12:8443 via build-proxy.internal:3128\n" +
+      "    at Socket.connect (net.js:1)\n  auth failed for work@example.com";
+    const formatted = formatSharedBackendPoolError(raw);
+    expect(formatted).not.toBeNull();
+    expect(formatted).not.toContain("10.0.0.12");
+    expect(formatted).not.toContain("build-proxy.internal");
+    expect(formatted).not.toContain("work@example.com");
+    expect(formatted).not.toContain("\n");
+    expect(formatted).toContain("agy exited: connect ECONNREFUSED");
+    expect(formatSharedBackendPoolError(null)).toBeNull();
+    expect(formatSharedBackendPoolError("   \n ")).toBeNull();
   });
 
   it("aggregates supporting vs dedicated providers, multi-worktree telemetry, cache hit rate, and policy conflicts", () => {

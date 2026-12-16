@@ -16,6 +16,7 @@ import {
   type SharedBackendConcurrency,
   type SharedBackendStatusSnapshot,
 } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 
 export const CHAT_MODE_SETTINGS_SEARCH_TERMS: ReadonlyArray<string> = [
   "chat mode",
@@ -34,6 +35,17 @@ export const CHAT_MODE_SETTINGS_SEARCH_TERMS: ReadonlyArray<string> = [
 export const SHARED_BACKEND_CONCURRENCY_PRESETS: ReadonlyArray<SharedBackendConcurrency> = [
   1, 2, 4, 8, 16,
 ];
+
+/**
+ * Prepares a pool's `lastError` for display. The text comes straight from
+ * provider stderr, ACP error detail, or `Cause.pretty`, so emails, IPs, and
+ * private hosts are redacted and whitespace runs (stack dumps) are collapsed.
+ */
+export function formatSharedBackendPoolError(lastError: string | null | undefined): string | null {
+  if (!lastError) return null;
+  const collapsed = lastError.replace(/\s+/g, " ").trim();
+  return collapsed.length > 0 ? redactSensitiveTextInline(collapsed) : null;
+}
 
 /** Clamps a concurrency step cleanly into `[MIN_SHARED_BACKEND_CONCURRENCY, MAX_SHARED_BACKEND_CONCURRENCY]`. */
 export function clampSharedBackendConcurrencyStep(

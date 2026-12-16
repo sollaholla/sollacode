@@ -309,7 +309,7 @@ describe("mobile sharedBackendComposer", () => {
           }),
           provider: AGY_PROVIDER,
         }),
-      ).toEqual({ text: "Shared · 2/4 · 1q", tone: "warning" });
+      ).toEqual({ text: "Shared · 2/4 · +1q", tone: "warning" });
 
       expect(
         formatComposerModelPillBadge({
