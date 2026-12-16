@@ -3,8 +3,7 @@ import {
   formatPreviewTabLabel,
 } from "@t3tools/client-runtime/preview/tab-control";
 import { canResumeFailedThreadSession } from "@t3tools/client-runtime/state/thread-activity";
-import type { ThreadSharedBackendState } from "@t3tools/client-runtime/state/shared-backend-selectors";
-import type { MessageId, SharedBackendStatusSnapshot } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts";
 import type { ShipItCtaItem } from "@t3tools/shared/shipIt";
 import { IconRocket } from "@tabler/icons-react-native";
 import * as Haptics from "expo-haptics";
@@ -42,8 +41,6 @@ export interface ThreadDetailComposerDockProps {
   readonly composerEditorRef: RefObject<ComposerEditorHandle | null>;
   readonly composerBottomInset: number;
   readonly visibleThreadSyncPhase: ThreadDetailSyncPhase;
-  readonly sharedBackendSnapshot?: SharedBackendStatusSnapshot | null;
-  readonly threadSharedBackendState?: ThreadSharedBackendState | null;
   readonly shipItSubmitting: boolean;
   readonly onComposerLayout: (event: LayoutChangeEvent) => void;
   readonly onSendMessage: (options?: {
@@ -339,8 +336,6 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
           threadSyncPhase={props.visibleThreadSyncPhase}
           selectedThread={screenProps.selectedThread}
           serverConfig={screenProps.serverConfig}
-          sharedBackendSnapshot={props.sharedBackendSnapshot}
-          threadSharedBackendState={props.threadSharedBackendState}
           queueCount={screenProps.selectedThreadQueueCount}
           hasQueuedSendNow={screenProps.hasQueuedSendNow}
           isPromotingQueuedMessages={screenProps.isPromotingQueuedMessages}

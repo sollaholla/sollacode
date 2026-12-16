@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
-import { selectThreadSharedBackendState } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -13,7 +12,7 @@ import { recordMobileBackgroundInteraction } from "../../connection/background-a
 import { retainMobileBackgroundScope } from "../../connection/background-activity-scopes";
 import { CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { sharedBackendEnvironment } from "../../state/sharedBackend";
+import { sharedBackendThreadStateAtom } from "../../state/sharedBackend";
 import { SwitchUsageLockedThreadsModal } from "./SwitchUsageLockedThreadsModal";
 import { COMPOSER_COLLAPSED_CHROME, COMPOSER_EXPANDED_CHROME } from "./ThreadComposer";
 import { SHARED_BACKEND_QUEUE_BANNER_HEIGHT } from "./ThreadComposerChrome";
@@ -50,12 +49,8 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
   const selectedThreadKeyRef = useRef(selectedThreadKey);
   const [composerExpanded, setComposerExpanded] = useState(false);
 
-  const sharedBackendSnapshot = useAtomValue(
-    sharedBackendEnvironment.statusValueAtom(props.environmentId),
-  );
-  const threadSharedBackendState = useMemo(
-    () => selectThreadSharedBackendState(sharedBackendSnapshot, props.selectedThread.id),
-    [props.selectedThread.id, sharedBackendSnapshot],
+  const threadSharedBackendState = useAtomValue(
+    sharedBackendThreadStateAtom(props.environmentId, props.selectedThread.id),
   );
   const sharedBackendQueueBannerHeight =
     resolveSharedBackendQueueBanner(threadSharedBackendState) !== null
@@ -250,8 +245,6 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
           composerEditorRef={composerEditorRef}
           composerBottomInset={composerBottomInset}
           visibleThreadSyncPhase={visibleThreadSyncPhase}
-          sharedBackendSnapshot={sharedBackendSnapshot}
-          threadSharedBackendState={threadSharedBackendState}
           shipItSubmitting={shipItSubmitting}
           onComposerLayout={onComposerLayout}
           onSendMessage={handleSendMessage}

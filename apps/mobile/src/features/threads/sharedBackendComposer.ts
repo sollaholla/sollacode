@@ -151,25 +151,23 @@ export function buildComposerModelMenuActions(input: {
         });
       }
 
-      subactions.push({
-        id: `shared-model-submenu:${provider.instanceId}`,
-        title: "Change shared model (all chats)",
-        subtitle: sharedModelLabel,
-        subactions: group.models.map((option) => {
-          const isCurrentShared = sharedSelection?.model === option.selection.model;
-          return {
-            id: `shared-model:${option.key}`,
-            title: option.label,
-            subtitle: isCurrentShared
-              ? "Current shared model"
-              : `Updates all chats on ${group.providerLabel}`,
-            ...(isModelAllowed
-              ? { attributes: { disabled: !isModelAllowed(option.selection) } }
-              : {}),
-            state: isCurrentShared ? ("on" as const) : undefined,
-          };
-        }),
-      });
+      // Shared-model entries sit directly under the provider group: Android's
+      // native menu cannot nest a submenu inside a submenu, so a third level
+      // would render as a dead leaf there.
+      for (const option of group.models) {
+        const isCurrentShared = sharedSelection?.model === option.selection.model;
+        subactions.push({
+          id: `shared-model:${option.key}`,
+          title: option.label,
+          subtitle: isCurrentShared
+            ? "Current shared model"
+            : `Shared model · updates all chats on ${group.providerLabel}`,
+          ...(isModelAllowed
+            ? { attributes: { disabled: !isModelAllowed(option.selection) } }
+            : {}),
+          state: isCurrentShared ? ("on" as const) : undefined,
+        });
+      }
 
       return {
         id: `provider:${group.providerKey}`,

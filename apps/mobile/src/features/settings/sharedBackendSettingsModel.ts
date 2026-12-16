@@ -35,27 +35,6 @@ export const SHARED_BACKEND_CONCURRENCY_PRESETS: ReadonlyArray<SharedBackendConc
   1, 2, 4, 8, 16,
 ];
 
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const IPV4_PATTERN = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
-const IPV6_PATTERN = /\b[0-9a-f]{1,4}:[0-9a-f:]{2,}\b/i;
-const PRIVATE_HOST_PATTERN = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{2,5})?\b/i;
-
-/**
- * Returns `true` when a string looks like an email address, IP address, or
- * private hostname that must be rendered behind `RedactedSensitiveText`.
- */
-export function containsSensitiveAccountString(value: string | null | undefined): boolean {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return false;
-  return (
-    EMAIL_PATTERN.test(trimmed) ||
-    IPV4_PATTERN.test(trimmed) ||
-    IPV6_PATTERN.test(trimmed) ||
-    PRIVATE_HOST_PATTERN.test(trimmed)
-  );
-}
-
 /** Clamps a concurrency step cleanly into `[MIN_SHARED_BACKEND_CONCURRENCY, MAX_SHARED_BACKEND_CONCURRENCY]`. */
 export function clampSharedBackendConcurrencyStep(
   current: number,

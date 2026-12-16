@@ -13,6 +13,7 @@ import {
   type ServerProvider,
   type SharedBackendConcurrency,
 } from "@t3tools/contracts";
+import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
@@ -38,7 +39,6 @@ import { SettingsSection } from "./components/SettingsSection";
 import {
   buildSharedBackendEnvironmentSettingsView,
   clampSharedBackendConcurrencyStep,
-  containsSensitiveAccountString,
   formatCacheHitRateLabel,
   formatContextUsageLabel,
   SHARED_BACKEND_CONCURRENCY_PRESETS,
@@ -68,7 +68,7 @@ function SafeAccountOrHostLabel(props: {
   readonly accessibilityLabel: string;
   readonly className?: string;
 }) {
-  if (containsSensitiveAccountString(props.value)) {
+  if (containsInlineSensitiveText(props.value)) {
     return (
       <RedactedSensitiveText
         value={props.value}
@@ -362,7 +362,7 @@ function SharedBackendEnvironmentCard(props: {
 
       <Text className="text-xs leading-relaxed text-foreground-muted">
         {isUnsupported
-          ? `Update Solla Code on ${containsSensitiveAccountString(props.environmentLabel) ? "this computer" : props.environmentLabel} to use Shared Backend Chat Mode.`
+          ? `Update Solla Code on ${containsInlineSensitiveText(props.environmentLabel) ? "this computer" : props.environmentLabel} to use Shared Backend Chat Mode.`
           : view.sharedBackendEnabled
             ? "Eligible chats and worktrees share warm provider sessions to maximize prompt-cache reuse. Switching back to Standard drains active turns safely."
             : "Each chat runs on its own dedicated provider session. Switch to Shared Backend to pool prompt cache across concurrent chats and Git worktrees."}

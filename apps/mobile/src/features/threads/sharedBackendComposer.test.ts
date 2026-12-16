@@ -183,13 +183,79 @@ describe("mobile sharedBackendComposer", () => {
         settings,
         snapshot: makeSnapshot(),
       });
-      expect(menuActions[0]?.id).toBe("provider:antigravity");
-      expect(menuActions[0]?.subtitle).toBe("Gemini Pro");
-      expect(menuActions[0]?.subactions?.map((a) => a.id)).toEqual([
-        "model:antigravity:gemini-pro",
-        "model:antigravity:gemini-flash",
+      // Exact pre-Shared-Backend shape of the new-task composer menu.
+      expect(menuActions).toEqual([
+        {
+          id: "provider:antigravity",
+          title: "Antigravity",
+          subtitle: "Gemini Pro",
+          subactions: [
+            { id: "model:antigravity:gemini-pro", title: "Gemini Pro", state: "on" },
+            { id: "model:antigravity:gemini-flash", title: "Gemini Flash", state: undefined },
+          ],
+        },
+        {
+          id: "provider:claudeAgent",
+          title: "Claude",
+          subtitle: undefined,
+          subactions: [
+            { id: "model:claudeAgent:claude-sonnet", title: "Claude Sonnet", state: undefined },
+            { id: "model:claudeAgent:claude-opus", title: "Claude Opus", state: undefined },
+          ],
+        },
       ]);
-      expect(menuActions[1]?.subtitle).toBeUndefined();
+
+      // Exact pre-Shared-Backend shape of the thread composer menu, which
+      // also disables models blocked by the chat's model restrictions.
+      expect(
+        buildComposerModelMenuActions({
+          providerGroups: groups,
+          providers: PROVIDERS,
+          currentModelSelection: current,
+          settings,
+          snapshot: makeSnapshot(),
+          isModelAllowed: (selection) => selection.model !== "claude-opus",
+        }),
+      ).toEqual([
+        {
+          id: "provider:antigravity",
+          title: "Antigravity",
+          subtitle: "Gemini Pro",
+          subactions: [
+            {
+              id: "model:antigravity:gemini-pro",
+              title: "Gemini Pro",
+              attributes: { disabled: false },
+              state: "on",
+            },
+            {
+              id: "model:antigravity:gemini-flash",
+              title: "Gemini Flash",
+              attributes: { disabled: false },
+              state: undefined,
+            },
+          ],
+        },
+        {
+          id: "provider:claudeAgent",
+          title: "Claude",
+          subtitle: undefined,
+          subactions: [
+            {
+              id: "model:claudeAgent:claude-sonnet",
+              title: "Claude Sonnet",
+              attributes: { disabled: false },
+              state: undefined,
+            },
+            {
+              id: "model:claudeAgent:claude-opus",
+              title: "Claude Opus",
+              attributes: { disabled: true },
+              state: undefined,
+            },
+          ],
+        },
+      ]);
 
       const descriptors = resolveProviderOptionDescriptors({
         capabilities: EFFORT_CAPS,
@@ -305,17 +371,18 @@ describe("mobile sharedBackendComposer", () => {
         title: "Use Antigravity Shared Backend",
         subtitle: "Gemini Flash",
       });
-      expect(agyMenu?.subactions?.[1]).toMatchObject({
-        id: "shared-model-submenu:antigravity",
-        title: "Change shared model (all chats)",
-        subtitle: "Gemini Flash",
-      });
-      expect(
-        agyMenu?.subactions?.[1]?.subactions?.map((a) => ({ id: a.id, state: a.state })),
-      ).toEqual([
+      expect(agyMenu?.subactions?.slice(1).map((a) => ({ id: a.id, state: a.state }))).toEqual([
         { id: "shared-model:antigravity:gemini-pro", state: undefined },
         { id: "shared-model:antigravity:gemini-flash", state: "on" },
       ]);
+      // Android's native menu drops a third level, so every action must be a
+      // leaf no deeper than provider -> item.
+      for (const group of menuActions) {
+        for (const action of group.subactions ?? []) {
+          expect(action.subactions).toBeUndefined();
+          expect(parseComposerModelMenuEvent(action.id ?? "")).not.toBeNull();
+        }
+      }
 
       const claudeMenu = menuActions.find((entry) => entry.id === "provider:claudeAgent");
       expect(claudeMenu?.subtitle).toBe("Claude Sonnet · Dedicated");

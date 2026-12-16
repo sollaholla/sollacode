@@ -1,9 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  selectThreadSharedBackendState,
-  type ThreadSharedBackendState,
-} from "@t3tools/client-runtime/state/shared-backend-selectors";
-import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type MessageId,
@@ -12,7 +8,6 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerConfig as T3ServerConfig,
-  type SharedBackendStatusSnapshot,
 } from "@t3tools/contracts";
 import { memo, useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { Platform, useColorScheme, View } from "react-native";
@@ -29,7 +24,7 @@ import type { RemoteClientConnectionState } from "../../lib/connection";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useThemeColor } from "../../lib/useThemeColor";
 import { serverEnvironment } from "../../state/server";
-import { sharedBackendEnvironment } from "../../state/sharedBackend";
+import { sharedBackendEnvironment, sharedBackendThreadStateAtom } from "../../state/sharedBackend";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { ModelPolicyModal } from "../settings/ModelPolicyModal";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
@@ -82,8 +77,6 @@ export interface ThreadComposerProps {
   readonly threadSyncPhase?: "loading" | "syncing" | null;
   readonly selectedThread: OrchestrationThreadShell;
   readonly serverConfig: T3ServerConfig | null;
-  readonly sharedBackendSnapshot?: SharedBackendStatusSnapshot | null;
-  readonly threadSharedBackendState?: ThreadSharedBackendState | null;
   readonly queueCount: number;
   readonly hasQueuedSendNow: boolean;
   readonly isPromotingQueuedMessages: boolean;
@@ -121,17 +114,14 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const inFlightThreadIdsRef = useRef(new Set<string>());
   const { onExpandedChange } = props;
 
-  const liveSharedBackendSnapshot = useAtomValue(
+  // The composer owns the pool-wide snapshot (model pill badge and menus);
+  // the queue banner reads the per-thread atom so it stays thread-scoped.
+  const sharedBackendSnapshot = useAtomValue(
     sharedBackendEnvironment.statusValueAtom(props.environmentId),
   );
-  const sharedBackendSnapshot =
-    props.sharedBackendSnapshot !== undefined
-      ? props.sharedBackendSnapshot
-      : liveSharedBackendSnapshot;
-  const threadSharedBackendState =
-    props.threadSharedBackendState !== undefined
-      ? props.threadSharedBackendState
-      : selectThreadSharedBackendState(sharedBackendSnapshot, props.selectedThread.id);
+  const threadSharedBackendState = useAtomValue(
+    sharedBackendThreadStateAtom(props.environmentId, props.selectedThread.id),
+  );
   const sharedBackendQueueBanner = resolveSharedBackendQueueBanner(threadSharedBackendState);
   const effectiveThreadBusy = props.activeThreadBusy || sharedBackendQueueBanner !== null;
 

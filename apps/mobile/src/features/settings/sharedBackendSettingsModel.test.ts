@@ -15,7 +15,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildSharedBackendEnvironmentSettingsView,
   clampSharedBackendConcurrencyStep,
-  containsSensitiveAccountString,
   formatCacheHitRateLabel,
   formatContextUsageLabel,
 } from "./sharedBackendSettingsModel";
@@ -71,15 +70,6 @@ describe("mobile sharedBackendSettingsModel", () => {
     expect(formatContextUsageLabel(120_400, 300_000)).toBe("120k / 300k ctx");
     expect(formatContextUsageLabel(1_200_000, 2_000_000)).toBe("1.2M / 2M ctx");
     expect(formatContextUsageLabel(null, 300_000)).toBeNull();
-  });
-
-  it("identifies sensitive emails, IPs, and private hostnames for RedactedSensitiveText", () => {
-    expect(containsSensitiveAccountString("work@example.com")).toBe(true);
-    expect(containsSensitiveAccountString("100.64.0.12")).toBe(true);
-    expect(containsSensitiveAccountString("studio-mac.tailnet.ts.net")).toBe(true);
-    expect(containsSensitiveAccountString("Studio Mac")).toBe(false);
-    expect(containsSensitiveAccountString("Antigravity")).toBe(false);
-    expect(containsSensitiveAccountString("")).toBe(false);
   });
 
   it("aggregates supporting vs dedicated providers, multi-worktree telemetry, cache hit rate, and policy conflicts", () => {

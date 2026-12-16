@@ -74,7 +74,7 @@ Chat Mode settings are server-authoritative and scoped per environment (`environ
 - **Shared Backend mode:**
   - The composer model pill displays the active provider's shared model alongside a compact status badge: e.g. `Shared · 2/4` (active/max), `Shared · 2/4 · 1q` (with queued threads), `Shared · Rotating`, or `Dedicated` for non-supporting providers.
   - Opening the model menu and choosing another supporting provider routes this chat to that provider's shared backend immediately without altering the pool model.
-  - Choosing **Change shared model (all chats)** or changing a supporting provider's effort/configuration from the composer presents clear pool-scoped labeling and confirmation so you know the update applies to all chats using that provider instance.
+  - Picking a model marked **Shared model · updates all chats** under a supporting provider, or changing a supporting provider's effort/configuration from the composer, presents clear pool-scoped labeling and confirmation so you know the update applies to all chats using that provider instance.
   - Non-supporting providers keep normal per-chat model and effort selection.
 - **Chat assignments (`Settings → Providers → Chat assignments`):** Switching a chat's provider or account in Shared Backend mode routes supporting providers straight to their shared model and labels each row **Shared** vs **Dedicated** (while locking per-chat model/effort divergence on supporting providers so you edit the pool model in **Settings → Chat Mode**).
 
