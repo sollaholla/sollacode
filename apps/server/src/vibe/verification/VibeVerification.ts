@@ -40,9 +40,15 @@ import {
   saveReceipt,
 } from "./receipts.ts";
 import { type VerificationConfigReport, checkVerificationConfig, hostCheck } from "./check.ts";
+import { reapProcessesReferencing } from "./reap.ts";
 import { removeRunFolder } from "./removal.ts";
 import { repoPathProblem } from "./repoPaths.ts";
 import { receiptKey, runVerification, startingReceipt } from "./runner.ts";
+import {
+  preferredRunsDirectory,
+  repoVolumeRunsDirectory,
+  resolveVerificationRunsDirectory,
+} from "./runsDirectory.ts";
 import { sweepRunTempDirectories } from "./sandbox.ts";
 import { changedPaths, resolveCommit } from "./snapshot.ts";
 import { newReceiptId } from "./receipts.ts";
@@ -900,24 +906,7 @@ export interface VerificationOptions {
   readonly onSettled?: (receiptId: string) => void;
 }
 
-/**
- * Returns the directory holding ephemeral per-run verification checkouts.
- * On Windows, place runs directly under `<baseDir>/vr` rather than
- * `<stateDir>/vibe-verification/runs` so deep native-asset build trees
- * (e.g. MSBuild FileTracker / CMake `.tlog` files) stay well below Windows'
- * legacy 260-character MAX_PATH limit.
- */
-export function resolveVerificationRunsDirectory(
-  stateDir: string,
-  baseDir: string | undefined,
-  windows: boolean = isWindows,
-): string {
-  const pathApi = windows ? NodePath.win32 : NodePath.posix;
-  const legacy = pathApi.join(stateDir, "vibe-verification", "runs");
-  if (!windows || !baseDir) return legacy;
-  const compact = pathApi.join(baseDir, "vr");
-  return compact.length < legacy.length ? compact : legacy;
-}
+export { resolveVerificationRunsDirectory };
 
 export const makeWith = (options: VerificationOptions = {}) =>
   Effect.gen(function* () {
@@ -940,7 +929,21 @@ export const makeWith = (options: VerificationOptions = {}) =>
       yield* Effect.promise(async () => {
         await interruptStaleRuns(receipts, now()).catch(() => undefined);
         await pruneReceipts(receipts).catch(() => undefined);
-        for (const directory of startupSweepDirectories) {
+        const directories = new Set(startupSweepDirectories);
+        // Runs of repositories on other volumes live beside those
+        // repositories; the receipts say which repositories had runs.
+        try {
+          for (const receipt of await listReceipts(receipts)) {
+            const derived = repoVolumeRunsDirectory(receipt.repositoryRoot, runsDirectory);
+            if (derived) directories.add(derived);
+          }
+        } catch {
+          // Unreadable receipts still leave the default directories swept.
+        }
+        for (const directory of directories) {
+          // Leftover processes from an interrupted run hold the folders open;
+          // end them first or the sweep silently keeps losing the space.
+          await reapProcessesReferencing([directory]);
           await removeRunFolder(directory);
           await sweepRunTempDirectories(directory, { stateDir, baseDir }).catch(() => undefined);
         }
@@ -1318,7 +1321,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
             };
           const request = {
             store: setup.store,
-            runsDirectory,
+            runsDirectory: preferredRunsDirectory(project.repositoryRoot, runsDirectory),
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,
@@ -1455,7 +1458,7 @@ export const makeWith = (options: VerificationOptions = {}) =>
           }
           const request: Parameters<typeof runVerification>[0] & { receiptId: string } = {
             store: host.store,
-            runsDirectory,
+            runsDirectory: preferredRunsDirectory(host.repositoryRoot, runsDirectory),
             stateDir,
             ...(baseDir ? { baseDir } : {}),
             project,

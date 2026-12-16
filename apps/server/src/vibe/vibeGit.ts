@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizeVibePathForCompare, sameVibeWorkspacePath } from "@t3tools/shared/vibe";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -301,6 +302,112 @@ export function vibeReviewWorktreePath(itemWorktreePath: string, itemId: string)
   return sameVibeWorkspacePath(candidate, itemWorktreePath) ? null : candidate;
 }
 
+// A full checkout of a large game or media repository (tens of GiB of tracked
+// assets) takes minutes; the old 60-120 s limits killed `git worktree add`
+// mid-write on every attempt, leaving an `initializing`-locked registration
+// behind each time and never producing a usable review checkout.
+export const REVIEW_WORKTREE_ADD_TIMEOUT_MS = 15 * 60_000;
+export const REVIEW_WORKTREE_REFRESH_TIMEOUT_MS = 10 * 60_000;
+
+/** One `git worktree list --porcelain -z` registration with its lock state. */
+export interface WorktreeRegistration {
+  readonly path: string;
+  readonly lockReason: string | null;
+  readonly prunable: boolean;
+  readonly isMain: boolean;
+}
+
+/** Parses `git worktree list --porcelain -z` including lock and prune state. */
+export function parseWorktreeRegistrations(stdout: string): ReadonlyArray<WorktreeRegistration> {
+  const entries: Array<WorktreeRegistration> = [];
+  for (const block of stdout.split("\0\0")) {
+    const fields = block.split("\0");
+    const first = fields[0];
+    if (!first || !first.startsWith("worktree ")) continue;
+    let lockReason: string | null = null;
+    let prunable = false;
+    for (const field of fields.slice(1)) {
+      if (field === "locked") lockReason = "";
+      else if (field.startsWith("locked ")) lockReason = field.slice("locked ".length);
+      else if (field === "prunable" || field.startsWith("prunable ")) prunable = true;
+    }
+    entries.push({
+      path: first.slice("worktree ".length),
+      lockReason,
+      prunable,
+      isMain: entries.length === 0,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Removes Git worktree registrations that an interrupted `git worktree add`
+ * left behind. Git locks a registration with the reason `initializing` while
+ * the checkout is written and unlocks it on success, so a kill or crash
+ * mid-add leaves the lock forever — and `git worktree prune`, `worktree
+ * remove --force` (single), and automatic cleanup all skip locked entries.
+ * Only registrations whose checkout path `ownedPath` accepts (disposable
+ * review worktrees and verification sandboxes) and whose checkout is missing
+ * or untouched for `minAgeMs` are unlocked and removed.
+ */
+export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWorktreeRegistrations")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly repositoryRoot: string;
+      readonly ownedPath: (worktreePath: string) => Effect.Effect<boolean>;
+      /** Minimum stillness of an existing checkout before it counts as abandoned. */
+      readonly minAgeMs?: number;
+    },
+  ) {
+    const minAgeMs = input.minAgeMs ?? 60 * 60_000;
+    const pruned: Array<string> = [];
+    const listing = yield* git
+      .run(input.repositoryRoot, ["worktree", "list", "--porcelain", "-z"], {
+        timeoutMs: 30_000,
+        maxOutputBytes: 4 * 1024 ** 2,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!listing || listing.exitCode !== 0 || listing.stdoutTruncated) return pruned;
+    const now = yield* Clock.currentTimeMillis;
+    let unlocked = false;
+    for (const entry of parseWorktreeRegistrations(listing.stdout)) {
+      // `initializing` is the reason Git itself writes during `worktree add`; a
+      // registration the user locked on purpose carries their own reason (or an
+      // empty one) and is never touched.
+      if (entry.isMain || entry.lockReason !== "initializing") continue;
+      if (!(yield* input.ownedPath(entry.path))) continue;
+      const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(entry.path)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (minAgeMs > 0 && stat !== null && now - stat.mtimeMs < minAgeMs) continue;
+      const unlock = yield* git
+        .run(input.repositoryRoot, ["worktree", "unlock", entry.path], { timeoutMs: 15_000 })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!unlock || unlock.exitCode !== 0) continue;
+      unlocked = true;
+      if (stat !== null) {
+        const removed = yield* git
+          .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", entry.path], {
+            timeoutMs: 120_000,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (removed && removed.exitCode === 0) pruned.push(entry.path);
+        continue;
+      }
+      pruned.push(entry.path);
+    }
+    // A registration whose checkout is gone needs only the unlock plus a prune.
+    if (unlocked) {
+      yield* git
+        .run(input.repositoryRoot, ["worktree", "prune"], { timeoutMs: 30_000 })
+        .pipe(Effect.ignore);
+    }
+    return pruned;
+  },
+);
+
 /** Removes a disposable `vibe-review-*` worktree and prunes Git's worktree metadata. */
 export const removeVibeReviewWorktree = (
   git: VibeGitRunner,
@@ -311,9 +418,16 @@ export const removeVibeReviewWorktree = (
 ) =>
   Effect.gen(function* () {
     if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) return;
+    // An interrupted `git worktree add` leaves the registration locked with the
+    // reason `initializing`; both `worktree remove` (single --force) and
+    // `worktree prune` skip locked entries, so unlock this disposable checkout
+    // first and remove it with the doubled --force that removes locked trees.
     yield* git
-      .run(input.repositoryRoot, ["worktree", "remove", "--force", input.worktreePath], {
-        timeoutMs: 30_000,
+      .run(input.repositoryRoot, ["worktree", "unlock", input.worktreePath], { timeoutMs: 15_000 })
+      .pipe(Effect.ignore);
+    yield* git
+      .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", input.worktreePath], {
+        timeoutMs: 60_000,
       })
       .pipe(Effect.ignore);
     yield* Effect.tryPromise(() =>
@@ -360,14 +474,16 @@ export const prepareVibeReviewWorktree = (
       if (belongsToRepo) {
         const checkedOut = yield* git
           .run(input.worktreePath, ["checkout", "--detach", "--force", input.commit], {
-            timeoutMs: 60_000,
+            timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
           })
           .pipe(Effect.result);
         if (checkedOut._tag === "Success" && checkedOut.success.exitCode === 0) {
           // `git clean -fd` (without `-x`) removes untracked reviewer scratch
           // while preserving gitignored symlinked `node_modules`.
           const cleaned = yield* git
-            .run(input.worktreePath, ["clean", "-fd"], { timeoutMs: 60_000 })
+            .run(input.worktreePath, ["clean", "-fd"], {
+              timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
+            })
             .pipe(Effect.result);
           if (cleaned._tag === "Success" && cleaned.success.exitCode === 0) {
             yield* linkDeps;
@@ -394,7 +510,7 @@ export const prepareVibeReviewWorktree = (
       .run(
         input.repositoryRoot,
         ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-        { timeoutMs: 120_000 },
+        { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
       )
       .pipe(Effect.result);
     if (added._tag === "Failure" || added.success.exitCode !== 0) {
@@ -409,7 +525,7 @@ export const prepareVibeReviewWorktree = (
           .run(
             input.repositoryRoot,
             ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-            { timeoutMs: 120_000 },
+            { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
           )
           .pipe(Effect.result);
         if (added._tag === "Failure" || added.success.exitCode !== 0) {

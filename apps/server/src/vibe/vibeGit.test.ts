@@ -39,6 +39,8 @@ import {
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
+  parseWorktreeRegistrations,
+  pruneStaleVibeWorktreeRegistrations,
   prepareVibeMergeInWorktree,
   prepareVibeReviewWorktree,
   removeVibeReviewWorktree,
@@ -3504,5 +3506,109 @@ describe("vibe pipeline git efficiency optimizations", () => {
         expect(prepared.kind).toBe("clean");
         expect(mainRevParseCount).toBe(1);
       }),
+  );
+});
+
+describe("stale locked worktree registrations", () => {
+  const lockInitializing = (worktreePath: string) =>
+    git(repo, "worktree", "lock", "--reason", "initializing", worktreePath);
+
+  it("parses lock and prune state from porcelain -z output", () => {
+    const output = [
+      "worktree /repo\0HEAD aaa\0branch refs/heads/main\0\0",
+      "worktree /vr/a1b2c3-0/w\0HEAD bbb\0detached\0locked initializing\0\0",
+      "worktree /wt/user\0HEAD ccc\0detached\0locked\0\0",
+      "worktree /wt/gone\0HEAD ddd\0detached\0prunable gitdir file points to non-existent location\0\0",
+    ].join("");
+    expect(parseWorktreeRegistrations(output)).toEqual([
+      { path: "/repo", lockReason: null, prunable: false, isMain: true },
+      { path: "/vr/a1b2c3-0/w", lockReason: "initializing", prunable: false, isMain: false },
+      { path: "/wt/user", lockReason: "", prunable: false, isMain: false },
+      { path: "/wt/gone", lockReason: null, prunable: true, isMain: false },
+    ]);
+  });
+
+  it.effect("prunes an owned initializing-locked registration once it has gone stale", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const work = NodePath.join(scratch, "vr-slot", "w");
+      git(repo, "worktree", "add", "--detach", "--force", work, "main");
+      lockInitializing(work);
+      const owned = () => Effect.succeed(true);
+      // A fresh checkout within the default stillness window is never touched.
+      expect(
+        yield* pruneStaleVibeWorktreeRegistrations(runner, {
+          repositoryRoot: repo,
+          ownedPath: owned,
+        }),
+      ).toEqual([]);
+      expect(git(repo, "worktree", "list")).toContain("vr-slot");
+      // Once stale, it is unlocked, removed, and deregistered.
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        ownedPath: owned,
+        minAgeMs: 0,
+      });
+      expect(pruned.length).toBe(1);
+      expect(NodeFS.existsSync(work)).toBe(false);
+      expect(git(repo, "worktree", "list")).not.toContain("vr-slot");
+    }),
+  );
+
+  it.effect("prunes an owned initializing-locked registration whose checkout is gone", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const work = NodePath.join(scratch, "vr-gone", "w");
+      git(repo, "worktree", "add", "--detach", "--force", work, "main");
+      lockInitializing(work);
+      NodeFS.rmSync(work, { recursive: true, force: true });
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        ownedPath: () => Effect.succeed(true),
+        minAgeMs: 0,
+      });
+      expect(pruned.length).toBe(1);
+      expect(git(repo, "worktree", "list")).not.toContain("vr-gone");
+    }),
+  );
+
+  it.effect("keeps registrations that are unowned or locked for another reason", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const unowned = NodePath.join(scratch, "vr-unowned", "w");
+      git(repo, "worktree", "add", "--detach", "--force", unowned, "main");
+      lockInitializing(unowned);
+      const userLocked = NodePath.join(scratch, "wt-user");
+      git(repo, "worktree", "add", "--detach", "--force", userLocked, "main");
+      git(repo, "worktree", "lock", "--reason", "my usb drive", userLocked);
+      const ownedKey = normalizeWorktreePathKey(NodeFS.realpathSync(scratch));
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        // Owns the user-locked path but not the unowned one, so neither the
+        // unowned initializing lock nor the owned user lock is pruned.
+        ownedPath: (worktreePath) =>
+          Effect.succeed(normalizeWorktreePathKey(worktreePath).startsWith(`${ownedKey}/wt-`)),
+        minAgeMs: 0,
+      });
+      expect(pruned).toEqual([]);
+      const listing = git(repo, "worktree", "list");
+      expect(listing).toContain("vr-unowned");
+      expect(listing).toContain("wt-user");
+    }),
+  );
+
+  it.effect("removes a review worktree whose registration is still locked", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const reviewPath = NodePath.join(scratch, "vibe-review-abc12345");
+      git(repo, "worktree", "add", "--detach", "--force", reviewPath, "main");
+      lockInitializing(reviewPath);
+      yield* removeVibeReviewWorktree(runner, {
+        repositoryRoot: repo,
+        worktreePath: reviewPath,
+      });
+      expect(NodeFS.existsSync(reviewPath)).toBe(false);
+      expect(git(repo, "worktree", "list")).not.toContain("vibe-review-abc12345");
+    }),
   );
 });
