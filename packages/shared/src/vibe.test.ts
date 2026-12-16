@@ -7,6 +7,7 @@ import {
   VibeItemId,
   VibeReleaseId,
   type ProjectId,
+  type VibeItem,
   type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -56,7 +57,10 @@ import {
   sameVibeWorkspacePath,
   validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
+  vibeActivationBlocker,
   vibeColumnForStatus,
+  vibeHoldDecisionRefusal,
+  vibeItemHoldVetoed,
   vibeGradeMeetsTarget,
   vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
@@ -148,15 +152,33 @@ describe("vibe columns", () => {
         title: "Fix staging deploy",
         isDeployRecovery: true,
       }),
-    ).toContain("priority deploy recovery item");
+    ).toBe(
+      "Fix staging deploy (item-42) is a priority deploy recovery and holds this board. Escalate it to start the recovery now, Cancel blocker to turn it into an ordinary item, or Veto hold to let other work continue while it stays visible.",
+    );
+    const capacity = formatVibePriorityBlockerRefusal({
+      itemId,
+      title: "Capacity hold",
+      isDeployRecovery: true,
+      isCapacityHold: true,
+    });
+    expect(capacity).toContain("deploy recovery capacity hold");
+    expect(capacity).toContain("Cancel blocker");
+    expect(capacity).toContain("Veto hold");
+    expect(capacity).not.toContain("Escalate");
     expect(
       formatVibePriorityBlockerRefusal({
         itemId,
-        title: "Capacity hold",
+        title: "Fix staging deploy",
         isDeployRecovery: true,
-        isCapacityHold: true,
+        isActive: true,
       }),
-    ).toContain("deploy recovery capacity hold");
+    ).toContain("move it back to Queue to Cancel blocker or Veto hold");
+    expect(
+      formatVibeQueuedBehindBlocker(
+        { itemId, title: "Fix staging deploy", isDeployRecovery: true },
+        "main",
+      ),
+    ).toContain("finishes. Escalate it to start the recovery now");
     expect(formatVibeQueuedBehindBlocker({ itemId, title: "Fix auth race" }, "main")).toBe(
       "Queued to merge into main automatically once priority merge Fix auth race (item-42) lands; move it to the queue to release the hold.",
     );
@@ -164,6 +186,108 @@ describe("vibe columns", () => {
     expect(isVibeReleaseOpen("changes-requested")).toBe(true);
     expect(isVibeReleaseOpen("shipped")).toBe(false);
     expect(isVibeReleaseOpen("cancelled")).toBe(false);
+  });
+});
+
+describe("vibe deploy-recovery hold decisions", () => {
+  const now = "2026-12-16T10:00:00.000Z" as NonNullable<VibeItem["completedAt"]>;
+  const recovery = {
+    releaseId: VibeReleaseId.make("release-1"),
+    targetBranch: "main",
+    deployThreadId: null,
+    failedAt: now,
+    manual: false,
+  } satisfies NonNullable<VibeItem["deployRecovery"]>;
+  const hold = {
+    status: "queued",
+    attention: null,
+    mergePriority: true,
+    deployRecovery: recovery,
+  } satisfies Pick<VibeItem, "status" | "attention" | "mergePriority" | "deployRecovery">;
+  const vetoed = {
+    ...hold,
+    mergePriority: false,
+    deployRecovery: { ...recovery, holdVetoedAt: now },
+  };
+
+  it("allows every decision on a queued or stalled hold", () => {
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"] as const) {
+      expect(vibeHoldDecisionRefusal(hold, decision)).toBeNull();
+      expect(
+        vibeHoldDecisionRefusal(
+          {
+            ...hold,
+            status: "needs-you",
+            attention: { kind: "review-cap", message: "Cap.", at: now },
+          },
+          decision,
+        ),
+      ).toBeNull();
+      expect(vibeHoldDecisionRefusal(vetoed, decision)).toBeNull();
+    }
+    expect(vibeItemHoldVetoed(vetoed)).toBe(true);
+    expect(vibeItemHoldVetoed(hold)).toBe(false);
+  });
+
+  it("explains what to do first when a decision cannot apply", () => {
+    const { deployRecovery: _none, ...ordinary } = hold;
+    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toContain("Only deploy-recovery items");
+    expect(vibeHoldDecisionRefusal({ ...hold, mergePriority: false }, "veto")).toBe(
+      "This item does not hold the board.",
+    );
+    expect(vibeHoldDecisionRefusal({ ...hold, status: "working" }, "cancel")).toBe(
+      "Move it back to Queue first.",
+    );
+    expect(vibeHoldDecisionRefusal({ ...hold, status: "merging" }, "cancel")).toContain(
+      "landing now",
+    );
+    expect(
+      vibeHoldDecisionRefusal(
+        {
+          ...hold,
+          status: "needs-you",
+          attention: { kind: "owner-question", message: "Which branch?", at: now },
+        },
+        "veto",
+      ),
+    ).toContain("Answer the question");
+    expect(
+      vibeHoldDecisionRefusal(
+        {
+          ...hold,
+          status: "needs-you",
+          attention: { kind: "reviewer-edited", message: "Changed.", at: now },
+        },
+        "cancel",
+      ),
+    ).toContain("paused checkout");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, capacityHold: true } },
+        "escalate",
+      ),
+    ).toContain("capacity hold has no recovery to run");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, targetBranch: null } },
+        "escalate",
+      ),
+    ).toContain("no Git target");
+    expect(
+      vibeHoldDecisionRefusal(
+        { ...hold, deployRecovery: { ...recovery, capacityHold: true } },
+        "cancel",
+      ),
+    ).toBeNull();
+  });
+
+  it("drops a vetoed hold from the client activation gate", () => {
+    const item = (overrides: Partial<VibeItem>) =>
+      ({ itemId: "x", ...hold, ...overrides }) as unknown as VibeItem;
+    expect(vibeActivationBlocker([item({ itemId: VibeItemId.make("held") })])?.itemId).toBe("held");
+    expect(vibeActivationBlocker([item({ ...vetoed, itemId: VibeItemId.make("vetoed") })])).toBe(
+      undefined,
+    );
   });
 });
 

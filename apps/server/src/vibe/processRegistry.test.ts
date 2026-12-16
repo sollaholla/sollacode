@@ -827,6 +827,11 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
         assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
         yield* sql`UPDATE vibe_items SET deploy_recovery_json=NULL, merge_priority=0 WHERE item_id='b'`;
 
+        // A vetoed deploy-recovery hold stays parked even when its own chat is messaged.
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json='{"releaseId":"r0","holdVetoedAt":"2026-12-16T10:00:00.000Z"}' WHERE item_id='a'`;
+        assert.isFalse(yield* first.activateQueuedForUserResume("vibe-item:a"));
+        yield* sql`UPDATE vibe_items SET deploy_recovery_json=NULL WHERE item_id='a'`;
+
         // Unblocked queued worker promotes cleanly to working and becomes an active owner.
         assert.isTrue(yield* first.activateQueuedForUserResume("vibe-item:a"));
         assert.isTrue(yield* first.isActiveOwner("vibe-item:a"));

@@ -41,6 +41,7 @@ const fixture = vi.hoisted(() => ({
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  deleteItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   clearMergeWait: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   steerItem: vi.fn(
@@ -129,6 +130,7 @@ vi.mock("../../state/vibe", () => ({
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     autoTag: { _tag: "autoTag" },
+    decideHold: { _tag: "decideHold" },
   },
 }));
 
@@ -146,15 +148,17 @@ vi.mock("../../state/use-atom-command", () => ({
               ? fixture.requeueItem
               : command._tag === "moveItem"
                 ? fixture.moveItem
-                : command._tag === "startItem"
-                  ? fixture.startItem
-                  : command._tag === "clearMergeWait"
-                    ? fixture.clearMergeWait
-                    : command._tag === "steerItem"
-                      ? fixture.steerItem
-                      : command._tag === "acceptItem"
-                        ? fixture.acceptItem
-                        : fixture.noopCommand,
+                : command._tag === "deleteItem"
+                  ? fixture.deleteItem
+                  : command._tag === "startItem"
+                    ? fixture.startItem
+                    : command._tag === "clearMergeWait"
+                      ? fixture.clearMergeWait
+                      : command._tag === "steerItem"
+                        ? fixture.steerItem
+                        : command._tag === "acceptItem"
+                          ? fixture.acceptItem
+                          : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -253,6 +257,7 @@ async function renderPanel({
   fallbackFocus,
   onOpenRelease,
   onOpenDeployHistory,
+  holdsDeploy,
   activationHold,
   acceptHold,
   releaseApproval,
@@ -276,6 +281,7 @@ async function renderPanel({
   readonly fallbackFocus?: { current: HTMLElement | null };
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
   readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
+  readonly holdsDeploy?: boolean;
   readonly activationHold?: string | null;
   readonly acceptHold?: string | null;
   readonly releaseApproval?: ComponentProps<typeof VibeItemDetailPanel>["releaseApproval"];
@@ -315,6 +321,7 @@ async function renderPanel({
             onClose={onClose}
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
+            holdsDeploy={holdsDeploy}
             activationHold={activationHold ?? null}
             {...(acceptHold !== undefined ? { acceptHold } : {})}
             releaseApproval={releaseApproval}
@@ -3549,6 +3556,57 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
     }
   });
 
+  it("offers the hold decisions in Deploy recovery and parks a vetoed hold", async () => {
+    const recovery = {
+      releaseId: "release-v1.6.0" as never,
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt: "2026-12-11T12:05:00.000Z",
+      manual: false,
+    };
+    const held = await renderPanel({
+      item: makeItem({ status: "queued", mergePriority: true, deployRecovery: recovery }),
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = held.container.querySelector<HTMLElement>(
+        'section[aria-label="Deploy recovery"]',
+      );
+      const group = section?.querySelector('[role="group"][aria-label="Board hold decisions"]');
+      expect(
+        Array.from(group?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toEqual(["Escalate", "Veto hold", "Cancel blocker"]);
+    } finally {
+      await held.unmount();
+    }
+
+    const vetoed = await renderPanel({
+      item: makeItem({
+        status: "queued",
+        mergePriority: false,
+        deployRecovery: { ...recovery, holdVetoedAt: "2026-12-11T12:30:00.000Z" },
+      }),
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      const section = vetoed.container.querySelector<HTMLElement>(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(section?.textContent).toContain("Hold vetoed by owner");
+      expect(
+        Array.from(section?.querySelectorAll("button") ?? []).map((b) => b.textContent?.trim()),
+      ).toContain("Reinstate hold");
+      // A parked item is resumed through Escalate or Reinstate, never Start now.
+      expect(
+        Array.from(vetoed.container.querySelectorAll("button")).some(
+          (b) => b.textContent?.trim() === "Start now",
+        ),
+      ).toBe(false);
+    } finally {
+      await vetoed.unmount();
+    }
+  });
+
   it("hides Accept on irrelevant or blocked error states and disables both top-level and review-card Accept under board holds", async () => {
     const gradedReview = makeReview({
       reviewId: "review-b-plus" as VibeReviewId,
@@ -4097,6 +4155,292 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(buttons.some((label) => label.includes("Accept as Staged"))).toBe(false);
     } finally {
       await panel.unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel footer Delete", () => {
+  const HOLD_MESSAGE = "Resolve the deploy hold before deleting this item.";
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.narrow = false;
+    fixture.deleteItem.mockReset();
+    fixture.deleteItem.mockResolvedValue({ _tag: "Success" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  // The failed-deploy recovery blocker from the report: stopped, returned to the
+  // queue under manual dequeue, with merge priority and a failed second review.
+  function makeRequeuedBlocker(overrides: Partial<VibeItem> = {}): VibeItem {
+    return makeItem({
+      title: "Resolve failed deploy for v3.2.1",
+      status: "queued",
+      mergePriority: true,
+      priority: "blocker",
+      reviewRound: 2,
+      submittedSummary: null,
+      deployRecovery: {
+        releaseId: "release-v3.2.1" as never,
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-10T10:10:00.000Z",
+        reason: "The release build failed.",
+        manual: true,
+      },
+      ...overrides,
+    });
+  }
+
+  function findButton(scope: ParentNode, label: string) {
+    const control = [...scope.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === label,
+    );
+    if (!control) throw new Error(`Missing button "${label}".`);
+    return control;
+  }
+
+  function footerOf(container: HTMLElement): HTMLElement {
+    const footer = findButton(container, "Delete item").parentElement;
+    if (!footer) throw new Error("Missing Delete footer.");
+    return footer;
+  }
+
+  async function click(control: HTMLElement) {
+    await act(async () => {
+      control.click();
+    });
+  }
+
+  it("tells the owner a vetoed hold still blocks deletion and how to clear it", async () => {
+    fixture.deleteItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error(HOLD_MESSAGE)),
+    });
+    const vetoed = makeRequeuedBlocker({ mergePriority: false });
+    const { container, unmount } = await renderPanel({
+      item: {
+        ...vetoed,
+        deployRecovery: { ...vetoed.deployRecovery!, holdVetoedAt: "2026-12-10T11:00:00.000Z" },
+      },
+      onOpenDeployHistory: vi.fn(),
+      holdsDeploy: true,
+    });
+    try {
+      const footer = footerOf(container);
+      await click(findButton(footer, "Delete item"));
+      await click(findButton(footer, "Delete"));
+      const alert = footer.querySelector('[data-testid="vibe-detail-delete-error"]');
+      expect(alert?.textContent).toContain("A vetoed hold still blocks deletion.");
+      expect(alert?.textContent).toContain("Choose Cancel blocker under Deploy recovery");
+      // The action it names is on screen in this panel.
+      const recovery = container.querySelector('section[aria-label="Deploy recovery"]');
+      expect(findButton(recovery as HTMLElement, "Cancel blocker")).toBeDefined();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("shows a deploy-hold rejection beside the footer action and keeps the item", async () => {
+    fixture.deleteItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error(HOLD_MESSAGE)),
+    });
+    const onClose = vi.fn();
+    const onOpenDeployHistory = vi.fn();
+    const { container, unmount } = await renderPanel({
+      item: makeRequeuedBlocker(),
+      reviews: [
+        makeReview({ round: 2, status: "failed", reviewId: "review-2" as VibeReviewId }),
+        makeReview(),
+      ],
+      onClose,
+      onOpenDeployHistory,
+      holdsDeploy: true,
+      activationHold: "Resolve the priority blocker before starting other work on this board.",
+    });
+    try {
+      const footer = footerOf(container);
+      await click(findButton(footer, "Delete item"));
+      await click(findButton(footer, "Delete"));
+
+      expect(fixture.deleteItem).toHaveBeenCalledTimes(1);
+      expect(fixture.deleteItem.mock.calls[0]?.[0]).toEqual({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      const alert = footer.querySelector('[data-testid="vibe-detail-delete-error"]');
+      expect(alert?.getAttribute("role")).toBe("alert");
+      expect(alert?.textContent).toContain(HOLD_MESSAGE);
+      expect(alert?.textContent).toContain(
+        "Choose Cancel blocker under Deploy recovery to clear the hold now, then delete.",
+      );
+      expect(alert?.textContent).toContain("clears once a later deploy succeeds");
+      expect(alert?.textContent).not.toContain("vetoed");
+      // Only beside the action: the top banner in the scrolling content stays empty.
+      const content = container.querySelector('[role="region"][aria-label="Item content"]');
+      expect(content?.querySelector('[role="alert"]')).toBeNull();
+      expect(content?.textContent).not.toContain(HOLD_MESSAGE);
+
+      // The confirmation stays open, so the next step and a retry are in reach.
+      expect(footer.textContent).toContain("Delete this item?");
+      const retry = findButton(footer, "Delete");
+      expect(retry.disabled).toBe(false);
+      expect(document.activeElement).toBe(retry);
+
+      await click(findButton(alert as HTMLElement, "Open Release History"));
+      expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
+
+      // Cancel closes the confirmation and clears the stale rejection.
+      await click(findButton(footer, "Cancel"));
+      expect(footer.querySelector('[data-testid="vibe-detail-delete-error"]')).toBeNull();
+      expect(findButton(footer, "Delete item")).toBeDefined();
+      expect(fixture.deleteItem).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("shows progress, sends one request while pending, then closes on success", async () => {
+    let resolveDelete: (value: unknown) => void = () => {};
+    fixture.deleteItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({
+      item: makeRequeuedBlocker(),
+      onClose,
+    });
+    try {
+      const footer = footerOf(container);
+      await click(findButton(footer, "Delete item"));
+      const confirm = findButton(footer, "Delete");
+      // Two clicks in one tick, before React can disable the button.
+      await act(async () => {
+        confirm.click();
+        confirm.click();
+      });
+      expect(fixture.deleteItem).toHaveBeenCalledTimes(1);
+      expect(footer.textContent).toContain("Deleting this item…");
+      const pending = findButton(footer, "Deleting…");
+      expect(pending.disabled).toBe(true);
+      expect(pending.getAttribute("aria-busy")).toBe("true");
+      expect(findButton(footer, "Cancel").disabled).toBe(true);
+      expect(onClose).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveDelete({ _tag: "Success" });
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(fixture.deleteItem).toHaveBeenCalledTimes(1);
+      expect(footer.querySelector('[data-testid="vibe-detail-delete-error"]')).toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("explains a failed request without deploy-hold advice when the item holds no deploy", async () => {
+    fixture.deleteItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.die("socket closed"),
+    });
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "queued", submittedSummary: null }),
+      onClose,
+    });
+    try {
+      const footer = footerOf(container);
+      await click(findButton(footer, "Delete item"));
+      await click(findButton(footer, "Delete"));
+      const alert = footer.querySelector('[data-testid="vibe-detail-delete-error"]');
+      expect(alert?.textContent).toContain(
+        "Could not delete this item. Check your connection and try again.",
+      );
+      expect(alert?.textContent).not.toContain("The hold clears");
+      expect(alert?.querySelector("button")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("leaves the item untouched when the confirmation is cancelled", async () => {
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({
+      item: makeRequeuedBlocker(),
+      onClose,
+      holdsDeploy: true,
+    });
+    try {
+      const footer = footerOf(container);
+      await click(findButton(footer, "Delete item"));
+      expect(footer.textContent).toContain("Delete this item?");
+      await click(findButton(footer, "Cancel"));
+      expect(findButton(footer, "Delete item")).toBeDefined();
+      expect(fixture.deleteItem).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("still clears the selection when the board drops the card before the delete answers", async () => {
+    let resolveDelete: (value: unknown) => void = () => {};
+    fixture.deleteItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({ item: makeRequeuedBlocker(), onClose });
+    const footer = footerOf(container);
+    await click(findButton(footer, "Delete item"));
+    await click(findButton(footer, "Delete"));
+    await unmount();
+    await act(async () => {
+      resolveDelete({ _tag: "Success" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls back to the shared error banner when another panel action fails", async () => {
+    const scrollTo = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(scrollTo);
+    fixture.requeueItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("This item changed. Refresh and try again.")),
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "turn-failed",
+          message: "Provider error",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      }),
+    });
+    try {
+      await click(findButton(container, "Move to end of queue"));
+      const content = container.querySelector('[role="region"][aria-label="Item content"]');
+      const banner = content?.querySelector('[role="alert"]');
+      expect(banner?.textContent).toContain("This item changed. Refresh and try again.");
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
+      expect(scrollTo.mock.contexts.at(-1)).toBe(content);
+    } finally {
+      await unmount();
     }
   });
 });

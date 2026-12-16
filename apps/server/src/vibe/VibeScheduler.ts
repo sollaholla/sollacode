@@ -38,6 +38,7 @@ import {
   type VibeDisciplineGrade,
   type VibeError,
   type VibeRestartImpactEntry,
+  VIBE_MAX_NOTES_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
@@ -78,6 +79,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  vibeItemHoldVetoed,
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
   resolveVibeFastMode,
@@ -206,6 +208,7 @@ import {
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
   isPureQueuedSteeringNote,
+  ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
   vibeDeployAgentNudgePrompt,
@@ -4677,6 +4680,13 @@ export const make = Effect.gen(function* () {
     const { fast: _fast, ...standardBrief } = itemBrief(item, board, context);
     const brief: VibeItemBrief =
       review.fastMode === true ? { ...standardBrief, fast: true } : standardBrief;
+    // Owner steering survives into the review from the item's durable notes,
+    // so explicit waivers and scope decisions outlive the builder's resume note.
+    const ownerSteering = ownerSteeringFromNotes(
+      yield* store
+        .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+        .pipe(Effect.orElseSucceed(() => [])),
+    );
     if (!isWarmReusedReviewer) {
       return {
         text: vibeReviewerPrompt({
@@ -4684,6 +4694,7 @@ export const make = Effect.gen(function* () {
           workerSummary: item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
+          ownerSteering,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -4719,6 +4730,7 @@ export const make = Effect.gen(function* () {
           workerSummary: item.submittedSummary,
           reviewWorktreePath,
           reviewedCommit: review.reviewedCommit,
+          ownerSteering,
         }),
         deltaBaseCommit: null as string | null,
       };
@@ -4733,6 +4745,7 @@ export const make = Effect.gen(function* () {
         item: brief,
         round: review.round,
         workerSummary: item.submittedSummary,
+        ownerSteering,
         lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
         previousReviewedCommit,
         priorPassedCommit,
@@ -6301,6 +6314,13 @@ export const make = Effect.gen(function* () {
           targetBranch,
           context,
         });
+        // Owner steering reaches the release audit from the item's durable
+        // notes, so explicit waivers and scope decisions survive the handoff.
+        const releaseOwnerSteering = ownerSteeringFromNotes(
+          yield* store
+            .listItemNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM)
+            .pipe(Effect.orElseSucceed(() => [])),
+        );
         const prompt = vibeReleaseAgentPrompt({
           item: {
             ...itemBrief(item, board, context),
@@ -6317,6 +6337,7 @@ export const make = Effect.gen(function* () {
           latestShippedVersion: versionContext.latestShippedVersion,
           suggestedNextVersion: versionContext.suggestedNextVersion,
           fast: board.fastRelease === true,
+          ownerSteering: releaseOwnerSteering,
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>
@@ -7014,6 +7035,8 @@ export const make = Effect.gen(function* () {
         (item) =>
           canReconcileNeedsYou(item) &&
           (!item.deployRecovery?.manual || item.attention?.kind === "owner-question") &&
+          // A vetoed hold is parked until the owner escalates or reinstates it.
+          !vibeItemHoldVetoed(item) &&
           // Answered owner questions already have a live Builder session running, and
           // ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
@@ -7649,22 +7672,62 @@ export const make = Effect.gen(function* () {
     }
   };
 
-  const buildDeployPrompt = (
-    release: VibeReleaseRecord,
-    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
-    context: VibeProjectContext,
-    workspaceRoot: string,
-  ) => {
+  /** Landed (not cancelled/removed) members of a release, by id and title. */
+  const landedReleaseMembers = (release: VibeReleaseRecord) => {
     const excluded = new Set(
       (release.memberOutcomes ?? [])
         .filter((entry) => entry.status === "cancelled" || entry.status === "removed")
         .map((entry) => entry.itemId),
     );
-    const landedItemTitles = release.itemTitles.filter((_title, index) => {
-      const id = release.itemIds[index];
-      return id === undefined || !excluded.has(id);
-    });
+    return release.itemIds.flatMap((itemId, index) =>
+      excluded.has(itemId) ? [] : [{ itemId, title: release.itemTitles[index] ?? String(itemId) }],
+    );
+  };
+
+  /**
+   * Owner steering recorded on the deployed items — this release's landed
+   * members plus every carried release's — so explicit owner test exclusions
+   * reach the Deploy Agent scoped to their originating item. Bounded by the
+   * prompt's own caps; a missing note read never blocks a deploy.
+   */
+  const deployOwnerExclusions = Effect.fn("VibeScheduler.deployOwnerExclusions")(function* (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+  ) {
+    const members = [...landedReleaseMembers(release)];
+    for (const carried of execution.carriedReleases ?? []) {
+      const record = Option.getOrNull(
+        yield* store
+          .getRelease(carried.releaseId)
+          .pipe(Effect.orElseSucceed(() => Option.none<VibeReleaseRecord>())),
+      );
+      if (!record) continue;
+      for (const member of landedReleaseMembers(record)) {
+        members.push({ ...member, title: `${member.title} (carried: ${carried.label})` });
+      }
+    }
+    const exclusions: { itemTitle: string; steering: string }[] = [];
+    for (const member of members.slice(0, 24)) {
+      const steering = ownerSteeringFromNotes(
+        yield* store
+          .listItemNotes(member.itemId, VIBE_MAX_NOTES_PER_ITEM)
+          .pipe(Effect.orElseSucceed(() => [])),
+      );
+      if (steering) exclusions.push({ itemTitle: member.title, steering });
+    }
+    return exclusions;
+  });
+
+  const buildDeployPrompt = (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+    ownerExclusions: ReadonlyArray<{ itemTitle: string; steering: string }> = [],
+  ) => {
+    const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
     return vibeDeployAgentPrompt({
+      ownerExclusions,
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
@@ -7986,6 +8049,7 @@ export const make = Effect.gen(function* () {
           saved.deployExecution ?? execution,
           context,
           workspaceRoot,
+          yield* deployOwnerExclusions(saved, saved.deployExecution ?? execution),
         );
         if (!(yield* validateExecution(saved))) return;
         const dispatched = yield* dispatchTurn({
@@ -8038,7 +8102,13 @@ export const make = Effect.gen(function* () {
         const retryMsgId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-retry:${release.releaseId}:${randomSuffix()}`,
         );
-        const retryText = buildDeployPrompt(release, execution, context, workspaceRoot);
+        const retryText = buildDeployPrompt(
+          release,
+          execution,
+          context,
+          workspaceRoot,
+          yield* deployOwnerExclusions(release, execution),
+        );
         const sent = yield* dispatchTurn({
           commandId: `vibe-deploy-retry:${deployThreadId}:${randomSuffix()}`,
           threadId: deployThreadId,
