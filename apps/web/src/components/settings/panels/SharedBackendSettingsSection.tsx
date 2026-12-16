@@ -256,7 +256,7 @@ export function SharedBackendModelsSettings(props: {
       <SettingsRow
         id="setting-chat-mode"
         title="Chat Mode"
-        description="Standard runs each chat in its own dedicated session. Shared Backend shares a single warm model pool per supporting provider across main chats, side chats, and multi-worktree chats for higher prompt-cache reuse, queuing excess turns when slots are full."
+        description="Standard runs each chat in its own dedicated session. Shared Backend shares a single warm model pool per supporting provider across your main chats, even in different worktrees, for higher prompt-cache reuse, queuing excess turns when slots are full. Side chats, delegated workers and Vibe chats keep dedicated sessions."
         resetAction={
           settings.chatMode !== DEFAULT_CHAT_MODE ? (
             <SettingResetButton
