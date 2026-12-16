@@ -282,7 +282,9 @@ import {
   isValidVibeBranchName,
   isMissingPathError,
   listLocalBranches,
+  normalizeWorktreePathKey,
   pathExistsOnDisk,
+  pruneStaleVibeWorktreeRegistrations,
   removeVibeReviewWorktree,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
@@ -310,7 +312,14 @@ import {
   measureWorktrees,
   resolveBackupWorktreesDir,
   withWorktreeDisk,
+  worktreeDiskDirectory,
 } from "./vibeStorage.ts";
+import { sweepRunsDirectoryEntries } from "./verification/orphanSweep.ts";
+import { activeVerificationRunPaths } from "./verification/runner.ts";
+import {
+  repoVolumeRunsDirectory,
+  resolveVerificationRunsDirectory,
+} from "./verification/runsDirectory.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
   appendQueuedSteeringNote,
@@ -8285,6 +8294,77 @@ export const make = Effect.gen(function* () {
               if (res.branchDeleted) removedBranches += 1;
             }
             notes.push(...res.notes);
+          }
+        }
+      }
+
+      // Verification sandboxes (`vr` run folders) and `initializing`-locked
+      // Git worktree registrations are invisible to the item and orphan scans
+      // above: an interrupted run leaves a locked registration every normal
+      // prune skips, and leftover processes can hold run folders open. Sweep
+      // both during explicit storage cleanup.
+      if (!force && normalized.onlyCleanPath === undefined && Option.isSome(serverConfig)) {
+        const { stateDir, baseDir } = serverConfig.value;
+        const defaultRunsDir = resolveVerificationRunsDirectory(stateDir, baseDir);
+        const runsDirs = new Set<string>([
+          defaultRunsDir,
+          NodePath.join(stateDir, "vibe-verification", "runs"),
+        ]);
+        if (Option.isSome(contextOpt)) {
+          const derived = repoVolumeRunsDirectory(contextOpt.value.workspaceRoot, defaultRunsDir);
+          if (derived) runsDirs.add(derived);
+        }
+        const active = activeVerificationRunPaths();
+        let removedRuns = 0;
+        let failedRuns = 0;
+        let reaped = 0;
+        for (const runsDir of runsDirs) {
+          const swept = yield* Effect.promise(() =>
+            sweepRunsDirectoryEntries(runsDir, {
+              active,
+              ...(hostPlatform ? { windows: hostPlatform === "win32" } : {}),
+            }),
+          );
+          removedRuns += swept.removed.length;
+          failedRuns += swept.failed.length;
+          reaped += swept.reapedPids.length;
+        }
+        if (removedRuns > 0 || reaped > 0) {
+          notes.push(
+            `Removed ${removedRuns} orphaned verification sandbox folder(s)` +
+              (reaped > 0 ? ` and ended ${reaped} leftover process(es).` : "."),
+          );
+        }
+        if (failedRuns > 0) {
+          notes.push(
+            `${failedRuns} verification sandbox folder(s) could not be removed; leftover processes may still hold them open.`,
+          );
+        }
+        if (Option.isSome(contextOpt) && contextOpt.value.detection.kind === "worktree") {
+          const workspaceRoot = contextOpt.value.workspaceRoot;
+          const ownedPrefixes = [...runsDirs].map((dir) =>
+            normalizeWorktreePathKey(dir, hostPlatform),
+          );
+          const reviewBuckets = managedDirsForCleanup.map((dir) =>
+            normalizeWorktreePathKey(worktreeDiskDirectory(dir, workspaceRoot), hostPlatform),
+          );
+          const ownedPath = (worktreePath: string) =>
+            Effect.sync(() => {
+              const key = normalizeWorktreePathKey(worktreePath, hostPlatform);
+              if (ownedPrefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}/`))) {
+                return true;
+              }
+              return (
+                NodePath.basename(worktreePath).startsWith("vibe-review-") &&
+                reviewBuckets.some((prefix) => key.startsWith(`${prefix}/`))
+              );
+            });
+          const pruned = yield* pruneStaleVibeWorktreeRegistrations(git, {
+            repositoryRoot: workspaceRoot,
+            ownedPath,
+          }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+          if (pruned.length > 0) {
+            notes.push(`Pruned ${pruned.length} stale locked Git worktree registration(s).`);
           }
         }
       }

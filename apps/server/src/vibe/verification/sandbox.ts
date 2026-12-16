@@ -216,19 +216,48 @@ export interface RunLayout {
 }
 
 /**
+ * How many fixed run-slot names each repository reuses. Matches the runner's
+ * queue bound, so even a backlog of stuck slots always leaves a usable name.
+ */
+export const RUN_SLOT_COUNT = 8;
+
+/**
+ * Stable per-repository scope for run-slot names. Build tools key external
+ * caches by absolute source path (CMake hooks under `%LOCALAPPDATA%`, for
+ * example, write ~1 GiB per distinct path); a per-run random name multiplies
+ * those caches without bound, while a reused slot name keeps one cache entry
+ * per repository and slot.
+ */
+export function runSlotScope(repositoryRoot: string, windows: boolean = isWindows): string {
+  const canonical = (windows ? repositoryRoot.toLowerCase() : repositoryRoot).replaceAll("\\", "/");
+  return sha256Hex(canonical).slice(0, 6);
+}
+
+/**
  * Candidate per-run folder names under `runsDirectory`, tried in order until
- * `mkdirSync` succeeds without `EEXIST`. On Windows, prefer an 8-char prefix
- * so deep native-asset build paths stay under the legacy 260-char MAX_PATH.
+ * `mkdirSync` succeeds without `EEXIST`. Fixed per-repository slot names come
+ * first so path-keyed external build caches are reused run over run; a slot
+ * whose folder is still occupied (a removal a leftover process blocked) falls
+ * through to the next, and receipt-derived names remain the last resort. All
+ * names stay at 8 characters on Windows so deep native-asset build paths stay
+ * under the legacy 260-char MAX_PATH.
  */
 export function runDirectoryCandidates(
   receiptId: string,
   windows: boolean = isWindows,
+  slotScope?: string,
 ): ReadonlyArray<string> {
-  if (!windows) return [receiptId];
+  const slots =
+    slotScope !== undefined && /^[0-9a-f]{6}$/u.test(slotScope)
+      ? Array.from({ length: RUN_SLOT_COUNT }, (_, index) => `${slotScope}-${index}`)
+      : [];
+  if (!windows) return [...slots, receiptId];
   const short = receiptId.slice(0, 8);
-  if (!short || short === receiptId) return [receiptId];
+  if (!short || short === receiptId) return [...slots, receiptId];
   const medium = receiptId.slice(0, 12);
-  return medium !== short && medium !== receiptId ? [short, medium, receiptId] : [short, receiptId];
+  return medium !== short && medium !== receiptId
+    ? [...slots, short, medium, receiptId]
+    : [...slots, short, receiptId];
 }
 
 export function runLayout(root: string, tmp?: string, windows: boolean = isWindows): RunLayout {

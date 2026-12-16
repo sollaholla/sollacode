@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { afterEach, assert, beforeEach, describe } from "vite-plus/test";
@@ -280,6 +281,55 @@ describe("vibeStorage backup worktrees", () => {
           assert.include(bothBlocked.pause, "symbolic links");
         }
       }),
+  );
+
+  it.effect("names the repository-volume setting in the pause when no backup is configured", () =>
+    Effect.gen(function* () {
+      const primary = "C:\\Users\\me\\.solla-code\\worktrees";
+      const root = "D:\\BigGame";
+      const git = {
+        run: (_cwd: string, args: ReadonlyArray<string>) => {
+          if (args[0] === "rev-parse") {
+            return Effect.succeed({ exitCode: 0, stdout: `${"c".repeat(40)}\n`, stderr: "" });
+          }
+          return Effect.succeed({ exitCode: 0, stdout: "4096\n", stderr: "" });
+        },
+      };
+      // The OS drive is nearly full while the repository's volume has room.
+      const readFree = (directory: string) =>
+        Effect.succeed(directory.toLowerCase().startsWith("d:") ? 107 * GiB : 2 * GiB);
+      const budget = makeWorktreeBudget(git, readFree);
+      const paused = yield* selectWorktreeDestination({
+        root,
+        branch: "main",
+        primaryWorktreesDir: primary,
+        backupWorktreesDir: null,
+        reserve: 5 * GiB,
+        budget,
+        readFree,
+      });
+      assert.strictEqual(paused.ok, false);
+      if (!paused.ok) {
+        assert.include(paused.pause, "D:\\.solla-worktrees");
+        assert.include(paused.pause, "backupWorktreesDir");
+        assert.include(paused.pause, "107.00 GiB");
+      }
+
+      // Same-volume pauses stay as they were.
+      const sameVolumePause = yield* selectWorktreeDestination({
+        root: "C:\\Repos\\acme",
+        branch: "main",
+        primaryWorktreesDir: primary,
+        backupWorktreesDir: null,
+        reserve: 5 * GiB,
+        budget,
+        readFree: () => Effect.succeed(2 * GiB),
+      });
+      assert.strictEqual(sameVolumePause.ok, false);
+      if (!sameVolumePause.ok) {
+        assert.notInclude(sameVolumePause.pause, "backupWorktreesDir");
+      }
+    }).pipe(Effect.provideService(HostProcessPlatform, "win32")),
   );
 
   it.effect(

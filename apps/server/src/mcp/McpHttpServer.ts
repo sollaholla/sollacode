@@ -1,17 +1,23 @@
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { McpSchema, McpServer, Tool } from "effect/unstable/ai";
-import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
+import {
+  HttpBody,
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/unstable/http";
 
-import { isVibeReviewThreadId } from "@t3tools/contracts";
 import packageJson from "../../package.json" with { type: "json" };
-import { reviewerTools } from "../vibe/reviewerPolicy.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { mcpServerInstructionsForScope } from "./McpServerInstructions.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -37,6 +43,11 @@ import * as ThreadHistoryQuery from "./toolkits/history/ThreadHistoryQuery.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { ReplyToolkitHandlersLive } from "./toolkits/reply/handlers.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import { SharedBackendMuxToolkitHandlersLive } from "./toolkits/sharedBackendMux/handlers.ts";
+import {
+  SHARED_BACKEND_MUX_TOOL_NAMES,
+  SharedBackendMuxToolkit,
+} from "./toolkits/sharedBackendMux/tools.ts";
 import { VibeBoardToolkitHandlersLive, VibeToolkitHandlersLive } from "./toolkits/vibe/handlers.ts";
 import { VibeBoardToolkit, VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
@@ -72,6 +83,15 @@ import {
   PreviewStandardToolkit,
 } from "./toolkits/preview/tools.ts";
 
+const decodeMcpJsonBody = Schema.decodeUnknownEffect(Schema.UnknownFromJsonString);
+
+/** Maximum accepted HTTP request body size on `/mcp` (4 MiB). */
+export const DEFAULT_MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+export const McpMaxBodyBytes = Context.Reference<number>("t3/mcp/McpMaxBodyBytes", {
+  defaultValue: () => DEFAULT_MCP_MAX_BODY_BYTES,
+});
+
 const unauthorized = HttpServerResponse.jsonUnsafe(
   {
     error: "invalid_mcp_credential",
@@ -85,6 +105,36 @@ const unauthorized = HttpServerResponse.jsonUnsafe(
     },
   },
 );
+
+const mcpBodyTooLargeResponse = (maxBytes: number) =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32600,
+        message: `MCP request body exceeds maximum allowed size of ${maxBytes} bytes.`,
+      },
+    },
+    { status: 413 },
+  );
+
+const mcpMalformedJsonResponse = HttpServerResponse.jsonUnsafe(
+  {
+    jsonrpc: "2.0",
+    id: null,
+    error: {
+      code: -32700,
+      message: "Parse error: malformed JSON request body.",
+    },
+  },
+  { status: 400 },
+);
+
+function isMaxBodySizeCause(cause: Cause.Cause<unknown>): boolean {
+  const text = Cause.pretty(cause);
+  return text.includes("MaxBodySize") || text.includes("BodyTooLarge");
+}
 
 type AuthenticatedHttpEffect = Effect.Effect<
   HttpServerResponse.HttpServerResponse,
@@ -127,19 +177,36 @@ function removeInvalidStructuredContent(value: unknown): boolean {
   return true;
 }
 
-function filterReviewerToolList(value: unknown): boolean {
+function filterToolListByPredicate(value: unknown, predicate: (name: string) => boolean): boolean {
   if (!isRecord(value) || !isRecord(value.result) || !Array.isArray(value.result.tools)) {
     return false;
   }
   const filtered = value.result.tools.filter(
-    (entry) =>
-      isRecord(entry) && typeof entry.name === "string" && reviewerTools.includes(entry.name),
+    (entry) => isRecord(entry) && typeof entry.name === "string" && predicate(entry.name),
   );
   if (filtered.length === value.result.tools.length) return false;
   value.result.tools = filtered;
   return true;
 }
 
+function findDisallowedToolCallFrame(
+  payload: unknown,
+  isPoolCredential: boolean,
+): { readonly id: string | number | null; readonly toolName: string } | undefined {
+  const frames = Array.isArray(payload) ? payload : [payload];
+  for (const frame of frames) {
+    if (!isRecord(frame) || frame.method !== "tools/call") continue;
+    const params = isRecord(frame.params) ? frame.params : undefined;
+    const toolName = typeof params?.name === "string" ? params.name : undefined;
+    if (!toolName) continue;
+    const isMuxTool = SHARED_BACKEND_MUX_TOOL_NAMES.has(toolName);
+    if ((isPoolCredential && !isMuxTool) || (!isPoolCredential && isMuxTool)) {
+      const id = typeof frame.id === "string" || typeof frame.id === "number" ? frame.id : null;
+      return { id, toolName };
+    }
+  }
+  return undefined;
+}
 function normalizeMcpJsonResponse(
   response: HttpServerResponse.HttpServerResponse,
   invocation: McpInvocationContext.McpInvocationScope | undefined,
@@ -157,26 +224,32 @@ function normalizeMcpJsonResponse(
     const payload = JSON.parse(new TextDecoder().decode(response.body.body)) as unknown;
     const instructions =
       invocation === undefined ? undefined : mcpServerInstructionsForScope(invocation);
-    const isReviewer = invocation !== undefined && isVibeReviewThreadId(invocation.threadId);
+    const isPoolCredential =
+      invocation !== undefined && invocation.capabilities.has("shared-backend-mux");
+    const applyEntryNormalization = (entry: unknown): boolean => {
+      let entryChanged = false;
+      if (instructions !== undefined) {
+        entryChanged = injectInitializeInstructions(entry, instructions) || entryChanged;
+      }
+      if (isPoolCredential) {
+        entryChanged =
+          filterToolListByPredicate(entry, (name) => SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
+          entryChanged;
+      } else if (invocation !== undefined) {
+        entryChanged =
+          filterToolListByPredicate(entry, (name) => !SHARED_BACKEND_MUX_TOOL_NAMES.has(name)) ||
+          entryChanged;
+      }
+      entryChanged = removeInvalidStructuredContent(entry) || entryChanged;
+      return entryChanged;
+    };
     let changed = false;
     if (Array.isArray(payload)) {
       for (const entry of payload) {
-        if (instructions !== undefined) {
-          changed = injectInitializeInstructions(entry, instructions) || changed;
-        }
-        if (isReviewer) {
-          changed = filterReviewerToolList(entry) || changed;
-        }
-        changed = removeInvalidStructuredContent(entry) || changed;
+        changed = applyEntryNormalization(entry) || changed;
       }
     } else {
-      if (instructions !== undefined) {
-        changed = injectInitializeInstructions(payload, instructions);
-      }
-      if (isReviewer) {
-        changed = filterReviewerToolList(payload) || changed;
-      }
-      changed = removeInvalidStructuredContent(payload) || changed;
+      changed = applyEntryNormalization(payload);
     }
     return changed
       ? HttpServerResponse.setBody(
@@ -208,6 +281,7 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
     (registry): McpAuthMiddleware =>
       Effect.fn("McpHttpServer.authenticateRequest")(function* (httpEffect) {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        const maxBodyBytes = yield* McpMaxBodyBytes;
         const authorization = request.headers.authorization;
         const token =
           authorization?.startsWith("Bearer ") === true
@@ -223,8 +297,67 @@ const makeMcpAuthMiddleware = McpSessionRegistry.McpSessionRegistry.pipe(
           });
           return unauthorized;
         }
+
+        if (request.method === "POST") {
+          const declaredLength = request.headers["content-length"];
+          if (declaredLength !== undefined) {
+            const declaredBytes = Number(declaredLength);
+            if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
+              return mcpBodyTooLargeResponse(maxBodyBytes);
+            }
+          }
+          const rawBodyResult = yield* request.text.pipe(
+            Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
+            Effect.matchCauseEffect({
+              onFailure: (cause) =>
+                isMaxBodySizeCause(cause)
+                  ? Effect.succeed({ _tag: "too-large" as const })
+                  : Effect.failCause(cause).pipe(Effect.orDie),
+              onSuccess: (text) => Effect.succeed({ _tag: "ok" as const, text }),
+            }),
+          );
+          if (rawBodyResult._tag === "too-large") {
+            return mcpBodyTooLargeResponse(maxBodyBytes);
+          }
+          if (Buffer.byteLength(rawBodyResult.text, "utf8") > maxBodyBytes) {
+            return mcpBodyTooLargeResponse(maxBodyBytes);
+          }
+          const trimmedBody = rawBodyResult.text.trim();
+          if (trimmedBody.length > 0) {
+            const parsedResult = yield* decodeMcpJsonBody(trimmedBody).pipe(Effect.result);
+            if (parsedResult._tag === "Failure") {
+              return mcpMalformedJsonResponse;
+            }
+            const parsedPayload = parsedResult.success;
+            const isPoolCredential = invocation.capabilities.has("shared-backend-mux");
+            const disallowed = findDisallowedToolCallFrame(parsedPayload, isPoolCredential);
+            if (disallowed !== undefined) {
+              yield* Effect.logWarning(
+                "rejected MCP tool call outside credential capability boundary",
+                {
+                  toolName: disallowed.toolName,
+                  isPoolCredential,
+                  threadId: invocation.threadId,
+                  providerSessionId: invocation.providerSessionId,
+                },
+              );
+              return HttpServerResponse.jsonUnsafe({
+                jsonrpc: "2.0",
+                id: disallowed.id,
+                error: {
+                  code: -32601,
+                  message: isPoolCredential
+                    ? `Tool '${disallowed.toolName}' is not permitted for a shared-backend pool credential.`
+                    : `Tool '${disallowed.toolName}' requires a shared-backend pool credential.`,
+                },
+              });
+            }
+          }
+        }
+
         return yield* httpEffect.pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, FileSystem.Size(maxBodyBytes)),
           Effect.map((response) => normalizeMcpHttpResponse(response, invocation)),
         );
       }),
@@ -463,7 +596,11 @@ export const VibeBoardToolkitRegistrationLive = McpServer.toolkit(VibeBoardToolk
   Layer.provide(VibeBoardToolkitHandlersLive),
 );
 
-const McpTransportLive = McpServer.layerHttp({
+export const SharedBackendMuxToolkitRegistrationLive = McpServer.toolkit(
+  SharedBackendMuxToolkit,
+).pipe(Layer.provide(SharedBackendMuxToolkitHandlersLive));
+
+export const McpTransportLive = McpServer.layerHttp({
   name: "Solla Code",
   version: packageJson.version,
   path: "/mcp",
@@ -492,4 +629,5 @@ export const layer = Layer.mergeAll(
   ThreadArtifactToolkitRegistrationLive,
   VibeToolkitRegistrationLive,
   VibeBoardToolkitRegistrationLive,
+  SharedBackendMuxToolkitRegistrationLive,
 ).pipe(Layer.provideMerge(McpTransportLive));

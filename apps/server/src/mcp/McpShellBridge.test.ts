@@ -172,6 +172,7 @@ describe("provider-independent MCP shell bridge", () => {
       expect(withNode).not.toContain("ELECTRON_RUN_AS_NODE");
       expect(withNode).not.toContain("| Out-String");
       expect(withNode).toContain('call vibe_verification \'{\\"action\\":\\"list\\"}\'');
+      expect(withNode).toContain("read-only vibe_board inspection");
       expect(withNode).toContain("call-base64");
 
       const withoutNode = await createMcpShellBridge(config, dir, "win32", {

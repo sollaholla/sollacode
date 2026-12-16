@@ -14,6 +14,7 @@ import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "
 import { ThreadTerminalsToolkit } from "./terminals/tools.ts";
 import { WorkspaceConsultToolkit } from "./consult/tools.ts";
 import { ProjectChatToolkit } from "./projectChat/tools.ts";
+import { SharedBackendMuxToolkit } from "./sharedBackendMux/tools.ts";
 import { ShipItToolkit } from "./shipIt/tools.ts";
 import { WorkspaceOrchestrationToolkit } from "./workspace/tools.ts";
 
@@ -41,6 +42,7 @@ const ALL_TOOLKITS = {
   ThreadTerminalsToolkit,
   AgentWorkspaceToolkit,
   ContactsToolkit,
+  SharedBackendMuxToolkit,
 } as const;
 
 /**

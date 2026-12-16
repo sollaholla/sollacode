@@ -127,6 +127,8 @@ import { ResponseApprovalReactorLive } from "./orchestration/Layers/ResponseAppr
 import { ThreadDeletionReactorLive } from "./orchestration/Layers/ThreadDeletionReactor.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
 import { SharedBackendServiceLive } from "./provider/Layers/SharedBackendService.ts";
+import { SharedBackendMuxBrokerLive } from "./provider/sharedBackend/SharedBackendMuxBroker.ts";
+import { SharedBackendPoolManagerLive } from "./provider/sharedBackend/SharedBackendPoolManager.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
@@ -518,6 +520,11 @@ const AuthLayerLive = EnvironmentAuth.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
 );
 
+const SharedBackendRuntimeLayerLive = SharedBackendPoolManagerLive.pipe(
+  Layer.provideMerge(SharedBackendMuxBrokerLive),
+  Layer.provide(ServerSettingsLayerLive),
+);
+
 const ProviderRuntimeLayerLive = ProviderSessionReaperLive.pipe(
   Layer.provideMerge(BackgroundThreadWorkLayerLive),
   Layer.provideMerge(ProviderLayerLive),
@@ -537,9 +544,12 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
   Layer.provideMerge(
-    Layer.merge(
+    Layer.mergeAll(
       ProviderRegistryLive,
-      SharedBackendServiceLive.pipe(Layer.provide(ServerSettingsLayerLive)),
+      SharedBackendServiceLive.pipe(
+        Layer.provide(ServerSettingsLayerLive),
+        Layer.provideMerge(SharedBackendRuntimeLayerLive),
+      ),
     ),
   ),
   // The instance registry is the new routing keystone — text generation,

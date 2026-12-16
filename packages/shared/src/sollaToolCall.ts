@@ -24,6 +24,11 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "ask_user_question",
   "jev_decide",
   "lookup_contact",
+  "mux_complete_thread",
+  "mux_get_status",
+  "mux_list_active_threads",
+  "mux_post_update",
+  "mux_read_thread",
   "present_ship_it",
   "preview_click",
   "preview_close",
@@ -982,6 +987,16 @@ export function describeSollaToolCall(
       );
     case "jev_decide":
       return described("decide", "Weighed a decision");
+    case "mux_list_active_threads":
+      return described("chats", "Listed active multiplexed threads");
+    case "mux_read_thread":
+      return described("chats", "Read multiplexed thread", text(args, "threadId"));
+    case "mux_post_update":
+      return described("send", "Posted multiplexed progress update", text(args, "progress"));
+    case "mux_complete_thread":
+      return described("send", "Completed multiplexed thread", text(args, "threadId"));
+    case "mux_get_status":
+      return described("wrench", "Checked shared backend status");
     case "lookup_contact":
       return described("contact", `Looked up${quoted(text(args, "query")) || " a contact"}`);
     case "recommend_contact_change":

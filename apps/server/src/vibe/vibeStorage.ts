@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { walkFolder } from "../project/ProjectFolderUsage.ts";
+import { sameVolume } from "./verification/runsDirectory.ts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -461,11 +462,37 @@ export const selectWorktreeDestination = (input: {
       };
     }
 
+    // With no backup configured and the repository on a different volume that
+    // still has room, the pause names the exact setting and path that fixes
+    // it, so the owner (or an agent acting for them) can apply it in one step.
+    let repoVolumeHint = "";
+    if (input.backupWorktreesDir === null) {
+      const hostPlatformOpt = yield* Effect.serviceOption(HostProcessPlatform);
+      const platform = Option.getOrElse(
+        hostPlatformOpt,
+        (): NodeJS.Platform => (NodePath.sep === "\\" ? "win32" : "darwin"),
+      );
+      const windows = platform === "win32";
+      const pathApi = windows ? NodePath.win32 : NodePath.posix;
+      const parent = pathApi.dirname(input.root);
+      if (
+        parent !== input.root &&
+        sameVolume(input.root, input.primaryWorktreesDir, windows) === false
+      ) {
+        const repoVolumeFree = yield* readFree(parent);
+        if (repoVolumeFree !== null && repoVolumeFree > input.reserve) {
+          const suggestion = pathApi.join(parent, ".solla-worktrees");
+          repoVolumeHint = ` The repository's own volume has ${formatGiB(repoVolumeFree)} free: set Settings → Backup worktrees folder (backupWorktreesDir) to ${suggestion} and Vibe will place worktrees there automatically.`;
+        }
+      }
+    }
+
     return {
       ok: false as const,
-      pause: backupReason
-        ? `${primaryPause} (Backup worktrees folder skipped: ${backupReason})`
-        : primaryPause,
+      pause:
+        (backupReason
+          ? `${primaryPause} (Backup worktrees folder skipped: ${backupReason})`
+          : primaryPause) + repoVolumeHint,
     };
   });
 

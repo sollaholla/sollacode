@@ -211,49 +211,158 @@ it.effect("vibe_board resolves the calling thread's project and queues work item
   }),
 );
 
-it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them isolated", () =>
-  Effect.gen(function* () {
-    for (const blockedThreadId of [
-      ThreadId.make("vibe-review:item-1:1"),
-      ThreadId.make("vibe-advisor:item-1:start"),
-    ]) {
-      for (const action of [
-        "list_boards",
-        "release_history",
-        "check_verification_config",
-      ] as const) {
-        const error = yield* handleVibeBoard({ action }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(McpInvocationContext.McpInvocationContext, {
-                environmentId: EnvironmentId.make("env-test"),
-                threadId: blockedThreadId,
-                providerSessionId: "session-test",
-                providerInstanceId: ProviderInstanceId.make("mock-provider"),
-                capabilities: new Set<McpInvocationContext.McpCapability>([
-                  "vibe",
-                  "collaboration",
-                ]),
-                issuedAt: 1_700_000_000_000,
-              }),
-              Layer.mock(ProjectionSnapshotQuery)({}),
-              Layer.mock(ProviderRegistry)({
-                getProviders: Effect.succeed([]),
-              }),
-              Layer.mock(VibeBoards)({
-                store: {} as VibeBoardsShape["store"],
-                git: {} as VibeBoardsShape["git"],
-              }),
-            ),
-          ),
-          Effect.flip,
+it.effect(
+  "vibe_board allows read-only inspection on Vibe reviewer, advisor, release, and deploy threads while blocking board and release mutations",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const sampleItem: VibeItem = {
+        itemId,
+        projectId,
+        title: "Sample item",
+        description: "",
+        status: "reviewing",
+        position: 0,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 1,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+        startedAt: null,
+        completedAt: null,
+      };
+
+      for (const roleThreadId of [
+        ThreadId.make("vibe-review:item-1:1"),
+        ThreadId.make("vibe-advisor:item-1:start"),
+        ThreadId.make("vibe-release:item-1:abcd"),
+        ThreadId.make("vibe-deploy:rel-1:abcd"),
+      ]) {
+        const layer = Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId: roleThreadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>([
+              "collaboration",
+              "history",
+              "artifacts",
+              "preview",
+              "terminals",
+              ...(roleThreadId.startsWith("vibe-advisor:") ? [] : (["vibe"] as const)),
+            ]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            overview: Effect.succeed({ boards: [] } as never),
+            snapshot: () =>
+              Effect.succeed({
+                board: {
+                  projectId,
+                  status: "running",
+                  releaseApproval: "auto",
+                  allowedTags: null,
+                },
+                items: [sampleItem],
+              } as never),
+            itemDetail: () =>
+              Effect.succeed({
+                item: sampleItem,
+                notes: [],
+                reviews: [],
+              } as never),
+            releasePreview: () =>
+              Effect.succeed({
+                stagedItems: [],
+                shippingItems: [],
+                targetBranch: "main",
+                releaseApproval: "auto",
+              } as never),
+            releaseHistory: () =>
+              Effect.succeed({
+                entries: [],
+                nextBefore: null,
+              } as never),
+          }),
         );
 
-        assert.strictEqual(error._tag, "VibeToolError");
-        assert.include(error.message, "does not have access");
+        const listed = yield* handleVibeBoard({ action: "list_boards" }).pipe(
+          Effect.provide(layer),
+        );
+        assert.strictEqual(listed.action, "list_boards");
+
+        const board = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+        assert.strictEqual(board.action, "get_board");
+
+        const detail = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+          Effect.provide(layer),
+        );
+        assert.strictEqual(detail.itemDetail?.item.itemId, itemId);
+
+        const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
+          Effect.provide(layer),
+        );
+        assert.strictEqual(usage.action, "provider_usage");
+
+        const preview = yield* handleVibeBoard({ action: "preview_release" }).pipe(
+          Effect.provide(layer),
+        );
+        assert.strictEqual(preview.action, "preview_release");
+
+        const history = yield* handleVibeBoard({ action: "release_history" }).pipe(
+          Effect.provide(layer),
+        );
+        assert.strictEqual(history.action, "release_history");
+
+        for (const blockedAction of [
+          { action: "update_board" as const, status: "paused" as const },
+          { action: "create_item" as const, title: "New item" },
+          { action: "delete_item" as const, itemId },
+          { action: "accept_item" as const, itemId },
+          {
+            action: "attest_criterion" as const,
+            itemId,
+            attestCriterion: "C1",
+            attestNote: "Self-attested",
+          },
+          { action: "ship_release" as const },
+          { action: "deploy_release" as const },
+          { action: "clear_done" as const },
+          { action: "cleanup_storage" as const },
+          { action: "check_verification_config" as const },
+        ]) {
+          const error = yield* handleVibeBoard(blockedAction).pipe(
+            Effect.provide(layer),
+            Effect.flip,
+          );
+          assert.strictEqual(error._tag, "VibeToolError");
+          assert.include(error.message, "read-only access to vibe_board");
+        }
       }
-    }
-  }),
+    }),
 );
 
 it.effect(
