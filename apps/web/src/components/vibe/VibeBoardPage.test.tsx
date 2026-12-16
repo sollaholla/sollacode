@@ -4261,6 +4261,103 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  const stoppedPriorityMerge = (): VibeItem => ({
+    ...makeItem("merge-blocker", "needs-you"),
+    title: "Fix release conflict",
+    mergePriority: true,
+    attention: {
+      kind: "turn-failed",
+      message: "The provider returned an error before the merge was resolved.",
+      at: "2026-12-16T11:00:00.000Z",
+    },
+    mergeResolution: {
+      source: "release-kickback",
+      targetBranch: "main",
+      conflictFiles: ["src/auth.ts", "src/session.ts"],
+      reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+      detail: "Merging conflicts with main.",
+      since: "2026-12-16T10:00:00.000Z",
+    },
+  });
+
+  it("keeps a stopped priority merge holding the board, says why, and offers its hold decisions", async () => {
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const banner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(banner?.className).toContain("border-rose-500/35");
+      const region = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(region?.textContent).toContain("Priority merge blocker · Fix release conflict");
+      expect(region?.textContent).toContain("It stopped before landing and still holds the board.");
+      expect(container.querySelector('[data-testid="vibe-queue-hold-reason"]')?.textContent).toBe(
+        "Stopped: The provider returned an error before the merge was resolved.",
+      );
+      const actions = container.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(
+        [...(actions?.querySelectorAll("button") ?? [])].map((button) =>
+          button.textContent?.trim(),
+        ),
+      ).toEqual(["Open blocker", "Escalate", "Veto hold", "Cancel blocker"]);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the stopped priority-merge banner within phone and desktop widths in light and dark",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [stoppedPriorityMerge(), makeItem("waiting", "queued")] }),
+      );
+      const board = renderBoard(container);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            await board.render();
+            const banner = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-queue-hold-banner"]',
+            );
+            expect(banner).not.toBeNull();
+            expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+            const actions = [
+              ...container.querySelectorAll<HTMLButtonElement>(
+                '[data-testid="vibe-queue-hold-actions"] button',
+              ),
+            ];
+            expect(actions.length).toBe(4);
+            for (const button of actions) {
+              const rect = button.getBoundingClientRect();
+              expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+              // Compact controls stay compact on phones too.
+              expect(rect.height).toBeLessThan(36);
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await board.unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("renders a single unified rose hold banner for working and merging priority merge blockers", async () => {
     const priorityBlocker: VibeItem = {
       ...makeItem("merge-blocker", "working"),
@@ -4329,7 +4426,7 @@ describe("VibeBoardPage", () => {
       });
       const heldDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
       expect(heldDialog?.getAttribute("data-activation-hold")).toBe(
-        "Fix release conflict (merge-blocker) is a priority merge and must land first; move it to the queue to release the hold.",
+        "Fix release conflict (merge-blocker) is a priority merge and holds this board until it lands. Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.",
       );
     } finally {
       await unmount();

@@ -4704,3 +4704,65 @@ describe("stripMarkdownPreview", () => {
     );
   });
 });
+
+describe("VibeItemDetailPanel merge resolution", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  const resolution = {
+    source: "release-kickback",
+    targetBranch: "main",
+    conflictFiles: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts", "g.ts"],
+    reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+    detail: "Merging conflicts with main.",
+    since: "2026-12-16T10:00:00.000Z",
+  } satisfies NonNullable<VibeItem["mergeResolution"]>;
+
+  it("says why a held merge came back, that retries resume only the merge, and offers its hold decisions", async () => {
+    const view = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        mergePriority: true,
+        mergeResolution: resolution,
+        attention: { kind: "turn-failed", message: "Provider error.", at: resolution.since },
+      }),
+    });
+    const section = document.querySelector(`[data-testid="vibe-merge-resolution-${ITEM_ID}"]`);
+    expect(section?.getAttribute("aria-label")).toBe("Merge resolution");
+    expect(section?.textContent).toContain(
+      "Sent back by the Release Agent to finish its merge into main.",
+    );
+    expect(section?.textContent).toContain("It holds the board until it lands.");
+    expect(section?.textContent).toContain(
+      "Retry and requeue resume only the merge; they do not start the item again.",
+    );
+    expect(section?.textContent).toContain("Conflicts: a.ts, b.ts, c.ts, d.ts, e.ts and 2 more");
+    const decisions = section?.querySelector('[role="group"][aria-label="Board hold decisions"]');
+    expect(
+      [...(decisions?.querySelectorAll("button") ?? [])].map((b) => b.textContent?.trim()),
+    ).toEqual(["Escalate", "Veto hold", "Cancel blocker"]);
+    await view.unmount();
+  });
+
+  it("names a merge conflict without hold controls when the item does not hold the board", async () => {
+    const view = await renderPanel({
+      item: makeItem({
+        status: "working",
+        mergePriority: false,
+        mergeResolution: { ...resolution, source: "merge-conflict", conflictFiles: [] },
+      }),
+    });
+    const section = document.querySelector(`[data-testid="vibe-merge-resolution-${ITEM_ID}"]`);
+    expect(section?.textContent).toContain("Merging into main conflicted.");
+    expect(section?.textContent).not.toContain("holds the board");
+    expect(section?.textContent).not.toContain("Conflicts:");
+    expect(section?.querySelector('[role="group"]')).toBeNull();
+    await view.unmount();
+  });
+});

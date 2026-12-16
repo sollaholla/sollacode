@@ -602,6 +602,53 @@ export const VibeDeployRecovery = Schema.Struct({
 });
 export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
 
+/** Why a reviewed item went back to its Builder to finish its merge. */
+export const VibeMergeResolutionSource = Schema.Literals([
+  /** The Release Agent sent it back with issues or conflicts. */
+  "release-kickback",
+  /** Merging into the target conflicted. */
+  "merge-conflict",
+  /** The merge step failed and the owner sent it back to the queue. */
+  "merge-failed",
+]);
+export type VibeMergeResolutionSource = typeof VibeMergeResolutionSource.Type;
+
+export const VIBE_MERGE_RESOLUTION_MAX_FILES = 200;
+export const VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH = 4_000;
+
+/**
+ * A reviewed item whose remaining work is only to land: every Builder turn it
+ * gets is the narrow merge-resolution brief (resolve against `targetBranch`,
+ * keep the reviewed intent), never a fresh build round. Cleared when it lands,
+ * when the owner cancels the blocker, or when it is deleted.
+ */
+export const VibeMergeResolution = Schema.Struct({
+  source: VibeMergeResolutionSource,
+  targetBranch: Schema.String,
+  conflictFiles: Schema.Array(Schema.String).check(
+    Schema.isMaxLength(VIBE_MERGE_RESOLUTION_MAX_FILES),
+  ),
+  /**
+   * The commit of the passed review this resolution builds on. A hand-in that is
+   * this commit plus only merges of the target may skip its re-review; `null`
+   * means the next hand-in needs a full review round.
+   */
+  reviewedCommit: Schema.NullOr(Schema.String),
+  /** Release Agent summary and issues, or the failure message. */
+  detail: Schema.NullOr(
+    Schema.String.check(Schema.isMaxLength(VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH)),
+  ),
+  /** When this resolution started; hold decisions name it so a newer one is reviewed first. */
+  since: IsoDateTime,
+  /**
+   * Set when the owner vetoed this item's merge-priority hold: it stays visible
+   * but no longer blocks other work (`mergePriority` is false) and nothing starts
+   * it automatically. A newer kickback or Reinstate clears it.
+   */
+  holdVetoedAt: Schema.optionalKey(IsoDateTime),
+});
+export type VibeMergeResolution = typeof VibeMergeResolution.Type;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -647,8 +694,14 @@ export const VibeItem = Schema.Struct({
   releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** True when the Release Agent sent this item back as a priority merge fix. */
+  /**
+   * The board hold: while true, no other item starts until this one lands, the
+   * owner cancels or vetoes the hold, or deletes the item. Set when the Release
+   * Agent sends an item back to finish its merge, and for deploy recoveries.
+   */
   mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Set while the item's remaining work is only to land (see `VibeMergeResolution`). */
+  mergeResolution: Schema.optionalKey(Schema.NullOr(VibeMergeResolution)),
   /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
   pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
   deployRecovery: Schema.optionalKey(VibeDeployRecovery),
@@ -1467,7 +1520,10 @@ export type VibeHoldDecision = typeof VibeHoldDecision.Type;
 export const VibeItemHoldDecisionInput = Schema.Struct({
   itemId: VibeItemId,
   decision: VibeHoldDecision,
-  /** `deployRecovery.failedAt` the owner saw; a newer failure refuses the decision. */
+  /**
+   * `deployRecovery.failedAt` (or `mergeResolution.since` for a merge hold) the
+   * owner saw; a newer failure refuses the decision.
+   */
   expectedFailedAt: IsoDateTime,
   /** For `escalate` when agent slots are full: an active item to return to the queue. */
   replaceItemId: Schema.optionalKey(VibeItemId),

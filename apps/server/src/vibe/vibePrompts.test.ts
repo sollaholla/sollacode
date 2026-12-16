@@ -25,8 +25,7 @@ import {
   vibeReviewerPrompt,
   vibeReviewerNudgePrompt,
   VIBE_FAST_BUILDER_NOTE,
-  vibeWorkerMergeConflictPrompt,
-  vibeWorkerReleaseKickbackPrompt,
+  vibeWorkerMergeResolutionPrompt,
   vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
   withVibeWorkerQuestionGuidance,
@@ -573,7 +572,16 @@ describe("fast (expedited) prompts", () => {
       vibeWorkerStartPrompt(sampleItem),
       vibeWorkerRevisionPrompt({ item: sampleItem, grades, summary: null }),
       vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
-      vibeWorkerMergeConflictPrompt({ item: sampleItem, files: ["a.ts"] }),
+      vibeWorkerMergeResolutionPrompt({
+        item: sampleItem,
+        resolution: {
+          source: "merge-conflict",
+          targetBranch: "main",
+          conflictFiles: ["a.ts"],
+          detail: null,
+        },
+        freshChat: false,
+      }),
       vibeAdvisorStartPrompt(sampleItem),
       vibeReviewerPrompt({ item: sampleItem, workerSummary: null }),
       vibeReleaseAgentPrompt({ item: sampleItem, ...releaseInput }),
@@ -604,19 +612,19 @@ describe("fast (expedited) prompts", () => {
       expect(prompt).toContain(VIBE_FAST_BUILDER_NOTE);
       expect(prompt).not.toContain("prove it with a screenshot or a test");
     }
-    expect(vibeWorkerMergeConflictPrompt({ item: fastItem, files: ["a.ts"] })).not.toContain(
-      "run the tests",
-    );
-    expect(
-      vibeWorkerReleaseKickbackPrompt({
-        item: fastItem,
+    const fastMerge = vibeWorkerMergeResolutionPrompt({
+      item: fastItem,
+      resolution: {
+        source: "release-kickback",
         targetBranch: "main",
-        summary: "Fix the import.",
-        issues: null,
         conflictFiles: [],
-        blocker: false,
-      }),
-    ).toContain("fast mode: skip test runs");
+        detail: "Fix the import.",
+      },
+      freshChat: false,
+    });
+    expect(fastMerge).toContain("3. Fast mode: do not run tests.");
+    expect(fastMerge).toContain(VIBE_FAST_BUILDER_NOTE);
+    expect(fastMerge).not.toContain("Run tests only when");
     expect(vibeAdvisorStartPrompt(fastItem)).toContain("the Builder will not run tests");
   });
 
@@ -692,13 +700,15 @@ describe("change-scoped verification policy", () => {
         vibeWorkerStartPrompt(item),
         vibeWorkerRevisionPrompt({ item, grades: [], summary: null }),
         vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
-        vibeWorkerReleaseKickbackPrompt({
+        vibeWorkerMergeResolutionPrompt({
           item,
-          targetBranch: "main",
-          summary: "Fix the merge.",
-          issues: null,
-          conflictFiles: [],
-          blocker: false,
+          resolution: {
+            source: "release-kickback",
+            targetBranch: "main",
+            conflictFiles: [],
+            detail: "Fix the merge.",
+          },
+          freshChat: false,
         }),
       ]) {
         expect(prompt).toContain(scopeMark);
@@ -716,14 +726,25 @@ describe("change-scoped verification policy", () => {
     expect(vibeWorkerStartPrompt(sampleItem)).not.toContain("Visually verify everything");
   });
 
-  it("merge-conflict retries re-check the merged delta, conflict resolutions included", () => {
-    const prompt = vibeWorkerMergeConflictPrompt({ item: sampleItem, files: ["src/a.ts"] });
-    expect(prompt).toContain("re-run the checks that cover the merged result");
+  it("merge resolutions check only the resolved files, never what the target brought in", () => {
+    const prompt = vibeWorkerMergeResolutionPrompt({
+      item: sampleItem,
+      resolution: {
+        source: "merge-conflict",
+        targetBranch: "main",
+        conflictFiles: ["src/a.ts"],
+        detail: null,
+      },
+      freshChat: false,
+    });
     expect(prompt).toContain(
-      "the merged result (`git diff main..HEAD` after the merge, your conflict resolutions included)",
+      changeScopedChecksRule(
+        "the files you resolved and their direct dependants — not the item's whole diff, and not what `main` brought in",
+      ),
     );
-    expect(prompt).toContain(scopeMark);
-    expect(prompt).not.toContain("run the tests, and commit");
+    expect(prompt).toContain("typecheck and lint only the files you resolved or fixed");
+    expect(prompt).toContain("No repo-wide checks, no unrelated suites");
+    expect(prompt).not.toContain("the merged result");
   });
 
   it("the advisor plans the smallest sufficient checks under the same policy", () => {
@@ -881,5 +902,78 @@ describe("change-scoped verification policy", () => {
     });
     expect(steer).toContain("only when the item actually touches X");
     expect(steer).toContain("never paste project-wide checklists");
+  });
+});
+
+describe("merge-resolution brief", () => {
+  const resolution = {
+    source: "release-kickback" as const,
+    targetBranch: "main",
+    conflictFiles: ["src/a.ts", "src/b.ts"],
+    detail: "Merging conflicts in src/a.ts.\n\nRequired fixes:\nKeep both handlers.",
+  };
+
+  it("resolves the merge only, without re-opening the item as a build round", () => {
+    const prompt = vibeWorkerMergeResolutionPrompt({
+      item: sampleItem,
+      resolution,
+      freshChat: false,
+    });
+    expect(prompt).toMatch(/^MERGE RESOLUTION: ".+" already passed review\./u);
+    expect(prompt).toContain("Do not re-open, re-implement, extend or refactor it.");
+    expect(prompt).toContain("The Release Agent sent it back:\nMerging conflicts in src/a.ts.");
+    expect(prompt).toContain("Conflicting files against `main`:\n- src/a.ts\n- src/b.ts");
+    expect(prompt).toContain("Keep it a merge commit: no rebase, amend, squash or reset.");
+    expect(prompt).toContain(
+      "Edits outside the conflicting files send the item back for a full review round.",
+    );
+    expect(prompt).toContain("Vibe skips the full re-review");
+    // A chat that built the item already has its description; no build-round brief or merge waits.
+    expect(prompt).not.toContain(sampleItem.description.trim());
+    expect(prompt).not.toContain("Item: ");
+    expect(prompt).not.toContain("vibe_merge_wait");
+    expect(prompt).not.toContain("An independent reviewer then grades the work");
+  });
+
+  it("gives a fresh chat the description as context only, and a failed resolution review its findings", () => {
+    const fresh = vibeWorkerMergeResolutionPrompt({
+      item: sampleItem,
+      resolution: { ...resolution, source: "merge-failed", conflictFiles: [] },
+      freshChat: true,
+      note: "Retried while finishing its merge. It stopped because: provider error.",
+      openFindings: [
+        { discipline: "Correctness", grade: "B", findings: "[Major] src/a.ts drops a handler." },
+      ],
+    });
+    expect(fresh).toContain("The merge step failed:");
+    expect(fresh).toContain(
+      `Item description, for context only (it is already built and reviewed):\n${sampleItem.description.trim()}`,
+    );
+    expect(fresh).toContain("Correctness: B\n[Major] src/a.ts drops a handler.");
+    expect(fresh).toContain("It stopped because: provider error.");
+    expect(fresh).not.toContain("Conflicting files against");
+  });
+
+  it("points the Release Agent at hand-resolved hunks that skipped their re-review", () => {
+    const base = {
+      item: sampleItem,
+      targetBranch: "main",
+      conflictFiles: [],
+      diffStat: "2 files changed",
+      priorReviews: [],
+    };
+    expect(vibeReleaseAgentPrompt(base)).not.toContain("UNREVIEWED MERGE RESOLUTION");
+    const prompt = vibeReleaseAgentPrompt({
+      ...base,
+      unreviewedResolution: {
+        reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+        resolvedFiles: ["src/a.ts"],
+      },
+    });
+    expect(prompt).toContain(
+      "UNREVIEWED MERGE RESOLUTION: this item passed review at `0123456789ab`.",
+    );
+    expect(prompt).toContain("- src/a.ts");
+    expect(prompt).toContain("git log --first-parent --remerge-diff -p 0123456789ab..HEAD");
   });
 });

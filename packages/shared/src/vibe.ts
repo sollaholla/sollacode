@@ -1046,12 +1046,45 @@ export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "a
   );
 }
 
-/** Selects the item that owns the board's activation gate. Items arrive in queue order. */
-export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
+/**
+ * Statuses in which a merge priority holds the board. Needs you is one of them
+ * whatever stopped the item (a provider failure, a usage or sign-in pause, a
+ * crash or a failed merge step): the merge has not landed, so nothing else
+ * starts until it lands, the owner cancels or vetoes the hold, or deletes it.
+ * `waiting-merge` is not: a merge priority cannot wait on work the hold stops.
+ *
+ * `VibeStore.activationBlocker` filters on this same list in SQL.
+ */
+export const VIBE_BOARD_HOLDING_STATUSES = [
+  "working",
+  "reviewing",
+  "merging",
+  "waiting-resource",
+  "queued",
+  "needs-you",
+] as const satisfies ReadonlyArray<VibeItemStatus>;
+
+/** True when this item holds the board's activation gate. */
+export function vibeItemHoldsBoard(item: Pick<VibeItem, "status" | "mergePriority">): boolean {
   return (
-    items.find((item) => item.mergePriority && vibeItemReservesAgentCapacity(item)) ??
-    items.find((item) => item.mergePriority && item.status === "queued" && item.deployRecovery) ??
-    items.find((item) => item.mergePriority && item.status === "needs-you" && item.deployRecovery)
+    item.mergePriority === true &&
+    (VIBE_BOARD_HOLDING_STATUSES as ReadonlyArray<VibeItemStatus>).includes(item.status)
+  );
+}
+
+/**
+ * Selects the item that owns the board's activation gate. Items arrive in queue
+ * order. Running holders come first, then queued ones, then the rest; the SQL
+ * in `VibeStore.activationBlocker` uses the same order.
+ */
+export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
+  const holders = items.filter(vibeItemHoldsBoard);
+  return (
+    holders.find(
+      (item) => item.status === "waiting-resource" || vibeItemReservesAgentCapacity(item),
+    ) ??
+    holders.find((item) => item.status === "queued") ??
+    holders[0]
   );
 }
 
@@ -1073,12 +1106,15 @@ export interface VibeActivationBlockerInfo {
 }
 
 /**
- * Names the owner's ways out of a deploy-recovery hold, matching the controls on
- * the queue-hold banner, the item panel and `vibe_board decide_hold`.
+ * Names the owner's ways out of a board hold, matching the controls on the
+ * queue-hold banner, the item panel and `vibe_board decide_hold`.
  */
 function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
   if (blocker.isActive) {
-    return "Wait for it to finish, or move it back to Queue to Cancel blocker or Veto hold.";
+    return "Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.";
+  }
+  if (!blocker.isDeployRecovery) {
+    return "Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.";
   }
   if (blocker.isCapacityHold) {
     return "Investigate the failures in Release History, then Cancel blocker to remove it and leave them open, Abandon deploy & delete to remove it and record them as abandoned, or Veto hold to let other work continue while it stays visible.";
@@ -1104,7 +1140,7 @@ export function formatVibePriorityBlockerRefusal(
   if (blocker.isDeployRecovery) {
     return `${label} is a priority deploy recovery and holds this board. ${vibeHoldOptions(blocker)}`;
   }
-  return `${label} is a priority merge and must land first; move it to the queue to release the hold.`;
+  return `${label} is a priority merge and holds this board until it lands. ${vibeHoldOptions(blocker)}`;
 }
 
 /**
@@ -1126,12 +1162,35 @@ export function formatVibeQueuedBehindBlocker(
   if (blocker.isDeployRecovery) {
     return `Queued to merge into ${targetBranch} automatically once priority deploy recovery ${label} finishes. ${vibeHoldOptions(blocker)}`;
   }
-  return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands; move it to the queue to release the hold.`;
+  return `Queued to merge into ${targetBranch} automatically once priority merge ${label} lands. ${vibeHoldOptions(blocker)}`;
 }
 
-/** True when the owner vetoed this deploy recovery's board hold. */
-export function vibeItemHoldVetoed(item: Pick<VibeItem, "deployRecovery">): boolean {
-  return item.deployRecovery?.holdVetoedAt !== undefined;
+/** True when the owner vetoed this deploy recovery's or merge resolution's board hold. */
+export function vibeItemHoldVetoed(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): boolean {
+  return (
+    item.deployRecovery?.holdVetoedAt !== undefined ||
+    item.mergeResolution?.holdVetoedAt !== undefined
+  );
+}
+
+/** When the owner vetoed this item's board hold, or `undefined` while it is in force. */
+export function vibeItemHoldVetoedAt(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): string | undefined {
+  return item.deployRecovery?.holdVetoedAt ?? item.mergeResolution?.holdVetoedAt ?? undefined;
+}
+
+/**
+ * The token a hold decision names so a newer failure is reviewed first:
+ * `deployRecovery.failedAt` or `mergeResolution.since`. `null` for items that
+ * never hold the board this way.
+ */
+export function vibeHoldStaleToken(
+  item: Pick<VibeItem, "deployRecovery" | "mergeResolution">,
+): string | null {
+  return item.deployRecovery?.failedAt ?? item.mergeResolution?.since ?? null;
 }
 
 /**
@@ -1141,13 +1200,23 @@ export function vibeItemHoldVetoed(item: Pick<VibeItem, "deployRecovery">): bool
  * vetoed hold or reinstating one in force is allowed and changes nothing.
  */
 export function vibeHoldDecisionRefusal(
-  item: Pick<VibeItem, "status" | "attention" | "mergePriority" | "deployRecovery">,
+  item: Pick<
+    VibeItem,
+    "status" | "attention" | "mergePriority" | "deployRecovery" | "mergeResolution"
+  >,
   decision: VibeHoldDecision,
 ): string | null {
   const recovery = item.deployRecovery;
-  if (!recovery) return "Only deploy-recovery items hold the board this way.";
-  const vetoed = recovery.holdVetoedAt !== undefined;
-  if (!item.mergePriority && !vetoed) return "This item does not hold the board.";
+  if (!recovery && !item.mergeResolution) {
+    return "Only deploy-recovery and merge-priority items hold the board this way.";
+  }
+  const vetoed = vibeItemHoldVetoed(item);
+  // A merge resolution that never held the board can still be cancelled back to
+  // an ordinary item, so the narrow merge brief is never a one-way door.
+  const cancellingResolution = !recovery && decision === "cancel";
+  if (!item.mergePriority && !vetoed && !cancellingResolution) {
+    return "This item does not hold the board.";
+  }
   if (item.status === "merging") return "It is landing now. Wait for the merge to finish.";
   if (item.status !== "queued" && item.status !== "needs-you") {
     return "Move it back to Queue first.";
@@ -1158,7 +1227,7 @@ export function vibeHoldDecisionRefusal(
   if (vibeItemAwaitsReviewerEditDecision(item) || vibeItemHasBlockedCheckoutCommit(item)) {
     return "Resolve the paused checkout first.";
   }
-  if (decision === "escalate") {
+  if (decision === "escalate" && recovery) {
     if (recovery.capacityHold) {
       return "A capacity hold has no recovery to run. Investigate the failures in Release History, then cancel it.";
     }
