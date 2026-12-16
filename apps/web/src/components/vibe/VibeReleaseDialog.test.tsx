@@ -2660,7 +2660,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           "Waiting for 2 running Vibe jobs before deploying (up to 30 min)",
         );
         expect(drain()?.textContent).toContain(
-          "background process still running from this job: Unity.exe (48213)",
+          "background process left running by this job: Unity.exe (48213)",
         );
         expect(drain()?.textContent).not.toContain("detached process");
         // The wait is set, so a held deploy offers no link to set one.
@@ -2757,6 +2757,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               label: "Run regression suite",
               startedAt: "2026-12-14T02:51:00.000Z",
             },
+            {
+              threadId: "vibe-item:build-2" as ThreadId,
+              role: "Builder",
+              projectId: PROJECT_ID,
+              itemId: "item-2" as VibeItemId,
+              itemTitle: "Fix edge rendering artifacts",
+              kind: "process",
+              label: "texbake.exe (31337)",
+              pid: 31_337,
+              startedAt: "2026-12-14T02:52:00.000Z",
+            },
           ],
         },
       };
@@ -2793,10 +2804,13 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           "[aria-label='Running Vibe work']",
         )!.parentElement!;
         expect(note.querySelector("p")?.textContent).toBe(
-          "Started while 2 Vibe jobs were running. They may have been interrupted: check their chats. Set a pre-install wait",
+          "Started while 3 Vibe jobs were running. They may have been interrupted: check their chats. Set a pre-install wait",
         );
         expect(document.body.textContent).not.toContain("restarts Solla");
         expect(document.body.textContent).not.toContain("running when this deploy started");
+        expect(note.textContent).toContain(
+          "Builder · Fix edge rendering artifacts · background process left running by this job: texbake.exe (31337)",
+        );
         const link = () =>
           Array.from(note.querySelectorAll<HTMLButtonElement>("p > button")).find(
             (button) => button.textContent === "Set a pre-install wait",
@@ -2819,8 +2833,27 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           document.documentElement.classList.remove("dark");
         }
         // From the Deploy tab itself the link moves focus to the wait field.
+        // On a phone it first opens the collapsed deploy settings.
+        const settingsToggle = () =>
+          document.querySelector<HTMLButtonElement>(
+            '[data-slot="deploy-settings"] > button[aria-expanded]',
+          );
+        if (inBrowser) {
+          const { page } = await import("vite-plus/test/browser");
+          await act(async () => page.viewport(390, 900));
+          // The phone layout follows the media query's change event.
+          await act(async () =>
+            vi.waitFor(() => expect(settingsToggle()?.getAttribute("aria-expanded")).toBe("false")),
+          );
+        }
         await act(async () => link()!.click());
         expect(document.activeElement?.id).toMatch(/-drain-minutes$/u);
+        if (inBrowser) {
+          expect(settingsToggle()?.getAttribute("aria-expanded")).toBe("true");
+          const rect = document.activeElement!.getBoundingClientRect();
+          expect(rect.top).toBeGreaterThanOrEqual(0);
+          expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
+        }
         const deploySettingsToggle = Array.from(
           document.querySelectorAll<HTMLButtonElement>(
             '[data-slot="deploy-settings"] > button[aria-expanded]',
@@ -2941,7 +2974,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         const rows = document.querySelectorAll("[aria-label='Running Vibe work']");
         expect(rows).toHaveLength(1);
         expect(rows[0]?.textContent).toContain(
-          "background process still running from this job: PID 7001",
+          "background process left running by this job: PID 7001",
         );
         expect(text).not.toContain("Set a pre-install wait");
       } finally {

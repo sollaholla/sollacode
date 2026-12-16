@@ -827,7 +827,7 @@ function DeployDrainDetails({
                 {" · "}
                 {item.kind === "process" ? (
                   <>
-                    {"background process still running from this job: "}
+                    {"background process left running by this job: "}
                     <RedactedInlineText text={drainProcessLabel(item)} />
                   </>
                 ) : (
