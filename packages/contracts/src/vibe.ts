@@ -443,7 +443,10 @@ export const VibeAttentionKind = Schema.Literals([
   "review-cap",
   /** The review passed and only `[owner]` acceptance criteria wait for the owner's attestation. */
   "owner-attestation",
-  /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
+  /**
+   * Legacy: a role's question once parked the item here. Questions now keep the
+   * item in its lane (`VibeItem.openQuestions`); older rows are moved back.
+   */
   "owner-question",
   /** A Vibe scheduler step exceeded its execution timeout. */
   "scheduler-timeout",
@@ -649,6 +652,83 @@ export const VibeMergeResolution = Schema.Struct({
 });
 export type VibeMergeResolution = typeof VibeMergeResolution.Type;
 
+export const VIBE_ITEM_QUESTIONS_MAX = 4;
+export const VIBE_ITEM_QUESTION_PROMPTS_MAX = 8;
+export const VIBE_ITEM_QUESTION_OPTIONS_MAX = 12;
+export const VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH = 4_000;
+export const VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH = 200;
+export const VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH = 500;
+export const VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH = 1_000;
+export const VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH = 512;
+
+/** The Vibe role whose chat asked a question. */
+export const VibeQuestionRole = Schema.Literals(["builder", "reviewer", "advisor"]);
+export type VibeQuestionRole = typeof VibeQuestionRole.Type;
+
+/**
+ * Why a role's question waits for the owner instead of being answered
+ * automatically. `auto-answer-off`: the Agent-mode answers setting is off.
+ * The rest are the safety boundary's categories.
+ */
+export const VibeQuestionOwnerReason = Schema.Literals([
+  "auto-answer-off",
+  "no-recommendation",
+  "write-scope",
+  "destructive",
+  "external-action",
+  "secrets",
+  "owner-decision",
+  "unsupported",
+]);
+export type VibeQuestionOwnerReason = typeof VibeQuestionOwnerReason.Type;
+
+/** One question in a role's open question card, shaped like `UserInputQuestion`. */
+export const VibeItemQuestionPrompt = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  header: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH)),
+  /** Empty when the card offers none, or a label was too long to answer by. */
+  options: Schema.Array(
+    Schema.Struct({
+      label: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH),
+      ),
+      description: Schema.String.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH),
+      ),
+    }),
+  ).check(Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTIONS_MAX)),
+  multiSelect: Schema.Boolean,
+});
+export type VibeItemQuestionPrompt = typeof VibeItemQuestionPrompt.Type;
+
+/**
+ * A question card still open in one of the item's role chats. The item stays
+ * in its lane while it waits. Answering it resolves `requestId` in `threadId`
+ * through `thread.user-input.respond`, the same path the chat uses.
+ */
+export const VibeItemQuestion = Schema.Struct({
+  threadId: ThreadId,
+  requestId: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH),
+  ),
+  role: VibeQuestionRole,
+  askedAt: IsoDateTime,
+  questions: Schema.Array(VibeItemQuestionPrompt).check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_PROMPTS_MAX),
+  ),
+  /**
+   * True when the board cannot answer this card whole (a sign-in or contact
+   * card, or more questions than `questions` carries): answer it in the chat.
+   */
+  answerInChat: Schema.optionalKey(Schema.Boolean),
+  /** `auto-answer`: Agent mode answers it after its countdown. `owner`: it waits for you. */
+  waitingOn: Schema.Literals(["auto-answer", "owner"]),
+  /** Set when `waitingOn` is `owner`. */
+  ownerReason: Schema.optionalKey(VibeQuestionOwnerReason),
+});
+export type VibeItemQuestion = typeof VibeItemQuestion.Type;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -676,6 +756,13 @@ export const VibeItem = Schema.Struct({
   resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /**
+   * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
+   * first. Derived when the board is read; omitted when there are none.
+   */
+  openQuestions: Schema.optionalKey(
+    Schema.Array(VibeItemQuestion).check(Schema.isMaxLength(VIBE_ITEM_QUESTIONS_MAX)),
+  ),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
   /** Set once the user approves the item for release (or auto-release approves it). */

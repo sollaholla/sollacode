@@ -28,6 +28,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { userInputRequestText } from "../../../agentMode/openUserInputRequests.ts";
 import { resolveThreadWorkspaceCwd } from "../../../checkpointing/Utils.ts";
 import { isAsyncQuestionRequestId } from "../../../provider/asyncQuestions.ts";
 import { ProviderAdapterRequestError } from "../../../provider/Errors.ts";
@@ -257,6 +258,16 @@ export function makeApprovalAndForkHandlers(
           .join("\n")
           .slice(0, 4_000);
         if (!detail) return;
+        // The question it answered, so the record reads on its own (Vibe notes it on the item).
+        const asked = (yield* resolveThread(threadId))?.activities.findLast(
+          (activity) =>
+            activity.kind === "user-input.requested" &&
+            (activity.payload as { readonly requestId?: unknown } | null)?.requestId === requestId,
+        );
+        const question =
+          asked && typeof asked.payload === "object" && asked.payload !== null
+            ? userInputRequestText(asked.payload as Record<string, unknown>)?.slice(0, 4_000)
+            : undefined;
         yield* orchestrationEngine.dispatch({
           type: "thread.activity.append",
           commandId: CommandId.make(`server:agent-mode-answer-recorded:${requestId}`),
@@ -266,7 +277,7 @@ export function makeApprovalAndForkHandlers(
             tone: "info",
             kind: "user-input.auto-answered",
             summary: "Answered by Agent mode",
-            payload: { requestId, detail },
+            payload: { requestId, detail, ...(question ? { question } : {}) },
             turnId: null,
             createdAt,
           },

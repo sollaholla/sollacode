@@ -82,6 +82,9 @@ import {
   type VibeError,
   type VibeDeployFailureCategory,
   type VibeItem,
+  type VibeItemQuestion,
+  VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH,
+  VIBE_ITEM_QUESTIONS_MAX,
   type VibeItemAcceptInput,
   type VibeItemAttestInput,
   type VibeItemAttestResult,
@@ -249,6 +252,9 @@ import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { isChatReplySupersedeableUserInputRequestId } from "../agentMode/openUserInputRequests.ts";
+import { agentModeAnswersFrom } from "../agentMode/agentModeSettings.ts";
+import { agentModeAnswersForRequest } from "@t3tools/shared/agentMode";
+import { vibeQuestionDecision, vibeQuestionPrompts, vibeQuestionRole } from "./questionPolicy.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
@@ -652,6 +658,8 @@ export interface VibeBoardsShape {
     readonly item: VibeItemRecord;
     readonly kind: VibeNoteKind;
     readonly text: string;
+    /** A stable id for a note that must be written once, such as an automatic answer's record. */
+    readonly noteId?: VibeNoteId;
   }) => Effect.Effect<void, VibeError>;
 
   readonly snapshot: (projectId: ProjectId) => Effect.Effect<VibeBoardSnapshot, VibeError>;
@@ -3077,7 +3085,7 @@ export const make = Effect.gen(function* () {
     );
 
   const writeNote = (
-    { item, kind, text }: Parameters<VibeBoardsShape["addNote"]>[0],
+    { item, kind, text, noteId }: Parameters<VibeBoardsShape["addNote"]>[0],
     options?: { readonly detailOnly: boolean },
   ) =>
     Effect.gen(function* () {
@@ -3085,7 +3093,7 @@ export const make = Effect.gen(function* () {
       if (body.length === 0) return;
       yield* store.insertNote(
         {
-          noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+          noteId: noteId ?? VibeNoteId.make(NodeCrypto.randomUUID()),
           itemId: item.itemId,
           kind,
           text: body,
@@ -3797,6 +3805,99 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /**
+   * The question cards open in each active item's Builder, Advisor and
+   * Reviewer chats, for the board's Question tag and inline answers. Only
+   * chats the projection flags as waiting are read, through the same bounded
+   * open-request query the scheduler uses, and each card says whether Agent
+   * mode will answer it ({@link vibeQuestionDecision}) or it waits for the owner.
+   */
+  const resolveOpenQuestions = Effect.fn("VibeBoards.resolveOpenQuestions")(function* (
+    items: ReadonlyArray<VibeItemRecord>,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) {
+    const byItem = new Map<VibeItemId, ReadonlyArray<VibeItemQuestion>>();
+    const active = items.filter(
+      (item) =>
+        item.status === "working" ||
+        item.status === "reviewing" ||
+        // A legacy parked question, until the scheduler moves it back to its lane.
+        (item.status === "needs-you" && item.attention?.kind === "owner-question"),
+    );
+    if (active.length === 0) return byItem;
+    const answering = Option.isSome(retentionSettings)
+      ? yield* agentModeAnswersFrom(retentionSettings.value)
+      : false;
+    const reviewerThreads = new Map<string, ThreadId>(
+      reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+    );
+    for (const item of active) {
+      const threadIds = new Set<ThreadId>();
+      for (const threadId of [
+        item.advisorThreadId,
+        item.workerThreadId,
+        item.activeReviewId === null ? null : reviewerThreads.get(item.activeReviewId),
+      ]) {
+        if (threadId) threadIds.add(threadId);
+      }
+      const questions: Array<VibeItemQuestion> = [];
+      for (const threadId of threadIds) {
+        const role = vibeQuestionRole(threadId);
+        if (role === null || questions.length >= VIBE_ITEM_QUESTIONS_MAX) continue;
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell) || !shell.value.hasPendingUserInput) continue;
+        const open = yield* store
+          .listOpenUserInputRequests(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (open === null) continue;
+        if (open.length === 0) {
+          // The chat is flagged as waiting but its card is unreadable. The
+          // scheduler still holds the item for it, so say so rather than hide it.
+          questions.push({
+            threadId,
+            requestId: `unreadable:${threadId}`.slice(0, VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH),
+            role,
+            askedAt: shell.value.updatedAt,
+            questions: [],
+            answerInChat: true,
+            waitingOn: "owner",
+            ownerReason: "unsupported",
+          });
+          continue;
+        }
+        for (const request of open) {
+          if (questions.length >= VIBE_ITEM_QUESTIONS_MAX) break;
+          if (request.requestId.length > VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH) continue;
+          const { prompts, truncated } = vibeQuestionPrompts(request.payload);
+          const decision = vibeQuestionDecision(request.payload);
+          const auto =
+            answering && decision.kind === "answer" && shell.value.interactionMode === "agent";
+          questions.push({
+            threadId,
+            requestId: request.requestId,
+            role,
+            askedAt: request.createdAt,
+            questions: prompts,
+            // Sign-in and contact cards have their own forms in the chat.
+            ...(truncated ||
+            prompts.length === 0 ||
+            agentModeAnswersForRequest(request.payload) === null
+              ? { answerInChat: true }
+              : {}),
+            waitingOn: auto ? "auto-answer" : "owner",
+            ...(auto
+              ? {}
+              : { ownerReason: decision.kind === "owner" ? decision.reason : "auto-answer-off" }),
+          });
+        }
+      }
+      if (questions.length > 0) byItem.set(item.itemId, questions);
+    }
+    return byItem;
+  });
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
       const storedBoard = yield* ensureBoard(projectId);
@@ -3975,6 +4076,7 @@ export const make = Effect.gen(function* () {
       }
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
+      const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -3984,13 +4086,16 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
           const mergeWait =
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
+          const openQuestions = openQuestionsById.get(item.itemId);
+          const withQuestions = (dto: VibeItem): VibeItem =>
+            openQuestions ? { ...dto, openQuestions } : dto;
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  toVibeItem({ ...item, repositoryRoot }, wait, mergeWait),
+                  withQuestions(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
                 ),
               )
-            : Effect.succeed(toVibeItem(item, wait, mergeWait));
+            : Effect.succeed(withQuestions(toVibeItem(item, wait, mergeWait)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
