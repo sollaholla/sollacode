@@ -3550,6 +3550,19 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expect(deployChatLink?.textContent?.trim()).toBe("Open Deploy chat");
       expectUnifiedCompactButtonControl(historyButton!);
       expectUnifiedCompactButtonControl(deployChatLink!);
+      // Same order as every "Open <role> chat" button: role icon, label, muted external glyph.
+      const [roleIcon, label, externalIcon] = [...deployChatLink!.children];
+      expect([...deployChatLink!.children].map((child) => child.tagName.toLowerCase())).toEqual([
+        "svg",
+        "span",
+        "svg",
+      ]);
+      expect(roleIcon!.classList.contains("lucide-cloud-upload")).toBe(true);
+      expect(roleIcon!.getAttribute("aria-hidden")).toBe("true");
+      expect(label!.textContent).toBe("Open Deploy chat");
+      expect(externalIcon!.classList.contains("lucide-external-link")).toBe(true);
+      expect(externalIcon!.classList.contains("opacity-70")).toBe(true);
+      expect(externalIcon!.getAttribute("aria-hidden")).toBe("true");
     } finally {
       await unmount();
     }

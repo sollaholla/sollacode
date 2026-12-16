@@ -47,6 +47,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeRoleChatButtonContent } from "./VibeWorkflowChatLinks";
 
 function formatShortTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
@@ -545,16 +546,11 @@ export function ReleaseHistoryRow({
                   }
                   onClick={() => onOpenThread(chat.releaseThreadId)}
                 >
-                  <RocketIcon
-                    className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 truncate">
+                  <VibeRoleChatButtonContent role="release">
                     {releaseChats.length > 1
                       ? `Release chat · ${redactSensitiveTextInline(chat.itemTitle)}`
                       : "Open Release chat"}
-                  </span>
-                  <ExternalLinkIcon className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                  </VibeRoleChatButtonContent>
                 </Button>
               ))
             : null}
@@ -871,8 +867,7 @@ function DeployChatLink({
 }) {
   return threadId && onOpenThread ? (
     <Button type="button" size="xs" variant="outline" onClick={() => onOpenThread(threadId)}>
-      <ExternalLinkIcon className="size-3" />
-      Open Deploy chat
+      <VibeRoleChatButtonContent role="deploy">Open Deploy chat</VibeRoleChatButtonContent>
     </Button>
   ) : null;
 }

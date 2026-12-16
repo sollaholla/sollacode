@@ -138,7 +138,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
-import { VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
+import { VibeRoleChatButtonContent, VibeWorkflowChatStrip } from "./VibeWorkflowChatLinks";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemRoleModelChip, type VibeItemRoleModelConfig } from "./VibeItemRoleModelChip";
 import { VibeFastModeBadge, VibeItemFastModeSection } from "./VibeFastMode";
@@ -2796,11 +2796,9 @@ export function VibeItemDetailPanel({
                       />
                     }
                   >
-                    <ExternalLinkIcon
-                      className="size-3 text-muted-foreground opacity-70"
-                      aria-hidden="true"
-                    />
-                    Open Deploy chat
+                    <VibeRoleChatButtonContent role="deploy">
+                      Open Deploy chat
+                    </VibeRoleChatButtonContent>
                   </Button>
                 ) : null}
               </div>

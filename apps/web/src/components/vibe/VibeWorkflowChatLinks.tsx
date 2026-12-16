@@ -6,6 +6,7 @@ import type {
   VibeWorkflowChatRole,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import {
   ChevronDownIcon,
   CloudUploadIcon,
@@ -66,6 +67,30 @@ export function VibeWorkflowRoleIcon({
         />
       );
   }
+}
+
+/**
+ * Content for an "Open <role> chat" `Button`: the role's icon, a label that truncates
+ * when the button is allowed to shrink, then a muted external-link glyph. Every
+ * role-chat button renders through this so the icons never swap sides between roles.
+ */
+export function VibeRoleChatButtonContent({
+  role,
+  children,
+}: {
+  readonly role: VibeWorkflowChatRole;
+  readonly children: ReactNode;
+}) {
+  return (
+    <>
+      <VibeWorkflowRoleIcon role={role} />
+      <span className="min-w-0 truncate">{children}</span>
+      <ExternalLinkIcon
+        className="size-3 shrink-0 text-muted-foreground opacity-70"
+        aria-hidden="true"
+      />
+    </>
+  );
 }
 
 const COMPACT_CHAT_LINK_CLASS = VIBE_CARD_LINK_CONTROL_CLASS;

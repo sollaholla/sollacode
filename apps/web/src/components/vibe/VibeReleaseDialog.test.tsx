@@ -142,6 +142,7 @@ import { CodeExternalFolderDialog } from "../code/CodeExternalFolderDialog";
 import { toastManager } from "../ui/toast";
 import { TooltipProvider } from "../ui/tooltip";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
+import { ReleaseHistoryRow } from "./VibeReleaseHistory";
 
 const ENV_ID = "env-remote-42" as EnvironmentId;
 const PROJECT_ID = "proj-acme" as ProjectId;
@@ -166,6 +167,27 @@ const FAILED_RELEASE: VibeReleaseHistoryEntry = {
   deployCompletedAt: "2026-12-10T10:07:00.000Z",
   deployFailureAcknowledgedAt: null,
 };
+
+/**
+ * Every "Open <role> chat" button reads role icon, then label, then a muted trailing
+ * external-link glyph, so the glyph never swaps sides between Release and Deploy.
+ */
+function expectRoleChatButtonLayout(button: HTMLElement, roleIconClass: string) {
+  expect([...button.children].map((child) => child.tagName.toLowerCase())).toEqual([
+    "svg",
+    "span",
+    "svg",
+  ]);
+  const [roleIcon, label, externalIcon] = [...button.children];
+  expect(roleIcon!.classList.contains(roleIconClass)).toBe(true);
+  expect(roleIcon!.getAttribute("aria-hidden")).toBe("true");
+  expect(label!.classList.contains("truncate")).toBe(true);
+  expect(externalIcon!.classList.contains("lucide-external-link")).toBe(true);
+  expect(externalIcon!.getAttribute("aria-hidden")).toBe("true");
+  for (const token of ["size-3", "shrink-0", "opacity-70"]) {
+    expect(externalIcon!.classList.contains(token)).toBe(true);
+  }
+}
 
 function makePreview(reviewSummary: string): VibeReleasePreviewResult {
   return {
@@ -3879,8 +3901,26 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         document.body.querySelectorAll<HTMLButtonElement>("button"),
       ).find((button) => button.textContent?.trim() === "Open Release chat");
       expect(releaseHistoryChatBtn).toBeDefined();
+      const deployHistoryChatBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Open Deploy chat");
+      expect(deployHistoryChatBtn).toBeDefined();
+      expectRoleChatButtonLayout(releaseHistoryChatBtn!, "lucide-rocket");
+      expectRoleChatButtonLayout(deployHistoryChatBtn!, "lucide-cloud-upload");
+      // Same xs outline Button for both; the Deploy label stays its accessible name.
+      for (const token of ["h-7", "sm:h-6", "bg-popover"]) {
+        expect(releaseHistoryChatBtn!.classList.contains(token)).toBe(true);
+        expect(deployHistoryChatBtn!.classList.contains(token)).toBe(true);
+      }
+      expect(deployHistoryChatBtn!.getAttribute("aria-label")).toBeNull();
       await act(async () => releaseHistoryChatBtn!.click());
       expect(openedThreads).toEqual(["vibe-release:ship-1", "vibe-release:ship-1"]);
+      await act(async () => deployHistoryChatBtn!.click());
+      expect(openedThreads).toEqual([
+        "vibe-release:ship-1",
+        "vibe-release:ship-1",
+        FAILED_RELEASE.deployThreadId,
+      ]);
     } finally {
       await act(async () => {
         root.unmount();
@@ -4094,6 +4134,109 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           const drainRect = drainButton.getBoundingClientRect();
           expect(drainRect.left).toBeGreaterThanOrEqual(rowRect.left - 0.5);
           expect(drainRect.right).toBeLessThanOrEqual(rowRect.right + 0.5);
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", wasDark);
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "lines Open Release chat and Open Deploy chat up as matching buttons in light and dark",
+    async () => {
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+
+      const deployedRelease: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "rel-chat-pair" as VibeReleaseId,
+        deployStatus: "succeeded",
+        deploySummary: "Smoke checks passed.",
+        deployError: null,
+      };
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      const wasDark = document.documentElement.classList.contains("dark");
+      try {
+        await act(async () => {
+          root.render(
+            <ReleaseHistoryRow
+              entry={deployedRelease}
+              environmentId={ENV_ID}
+              deployConfigured
+              busy={false}
+              releaseChats={[
+                {
+                  itemId: "item-1" as VibeItemId,
+                  itemTitle: "Render Markdown in Activity feed",
+                  releaseThreadId: "vibe-release:chat-pair" as ThreadId,
+                },
+              ]}
+              onOpenThread={() => {}}
+            />,
+          );
+        });
+
+        for (const width of [375, 1280]) {
+          await page.viewport(width, 812);
+          for (const isDark of [false, true]) {
+            document.documentElement.classList.toggle("dark", isDark);
+            const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+            const release = buttons.find((b) => b.textContent?.trim() === "Open Release chat")!;
+            const deploy = buttons.find((b) => b.textContent?.trim() === "Open Deploy chat")!;
+            expectRoleChatButtonLayout(release, "lucide-rocket");
+            expectRoleChatButtonLayout(deploy, "lucide-cloud-upload");
+
+            const releaseRect = release.getBoundingClientRect();
+            const deployRect = deploy.getBoundingClientRect();
+            // Side by side on one line, same height.
+            expect(deployRect.top).toBeCloseTo(releaseRect.top, 1);
+            expect(deployRect.height).toBeCloseTo(releaseRect.height, 1);
+            expect(deployRect.left).toBeGreaterThan(releaseRect.right);
+
+            const [releaseRole, releaseLabel, releaseExternal] = [...release.children].map(
+              (child) => child.getBoundingClientRect(),
+            );
+            const [deployRole, deployLabel, deployExternal] = [...deploy.children].map((child) =>
+              child.getBoundingClientRect(),
+            );
+            // Matching icon sizes and spacing: role icon leads, external-link glyph trails.
+            expect(deployRole!.width).toBeCloseTo(releaseRole!.width, 1);
+            expect(deployRole!.height).toBeCloseTo(releaseRole!.height, 1);
+            expect(deployExternal!.width).toBeCloseTo(releaseExternal!.width, 1);
+            expect(deployExternal!.height).toBeCloseTo(releaseExternal!.height, 1);
+            expect(deployRole!.left - deployRect.left).toBeCloseTo(
+              releaseRole!.left - releaseRect.left,
+              1,
+            );
+            expect(deployLabel!.left - deployRole!.right).toBeCloseTo(
+              releaseLabel!.left - releaseRole!.right,
+              1,
+            );
+            expect(deployExternal!.left - deployLabel!.right).toBeCloseTo(
+              releaseExternal!.left - releaseLabel!.right,
+              1,
+            );
+            expect(deployRect.right - deployExternal!.right).toBeCloseTo(
+              releaseRect.right - releaseExternal!.right,
+              1,
+            );
+
+            // The role icons carry distinct accents; both trailing glyphs are equally muted.
+            const roleColor = (button: HTMLElement) =>
+              getComputedStyle(button.querySelector("svg")!).color;
+            expect(roleColor(deploy)).not.toBe(roleColor(release));
+            expect(roleColor(deploy)).not.toBe(getComputedStyle(deploy).color);
+            const externalStyle = (button: HTMLElement) =>
+              getComputedStyle(button.querySelector("svg:last-of-type")!);
+            expect(externalStyle(deploy).opacity).toBe("0.7");
+            expect(externalStyle(deploy).color).toBe(externalStyle(release).color);
+          }
         }
       } finally {
         document.documentElement.classList.toggle("dark", wasDark);
