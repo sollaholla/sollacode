@@ -253,7 +253,7 @@ function reportsContextCompaction(event: ProviderRuntimeEvent): boolean {
   );
 }
 
-/** How many settled or interrupted turn ids a host remembers, to drop their late events. */
+/** How many settled or timed-out turn ids a host remembers, to drop their late events. */
 const FINISHED_TURN_MEMORY = 16;
 
 /**
@@ -308,10 +308,14 @@ export function makeAdapterSharedBackendHostFactory(
     // one-line reminder so the shared context does not grow by the full rules
     // on every dispatch.
     let fullInstructionsDue = true;
-    // Turns that already settled or were interrupted: their late events must
-    // not settle the next dispatch before its own turn id is known.
+    // Turns this host stopped waiting on (settled or timed out): their late
+    // events must not settle the next dispatch before its own turn id is known.
+    // A turn is remembered only once released, so an interrupted turn's own
+    // abort still settles the dispatch that is waiting on it.
     const finishedTurnIds: Array<TurnId> = [];
-    const rememberFinishedTurn = (turnId: TurnId | undefined) => {
+    const releaseInFlight = (prompt: InFlightPrompt) => {
+      if (inFlight === prompt) inFlight = undefined;
+      const turnId = prompt.turnId;
       if (turnId === undefined || finishedTurnIds.includes(turnId)) return;
       finishedTurnIds.push(turnId);
       if (finishedTurnIds.length > FINISHED_TURN_MEMORY) finishedTurnIds.shift();
@@ -328,9 +332,8 @@ export function makeAdapterSharedBackendHostFactory(
       >,
     ) => {
       const current = inFlight;
-      inFlight = undefined;
       if (current) {
-        rememberFinishedTurn(current.turnId);
+        releaseInFlight(current);
         Deferred.doneUnsafe(current.deferred, exit);
       }
     };
@@ -386,7 +389,7 @@ export function makeAdapterSharedBackendHostFactory(
                 denied: true,
               }) ?? Effect.void
             );
-            rememberFinishedTurn(event.turnId);
+            // The turn's own abort settles the dispatch as interrupted.
             yield* adapter.interruptTurn(threadId, event.turnId).pipe(Effect.ignore);
             return;
           }
@@ -637,7 +640,7 @@ export function makeAdapterSharedBackendHostFactory(
           duration: inactivityTimeout,
           orElse: () =>
             Effect.gen(function* () {
-              if (inFlight === prompt) inFlight = undefined;
+              releaseInFlight(prompt);
               yield* adapter.interruptTurn(threadId, started.turnId).pipe(Effect.ignore);
               return yield* hostError(
                 "The Shared Backend dispatch stopped making progress.",

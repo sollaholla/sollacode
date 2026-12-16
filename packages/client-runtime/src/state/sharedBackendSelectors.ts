@@ -205,6 +205,7 @@ export function isSharedBackendPoolThread(
   const { surface } = classifySharedBackendSurface({
     threadId: thread.id,
     isSideChat: thread.isSideChat,
+    // The server asks its VM agent store; every agent chat lives in the agents project.
     isVmAgent: thread.projectId === AGENTS_PROJECT_ID,
   });
   if (!DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has(surface)) return false;

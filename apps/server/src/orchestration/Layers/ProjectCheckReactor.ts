@@ -373,6 +373,9 @@ export const makeProjectCheckReactor = (options?: { readonly runCheck?: typeof r
 
       if (event.type === "turn.started") {
         cancelActiveRun(event.threadId);
+        // A new turn supersedes the previous one's pending check, as for
+        // dedicated turns: its late diff no longer starts a check. The new
+        // turn's own diff covers the worktree, so its edits are still checked.
         pooledTurnsAwaitingDiff.delete(event.threadId);
         // Reset any stale failure counter when a fresh non-check turn starts.
         if (!pendingCheckFollowUpThreads.delete(event.threadId)) {
