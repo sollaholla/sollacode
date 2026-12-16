@@ -97,6 +97,7 @@ import {
   vibeBranchName,
   vibeReviewWorktreePath,
 } from "./vibeGit.ts";
+import type { VibeLandedChanges } from "./vibeReleaseVersion.ts";
 import {
   describeWorktreeAddFailure,
   formatGitFailureDetail,
@@ -3654,6 +3655,155 @@ const launchTestDeploy = (
     assert.ok(threadId && messageId);
     return { releaseId, threadId, messageId };
   });
+
+describe("VibeScheduler release versions at landing", () => {
+  const stageRelease = Effect.fn("stageLandingRelease")(function* (
+    world: World,
+    title: string,
+    releaseVersion: VibeReleaseRecord["releaseVersion"] = null,
+  ) {
+    const boards = yield* VibeBoards;
+    const board = yield* boards.ensureBoard(projectId);
+    const context = Option.getOrThrow(
+      yield* boards.projectContext(projectId, { gitRepoPath: null, deployWorkspacePath: null }),
+    );
+    const { itemId } = yield* boards.createItem({ projectId, title, description: "" });
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const releaseId = VibeReleaseId.make(`landing-${title}`);
+    const prepared = yield* boards.prepareRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        workspaceRoot: world.workspaceRoot,
+        baseBranch: "main",
+        releaseVersion,
+        status: "shipping",
+        autoApproved: true,
+        itemIds: [itemId],
+        itemTitles: [title],
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: null,
+      }),
+      context,
+      board,
+    );
+    yield* boards.store.withTransaction(boards.recordRelease(prepared));
+    return { itemId, releaseId };
+  });
+  /** Records a landing the way the merge step does: under the board lock, in one transaction. */
+  const land = Effect.fn("landStagedRelease")(function* (
+    staged: { readonly itemId: VibeItemId },
+    commit: string,
+    changes: VibeLandedChanges,
+  ) {
+    const boards = yield* VibeBoards;
+    const item = yield* getItem(staged.itemId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    return yield* boards.withLock(
+      boards.store.withTransaction(
+        boards.recordReleaseMember(
+          item,
+          { itemId: staged.itemId, status: "landed", commit },
+          now,
+          undefined,
+          changes,
+        ),
+      ),
+    );
+  });
+  const releaseOf = (releaseId: VibeReleaseId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      return Option.getOrThrow(yield* store.getRelease(releaseId));
+    });
+
+  it.effect("a build-affecting landing takes the next patch after the newest version", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* land(yield* stageRelease(world, "prior", "v0.1.1100"), "1".repeat(40), "build");
+
+        const build = yield* stageRelease(world, "build");
+        const landed = yield* land(build, "2".repeat(40), "build");
+        assert.strictEqual(landed.releaseVersion, "v0.1.1101");
+        assert.isNull(landed.releaseVersionSkip);
+        const release = yield* releaseOf(build.releaseId);
+        assert.strictEqual(release.status, "shipped");
+        assert.strictEqual(release.releaseVersion, "v0.1.1101");
+        assert.isNull(release.releaseVersionSkip ?? null);
+        assert.strictEqual((yield* getItem(build.itemId)).releaseVersion, "v0.1.1101");
+
+        // Unreadable changes are versioned too, never silently skipped.
+        const unknown = yield* stageRelease(world, "unknown");
+        yield* land(unknown, "3".repeat(40), "unknown");
+        assert.strictEqual((yield* releaseOf(unknown.releaseId)).releaseVersion, "v0.1.1102");
+
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        const entry = history.find((candidate) => candidate.releaseId === build.releaseId);
+        assert.strictEqual(entry?.releaseVersion, "v0.1.1101");
+        assert.isUndefined(entry?.releaseVersionSkip);
+      }),
+    ),
+  );
+
+  it.effect("a docs-only landing gets no version and records why", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        yield* land(yield* stageRelease(world, "prior", "v0.1.1100"), "1".repeat(40), "build");
+
+        const docs = yield* stageRelease(world, "docs");
+        const landed = yield* land(docs, "2".repeat(40), "non-build");
+        assert.isNull(landed.releaseVersion);
+        assert.strictEqual(landed.releaseVersionSkip, "no-build-changes");
+        const release = yield* releaseOf(docs.releaseId);
+        assert.strictEqual(release.status, "shipped");
+        assert.isNull(release.releaseVersion);
+        assert.strictEqual(release.releaseVersionSkip, "no-build-changes");
+        assert.isNull((yield* getItem(docs.itemId)).releaseVersion);
+
+        const history = (yield* boards.releaseHistory({ projectId })).releases;
+        const entry = history.find((candidate) => candidate.releaseId === docs.releaseId);
+        assert.isNull(entry?.releaseVersion);
+        assert.strictEqual(entry?.releaseVersionSkip, "no-build-changes");
+
+        // The skipped release does not use up a version: the next build change takes v0.1.1101.
+        const build = yield* stageRelease(world, "build");
+        yield* land(build, "3".repeat(40), "build");
+        assert.strictEqual((yield* releaseOf(build.releaseId)).releaseVersion, "v0.1.1101");
+      }),
+    ),
+  );
+
+  it.effect("two releases landing at the same time get distinct versions", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        yield* land(yield* stageRelease(world, "prior", "v0.1.1100"), "1".repeat(40), "build");
+        const first = yield* stageRelease(world, "first");
+        const second = yield* stageRelease(world, "second");
+
+        const results = yield* Effect.all(
+          [land(first, "2".repeat(40), "build"), land(second, "3".repeat(40), "build")],
+          { concurrency: "unbounded" },
+        );
+        const versions = [
+          (yield* releaseOf(first.releaseId)).releaseVersion,
+          (yield* releaseOf(second.releaseId)).releaseVersion,
+        ];
+        assert.deepStrictEqual(
+          versions.toSorted(),
+          ["v0.1.1101", "v0.1.1102"],
+          "each concurrent landing reads the version the other one recorded",
+        );
+        assert.deepStrictEqual(
+          results.map((result) => result.releaseVersion),
+          versions,
+        );
+      }),
+    ),
+  );
+});
 
 describe("VibeScheduler deploy failure recovery", () => {
   const ship = Effect.fn("shipQueueFixture")(function* (
@@ -7836,6 +7986,65 @@ describe("VibeScheduler in a git project", () => {
           auditingDrifted.releaseThreadId,
           "Release Agent must run when targetBranch drifted",
         );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "zero-drift fast-path landings version build changes and record docs-only skips without a Release Agent",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-fast-version-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto", autoReleaseReview: true });
+        const landFastPath = (title: string, path: string) =>
+          Effect.gen(function* () {
+            const item = yield* startItem(world, title);
+            assert.ok(item.worktreePath);
+            NodeFS.mkdirSync(NodePath.dirname(NodePath.join(item.worktreePath, path)), {
+              recursive: true,
+            });
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath, path), `${title}\n`);
+            const review = yield* handInAndOpenReview(world, item.itemId);
+            yield* gradeAndSettle(world, review, passingGrades);
+            yield* scheduler.drain;
+            const landed = yield* getItem(item.itemId);
+            assert.strictEqual(landed.status, "done");
+            assert.strictEqual(landed.releaseThreadId, null, "fast path runs no Release Agent");
+            const snapshot = yield* boards.snapshot(projectId);
+            const release = snapshot.recentReleases.find((entry) =>
+              entry.itemIds.includes(item.itemId),
+            );
+            assert.strictEqual(release?.status, "shipped");
+            const notes = snapshot.notes.filter((note) => note.itemId === item.itemId);
+            return { landed, release, notes };
+          });
+
+        // No earlier version on main: the first build change starts the sequence.
+        const first = yield* landFastPath("Build change", "src/feature.ts");
+        assert.strictEqual(first.release?.releaseVersion, "v0.0.1");
+        assert.strictEqual(first.landed.releaseVersion, "v0.0.1");
+        assert.ok(first.notes.some((note) => note.text.includes("(v0.0.1)")));
+
+        const docs = yield* landFastPath("Docs change", "docs/guide.md");
+        assert.isNull(docs.release?.releaseVersion);
+        assert.strictEqual(docs.release?.releaseVersionSkip, "no-build-changes");
+        assert.isNull(docs.landed.releaseVersion);
+        assert.ok(docs.notes.some((note) => note.text.includes("no version")));
+
+        const second = yield* landFastPath("Second build change", "src/other.ts");
+        assert.strictEqual(second.release?.releaseVersion, "v0.0.2");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(

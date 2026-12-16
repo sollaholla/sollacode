@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  VIBE_FIRST_RELEASE_VERSION,
   VIBE_RELEASE_VERSION_MAX_LENGTH,
+  classifyVibeLandedChanges,
   incrementVibeReleaseVersion,
+  isVibeNonBuildPath,
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
 } from "./vibeReleaseVersion.ts";
@@ -183,5 +186,48 @@ describe("summarizePriorVibeReleaseVersions", () => {
       latestVersion: "v0.1.1015",
       suggestedNextVersion: "v0.1.1016",
     });
+  });
+});
+
+describe("classifyVibeLandedChanges", () => {
+  it("treats documentation, prose and repository metadata as non-build", () => {
+    for (const path of [
+      "docs/user/vibe.md",
+      "apps/web/docs/diagram.png",
+      "README.md",
+      "AGENTS.md",
+      "packages/shared/CHANGELOG.md",
+      "LICENSE",
+      "LICENSE.txt",
+      ".github/CODEOWNERS",
+      "guide.mdx",
+    ]) {
+      expect(isVibeNonBuildPath(path), path).toBe(true);
+    }
+  });
+
+  it("treats source, scripts, tests, workflows and build inputs as build-affecting", () => {
+    for (const path of [
+      "apps/server/src/vibe/VibeBoards.ts",
+      "scripts/build-desktop-artifact.ts",
+      "apps/server/src/vibe/VibeBoards.test.ts",
+      ".github/workflows/release.yml",
+      "package.json",
+      "requirements.txt",
+      "CMakeLists.txt",
+      "apps/desktop/resources/icon.png",
+    ]) {
+      expect(isVibeNonBuildPath(path), path).toBe(false);
+    }
+  });
+
+  it("versions a landing unless every changed path is non-build", () => {
+    expect(classifyVibeLandedChanges(["docs/a.md", "README.md"])).toBe("non-build");
+    expect(classifyVibeLandedChanges(["docs/a.md", "src/index.ts"])).toBe("build");
+    expect(classifyVibeLandedChanges(null)).toBe("unknown");
+  });
+
+  it("starts a scope without earlier versions at v0.0.1", () => {
+    expect(VIBE_FIRST_RELEASE_VERSION).toBe("v0.0.1");
   });
 });

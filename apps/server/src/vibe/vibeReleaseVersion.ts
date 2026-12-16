@@ -253,3 +253,49 @@ export function summarizePriorVibeReleaseVersions(
     suggestedNextVersion: resolved.version,
   };
 }
+
+/**
+ * What a landing changed, for deciding whether its release gets a version:
+ * `build` and `unknown` are versioned, `non-build` is recorded as skipped.
+ */
+export type VibeLandedChanges = "build" | "non-build" | "unknown";
+
+const NON_BUILD_DIRECTORIES = new Set(["docs", "doc", "documentation"]);
+const NON_BUILD_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc"]);
+const NON_BUILD_FILE_NAMES = new Set([
+  "license",
+  "licence",
+  "notice",
+  "authors",
+  "contributors",
+  "codeowners",
+  "changelog",
+]);
+
+/**
+ * True for paths that never reach a project's build: documentation folders,
+ * prose files and repository metadata. Anything else, including tests, scripts
+ * and CI workflows, may change what ships and counts as build-affecting.
+ */
+export function isVibeNonBuildPath(path: string): boolean {
+  const segments = path.replaceAll("\\", "/").split("/").filter(Boolean);
+  const name = segments.at(-1)?.toLowerCase();
+  if (name === undefined) return false;
+  if (segments.slice(0, -1).some((segment) => NON_BUILD_DIRECTORIES.has(segment.toLowerCase()))) {
+    return true;
+  }
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  return NON_BUILD_EXTENSIONS.has(extension) || NON_BUILD_FILE_NAMES.has(stem);
+}
+
+/** Classifies a landing's changed paths; `null` (unreadable) counts as `unknown`. */
+export function classifyVibeLandedChanges(paths: ReadonlyArray<string> | null): VibeLandedChanges {
+  if (paths === null) return "unknown";
+  if (paths.length === 0) return "non-build";
+  return paths.every(isVibeNonBuildPath) ? "non-build" : "build";
+}
+
+/** First version a scope gets when nothing earlier carries one. */
+export const VIBE_FIRST_RELEASE_VERSION = incrementVibeReleaseVersion("");
