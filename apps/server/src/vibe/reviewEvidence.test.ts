@@ -1532,7 +1532,9 @@ describe("cross-platform reviewer verification veto", () => {
 
   it("documents the unavailable-environment waiver and visual guidance in evidencePrompt", () => {
     const prompt = evidencePrompt(winItem, round, "darwin");
-    expect(prompt).toContain("Unavailable-environment waiver (last resort)");
+    expect(prompt).toContain(
+      "Unavailable-environment waiver (last resort; an explicit owner waiver above is a separate, independent case)",
+    );
     expect(prompt).toContain("this host (macOS)");
     expect(prompt).toContain("status waived");
     expect(prompt).toContain("Visual and graphics verification");
