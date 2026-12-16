@@ -5,8 +5,7 @@
  * layer so they can be unit tested without building the Effect runtime.
  */
 import {
-  ASK_FEWER_QUESTIONS_NOTE,
-  VIBE_WORKTREE_QUESTION_NOTE,
+  QUESTION_PREFERENCE_NOTES,
   formatUserInputResponseQuestion,
   USER_INPUT_RESPONSE_ID_PREFIX,
   USER_INPUT_RESPONSE_PREFIX,
@@ -838,7 +837,7 @@ export function unroutableUserInputMessage(input: {
       // A provider receives a multi-select note as the final array element.
       // The transcript instead needs a standalone footer after all questions.
       let selection = answer;
-      for (const note of [ASK_FEWER_QUESTIONS_NOTE, VIBE_WORKTREE_QUESTION_NOTE]) {
+      for (const note of QUESTION_PREFERENCE_NOTES) {
         const suffix = `\n\n${note}`;
         if (Array.isArray(answer) && answer.length > 1 && answer.at(-1) === note) {
           selection = answer.slice(0, -1);

@@ -109,7 +109,7 @@ Chats asking chats can loop, so the server refuses an `ask` that would:
 
 ## Approvals
 
-A chat in Agent mode approves its own `request_action_approval` calls, whoever started the work: you, the orchestrator, another chat's message, or delegated work. The server decides this, so it does not depend on the chat being open in an app, and it does not call or notify you. A chat in any other mode shows the approval card and waits for you.
+A chat in Agent mode approves its own `request_action_approval` calls, whoever started the work: you, the orchestrator, another chat's message, or delegated work. The server decides this, so it does not depend on the chat being open in an app, and it does not call or notify you. A chat in any other mode shows the approval card and waits for you. Vibe Builder, Reviewer and Advisor chats are the exception: their action requests always wait for the owner, in any mode or access level.
 
 Tasks an agent adds, or whose title, prompt, criteria or schedule it changes, in such a turn are saved as drafts that wait for your approval; see [Scheduling and approval](./custom-agents.md#scheduling-and-approval).
 

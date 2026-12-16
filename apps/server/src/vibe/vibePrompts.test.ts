@@ -9,12 +9,20 @@ import {
   PREEXISTING_FAILURE_POLICY,
 } from "./scopePolicy.ts";
 import {
+  VIBE_ASK_ONLY_WHEN_BLOCKED,
+  VIBE_BUILDER_SCRATCH_RULE,
+  VIBE_RELEASE_SCRATCH_RULE,
+  VIBE_SCRATCH_DIR,
+  VIBE_TEMP_SCRATCH_RULE,
+} from "./scratchPolicy.ts";
+import {
   VIBE_REVIEWER_PERSONA,
   appendQueuedSteeringNote,
   extractQueuedSteeringSection,
   isPureQueuedSteeringNote,
   ownerSteeringFromNotes,
   vibeAdvisorStartPrompt,
+  vibeAdvisorStuckPrompt,
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
@@ -967,5 +975,114 @@ describe("merge-resolution brief", () => {
     );
     expect(prompt).toContain("- src/a.ts");
     expect(prompt).toContain("git log --first-parent --remerge-diff -p 0123456789ab..HEAD");
+  });
+});
+
+describe("scratch files and owner questions", () => {
+  const fastItem: VibeItemBrief = { ...sampleItem, fast: true };
+  const grades = [{ discipline: "Programming", grade: "B", findings: "[Major] Fix." }] as const;
+  const releaseInput = {
+    item: sampleItem,
+    targetBranch: "main",
+    conflictFiles: [],
+    diffStat: "1 file changed",
+    priorReviews: [],
+  };
+  const builderPrompts = [sampleItem, fastItem].flatMap((item) => [
+    vibeWorkerStartPrompt(item),
+    vibeWorkerRevisionPrompt({ item, grades, summary: null }),
+    vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
+  ]);
+  const advisorPrompts = [
+    vibeAdvisorStartPrompt(sampleItem),
+    vibeAdvisorStuckPrompt({
+      item: sampleItem,
+      previousGrade: "B",
+      latestGrade: "B",
+      latestGrades: [...grades],
+      latestSummary: null,
+    }),
+  ];
+
+  it("lets Builders write scratch without asking and says what hand-in commits", () => {
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain(`\`${VIBE_SCRATCH_DIR}<task>/\``);
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain("OS temp dir");
+    expect(VIBE_BUILDER_SCRATCH_RULE).toContain(`Vibe never commits \`${VIBE_SCRATCH_DIR}\``);
+    for (const prompt of builderPrompts) {
+      expect(prompt).toContain(VIBE_BUILDER_SCRATCH_RULE);
+      expect(prompt).toContain(VIBE_ASK_ONLY_WHEN_BLOCKED);
+      expect(prompt).toContain("When you must ask, use your question tool");
+      expect(prompt).not.toContain("grant access");
+    }
+    expect(vibeWorkerStartPrompt(sampleItem)).toContain(
+      `screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling`,
+    );
+  });
+
+  it("asks only when truly blocked, never for scratch or the project's own checks", () => {
+    expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain("sensible defaults for minor choices");
+    expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain("truly blocked");
+    expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain(
+      "Never ask before using scratch or temp files, or before running the project's own test, lint, typecheck or build commands",
+    );
+    // Consequential actions still go to the owner.
+    for (const owner of [
+      "credential",
+      "external send, publish, push or purchase",
+      "live user data",
+    ])
+      expect(VIBE_ASK_ONLY_WHEN_BLOCKED).toContain(owner);
+  });
+
+  it("lets Advisors use OS temp scratch while the Builder's files stay untouched", () => {
+    for (const prompt of advisorPrompts) {
+      expect(prompt).not.toContain("Do not edit, create, delete, or commit any files.");
+      expect(prompt).toContain("Do not edit, create, delete or commit project files");
+      expect(prompt).toContain(VIBE_TEMP_SCRATCH_RULE);
+      expect(prompt).toContain(VIBE_ASK_ONLY_WHEN_BLOCKED);
+    }
+    expect(VIBE_TEMP_SCRATCH_RULE).toContain("Read-only commands are fine");
+    expect(VIBE_TEMP_SCRATCH_RULE).toContain("OS temp dir");
+  });
+
+  it("gives reviewers without a review worktree OS temp scratch only", () => {
+    const shared = { item: sampleItem, workerSummary: null };
+    const withoutWorktree = [
+      vibeReviewerPrompt(shared),
+      vibeReviewerFollowUpPrompt({ ...shared, round: 2 }),
+    ];
+    for (const prompt of withoutWorktree) {
+      expect(prompt).toContain("Read only. Do not edit, create, delete");
+      expect(prompt).toContain(VIBE_TEMP_SCRATCH_RULE);
+    }
+    const withWorktree = vibeReviewerPrompt({ ...shared, reviewWorktreePath: "/tmp/review" });
+    expect(withWorktree).toContain("write temporary files");
+    expect(withWorktree).not.toContain(VIBE_TEMP_SCRATCH_RULE);
+  });
+
+  it("lets the Release agent use scratch and resolves its read-only contradiction", () => {
+    for (const prompt of [
+      vibeReleaseAgentPrompt(releaseInput),
+      vibeReleaseAgentPrompt({ ...releaseInput, fast: true }),
+    ]) {
+      expect(prompt).not.toContain("Read only. Do not edit, create, delete, or commit any files");
+      expect(prompt).toContain("changing them pauses the item for the owner");
+      expect(prompt).toContain(VIBE_RELEASE_SCRATCH_RULE);
+    }
+    expect(VIBE_RELEASE_SCRATCH_RULE).toContain(`\`${VIBE_SCRATCH_DIR}\``);
+  });
+
+  it("opens the OS temp dir in the ask-fewer-questions boundary without granting access", () => {
+    const input = withVibeWorkerQuestionGuidance(
+      "Verify",
+      { id: "vibe-item:sample:builder", worktreePath: sampleItem.workspace.directory },
+      true,
+    );
+    expect(input).toContain(
+      "Keep edits, commands and outputs in your assigned worktree or a folder you create in the OS temp dir.",
+    );
+    expect(input).not.toContain("outputs in your assigned worktree. ");
+    expect(input).toContain("Never access peer worktrees");
+    expect(input).toContain("This preference grants no access");
   });
 });

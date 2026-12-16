@@ -11,6 +11,7 @@ import {
 } from "@t3tools/shared/responseApprovalPrompt";
 import {
   ASK_FEWER_QUESTIONS_NOTE,
+  LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
   VIBE_WORKTREE_QUESTION_NOTE,
   USER_INPUT_RESPONSE_ID_PREFIX,
   parseUserInputResponseMessage,
@@ -30,23 +31,25 @@ import {
 } from "./ProviderCommandReactor.logic.ts";
 
 describe("unroutableUserInputMessage", () => {
-  it.each([VIBE_WORKTREE_QUESTION_NOTE, ASK_FEWER_QUESTIONS_NOTE])(
-    "separates multi-select instructions from fallback selections (%#)",
-    (note) => {
-      const choices = ["Red", "Blue", note];
-      const text = unroutableUserInputMessage({
-        answers: { "Which colors?": choices, "Other?": "No" },
-      });
-      const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
-      expect(parsed?.preferFewerQuestions).toBe(true);
-      expect(parsed?.sections.map(({ question, answer }) => [question, answer])).toEqual([
-        ["Which colors?", '["Red","Blue"]'],
-        ["Other?", "No"],
-      ]);
-      expect(choices).toEqual(["Red", "Blue", note]);
-      expect(text.endsWith(`\n\n${note}`)).toBe(true);
-    },
-  );
+  // An older web bundle can still send the legacy Vibe footer.
+  it.each([
+    VIBE_WORKTREE_QUESTION_NOTE,
+    LEGACY_VIBE_WORKTREE_QUESTION_NOTE,
+    ASK_FEWER_QUESTIONS_NOTE,
+  ])("separates multi-select instructions from fallback selections (%#)", (note) => {
+    const choices = ["Red", "Blue", note];
+    const text = unroutableUserInputMessage({
+      answers: { "Which colors?": choices, "Other?": "No" },
+    });
+    const parsed = parseUserInputResponseMessage(`${USER_INPUT_RESPONSE_ID_PREFIX}sample`, text);
+    expect(parsed?.preferFewerQuestions).toBe(true);
+    expect(parsed?.sections.map(({ question, answer }) => [question, answer])).toEqual([
+      ["Which colors?", '["Red","Blue"]'],
+      ["Other?", "No"],
+    ]);
+    expect(choices).toEqual(["Red", "Blue", note]);
+    expect(text.endsWith(`\n\n${note}`)).toBe(true);
+  });
 
   it("leaves ordinary selections intact", () => {
     const text = unroutableUserInputMessage({ answers: { "Which colors?": ["Red", "Blue"] } });

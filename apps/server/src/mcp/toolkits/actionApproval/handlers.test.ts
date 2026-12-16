@@ -251,12 +251,50 @@ it.effect("auto-approves in agent mode without opening a prompt", () => {
   });
 });
 
-it.effect("asks the owner for a Vibe Builder, Reviewer or Advisor in agent mode", () =>
+it.effect("asks the owner for a Vibe Builder, Reviewer or Advisor in any access or mode", () =>
   Effect.gen(function* () {
     for (const vibeThread of [
       ThreadId.make("vibe-item:item-1:abcd"),
       ThreadId.make("vibe-review:item-1"),
       ThreadId.make("vibe-advisor:item-1"),
+    ]) {
+      // Vibe always runs these chats in Full access and Agent mode.
+      for (const runtimeMode of [
+        "full-access",
+        "auto-accept-edits",
+        "approval-required",
+      ] as const) {
+        for (const mode of ["agent", "default"] as const) {
+          const harness = run(
+            mode,
+            { status: "pending", requestId },
+            undefined,
+            null,
+            null,
+            true,
+            runtimeMode,
+            vibeThread,
+          );
+          expect(yield* harness.effect).toMatchObject({
+            status: "pending",
+            approvalMode: "user",
+            requestId,
+          });
+          expect(harness.request).toHaveBeenCalledWith(input, {
+            threadId: vibeThread,
+            turnId: null,
+          });
+        }
+      }
+    }
+  }),
+);
+
+it.effect("keeps Full access approval for Vibe Release and Deploy chats", () =>
+  Effect.gen(function* () {
+    for (const vibeThread of [
+      ThreadId.make("vibe-release:item-1"),
+      ThreadId.make("vibe-deploy:release-1"),
     ]) {
       const harness = run(
         "agent",
@@ -265,15 +303,11 @@ it.effect("asks the owner for a Vibe Builder, Reviewer or Advisor in agent mode"
         null,
         null,
         true,
-        "approval-required",
+        "full-access",
         vibeThread,
       );
-      expect(yield* harness.effect).toMatchObject({
-        status: "pending",
-        approvalMode: "user",
-        requestId,
-      });
-      expect(harness.request).toHaveBeenCalledWith(input, { threadId: vibeThread, turnId: null });
+      expect(yield* harness.effect).toEqual({ status: "approved", approvalMode: "full-access" });
+      expect(harness.request).not.toHaveBeenCalled();
     }
   }),
 );

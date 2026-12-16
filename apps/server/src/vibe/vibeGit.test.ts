@@ -836,6 +836,12 @@ describe("workspaceFingerprint", () => {
       git(repo, "commit", "--message", "track mobile tgz");
     };
 
+    it("points a refused archive at both scratch areas", () => {
+      const detail = formatUntrackedVibeArchiveDetail(["out/bundle.zip"]);
+      expect(detail).toContain("outside .solla-cache/ (out/bundle.zip)");
+      expect(detail).toContain("move scratch archives under .solla-cache/ or the OS temp dir");
+    });
+
     it("recognizes binary archive filenames without matching directories or plain files", () => {
       expect(isBinaryArchivePath("x.tar")).toBe(true);
       expect(isBinaryArchivePath("apps/mobile/deps/pkg.tgz")).toBe(true);

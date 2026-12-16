@@ -5,6 +5,13 @@ import {
   PREEXISTING_FAILURE_POLICY,
 } from "./scopePolicy.ts";
 import { VIBE_IN_BRIEF_MARKER } from "./questionPolicy.ts";
+import {
+  VIBE_ASK_ONLY_WHEN_BLOCKED,
+  VIBE_BUILDER_SCRATCH_RULE,
+  VIBE_RELEASE_SCRATCH_RULE,
+  VIBE_SCRATCH_DIR,
+  VIBE_TEMP_SCRATCH_RULE,
+} from "./scratchPolicy.ts";
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import {
   isVibeWorkerThreadId,
@@ -62,10 +69,11 @@ const STANDARD_SUBMIT_LINE =
 
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
+  VIBE_BUILDER_SCRATCH_RULE,
   "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
   'If you need another active or queued Vibe item on this same board to merge first (for example prerequisite changes, shared schema/API updates, or overlapping edits), do NOT ask the user to coordinate or unblock it: inspect sibling item IDs with `vibe_board` (`action: "get_board"`) and call `vibe_merge_wait` with `action: "wait"`, `itemId: "<target item id>"`, and a short `reason`. If `wait` returns `status: "waiting"`, end your turn immediately with AGENT_STOP on its own line so Solla frees your board concurrency slot and resumes this chat automatically once that item merges (or wakes you if it is deleted or cancelled). If `wait` returns `status: "already_merged"`, pull/merge the target branch into your worktree branch and continue immediately. Use `action: "status"` or `action: "clear"` if you need to inspect or clear your wait.',
   STANDARD_SUBMIT_LINE,
-  `If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling \`vibe_submit_work\`. The item stays in its lane with a Question tag and the owner can answer from the board; their answer resumes this chat. Mark the option you recommend with "(Recommended)" in its label. Add "${VIBE_IN_BRIEF_MARKER}" to a question only when the brief and acceptance criteria already settle it: Agent mode may then pick your recommendation for the owner, unless the question names a location, data, a credential, an external action or an owner decision. Leave the marker off for any product or scope choice the brief leaves open.`,
+  `${VIBE_ASK_ONLY_WHEN_BLOCKED} When you must ask, use your question tool and wait, without calling \`vibe_submit_work\`. The item stays in its lane with a Question tag and the owner can answer from the board; their answer resumes this chat. Mark the option you recommend with "(Recommended)" in its label. Add "${VIBE_IN_BRIEF_MARKER}" to a question only when the brief and acceptance criteria already settle it: Agent mode may then pick your recommendation for the owner, unless the question names a location, data, a credential, an external action or an owner decision. Leave the marker off for any product or scope choice the brief leaves open.`,
 ];
 
 const FAST_SUBMIT_LINE =
@@ -103,7 +111,7 @@ export function withVibeWorkerQuestionGuidance(
     "Ask fewer questions. Choose sensible defaults for routine decisions and mention them. Proceed with already permitted checks without asking for authorization or staging.",
     ...(thread.worktreePath?.trim()
       ? [
-          "Keep edits, commands and outputs in your assigned worktree. The only exception to Vibe’s worktree boundary is the permitted read below. Never access peer worktrees.",
+          "Keep edits, commands and outputs in your assigned worktree or a folder you create in the OS temp dir. The only other exception to Vibe’s worktree boundary is the permitted read below. Never access peer worktrees.",
           "If required generated assets or exports are missing here, first check the same project's main checkout read-only for those inputs. Identify the primary checkout from the first record of `git worktree list --porcelain -z` and verify the corresponding project directory. Skip ambiguous or bare roots, secrets and links escaping the project. Use only relevant, compatible data files as read-only verification inputs. Never execute files there, write there or link outputs back there. Run verification from your worktree using read-only input paths.",
         ]
       : []),
@@ -254,7 +262,7 @@ export function vibeWorkerStartPrompt(
     "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
     "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
     ...(item.fast ? fastSelfAuditLines(item) : standardSelfAuditLines(item)),
-    "- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots before calling `vibe_submit_work`.",
+    `- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling \`vibe_submit_work\`.`,
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
@@ -488,7 +496,9 @@ export function vibeAdvisorStartPrompt(item: VibeItemBrief, steeringNote?: strin
       : "- The smallest sufficient tests and visual/runtime checks that prove the affected behavior — selected from the change and its plausible impact, never unrelated suites or setup.",
     "",
     ...builderScopeLines(item, "the change this item will make"),
-    "Read only. Do not edit, create, delete, or commit any files.",
+    "Do not edit, create, delete or commit project files: they belong to the Builder and would be committed with its work.",
+    VIBE_TEMP_SCRATCH_RULE,
+    VIBE_ASK_ONLY_WHEN_BLOCKED,
     "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -518,7 +528,9 @@ export function vibeAdvisorStuckPrompt(input: {
     "Give the Builder a clear root-cause diagnosis and a concrete step-by-step recovery plan to resolve every finding cleanly.",
     "",
     ...builderScopeLines(input.item),
-    "Read only. Do not edit, create, delete, or commit any files.",
+    "Do not edit, create, delete or commit project files: they belong to the Builder and would be committed with its work.",
+    VIBE_TEMP_SCRATCH_RULE,
+    VIBE_ASK_ONLY_WHEN_BLOCKED,
     "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -581,6 +593,7 @@ export function vibeReviewerPrompt(input: {
         ]
       : [
           "Read only. Do not edit, create, delete or commit any file in the project. A review that changes the project's files is thrown away.",
+          VIBE_TEMP_SCRATCH_RULE,
         ]),
     "",
     reviewSubmissionPrompt,
@@ -654,7 +667,7 @@ export function vibeReviewerFollowUpPrompt(input: {
       : []),
     input.reviewWorktreePath
       ? `Never edit, create, delete, or commit files in the Builder's worktree (${input.item.workspace.directory}) or the main checkout; changes inside your disposable review worktree (${input.reviewWorktreePath}) are discarded automatically when the review completes.`
-      : "Read only. Do not edit, create, delete, or commit any file in the project.",
+      : `Read only. Do not edit, create, delete, or commit any file in the project. ${VIBE_TEMP_SCRATCH_RULE}`,
     "",
     reviewSubmissionPrompt,
   ].join("\n");
@@ -774,7 +787,8 @@ export function vibeReleaseAgentPrompt(input: {
       : "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
     versionChecklistLine,
     "",
-    "Read only. Do not edit, create, delete, or commit any files in the worktree.",
+    "Do not edit, create, delete, or commit project files in the worktree: changing them pauses the item for the owner.",
+    VIBE_RELEASE_SCRATCH_RULE,
     "When finished, record your final decision via the t3-code MCP tool `vibe_submit_release_decision` (if a call is rejected by validation, fix the arguments and retry until it records):",
     '- If the final merge commit is clean and safe to ship: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
     '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` (a string or list of strings) for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',

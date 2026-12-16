@@ -43,9 +43,16 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
     });
   }
 
+  // Vibe runs Builder, Reviewer and Advisor chats in Full access and Agent
+  // mode so routine work inside their checkout never prompts. A consequential
+  // action they ask for is still the owner's call, so it always reaches the
+  // person. Release and Deploy chats are not included: they carry out the
+  // board's own workflow, which the owner configured.
+  const ownerDecides = isVibeOwnerQuestionThread(invocation.threadId);
+
   // Full access means the person already said yes to everything this chat
   // does, whatever its interaction mode, so no card asks them again.
-  if (thread.value.runtimeMode === "full-access") {
+  if (thread.value.runtimeMode === "full-access" && !ownerDecides) {
     return {
       status: "approved" as const,
       approvalMode: "full-access" as const,
@@ -55,12 +62,10 @@ export const handleActionApproval = Effect.fn("ActionApproval.handle")(function*
   // Agent mode stands in for the person on everything its chat does, including
   // work another chat started or messaged into. This is decided here, on the
   // server, so an approval never waits for a client to have the chat open.
-  // Only while the person lets Agent mode answer for them (Settings). Vibe
-  // Builder, Reviewer and Advisor chats run in Agent mode too, but what they
-  // ask for is the owner's call, so it always reaches the person.
+  // Only while the person lets Agent mode answer for them (Settings).
   if (
     thread.value.interactionMode === "agent" &&
-    !isVibeOwnerQuestionThread(invocation.threadId) &&
+    !ownerDecides &&
     (yield* agentModeAnswersEnabled)
   ) {
     return {

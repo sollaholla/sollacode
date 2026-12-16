@@ -31,6 +31,7 @@ import {
   findSensitiveWorktreePaths,
   reviewWorktreeCaches,
 } from "./vibeWorktreeCaches.ts";
+import { VIBE_SCRATCH_DIR } from "./scratchPolicy.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 import {
@@ -749,9 +750,6 @@ export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnaps
     : null;
 }
 
-/** Agents write disposable output here; see docs/user/projects.md. */
-const VIBE_SCRATCH_EXCLUDE = ".solla-cache/";
-
 const BINARY_ARCHIVE_BASENAME =
   /^.+?\.(?:tar|tgz|tbz2?|txz|tzst|tlz|zip|zipx|7z|rar|gz|bz2|xz|zst|lz|lz4|lzma|cpio|cab|dmg|iso)$/iu;
 
@@ -770,8 +768,8 @@ export function formatUntrackedVibeArchiveDetail(paths: ReadonlyArray<string>): 
   const plural = paths.length !== 1;
   const noun = plural ? "untracked binary archives" : "an untracked binary archive";
   const pronoun = plural ? "them" : "it";
-  const prefix = `Refused to auto-commit ${noun} outside ${VIBE_SCRATCH_EXCLUDE} (`;
-  const suffix = `). Archives can embed local account names and bypass public-safety checks. Delete ${pronoun}, move scratch archives under ${VIBE_SCRATCH_EXCLUDE}, or commit ${pronoun} deliberately, then retry.`;
+  const prefix = `Refused to auto-commit ${noun} outside ${VIBE_SCRATCH_DIR} (`;
+  const suffix = `). Archives can embed local account names and bypass public-safety checks. Delete ${pronoun}, move scratch archives under ${VIBE_SCRATCH_DIR} or the OS temp dir, or commit ${pronoun} deliberately, then retry.`;
   const list = formatBoundedFileList(paths, 260);
   return `${prefix}${list}${suffix}`;
 }
@@ -829,12 +827,12 @@ export const ensureVibeScratchExcluded = (git: VibeGitRunner, worktree: string) 
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
           throw error;
         });
-        if (!current.split(/\r?\n/u).some((line) => line.trim() === VIBE_SCRATCH_EXCLUDE)) {
+        if (!current.split(/\r?\n/u).some((line) => line.trim() === VIBE_SCRATCH_DIR)) {
           await NodeFSP.mkdir(NodePath.dirname(excludePath), { recursive: true });
           const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
           await NodeFSP.appendFile(
             excludePath,
-            `${separator}# Solla Vibe: agent scratch output is never committed.\n${VIBE_SCRATCH_EXCLUDE}\n`,
+            `${separator}# Solla Vibe: agent scratch output is never committed.\n${VIBE_SCRATCH_DIR}\n`,
           );
         }
         const stat = await NodeFSP.stat(excludePath);
