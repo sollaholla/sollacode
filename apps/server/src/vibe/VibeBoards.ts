@@ -326,6 +326,7 @@ import {
 } from "./vibeReleaseVersion.ts";
 
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
+const isVibeOperationError = Schema.is(VibeOperationError);
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
@@ -4522,7 +4523,15 @@ export const make = Effect.gen(function* () {
             const id = createAttachmentId(
               options?.exactOwnerSegment ? ownerKey : `vibe-${ownerKey}`,
             );
-            if (!id) continue;
+            if (!id) {
+              if (options?.strict) {
+                throw new VibeOperationError({
+                  operation: "saving item attachments",
+                  detail: `Could not build attachment ID for '${upload.name}'.`,
+                });
+              }
+              continue;
+            }
             const attachment: ChatImageAttachment = {
               type: "image",
               id: id as ChatImageAttachment["id"],
@@ -4531,7 +4540,15 @@ export const make = Effect.gen(function* () {
               sizeBytes: NonNegativeInt.make(prepared.bytes.byteLength),
             };
             const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
-            if (!filePath) continue;
+            if (!filePath) {
+              if (options?.strict) {
+                throw new VibeOperationError({
+                  operation: "saving item attachments",
+                  detail: `Could not resolve storage path for '${upload.name}'.`,
+                });
+              }
+              continue;
+            }
             await NodeFSP.writeFile(filePath, prepared.bytes);
             persisted.push(attachment);
           }
@@ -4547,7 +4564,7 @@ export const make = Effect.gen(function* () {
         }
       },
       catch: (cause) => {
-        if (isVibeInvalidRequestError(cause)) {
+        if (isVibeInvalidRequestError(cause) || isVibeOperationError(cause)) {
           return cause;
         }
         if (
@@ -8500,10 +8517,14 @@ export const make = Effect.gen(function* () {
         const threadId = ThreadId.make(
           `${VIBE_STEER_THREAD_ID_PREFIX}${input.projectId}:${steerId}`,
         );
-        const persistedAttachments = yield* persistUploadedAttachments(threadId, uploads, {
-          exactOwnerSegment: true,
-          strict: true,
-        });
+        // Mirror autoIntake (`intake-${intakeId}`): do not bind ownership solely to
+        // `threadId`, since board-steer attachments may be referenced by created/updated
+        // Vibe items via `attachmentIds` and must survive steering-chat deletion.
+        const persistedAttachments = yield* persistUploadedAttachments(
+          `steer-${steerId}`,
+          uploads,
+          { strict: true },
+        );
         const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? "";
         const summarySeed =
           firstLine.length > 0 ? firstLine : formatSteerAttachmentsSummary(persistedAttachments);

@@ -19109,7 +19109,7 @@ describe("inline item steering (steerItem)", () => {
           yield* settleTurn(world, {
             threadId: startTurn.threadId,
             messageId: startTurn.message.messageId,
-            state: "running",
+            state: "interrupted",
           });
 
           // 2. Return active item to queue, queue another steer with a new image, then resume:

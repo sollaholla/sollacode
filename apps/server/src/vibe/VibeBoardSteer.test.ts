@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ownedChatImagePath, toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -691,7 +692,12 @@ describe("VibeBoards board-level steering lifecycle", () => {
           assert.include(turnCmd.message.text, "overlap.png");
           assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
 
-          // Steering thread attachments remain resolvable for board item creation and retention.
+          // Steering thread attachments remain resolvable for board item creation and retention,
+          // and are NOT owned solely by the steering thread so deleting the steering chat never
+          // unlinks files shared with Vibe items.
+          const steerOwnerSegment = toSafeThreadAttachmentSegment(steered.threadId);
+          assert.isNotNull(steerOwnerSegment);
+          assert.isNull(ownedChatImagePath(steerOwnerSegment!, persisted));
           const referenced = yield* boards.store.listReferencedAttachmentIds();
           assert.isTrue(referenced.has(persisted.id));
           const createdFromSteer = yield* boards.createItem({

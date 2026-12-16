@@ -196,6 +196,7 @@ export const personSentImageAttachmentIds = Effect.fn("personSentImageAttachment
   );
   const hasVibeCandidate = attachmentIds.some((id) => id.startsWith("vibe-"));
   const hasVibeIntakeCandidate = attachmentIds.some((id) => id.startsWith("vibe-intake-"));
+  const hasVibeSteerCandidate = attachmentIds.some((id) => id.startsWith("vibe-steer-"));
 
   if (wantedSegments.size > 0) {
     const threads = yield* sql<{ readonly threadId: string }>`
@@ -206,7 +207,14 @@ export const personSentImageAttachmentIds = Effect.fn("personSentImageAttachment
     for (const { threadId } of threads) {
       const segment = toSafeThreadAttachmentSegment(threadId);
       const isLiveIntakeThread = hasVibeIntakeCandidate && threadId.startsWith("vibe-intake:");
-      if (!isLiveIntakeThread && (segment === null || !wantedSegments.has(segment))) continue;
+      const isLiveSteerThread = hasVibeSteerCandidate && threadId.startsWith("vibe-steer:");
+      if (
+        !isLiveIntakeThread &&
+        !isLiveSteerThread &&
+        (segment === null || !wantedSegments.has(segment))
+      ) {
+        continue;
+      }
       const rows = yield* sql<{ readonly attachments: string }>`
         SELECT attachments_json AS "attachments"
         FROM projection_thread_messages
