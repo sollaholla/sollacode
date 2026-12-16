@@ -39,6 +39,7 @@ import {
   VibeItem,
   VibeItemDetailResult,
   VibeItemId,
+  VibeHoldDecision,
   VibeItemPriority,
   VibeItemSchedule,
   VibeItemStatus,
@@ -370,6 +371,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "update_item",
   "move_item",
   "delete_item",
+  "cancel_merge",
   "clear_done",
   "cleanup_storage",
   "retry_item",
@@ -377,6 +379,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "start_item",
   "accept_item",
   "attest_criterion",
+  "decide_hold",
   "update_board",
   "preview_release",
   "ship_release",
@@ -396,7 +399,7 @@ export const VibeBoardToolInput = Schema.Struct({
   durableJobs: Schema.optionalKey(DurableJobControl),
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item (pass abandonDeploy true for a deploy-recovery item that still holds a failed deploy), cancel_merge (stop a merging item before it lands and return it to Needs you; nothing on the target branch changes), clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), attest_criterion (only when the owner tells you they verified an [owner] criterion themselves: relay their note on what they ran and the result; recorded as relayed by this chat), decide_hold (only when the owner asks: Escalate, Cancel blocker, Veto hold or Reinstate on a deploy-recovery item holding the board; pass holdDecision and expectedFailedAt), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', fastMode/fastRelease/fastDeploy, builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Owner: check_verification_config (validate vibe-verification.json: located schema errors, repositoryRoot, pinned codex and git, each command's program and include roots, and whether this host can run commands; runs no command). Vibe worker threads may call list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history, durable_jobs (own jobs only; request asks a person to launch one), or create_item (for separate follow-up bugs). Vibe reviewer, advisor, release, and deploy threads may call read-only inspection actions (list_boards, get_board, get_item_detail, provider_usage, preview_release, release_history).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -407,7 +410,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   itemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "Target item id for update_item, move_item, delete_item, retry_item, requeue_item, accept_item, reject_release, clear_merge_wait, or single-item auto_tag.",
+      "Target item id for update_item, move_item, delete_item, cancel_merge, retry_item, requeue_item, accept_item, decide_hold, reject_release, clear_merge_wait, or single-item auto_tag.",
   }),
   itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
     description:
@@ -440,7 +443,15 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   replaceItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "For start_item when concurrency slots are full: optional active (working/reviewing) item id on the same board to stop and return to the front of the queue atomically so itemId can take its slot.",
+      "For start_item, or decide_hold escalate, when concurrency slots are full: optional active (working/reviewing) item id on the same board to stop and return to the front of the queue atomically so itemId can take its slot.",
+  }),
+  holdDecision: Schema.optional(Schema.NullOr(VibeHoldDecision)).annotate({
+    description:
+      "For decide_hold on a deploy-recovery item that holds the board (queued or needs you): 'escalate' starts the recovery now at the front, taking a slot (pass replaceItemId when slots are full) and retrying past a review limit; 'cancel' (Cancel blocker) turns it into an ordinary item at the end of the queue, or removes a capacity hold, leaving the failed deploy in Release History; 'veto' (Veto hold) keeps it visible but lets other work start, accept and ship; 'reinstate' restores a vetoed hold.",
+  }),
+  expectedFailedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
+    description:
+      "For decide_hold: deployRecovery.failedAt of the item from get_item_detail. A newer deploy failure refuses the decision so it is reviewed first.",
   }),
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
@@ -460,6 +471,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For accept_item: pass true to merge immediately even when releaseApproval is 'manual'.",
   }),
+  abandonDeploy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For delete_item on a deploy-recovery item that still holds a failed deploy: pass true only when the owner chose to abandon that deploy. Records it as abandoned in Release History and releases the board hold. Nothing is redeployed.",
+  }),
   stashTargetChanges: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
       "For retry_item on a merge-blocked item: pass true to safely stash overlapping uncommitted local changes in the target checkout (via git stash push --include-untracked) before retrying the merge.",
@@ -476,7 +491,7 @@ export const VibeBoardToolInput = Schema.Struct({
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_ITEM_DESCRIPTION_MAX_LENGTH))),
   ).annotate({
     description:
-      "Self-contained task brief, context, acceptance criteria, and constraints for create_item or update_item.",
+      'Self-contained task brief, context, acceptance criteria, and constraints for create_item or update_item. Scope acceptance criteria to what the item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
   }),
   itemType: Schema.optional(Schema.NullOr(VibeItemType)).annotate({
     description:

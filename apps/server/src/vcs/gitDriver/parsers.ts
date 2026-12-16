@@ -71,11 +71,31 @@ export interface GitRefsSnapshot {
   readonly hasPrimaryRemote: boolean;
 }
 
+/**
+ * Whether to turn on `core.longpaths` for a repository before adding a
+ * worktree. Git for Windows refuses paths over 260 characters without it, and
+ * a worktree under the Solla home sits much deeper than the main checkout, so
+ * a tree that checks out fine in place can fail there. Only when nobody chose:
+ * `git config --get` exits 1 for unset; an explicit value, even `false`, or a
+ * config git can't read is left alone.
+ */
+export function shouldEnableGitLongPaths(
+  platform: NodeJS.Platform,
+  probe: { readonly exitCode: number | null; readonly stdout: string },
+): boolean {
+  return platform === "win32" && probe.exitCode === 1 && probe.stdout.trim() === "";
+}
+
 export interface ExecuteGitOptions {
   stdin?: string | undefined;
   timeoutMs?: number | null | undefined;
   allowNonZeroExit?: boolean | undefined;
   fallbackErrorDetail?: string | undefined;
+  /**
+   * Plain-language reason for a non-zero exit, from git's raw stderr. Replaces
+   * `fallbackErrorDetail` when it returns one; git's own words follow either way.
+   */
+  describeFailure?: ((stderr: string) => string | null) | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   maxOutputBytes?: number | undefined;
   appendTruncationMarker?: boolean | undefined;

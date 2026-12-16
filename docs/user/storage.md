@@ -273,6 +273,14 @@ attachment, and browser-recording retention.
   Cleanup stops while Codex's installer lock is open or a process inventory is unavailable. Recent
   versions, unknown builds, conversation logs, and provider configuration are preserved.
 
+- **Server compile cache:** the desktop server keeps V8 bytecode for its own code in
+  `<Solla home>/caches/node-compile-cache` so it starts faster. Only the server uses it: provider
+  CLIs, terminals, Vibe commands, and anything else it starts run without `NODE_COMPILE_CACHE`.
+  One minute after the server starts, it removes the folders left by other Node versions and wipes
+  the current one if it holds more than 256 MiB; the next launch compiles it again. This bound is
+  always on, independent of the setting above, and touches nothing outside that folder. The
+  server log records what it removed.
+
 The desktop log records cache/runtime cleanup results; the updater log records retired installers.
 Both include the measured change in available disk space, which can also reflect concurrent work.
 Desktop browser cache cleanup applies on macOS, Windows, and Linux; installer/runtime pruning

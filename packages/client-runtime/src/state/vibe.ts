@@ -92,6 +92,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemDelete,
       scheduler: mutationScheduler,
     }),
+    cancelMerge: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-cancel-merge",
+      tag: WS_METHODS.vibeItemCancelMerge,
+      scheduler: mutationScheduler,
+    }),
     clearDone: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:board-clear-done",
       tag: WS_METHODS.vibeClearDone,
@@ -134,6 +139,11 @@ export function createVibeEnvironmentAtoms<R, E>(
     attestCriterion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-attest",
       tag: WS_METHODS.vibeItemAttest,
+      scheduler: mutationScheduler,
+    }),
+    decideHold: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-hold-decision",
+      tag: WS_METHODS.vibeItemHoldDecision,
       scheduler: mutationScheduler,
     }),
     startItem: createEnvironmentRpcCommand(runtime, {

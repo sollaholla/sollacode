@@ -34,9 +34,12 @@ import {
   VibeItemImagesInput,
   VibeItemImagesResult,
   VibeItemMoveInput,
+  VibeItemDeleteInput,
   VibeItemRef,
   VibeItemRetryInput,
   VibeItemStartInput,
+  VibeItemHoldDecisionInput,
+  VibeItemHoldDecisionResult,
   VibeItemSteerInput,
   VibeItemSteerResult,
   VibeItemUpdateInput,
@@ -107,7 +110,18 @@ export const WsVibeItemMoveRpc = Rpc.make(WS_METHODS.vibeItemMove, {
 });
 
 export const WsVibeItemDeleteRpc = Rpc.make(WS_METHODS.vibeItemDelete, {
+  payload: VibeItemDeleteInput,
+  error: VibeRpcError,
+});
+
+/**
+ * Stops a merging item's merge before it lands and returns it to Needs you,
+ * where Retry merge resumes the same owner-approved merge. Nothing on the
+ * target branch changes; a merge that already landed still finishes.
+ */
+export const WsVibeItemCancelMergeRpc = Rpc.make(WS_METHODS.vibeItemCancelMerge, {
   payload: VibeItemRef,
+  success: VibeItem,
   error: VibeRpcError,
 });
 
@@ -163,6 +177,13 @@ export const WsVibeItemAttestRpc = Rpc.make(WS_METHODS.vibeItemAttest, {
 export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
   payload: VibeItemStartInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Owner decision on a deploy-recovery board hold: escalate, cancel, veto or reinstate. */
+export const WsVibeItemHoldDecisionRpc = Rpc.make(WS_METHODS.vibeItemHoldDecision, {
+  payload: VibeItemHoldDecisionInput,
+  success: VibeItemHoldDecisionResult,
   error: VibeRpcError,
 });
 

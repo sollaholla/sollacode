@@ -482,7 +482,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     return yield* new VibeToolError({
       threadId,
       detail:
-        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
+        "Vibe worker chats cannot manage the board workflow, accept items, attest owner criteria, decide on board holds, change board settings, or ship releases. Use vibe_report_progress and vibe_submit_work for your assigned item, or create_item only to file a separate follow-up bug.",
     });
   }
   if (
@@ -789,10 +789,24 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "delete_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      yield* boards.deleteItem(itemId).pipe(Effect.mapError(mapErr));
+      const abandonDeploy = input.abandonDeploy === true;
+      yield* boards
+        .deleteItem(itemId, abandonDeploy ? { abandonDeploy } : undefined)
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: "Deleted the Vibe board item.",
+        detail: abandonDeploy
+          ? "Deleted the Vibe board item. Any failed deploy it held is recorded as abandoned in Release History; nothing was redeployed. Unless Keep worktree was on, its worktree and branch are removed, including commits that never merged."
+          : "Deleted the Vibe board item.",
+      };
+    }
+    case "cancel_merge": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.cancelMerge(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Cancelled the merge of "${item.title}". It is in Needs you: Retry merge to try again, or delete it.`,
+        item,
       };
     }
     case "clear_done": {
@@ -866,6 +880,32 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? `Started "${item.title}" from the queue (swapped active slot).`
             : `Started "${item.title}" from the queue.`,
         item,
+      };
+    }
+    case "decide_hold": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      if (input.holdDecision == null || input.expectedFailedAt == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail:
+            "decide_hold needs holdDecision ('escalate', 'cancel', 'veto' or 'reinstate') and expectedFailedAt (deployRecovery.failedAt from get_item_detail).",
+        });
+      }
+      const result = yield* boards
+        .decideHold(
+          {
+            itemId,
+            decision: input.holdDecision,
+            expectedFailedAt: input.expectedFailedAt,
+            ...(input.replaceItemId != null ? { replaceItemId: input.replaceItemId } : {}),
+          },
+          `Owner via chat ${threadId}`,
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: result.detail,
+        ...(result.item ? { item: result.item } : {}),
       };
     }
     case "accept_item": {

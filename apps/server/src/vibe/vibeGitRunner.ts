@@ -1,18 +1,34 @@
-import { SafeGitRefName } from "@t3tools/contracts";
+import { GitCommandError, SafeGitRefName } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { GIT_TIMED_OUT_DETAIL_PREFIX } from "../vcs/gitDriver/failureDetail.ts";
+import { WORKTREE_ADD_TIMEOUT_MS } from "../vcs/gitDriver/parsers.ts";
 import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
 import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const WORKTREE_CREATE_TIMEOUT_MS = 600_000;
+// Strictly longer than git's own limit for `worktree add`, so git's timeout
+// (which names what timed out) wins, with room for submodules and config.
+const WORKTREE_CREATE_TIMEOUT_MS = WORKTREE_ADD_TIMEOUT_MS + 2 * 60_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 const decodeRef = Schema.decodeUnknownEffect(SafeGitRefName);
 const isVibeGitError = Schema.is(VibeGitError);
+const isGitCommandError = Schema.is(GitCommandError);
+const minutes = (ms: number) => Math.round(ms / 60_000);
+
+/** Just the reason: the operation and repository path in `message` are noise on a Vibe card. */
+function createWorktreeFailureDetail(error: unknown): string {
+  if (isGitCommandError(error)) {
+    return error.detail.startsWith(GIT_TIMED_OUT_DETAIL_PREFIX)
+      ? `Checking out the item's files took longer than ${minutes(WORKTREE_ADD_TIMEOUT_MS)} minutes, so Git was stopped. Retry clears the partial checkout first.`
+      : error.detail;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** The Vibe loop's git access, through the host's own git driver. */
 export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunner {
@@ -62,7 +78,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
                 Effect.fail(
                   new VibeGitError({
                     operation: "creating the item's worktree",
-                    detail: `Timed out after ${Math.round(WORKTREE_CREATE_TIMEOUT_MS / 1000)}s.`,
+                    detail: `Creating the worktree took longer than ${minutes(WORKTREE_CREATE_TIMEOUT_MS)} minutes and was stopped. Retry clears the partial checkout first.`,
                   }),
                 ),
             }),
@@ -74,7 +90,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
             ? error
             : new VibeGitError({
                 operation: "creating the item's worktree",
-                detail: error.message,
+                detail: createWorktreeFailureDetail(error),
               }),
         ),
       ),

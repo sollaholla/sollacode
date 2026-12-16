@@ -10,8 +10,10 @@ import {
 import {
   cleanupReleaseArtifacts,
   cleanupReleaseRoot,
+  findCandidateReleaseRoot,
   type RemovedReleaseArtifact,
 } from "./storage/releaseRetention.ts";
+import { cleanupReleaseHousekeeping } from "./storage/releaseHousekeeping.ts";
 import { storageCleanupEnabled } from "./storage/storageCleanupSettings.ts";
 import { openStoragePaths } from "./storage/openStoragePaths.ts";
 import { availableStorageBytes } from "./storage/availableStorage.ts";
@@ -97,8 +99,31 @@ async function maintainRelease() {
       })}\n`,
     );
   }
+  await maintainReleaseHousekeeping();
   if (cleanupError !== undefined) {
     throw cleanupError;
+  }
+}
+
+/**
+ * Sweep leaked scratch folders and old deploy logs. Reported on its own line so the
+ * `release storage cleanup` line keeps its shape, and never sets the exit status: the low-disk
+ * retention tiers read that status for the artifact pass alone.
+ */
+async function maintainReleaseHousekeeping() {
+  const housekeepingRoot =
+    releaseRoot ?? findCandidateReleaseRoot(NodePath.resolve(NodePath.dirname(artifactPath!)));
+  if (!housekeepingRoot) return;
+  try {
+    const result = await cleanupReleaseHousekeeping({
+      releaseRoot: housekeepingRoot,
+      nowMs: Date.now(),
+      isEnabled: () => storageCleanupEnabled(settingsPath),
+      openPaths: openStoragePaths,
+    });
+    process.stdout.write(`${JSON.stringify({ event: "release housekeeping", ...result })}\n`);
+  } catch (error: unknown) {
+    process.stderr.write(`Release housekeeping skipped: ${String(error)}\n`);
   }
 }
 

@@ -2,7 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { ReleaseCleanupOutcome } from "@t3tools/shared/releaseRetentionPolicy";
 import {
   DEFAULT_KEEP_RELEASES,
@@ -846,4 +846,80 @@ it("honors custom keepReleases in cleanupReleaseArtifacts and reports disabledMi
   expect(midSweepOutcomes).toEqual([
     { status: "disabled", canTightenRetention: false, nextTighterKeepReleases: null },
   ]);
+});
+
+describe("superseded hotfix artifacts one level below release/mac", () => {
+  // The layout found on 2026-12-16: a hotfix zip in a named mac subfolder beside three newer
+  // top-level zips. It survived because keep-5 counts it among four distinct versions, not
+  // because retention skipped the subfolder.
+  async function hotfixLayout(extraAgedPatches: ReadonlyArray<number> = []) {
+    const tmpRoot = await NodeFSP.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "solla-release-retention-hotfix-"),
+    );
+    roots.push(tmpRoot);
+    await markSollaRepoRoot(tmpRoot);
+    const releaseRoot = NodePath.join(await NodeFSP.realpath(tmpRoot), "release");
+    const macDir = NodePath.join(releaseRoot, "mac");
+    const hotfixDir = NodePath.join(macDir, "some-hotfix");
+    await NodeFSP.mkdir(hotfixDir, { recursive: true });
+    const writeAged = async (filePath: string, content = "data") => {
+      await NodeFSP.writeFile(filePath, content);
+      await NodeFSP.utimes(filePath, 0, 0);
+    };
+    for (const patch of [1012, 1014, 1015, ...extraAgedPatches]) {
+      await writeAged(NodePath.join(macDir, name(patch)));
+    }
+    const hotfixZip = NodePath.join(hotfixDir, name(1013));
+    await writeAged(hotfixZip);
+    await writeAged(NodePath.join(hotfixDir, "install.log"), "keep log");
+    await writeAged(NodePath.join(hotfixDir, "builder-debug.yml"), "keep yaml");
+    return { releaseRoot, macDir, hotfixDir, hotfixZip };
+  }
+
+  const run = (releaseRoot: string, preserveArtifactPath: string, keepReleases?: number) =>
+    cleanupReleaseRoot({
+      releaseRoot,
+      preserveArtifactPath,
+      nowMs: NOW,
+      ...(keepReleases !== undefined ? { keepReleases } : {}),
+      isEnabled: async () => true,
+      openPaths: async () => new Set(),
+    });
+
+  it("keeps the hotfix while it is among the newest five versions", async () => {
+    const { releaseRoot, macDir, hotfixZip } = await hotfixLayout();
+    expect(await run(releaseRoot, NodePath.join(macDir, name(1015)))).toEqual([]);
+    expect(await NodeFSP.readFile(hotfixZip, "utf8")).toBe("data");
+  });
+
+  it("prunes the nested hotfix once it falls outside keep-N, leaving its folder and logs", async () => {
+    const aged = await hotfixLayout([1016, 1017, 1018]);
+    const removed = await run(aged.releaseRoot, NodePath.join(aged.macDir, name(1018)));
+    // Three newer releases push the two oldest versions, the hotfix among them, past keep-5.
+    expect(removed.map((entry) => entry.path).toSorted()).toEqual(
+      [aged.hotfixZip, NodePath.join(aged.macDir, name(1012))].toSorted(),
+    );
+
+    const tight = await hotfixLayout();
+    const tightRemoved = await run(tight.releaseRoot, NodePath.join(tight.macDir, name(1015)), 2);
+    expect(tightRemoved.map((entry) => entry.path).toSorted()).toEqual(
+      [tight.hotfixZip, NodePath.join(tight.macDir, name(1012))].toSorted(),
+    );
+    expect(await NodeFSP.readFile(NodePath.join(tight.hotfixDir, "install.log"), "utf8")).toBe(
+      "keep log",
+    );
+    expect(
+      await NodeFSP.readFile(NodePath.join(tight.hotfixDir, "builder-debug.yml"), "utf8"),
+    ).toBe("keep yaml");
+  });
+
+  it("always keeps the installed artifact, even a nested hotfix at keep-1", async () => {
+    const { releaseRoot, macDir, hotfixZip } = await hotfixLayout();
+    const removed = await run(releaseRoot, hotfixZip, 1);
+    expect(removed.map((entry) => entry.path).toSorted()).toEqual(
+      [NodePath.join(macDir, name(1012)), NodePath.join(macDir, name(1014))].toSorted(),
+    );
+    expect(await NodeFSP.readFile(hotfixZip, "utf8")).toBe("data");
+    expect(await NodeFSP.readFile(NodePath.join(macDir, name(1015)), "utf8")).toBe("data");
+  });
 });

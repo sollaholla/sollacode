@@ -593,6 +593,12 @@ export const VibeDeployRecovery = Schema.Struct({
   /** A person must decide whether to retry the recovery or handle the deploy separately. */
   manual: Schema.Boolean,
   capacityHold: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Set when the owner vetoed this recovery's board hold: the item stays visible
+   * but no longer blocks other work (`mergePriority` is false) and nothing starts
+   * it automatically. A newer deploy failure or Reinstate clears it.
+   */
+  holdVetoedAt: Schema.optionalKey(IsoDateTime),
 });
 export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
 
@@ -852,6 +858,8 @@ export const VibeReleaseMemberOutcome = Schema.Union([
 ]);
 export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
+export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
+
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -911,6 +919,15 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * When the owner abandoned this failed deploy (deleting its recovery item with
+   * "Abandon deploy"). The failure stays recorded; nothing was redeployed.
+   */
+  deployAbandonedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Why the failed deploy was abandoned, as recorded at the time. */
+  deployAbandonNote: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH))),
+  ),
   /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
   supersededByDeploy: Schema.optionalKey(Schema.Boolean),
   /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
@@ -948,6 +965,8 @@ export const VibeDeployAttempt = Schema.Struct({
   deployStartedAt: VibeReleaseHistoryEntry.fields.deployStartedAt,
   deployCompletedAt: VibeReleaseHistoryEntry.fields.deployCompletedAt,
   deployFailureAcknowledgedAt: VibeReleaseHistoryEntry.fields.deployFailureAcknowledgedAt,
+  deployAbandonedAt: VibeReleaseHistoryEntry.fields.deployAbandonedAt,
+  deployAbandonNote: VibeReleaseHistoryEntry.fields.deployAbandonNote,
 });
 export type VibeDeployAttempt = typeof VibeDeployAttempt.Type;
 
@@ -1200,6 +1219,18 @@ export type DurableJobSnapshot = typeof DurableJobSnapshot.Type;
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
 
+export const VibeItemDeleteInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Deletes a deploy-recovery item that still holds failed deploys: marks each
+   * held release's failure abandoned and acknowledged in Release History and
+   * releases the hold. Nothing is redeployed. Without it, deleting such an item
+   * is refused.
+   */
+  abandonDeploy: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemDeleteInput = typeof VibeItemDeleteInput.Type;
+
 export const VibeItemRetryInput = Schema.Struct({
   itemId: VibeItemId,
   /**
@@ -1422,6 +1453,33 @@ export const VibeItemStartInput = Schema.Struct({
   replaceItemId: Schema.optional(VibeItemId),
 });
 export type VibeItemStartInput = typeof VibeItemStartInput.Type;
+
+/**
+ * Owner decisions on a deploy-recovery board hold:
+ * - `escalate` starts the recovery now, ahead of everything else;
+ * - `cancel` stops pursuing the recovery (an ordinary queued item, or removes a capacity hold);
+ * - `veto` keeps the item visible but lets other work run;
+ * - `reinstate` restores a vetoed hold.
+ */
+export const VibeHoldDecision = Schema.Literals(["escalate", "cancel", "veto", "reinstate"]);
+export type VibeHoldDecision = typeof VibeHoldDecision.Type;
+
+export const VibeItemHoldDecisionInput = Schema.Struct({
+  itemId: VibeItemId,
+  decision: VibeHoldDecision,
+  /** `deployRecovery.failedAt` the owner saw; a newer failure refuses the decision. */
+  expectedFailedAt: IsoDateTime,
+  /** For `escalate` when agent slots are full: an active item to return to the queue. */
+  replaceItemId: Schema.optionalKey(VibeItemId),
+});
+export type VibeItemHoldDecisionInput = typeof VibeItemHoldDecisionInput.Type;
+
+export const VibeItemHoldDecisionResult = Schema.Struct({
+  /** The item after the decision, or `null` when cancelling removed a capacity hold. */
+  item: Schema.NullOr(VibeItem),
+  detail: Schema.String,
+});
+export type VibeItemHoldDecisionResult = typeof VibeItemHoldDecisionResult.Type;
 
 const VibeSteerAttachments = Schema.Array(UploadChatImageAttachment).check(
   Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS),

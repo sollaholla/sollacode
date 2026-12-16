@@ -1451,6 +1451,81 @@ describe("build-install-desktop-release", () => {
     }
   });
 
+  it("runs the real storage-maintenance.ts CLI housekeeping after the artifact pass without changing its report", () => {
+    const e2eRoot = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-maint-housekeeping-")),
+    );
+    try {
+      const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
+      const maintenanceScript = NodePath.join(
+        repoRoot,
+        "apps",
+        "desktop",
+        "src",
+        "storage-maintenance.ts",
+      );
+      const releaseDir = NodePath.join(e2eRoot, "release");
+      const fakeHome = NodePath.join(e2eRoot, "solla-home");
+      NodeFS.mkdirSync(NodePath.join(e2eRoot, "apps", "desktop"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(releaseDir, "mac"), { recursive: true });
+      NodeFS.mkdirSync(fakeHome, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(e2eRoot, "apps", "desktop", "package.json"),
+        '{"name":"@t3tools/desktop"}',
+      );
+      const aged = (path: string, contents: string) => {
+        NodeFS.writeFileSync(path, contents);
+        NodeFS.utimesSync(path, 0, 0);
+      };
+      const leaked = NodePath.join(releaseDir, ".windows-release-Ab12Cd");
+      NodeFS.mkdirSync(leaked);
+      aged(NodePath.join(leaked, "windows-payload.json"), "{}");
+      NodeFS.utimesSync(leaked, 0, 0);
+      const oldLog = NodePath.join(releaseDir, "vibe-0a1b2c3d-build.log");
+      aged(oldLog, "old build");
+      const installerLog = NodePath.join(releaseDir, "desktop-release-install.log");
+      aged(installerLog, "installer");
+
+      const run = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          maintenanceScript,
+          "--artifact",
+          NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+        ],
+        { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+      );
+
+      expect(run.status).toBe(0);
+      expect(parseStorageMaintenanceOutput(run.stdout)).toEqual({
+        removedCount: 0,
+        reclaimedBytes: 0,
+        status: "no_eligible_artifacts",
+        canTightenRetention: false,
+        nextTighterKeepReleases: null,
+      });
+      const housekeeping = run.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line) as { readonly event?: unknown })
+        .find((entry) => entry.event === "release housekeeping");
+      expect(housekeeping).toEqual({
+        event: "release housekeeping",
+        status: "cleaned",
+        removed: [
+          { kind: "scratch", path: leaked, bytes: 2 },
+          { kind: "log", path: oldLog, bytes: "old build".length },
+        ],
+        keptScratch: [],
+      });
+      expect(NodeFS.existsSync(leaked)).toBe(false);
+      expect(NodeFS.existsSync(oldLog)).toBe(false);
+      expect(NodeFS.readFileSync(installerLog, "utf8")).toBe("installer");
+    } finally {
+      NodeFS.rmSync(e2eRoot, { recursive: true, force: true });
+    }
+  });
+
   it("defaults local macOS release installs to direct .app packaging and prunes stale local .app bundles", () => {
     expect(resolveLocalMacReleaseFormat(undefined)).toBe("app");
     expect(resolveLocalMacReleaseFormat("")).toBe("app");

@@ -23,6 +23,8 @@ import {
   isVibeSteerThreadId,
   isVibeThreadId,
   VibeItemAttestInput,
+  VibeItemHoldDecisionInput,
+  VibeDeployRecovery,
   VibeItemCreateInput,
   VibeItemMoveInput,
   VibeItemSchedule,
@@ -172,6 +174,49 @@ describe("Vibe review evidence decoding", () => {
         },
       }),
     ).toThrow();
+  });
+});
+
+describe("Vibe deploy-recovery hold decisions", () => {
+  const decodeDecision = Schema.decodeUnknownSync(VibeItemHoldDecisionInput);
+  const decodeRecovery = Schema.decodeUnknownSync(VibeDeployRecovery);
+  const failedAt = "2026-12-16T10:00:00.000Z";
+
+  it("accepts the four decisions with the failure they answer", () => {
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"]) {
+      expect(decodeDecision({ itemId: "item-1", decision, expectedFailedAt: failedAt })).toEqual({
+        itemId: "item-1",
+        decision,
+        expectedFailedAt: failedAt,
+      });
+    }
+    expect(
+      decodeDecision({
+        itemId: "item-1",
+        decision: "escalate",
+        expectedFailedAt: failedAt,
+        replaceItemId: "item-2",
+      }).replaceItemId,
+    ).toBe("item-2");
+  });
+
+  it("refuses unknown decisions and a missing failure stamp", () => {
+    expect(() =>
+      decodeDecision({ itemId: "item-1", decision: "delete", expectedFailedAt: failedAt }),
+    ).toThrow();
+    expect(() => decodeDecision({ itemId: "item-1", decision: "veto" })).toThrow();
+  });
+
+  it("round-trips a vetoed recovery and still reads one written before vetoes existed", () => {
+    const base = {
+      releaseId: "release-1",
+      targetBranch: "main",
+      deployThreadId: null,
+      failedAt,
+      manual: false,
+    };
+    expect(decodeRecovery(base)).toEqual(base);
+    expect(decodeRecovery({ ...base, holdVetoedAt: failedAt }).holdVetoedAt).toBe(failedAt);
   });
 });
 

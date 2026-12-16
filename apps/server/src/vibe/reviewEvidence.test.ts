@@ -1243,6 +1243,110 @@ describe("owner-attested criteria", () => {
   });
 });
 
+describe("change-scoped criteria", () => {
+  // A scoped visual fix whose brief carries a conditional suite requirement:
+  // the gate accepts an inspection check saying the condition does not apply,
+  // and still demands execution when the criterion is explicitly [execution].
+  const visualItem = {
+    title: "Fix median hedge clipping",
+    description:
+      "## Acceptance\n- Hedges show no clipped faces on medians\n- When a change touches the crowd simulation, run the crowd suite",
+  };
+  const inspectionNotApplicable = {
+    criterion: "C2",
+    source: "reviewer" as const,
+    kind: "inspection" as const,
+    status: "passed" as const,
+    steps: "Inspected the full reviewed diff for crowd simulation changes",
+    result: "The change touches only median vegetation; the crowd condition does not apply",
+    artifact: "git diff main..HEAD",
+  };
+  const hedgeExecution = {
+    criterion: "C1",
+    source: "reviewer" as const,
+    kind: "execution" as const,
+    status: "passed" as const,
+    steps: "Rendered medians before/after at close and far range",
+    result: "No clipped hedge faces at any distance",
+    artifact: "captures/medians.png",
+  };
+
+  it("accepts an inspection pass for a conditional criterion whose trigger is absent from the change", () => {
+    const review = {
+      ...round,
+      evidence: {
+        revision: reviewRevision(visualItem, round),
+        checks: [hedgeExecution, inspectionNotApplicable],
+      },
+    };
+    expect(reviewBlockers(visualItem, review)).toEqual([]);
+    expect(releaseBlockers(visualItem, { ...review, status: "passed" })).toEqual([]);
+  });
+
+  it("still requires execution when the conditional criterion is explicitly [execution]", () => {
+    const tagged = {
+      ...visualItem,
+      description:
+        "## Acceptance\n- Hedges show no clipped faces on medians\n- [execution] When a change touches the crowd simulation, run the crowd suite",
+    };
+    const issues = reviewBlockers(tagged, {
+      ...round,
+      evidence: {
+        revision: reviewRevision(tagged, round),
+        checks: [hedgeExecution, inspectionNotApplicable],
+      },
+    });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toContain("C2 requires independent execution proof");
+  });
+
+  it("accepts an owner-waived criterion recorded as waived with the steering citation", () => {
+    const read = vi.spyOn(attestedCi, "readCi").mockReturnValue({
+      error: "unsupported: attested CI requires a Linux server",
+    });
+    try {
+      const waived = {
+        criterion: "C2",
+        source: "reviewer" as const,
+        kind: "inspection" as const,
+        status: "waived" as const,
+        steps: "Owner steering waived the crowd suite for this item as unrelated to the change",
+        result: "Waived per the owner's explicit steering note; hedge criteria verified in full",
+        artifact: "item steering note: skip the crowd suite for this item",
+      };
+      const review = {
+        ...round,
+        evidence: {
+          revision: reviewRevision(visualItem, round),
+          checks: [hedgeExecution, waived],
+        },
+      };
+      expect(reviewBlockers(visualItem, review)).toEqual([]);
+      // A waiver never stands while another check failed.
+      expect(
+        reviewBlockers(visualItem, {
+          ...review,
+          evidence: {
+            ...review.evidence,
+            checks: [{ ...hedgeExecution, status: "failed" as const }, waived],
+          },
+        }),
+      ).not.toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("teaches both legal paths in the evidence prompt", () => {
+    const prompt = evidencePrompt(visualItem, round);
+    expect(prompt).toContain("A conditional criterion whose trigger is absent");
+    expect(prompt).toContain("do not run the unrelated suite or stage its inputs");
+    expect(prompt).toContain("This never applies to criteria marked [requires execution]");
+    expect(prompt).toContain("record it as source reviewer, status waived");
+    expect(prompt).toContain("never claim a waived or skipped check passed");
+  });
+});
+
 describe("cross-platform reviewer verification veto", () => {
   const receiptId = "a".repeat(32);
   const localRunner: RunnerGate = {
@@ -1428,11 +1532,26 @@ describe("cross-platform reviewer verification veto", () => {
 
   it("documents the unavailable-environment waiver and visual guidance in evidencePrompt", () => {
     const prompt = evidencePrompt(winItem, round, "darwin");
-    expect(prompt).toContain("Unavailable-environment waiver (last resort)");
+    expect(prompt).toContain(
+      "Unavailable-environment waiver (last resort; an explicit owner waiver above is a separate, independent case)",
+    );
     expect(prompt).toContain("this host (macOS)");
     expect(prompt).toContain("status waived");
     expect(prompt).toContain("Visual and graphics verification");
     expect(prompt).toContain("Do not fabricate graphics captures for non-visual code");
+  });
+
+  it("carries the change-scoped and pre-existing failure policy in standard and fast evidence prompts", () => {
+    for (const prompt of [
+      evidencePrompt(item, round),
+      evidencePrompt(item, { ...round, fastMode: true }),
+    ]) {
+      expect(prompt).toContain("Scope all verification to this change.");
+      expect(prompt).toContain("never treat them as blanket mandates");
+      expect(prompt).toContain("Distinguish pre-existing failures from regressions");
+      expect(prompt).toContain("never fix it here, rerun or re-report it in later rounds");
+      expect(prompt).toContain("Honor explicit owner waivers");
+    }
   });
 });
 

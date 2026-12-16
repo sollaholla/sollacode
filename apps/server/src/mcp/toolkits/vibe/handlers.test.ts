@@ -1427,6 +1427,84 @@ it.effect(
 );
 
 it.effect(
+  "vibe_board decide_hold relays the owner's decision and refuses every Vibe role chat",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("deploy-resolution-1");
+      const replaceItemId = VibeItemId.make("item-active-2");
+      const failedAt = "2026-12-16T10:00:00.000Z";
+      const calls: Array<unknown> = [];
+      const layerFor = (threadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            decideHold: (input, actor) => {
+              calls.push({ input, actor });
+              return Effect.succeed({
+                item: { title: "Resolve failed deploy" } as never,
+                detail: 'Escalated "Resolve failed deploy": the recovery started now.',
+              });
+            },
+          }),
+        );
+      const request = {
+        action: "decide_hold" as const,
+        itemId,
+        holdDecision: "escalate" as const,
+        expectedFailedAt: failedAt,
+        replaceItemId,
+      };
+
+      const relayed = yield* handleVibeBoard(request).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+      );
+      assert.include(relayed.detail, "the recovery started now");
+      assert.deepStrictEqual(calls, [
+        {
+          input: { itemId, decision: "escalate", expectedFailedAt: failedAt, replaceItemId },
+          actor: "Owner via chat user-thread-owner",
+        },
+      ]);
+
+      for (const threadId of [
+        "vibe-item:item-owner-1",
+        "vibe-review:item-owner-1:r1",
+        "vibe-advisor:item-owner-1",
+        "vibe-release:release-1",
+        "vibe-deploy:release-1",
+      ]) {
+        for (const holdDecision of ["escalate", "cancel", "veto", "reinstate"] as const) {
+          const refused = yield* handleVibeBoard({ ...request, holdDecision }).pipe(
+            Effect.provide(layerFor(ThreadId.make(threadId))),
+            Effect.flip,
+          );
+          assert.strictEqual(refused._tag, "VibeToolError", threadId);
+        }
+      }
+      const missing = yield* handleVibeBoard({ ...request, expectedFailedAt: null }).pipe(
+        Effect.provide(layerFor(ThreadId.make("user-thread-owner"))),
+        Effect.flip,
+      );
+      assert.include(missing.message, "expectedFailedAt");
+      assert.strictEqual(calls.length, 1, "refused chats never reach the board");
+    }),
+);
+
+it.effect(
   "vibe_board surfaces the named priority blocker in accept_item detail and start_item errors",
   () =>
     Effect.gen(function* () {

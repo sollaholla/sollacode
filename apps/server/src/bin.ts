@@ -6,6 +6,7 @@ import { Command } from "effect/unstable/cli";
 
 import * as NetService from "@t3tools/shared/Net";
 import { restoreInheritedClaudeEnvironment } from "@t3tools/shared/claudeEnvironment";
+import { detachNodeCompileCacheFromChildren } from "@t3tools/shared/processEnv";
 import packageJson from "../package.json" with { type: "json" };
 import { authCommand } from "./cli/auth.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
@@ -14,6 +15,7 @@ import { runServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 import { serviceCommand } from "./cli/service.ts";
 
 restoreInheritedClaudeEnvironment(process.env);
+detachNodeCompileCacheFromChildren(process.env);
 
 const CliRuntimeLayer = Layer.mergeAll(NodeServices.layer, NetService.layer);
 

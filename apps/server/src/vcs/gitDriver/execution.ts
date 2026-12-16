@@ -11,6 +11,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/unstable/process";
+import * as NodeOS from "node:os";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { withHardenedGitEnv } from "../gitEnv.ts";
@@ -20,12 +21,26 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../../observability/Metrics.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import {
+  GIT_TIMED_OUT_DETAIL_PREFIX,
+  formatGitFailureDetail,
+  gitOutputOmittedMarker,
+  gitStderrExcerpt,
+} from "./failureDetail.ts";
+import {
   DEFAULT_MAX_OUTPUT_BYTES,
   DEFAULT_TIMEOUT_MS,
   OUTPUT_TRUNCATED_MARKER,
   gitCommandContext,
   type ExecuteGitOptions,
 } from "./parsers.ts";
+
+function formatTimeout(timeoutMs: number): string {
+  if (timeoutMs >= 60_000 && timeoutMs % 60_000 === 0) {
+    const minutes = timeoutMs / 60_000;
+    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+  }
+  return `${Math.max(1, Math.round(timeoutMs / 1000))} s`;
+}
 
 type TraceTailState = {
   processedChars: number;
@@ -224,6 +239,57 @@ const createTrace2Monitor = Effect.fn("createTrace2Monitor")(function* (
   };
 });
 
+// Stderr keeps its start and, mostly, its end: git puts the reason it gave up
+// last, after one line per file (thousands for a deep checkout).
+const MAX_STDERR_CHARS = 64 * 1024;
+const MAX_PROGRESS_LINE_CHARS = 64 * 1024;
+
+/**
+ * Bounded text that keeps the first quarter and the most recent three quarters
+ * of `limit` characters, noting how much was dropped between them.
+ */
+function makeHeadTailBuffer(limit: number) {
+  const headLimit = Math.floor(limit / 4);
+  const tailLimit = limit - headLimit;
+  let head = "";
+  let tail = "";
+  let omitted = 0;
+  return {
+    append(value: string) {
+      let rest = value;
+      if (head.length < headLimit) {
+        const room = headLimit - head.length;
+        head += rest.slice(0, room);
+        rest = rest.slice(room);
+      }
+      if (rest.length === 0) return;
+      tail += rest;
+      // Trim in batches so a stream of small chunks stays linear.
+      if (tail.length > tailLimit * 2) {
+        omitted += tail.length - tailLimit;
+        tail = tail.slice(-tailLimit);
+      }
+    },
+    finish(): { readonly text: string; readonly truncated: boolean } {
+      if (tail.length > tailLimit) {
+        omitted += tail.length - tailLimit;
+        tail = tail.slice(-tailLimit);
+      }
+      if (omitted === 0) return { text: head + tail, truncated: false };
+      // Cut at line boundaries so no half line reads as one of git's messages.
+      const headEnd = head.lastIndexOf("\n");
+      const keptHead = headEnd >= 0 ? head.slice(0, headEnd) : "";
+      const tailStart = tail.indexOf("\n");
+      const keptTail = tailStart >= 0 ? tail.slice(tailStart + 1) : "";
+      const dropped = omitted + (head.length - keptHead.length) + (tail.length - keptTail.length);
+      return {
+        text: `${keptHead}\n${gitOutputOmittedMarker(dropped)}\n${keptTail}`,
+        truncated: true,
+      };
+    },
+  };
+}
+
 const collectOutput = Effect.fnUntraced(function* (
   input: Pick<GitVcsDriver.ExecuteGitInput, "operation" | "cwd" | "args">,
   stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
@@ -231,12 +297,16 @@ const collectOutput = Effect.fnUntraced(function* (
   appendTruncationMarker: boolean,
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   consume?: (chunk: Uint8Array) => void,
+  keepHeadAndTail = false,
 ): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = "";
   let lineBuffer = "";
   let truncated = false;
+  const headTail = keepHeadAndTail
+    ? makeHeadTailBuffer(Math.min(maxOutputBytes, MAX_STDERR_CHARS))
+    : null;
 
   const emitCompleteLines = Effect.fnUntraced(function* (flush: boolean) {
     let newlineIndex = lineBuffer.indexOf("\n");
@@ -261,6 +331,20 @@ const collectOutput = Effect.fnUntraced(function* (
   const processChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
     if (consume) {
       consume(chunk);
+      return;
+    }
+    if (headTail) {
+      // Never fails on volume: a checkout that prints one error per file
+      // must still report why it stopped.
+      const decoded = decoder.decode(chunk, { stream: true });
+      headTail.append(decoded);
+      if (onLine) {
+        lineBuffer += decoded;
+        if (lineBuffer.length > MAX_PROGRESS_LINE_CHARS) {
+          lineBuffer = lineBuffer.slice(-MAX_PROGRESS_LINE_CHARS);
+        }
+        yield* emitCompleteLines(false);
+      }
       return;
     }
     if (appendTruncationMarker && truncated) {
@@ -300,9 +384,13 @@ const collectOutput = Effect.fnUntraced(function* (
   );
 
   const remainder = truncated ? "" : decoder.decode();
-  text += remainder;
   lineBuffer += remainder;
   yield* emitCompleteLines(true);
+  if (headTail) {
+    headTail.append(remainder);
+    return headTail.finish();
+  }
+  text += remainder;
   return {
     text,
     truncated,
@@ -385,6 +473,8 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
               maxOutputBytes,
               appendTruncationMarker,
               input.progress?.onStderrLine,
+              undefined,
+              true,
             ),
             child.exitCode.pipe(
               Effect.mapError(
@@ -416,7 +506,13 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
         if (!input.allowNonZeroExit && exitCode !== 0) {
           return yield* new GitCommandError({
             ...gitCommandContext(commandInput),
-            detail: "Git command exited with a non-zero status.",
+            detail: formatGitFailureDetail(
+              "Git command exited with a non-zero status.",
+              gitStderrExcerpt(stderr.text, {
+                homeDir: NodeOS.homedir(),
+                args: commandInput.args,
+              }),
+            ),
             exitCode,
             stdoutLength: stdout.text.length,
             stderrLength: stderr.text.length,
@@ -445,7 +541,7 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
               Effect.fail(
                 new GitCommandError({
                   ...gitCommandContext(commandInput),
-                  detail: "Git command timed out.",
+                  detail: `${GIT_TIMED_OUT_DETAIL_PREFIX} after ${formatTimeout(timeoutMs)} and was stopped.`,
                 }),
               ),
             onSome: Effect.succeed,
@@ -498,10 +594,17 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
         if (options.allowNonZeroExit || result.exitCode === 0) {
           return Effect.succeed(result);
         }
+        const homeDir = NodeOS.homedir();
+        const described = options.describeFailure?.(result.stderr) ?? null;
         return Effect.fail(
           new GitCommandError({
             ...gitCommandContext({ operation, cwd, args }),
-            detail: options.fallbackErrorDetail ?? "Git command exited with a non-zero status.",
+            detail: formatGitFailureDetail(
+              described ??
+                options.fallbackErrorDetail ??
+                "Git command exited with a non-zero status.",
+              gitStderrExcerpt(result.stderr, { homeDir, args }),
+            ),
             ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
             stdoutLength: result.stdout.length,
             stderrLength: result.stderr.length,

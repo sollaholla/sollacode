@@ -137,6 +137,12 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(first.cwd, environment.backendCwd);
         assert.equal(first.captureOutput, true);
         assert.equal(first.env.ELECTRON_RUN_AS_NODE, "1");
+        // The server keeps its bytecode cache; it detaches the variable from
+        // its own children at boot.
+        assert.equal(
+          first.env.NODE_COMPILE_CACHE,
+          environment.path.join(environment.baseDir, "caches", "node-compile-cache"),
+        );
         assert.equal(first.env.T3CODE_DESKTOP_UPDATER_DIR, "/missing/resources/app-update");
         assert.equal(first.env.T3CODE_DESKTOP_APP_PATH, process.execPath);
         assert.equal(first.env.T3CODE_DESKTOP_ROOT_PID, String(process.pid));

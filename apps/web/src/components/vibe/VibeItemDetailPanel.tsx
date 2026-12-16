@@ -38,6 +38,7 @@ import {
   isKnownVibeItemStatus,
   isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
+  isVibeMergeCancelled,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
@@ -50,6 +51,8 @@ import {
   vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
+  vibeHoldDecisionRefusal,
+  vibeItemHoldVetoed,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
@@ -62,6 +65,7 @@ import {
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
+  CircleStopIcon,
   ChevronRightIcon,
   ClockIcon,
   ExternalLinkIcon,
@@ -114,6 +118,7 @@ import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageView
 import ChatMarkdown from "../ChatMarkdown";
 import { KeepWorktreeSwitch } from "./WorktreeStorage";
 import { DurableJobs } from "./DurableJobs";
+import { VibeHoldDecisionControls } from "./VibeHoldDecisionControls";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -194,6 +199,22 @@ function VibeDoneItemDetailHydrator({
     });
   }, [itemId, onDetail, value]);
   return null;
+}
+
+/** A refusal from the Vibe board service, as opposed to a transport or protocol failure. */
+function isVibeRpcFailure(failure: unknown): failure is Error {
+  return (
+    failure instanceof Error &&
+    "_tag" in failure &&
+    typeof failure._tag === "string" &&
+    failure._tag.startsWith("Vibe")
+  );
+}
+
+/** "v1.0.17", "v1.0.17 and v1.0.18", or "v1.0.17 and 2 more". */
+export function formatHeldDeployLabels(labels: ReadonlyArray<string>): string {
+  if (labels.length <= 2) return labels.join(" and ");
+  return `${labels[0]} and ${labels.length - 1} more`;
 }
 
 function statusMeta(
@@ -801,6 +822,7 @@ export function VibeItemDetailPanel({
   notes: snapshotNotes,
   reviews: snapshotReviews,
   recentReleases,
+  heldDeployReleaseIds,
   tagStyles,
   allowedTags,
   autoTagRunning,
@@ -808,7 +830,6 @@ export function VibeItemDetailPanel({
   mobileLayoutOverride,
   onOpenRelease,
   onOpenDeployHistory,
-  holdsDeploy = false,
   fallbackFocus,
   returnFocus,
   onClose,
@@ -834,6 +855,8 @@ export function VibeItemDetailPanel({
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
+  /** Failed deploys this item holds on the board; deleting it then abandons them. */
+  readonly heldDeployReleaseIds?: ReadonlyArray<VibeReleaseHistoryEntry["releaseId"]> | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
@@ -844,8 +867,6 @@ export function VibeItemDetailPanel({
     | ((resolveTarget: () => HTMLButtonElement | null) => void)
     | undefined;
   readonly onOpenRelease?: ((resolveTarget: () => HTMLButtonElement | null) => void) | undefined;
-  /** This item holds a failed deploy, which the server requires resolving before deletion. */
-  readonly holdsDeploy?: boolean | undefined;
   readonly fallbackFocus?: RefObject<HTMLElement | null>;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
@@ -890,6 +911,8 @@ export function VibeItemDetailPanel({
     readonly stale?: boolean;
   } | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  /** Set after Cancel merge succeeds; focus moves to Retry merge once the item shows it. */
+  const focusRetryAfterCancel = useRef(false);
   const inspectButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
@@ -957,6 +980,7 @@ export function VibeItemDetailPanel({
   const mountedRef = useRef(true);
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmCancelMerge, setConfirmCancelMerge] = useState(false);
   // Delete is confirmed in the footer, far below the shared error banner, so its
   // progress and rejection stay beside the footer action.
   const [deleting, setDeleting] = useState(false);
@@ -1028,6 +1052,7 @@ export function VibeItemDetailPanel({
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
+  const cancelMerge = useAtomCommand(vibeEnvironment.cancelMerge, { reportFailure: false });
   const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
     reportFailure: false,
   });
@@ -1080,7 +1105,9 @@ export function VibeItemDetailPanel({
   }, [imagesResult]);
 
   const canEditBrief = item.status === "queued";
-  const canStartNow = item.status === "queued";
+  // A vetoed hold is parked: Escalate or Reinstate in Deploy recovery resumes it.
+  const holdVetoed = vibeItemHoldVetoed(item);
+  const canStartNow = item.status === "queued" && !holdVetoed;
   const canReturnToQueue =
     item.status === "working" ||
     item.status === "reviewing" ||
@@ -1223,6 +1250,27 @@ export function VibeItemDetailPanel({
   const canEditAttachments = hasKnownStatus && item.status !== "done";
   const canDelete =
     hasKnownStatus && !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
+  const canCancelMerge = item.status === "merging";
+  const mergeTarget =
+    item.deployRecovery?.targetBranch ?? targetBranch ?? item.baseBranch ?? "its branch";
+  const heldDeployLabels = useMemo(
+    () =>
+      (heldDeployReleaseIds ?? []).map((releaseId) => {
+        const version = recentReleases?.find(
+          (entry) => entry.releaseId === releaseId,
+        )?.releaseVersion;
+        return version ?? `release ${releaseId.slice(0, 8)}`;
+      }),
+    [heldDeployReleaseIds, recentReleases],
+  );
+  const abandonsDeploy = heldDeployLabels.length > 0;
+  const deleteConsequence = !item.worktreePath
+    ? null
+    : item.keepWorktree
+      ? abandonsDeploy
+        ? "Its worktree and branch are kept."
+        : null
+      : "Its worktree and branch are removed, including commits that never merged.";
   const latestAcceptableReview = useMemo(
     () => latestAcceptableVibeReview(item, reviews),
     [item, reviews],
@@ -1798,6 +1846,24 @@ export function VibeItemDetailPanel({
     }
   }
 
+  async function handleCancelMerge() {
+    setSaving(true);
+    setError(null);
+    focusRetryAfterCancel.current = true;
+    const result = await cancelMerge({ environmentId, input: { itemId: item.itemId } });
+    setSaving(false);
+    setConfirmCancelMerge(false);
+    if (result._tag === "Failure") {
+      focusRetryAfterCancel.current = false;
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        isVibeRpcFailure(failure) && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not cancel the merge. If this board runs on another computer, update Solla Code there and try again.",
+      );
+    }
+  }
+
   async function handleDelete() {
     // A ref, not state: a double click lands before React re-renders the disabled button.
     if (deletingRef.current) return;
@@ -1806,7 +1872,10 @@ export function VibeItemDetailPanel({
     setDeleting(true);
     setSaving(true);
     setDeleteError(null);
-    const result = await deleteItem({ environmentId, input: { itemId: targetItemId } });
+    const result = await deleteItem({
+      environmentId,
+      input: { itemId: targetItemId, ...(abandonsDeploy ? { abandonDeploy: true } : {}) },
+    });
     deletingRef.current = false;
     // The board snapshot can drop the deleted card, and unmount this panel,
     // before the command answers; the selection must still be cleared.
@@ -1820,15 +1889,30 @@ export function VibeItemDetailPanel({
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
       restoreDeleteFocusRef.current = true;
-      setDeleteError(
+      const message =
         failure instanceof Error && failure.message.trim().length > 0
           ? failure.message
-          : "Could not delete this item. Check your connection and try again.",
+          : "Could not delete this item. Check your connection and try again.";
+      // Servers from before Abandon deploy refuse with this and ignore the flag.
+      setDeleteError(
+        abandonsDeploy && message.startsWith("Resolve the deploy hold")
+          ? "The computer running this board is on an older Solla Code that cannot abandon a deploy. Update Solla Code there and try again."
+          : message,
       );
       return;
     }
     onClose();
   }
+
+  const mergeCancelled = isVibeMergeCancelled(item);
+  useEffect(() => {
+    if (!mergeCancelled || !focusRetryAfterCancel.current) return;
+    focusRetryAfterCancel.current = false;
+    setDecisionStatus("Merge cancelled. Nothing landed. Retry merge resumes it.");
+    // Retry merge is disabled while a board hold is active; keep focus in the drawer.
+    const retry = retryButton.current;
+    (retry && !retry.disabled ? retry : titleFocus.current)?.focus();
+  }, [mergeCancelled]);
 
   // Disabling the pressed Delete button while pending drops keyboard focus to
   // the body; hand it back once the rejection renders beside it.
@@ -2316,7 +2400,8 @@ export function VibeItemDetailPanel({
               // retry would only queue a prompt behind the open card.
               item.attention.kind !== "owner-question" &&
                 !item.deployRecovery?.capacityHold &&
-                item.deployRecovery?.targetBranch !== null ? (
+                item.deployRecovery?.targetBranch !== null &&
+                !holdVetoed ? (
                 <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
@@ -2657,6 +2742,14 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
               </div>
+              <VibeHoldDecisionControls
+                environmentId={environmentId}
+                item={item}
+                variant="panel"
+                slotsFull={slotsFull === true}
+                swappableActiveItems={swappableActiveItems ?? []}
+                buttonClassName={detailActionNeutralClass}
+              />
             </section>
           ) : null}
 
@@ -3506,6 +3599,59 @@ export function VibeItemDetailPanel({
         </div>
 
         {isMobile ? <MobileDetailFocusTrap panelRef={panelRef} /> : null}
+        {canCancelMerge ? (
+          <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
+            {confirmCancelMerge ? (
+              <div
+                role="group"
+                aria-label="Confirm cancelling the merge"
+                className="flex w-full flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="min-w-0 flex-1 basis-56 leading-relaxed">
+                  <span className="font-medium text-foreground">
+                    Stop merging into {mergeTarget}?
+                  </span>{" "}
+                  <span className="text-muted-foreground">
+                    If it hasn't landed yet, {mergeTarget} is left as it is. The item moves to Needs
+                    you with Retry merge, and its worktree is kept.
+                  </span>
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setConfirmCancelMerge(false)}
+                  >
+                    Keep merging
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="destructive"
+                    disabled={saving}
+                    onClick={() => void handleCancelMerge()}
+                  >
+                    Cancel merge
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={saving}
+                className="text-muted-foreground hover:text-destructive"
+                onClick={() => setConfirmCancelMerge(true)}
+              >
+                <CircleStopIcon className="size-3.5" aria-hidden="true" />
+                Cancel merge
+              </Button>
+            )}
+          </div>
+        ) : null}
         {canDelete ? (
           <div className="flex shrink-0 flex-col gap-2 border-t border-border/80 px-4 py-3">
             {confirmDelete ? (
@@ -3522,11 +3668,14 @@ export function VibeItemDetailPanel({
                       expandLabel="Show full error"
                       className="leading-snug"
                     />
-                    {holdsDeploy && item.worktreePath && item.deployRecovery ? (
+                    {abandonsDeploy && item.deployRecovery ? (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                        <span className="leading-snug text-muted-foreground">
-                          The hold clears once a later deploy succeeds or this recovery finishes.
-                        </span>
+                        {vibeHoldDecisionRefusal(item, "cancel") === null ? (
+                          <span className="leading-snug text-muted-foreground">
+                            To keep this item instead, choose Cancel blocker under Deploy recovery.
+                            It drops the hold and leaves the failure open in Release History.
+                          </span>
+                        ) : null}
                         {onOpenDeployHistory ? (
                           <Button
                             ref={deleteHistoryButtonRef}
@@ -3546,13 +3695,31 @@ export function VibeItemDetailPanel({
                     ) : null}
                   </div>
                 ) : null}
-                <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-destructive">
-                    {deleting
-                      ? "Deleting this item…"
-                      : item.keepWorktree
-                        ? "Delete item and keep its worktree?"
-                        : "Delete this item?"}
+                <div
+                  role="group"
+                  aria-label="Confirm deleting this item"
+                  className="flex w-full flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="min-w-0 flex-1 basis-56 leading-relaxed">
+                    <span className="font-medium text-destructive">
+                      {deleting
+                        ? abandonsDeploy
+                          ? "Abandoning the deploy and deleting this item…"
+                          : "Deleting this item…"
+                        : abandonsDeploy
+                          ? `Abandon the failed deploy of ${formatHeldDeployLabels(heldDeployLabels)} and delete this item?`
+                          : item.keepWorktree
+                            ? "Delete item and keep its worktree?"
+                            : "Delete this item?"}
+                    </span>
+                    {!deleting && (abandonsDeploy || deleteConsequence) ? (
+                      <span className="block text-muted-foreground">
+                        {abandonsDeploy
+                          ? "The board hold is released and Release History records the deploy as abandoned. Nothing is redeployed. "
+                          : ""}
+                        {deleteConsequence}
+                      </span>
+                    ) : null}
                   </span>
                   <div className="flex gap-2">
                     <Button
@@ -3577,7 +3744,11 @@ export function VibeItemDetailPanel({
                       onClick={() => void handleDelete()}
                     >
                       {deleting ? <Spinner aria-hidden="true" className="size-3" /> : null}
-                      {deleting ? "Deleting…" : "Delete"}
+                      {deleting
+                        ? "Deleting…"
+                        : abandonsDeploy
+                          ? "Abandon deploy & delete"
+                          : "Delete"}
                     </Button>
                   </div>
                 </div>
@@ -3592,7 +3763,7 @@ export function VibeItemDetailPanel({
                 onClick={() => setConfirmDelete(true)}
               >
                 <Trash2Icon className="size-3.5" />
-                Delete item
+                {abandonsDeploy ? "Abandon deploy & delete" : "Delete item"}
               </Button>
             )}
           </div>

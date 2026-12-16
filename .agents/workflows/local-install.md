@@ -79,17 +79,24 @@ Run from the repository root (`workspaceRoot`):
 
 ## 2. Build & Schedule Local Release Install
 
-From the repository root, run the checked-in desktop release installer:
+From the repository root, run the checked-in desktop release installer. Each command below writes the build output to `release/logs/vibe-<first 8 characters of the release ID>-build.log`, then prints its last lines and the exit status. Read the whole file when you need an earlier line, such as a Windows error before the macOS fallback.
+
+**Logs:** put every log you write during this deploy (the build log, a Windows retry, a manual install) in `release/logs/`, never directly in `release/` or in `release/mac/` and `release/win/`. Post-install housekeeping keeps the newest 20 logs there and removes any older than 30 days. The commands write to a file rather than piping through `tee`, so nothing the build leaves running can hold the command open. `release/desktop-release-install.log` is the installer's own log. It stays where it is, and Steps 0, 1, 3 and 4 read it there.
 
 - **Pinned-commit mode** (always use this when the release prompt specifies `Deploy only the pinned commit <pinned-sha>`):
 
   ```bash
+  mkdir -p release/logs
+  BUILD_LOG="release/logs/vibe-<first 8 characters of the release ID>-build.log"
   env -u ELECTRON_RUN_AS_NODE \
     T3CODE_DEPLOY_COMMIT=<pinned-sha> \
     T3CODE_REQUIRED_ANCESTOR_COMMITS=<comma-separated-landed-shas> \
     T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 \
     T3CODE_FORBID_VERSION_DOWNGRADE=1 \
-    node scripts/build-install-desktop-release.ts
+    node scripts/build-install-desktop-release.ts >"$BUILD_LOG" 2>&1
+  build_status=$?
+  tail -n 120 "$BUILD_LOG"
+  echo "build-install-desktop-release exit status: $build_status"
   ```
 
   (Omit `T3CODE_REQUIRED_ANCESTOR_COMMITS` if the release context lists no landed commits.)
@@ -97,7 +104,13 @@ From the repository root, run the checked-in desktop release installer:
 
 - **Branch-tip / unpinned mode** (when no pinned commit is specified):
   ```bash
-  env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 T3CODE_FORBID_VERSION_DOWNGRADE=1 node scripts/build-install-desktop-release.ts
+  mkdir -p release/logs
+  BUILD_LOG="release/logs/vibe-<first 8 characters of the release ID>-build.log"
+  env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 T3CODE_FORBID_VERSION_DOWNGRADE=1 \
+    node scripts/build-install-desktop-release.ts >"$BUILD_LOG" 2>&1
+  build_status=$?
+  tail -n 120 "$BUILD_LOG"
+  echo "build-install-desktop-release exit status: $build_status"
   ```
 
 Only pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (an optional leading `v` is accepted, e.g. `T3CODE_EXPECTED_RELEASE_VERSION=v1.2.3` or `1.2.3`) when the custom deploy instructions explicitly require a specific package version or the landed commit(s) bumped `package.json` to that version. Do **not** pass a Vibe release-history badge as `T3CODE_EXPECTED_RELEASE_VERSION` when `package.json` was not bumped. The script always enforces internal alignment across all four release manifests (`apps/server`, `apps/desktop`, `apps/web`, `packages/contracts`), and `T3CODE_FORBID_VERSION_DOWNGRADE=1` guards the local macOS `/Applications/Solla Code.app` bundle against downgrades (it does not check remote Windows SSH peers; set `T3CODE_WINDOWS_SSH_TARGET=off` to restrict the deploy to macOS).
@@ -110,7 +123,7 @@ Notes on what this script does:
 
 Error handling:
 
-- If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, the exact error output, and:
+- If the exit status is non-zero and the build log has no `Release install scheduled` line, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, the exact error output, and:
   - `failureCategory: "configuration"` for preflight guards (insufficient disk headroom, dirty checkout, package/expected version mismatch, or installed-app downgrade guard),
   - `failureCategory: "artifact"` for bundle or code-signature preflight verification failures (`install-solla-code-update.sh --mode preflight`), or
   - `failureCategory: "build"` for compile or packaging failures.
