@@ -30,9 +30,11 @@ export const POOL_SHELL_INSTRUCTIONS =
   "[Shared Backend pool tools] mux client [/Shared Backend pool tools]";
 export const POOL_DISPATCH = "Serve the admitted threads.";
 
+const encodeJson = Schema.encodeSync(Schema.UnknownFromJsonString);
+
 /** JSON text of a recorded provider request, for substring assertions. */
 export const requestText = (value: unknown): string =>
-  value === undefined ? "" : Schema.encodeSync(Schema.UnknownFromJsonString)(value);
+  value === undefined ? "" : encodeJson(value);
 
 export const runSharedBackendPoolDispatch = (input: {
   readonly adapter: ProviderAdapterShape<ProviderAdapterError>;
