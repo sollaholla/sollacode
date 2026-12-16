@@ -6929,25 +6929,31 @@ export const make = Effect.gen(function* () {
         const wasCommitBlocked = vibeItemHasBlockedCheckoutCommit(item);
         // A reviewed item that failed to land comes back to finish its merge,
         // with the narrow merge brief: it keeps its hold, release and rounds.
-        // A "Retest before release" pause means the review no longer covers the
-        // checkout, so its next hand-in needs a full review.
+        // A "Retest before release" pause, or a checkout commit that failed and
+        // resets the review, means the review no longer covers the checkout, so
+        // the next hand-in needs a full review. A merge priority stopped on a
+        // failed checkout commit still keeps its hold.
         const retestPause = isVibeReleaseRetestPause(item.attention);
+        const needsFullReview = retestPause || wasCommitBlocked;
+        const stopMessage = item.attention.message;
+        const failedMerge = (reviewedCommit: string | null): VibeMergeResolution => ({
+          source: "merge-failed",
+          targetBranch: item.releaseTargetBranch ?? vibeItemTargetBranch(item, null) ?? "main",
+          conflictFiles: item.releaseConflictFiles.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
+          reviewedCommit,
+          detail: clip(stopMessage, VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH),
+          since: now,
+        });
         const mergeResolution: VibeMergeResolution | null = item.mergeResolution
-          ? retestPause
+          ? needsFullReview
             ? { ...item.mergeResolution, reviewedCommit: null }
             : item.mergeResolution
-          : item.attention.kind === "merge-blocked" && !wasCommitBlocked && !retestPause
-            ? {
-                source: "merge-failed",
-                targetBranch:
-                  item.releaseTargetBranch ?? vibeItemTargetBranch(item, null) ?? "main",
-                conflictFiles: item.releaseConflictFiles.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
-                reviewedCommit: yield* passedReviewCommit(item.itemId),
-                detail: clip(item.attention.message, VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH),
-                since: now,
-              }
-            : null;
-        const resolvingMerge = mergeResolution !== null && !wasCommitBlocked;
+          : wasCommitBlocked && item.mergePriority
+            ? failedMerge(null)
+            : item.attention.kind === "merge-blocked" && !needsFullReview
+              ? failedMerge(yield* passedReviewCommit(item.itemId))
+              : null;
+        const resolvingMerge = mergeResolution !== null;
         const wasReleaseBlocked =
           item.attention.kind === "release-commit-blocked" ||
           item.attention.kind === "merge-blocked";
@@ -6994,7 +7000,7 @@ export const make = Effect.gen(function* () {
               }),
           ...(cancellingRelease ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null } : {}),
           ...(resolvingMerge ? { ...CLEARED_RELEASE_AUDIT_FIELDS, mergeResolution } : {}),
-          ...(wasCommitBlocked || (placement === "end" && !resolvingMerge)
+          ...(!resolvingMerge && (wasCommitBlocked || placement === "end")
             ? { mergePriority: false }
             : {}),
           ...(item.deployRecovery

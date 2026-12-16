@@ -2457,6 +2457,12 @@ export function VibeItemDetailPanel({
                     size="xs"
                     variant="outline"
                     disabled={saving}
+                    title={
+                      item.attention.kind === "merge-blocked" &&
+                      isVibeMergeBlockedByLocalChanges(item.attention.message)
+                        ? "The Builder cannot change the target checkout. To clear its local changes, use Stash local changes & retry instead."
+                        : undefined
+                    }
                     onClick={() => void handleRequeue()}
                   >
                     Move to end of queue

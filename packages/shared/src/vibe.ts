@@ -1111,7 +1111,7 @@ export interface VibeActivationBlockerInfo {
  */
 function vibeHoldOptions(blocker: VibeActivationBlockerInfo): string {
   if (blocker.isActive) {
-    return "Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.";
+    return "Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.";
   }
   if (!blocker.isDeployRecovery) {
     return "Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.";

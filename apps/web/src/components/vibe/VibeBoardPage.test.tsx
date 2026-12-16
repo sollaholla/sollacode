@@ -4426,7 +4426,7 @@ describe("VibeBoardPage", () => {
       });
       const heldDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
       expect(heldDialog?.getAttribute("data-activation-hold")).toBe(
-        "Fix release conflict (merge-blocker) is a priority merge and holds this board until it lands. Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.",
+        "Fix release conflict (merge-blocker) is a priority merge and holds this board until it lands. Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.",
       );
     } finally {
       await unmount();

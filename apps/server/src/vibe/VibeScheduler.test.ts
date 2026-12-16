@@ -15402,7 +15402,7 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.strictEqual(queuedOther.status, "queued");
 
         // Every blocked requireActivation caller names the holding item and how to release the hold.
-        const expectedBlocker = `Fix auth race (${holder.itemId}) is a priority merge and holds this board until it lands. Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.`;
+        const expectedBlocker = `Fix auth race (${holder.itemId}) is a priority merge and holds this board until it lands. Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.`;
         const startErr = yield* Effect.flip(boards.startItem(queuedOther.itemId));
         assert.strictEqual(startErr._tag, "VibeInvalidRequestError");
         assert.strictEqual(startErr.message, expectedBlocker);
@@ -15640,6 +15640,83 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         assert.isTrue(notes.some((text) => text.includes("vetoed this merge-priority hold")));
         assert.isTrue(notes.some((text) => text.includes("reinstated this merge-priority hold")));
         assert.isTrue(notes.some((text) => text.includes("escalated this merge to resume now")));
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "requeueing a merge priority stopped on a failed checkout commit keeps the hold and resumes only the merge",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-commit-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 3,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+        const { item: kicked, releaseId } = yield* kickBackFromRelease(
+          world,
+          "Fix auth race",
+          "Resolve against main.",
+        );
+        const queuedOther = yield* boards.createItem({
+          projectId,
+          title: "Queued follow-up",
+          description: "",
+        });
+        // The Builder's turn ended; then the release-prep commit of its checkout
+        // failed while it was merging.
+        yield* settleTurn(world, {
+          threadId: kicked.workerThreadId!,
+          messageId: kicked.promptMessageId!,
+          state: "completed",
+        });
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* store.saveItem({
+          ...(yield* getItem(kicked.itemId)),
+          status: "needs-you",
+          attention: {
+            kind: "release-commit-blocked",
+            message: "Could not commit the acknowledged release checkout.",
+            at: now,
+          },
+        });
+        assert.strictEqual((yield* boards.activationGate(projectId)).blockerId, kicked.itemId);
+
+        const requeued = yield* boards.retryItem(kicked.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.strictEqual(requeued.mergePriority, true);
+        assert.strictEqual(requeued.mergeResolution?.source, "release-kickback");
+        // The failed commit reset its review, so the next hand-in gets a full review.
+        assert.isNull(requeued.mergeResolution?.reviewedCommit ?? null);
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(releaseId)).status,
+          "changes-requested",
+        );
+        assert.strictEqual((yield* boards.activationGate(projectId)).blockerId, kicked.itemId);
+
+        const turnsBefore = turnStarts(world).length;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(kicked.itemId)).status, "working");
+        const resumed = turnStarts(world).slice(turnsBefore);
+        assert.lengthOf(resumed, 1);
+        assert.match(resumed[0]!.message.text, /^MERGE RESOLUTION: "Fix auth race"/u);
+        assert.include(resumed[0]!.message.text, "Retried while finishing its merge.");
+        assert.strictEqual((yield* getItem(queuedOther.itemId)).status, "queued");
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(

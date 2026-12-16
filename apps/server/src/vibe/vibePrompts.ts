@@ -342,6 +342,15 @@ const MERGE_RESOLUTION_TOOLS = TOOLS_FOR_WORKER.filter(
 const MERGE_RESOLUTION_FILES_SHOWN = 50;
 
 /**
+ * The check-selection rule for a merge resolution. It replaces the general
+ * `changeScopedChecksRule`, whose shared-regression and release-gate clauses
+ * would widen a resolution back into a full verification pass: the item was
+ * already verified, and the Release Agent audits the merged result.
+ */
+const mergeResolutionScopeRule = (target: string): string =>
+  `Scope all verification to the files you resolved or fixed and their direct dependants — not the item's whole diff, and not what ${target} brought in. Do not run repo-wide checks, full or unrelated suites, builds, installs, smoke tests or other release gates; the item already passed review and the Release Agent audits the merged result before it lands.`;
+
+/**
  * The only Builder brief a reviewed item gets while it finishes its merge: from
  * a Release Agent kickback, a merge conflict, a failed merge step, and every
  * requeue, retry or failed resolution review after them. It resolves the
@@ -418,10 +427,10 @@ export function vibeWorkerMergeResolutionPrompt(input: {
     "4. Commit, then call `vibe_submit_work` once with the files you resolved and the checks you ran, and end with AGENT_STOP on its own line. When your only changes are the merge and its conflict resolutions, Vibe skips the full re-review and the Release Agent audits the resolution before it lands.",
     "If the failure is outside your worktree (for example the target checkout has local changes), change nothing: explain it in the summary you submit.",
     "",
-    ...builderScopeLines(
-      item,
-      `the files you resolved and their direct dependants — not the item's whole diff, and not what ${target} brought in`,
-    ),
+    mergeResolutionScopeRule(target),
+    PREEXISTING_FAILURE_POLICY,
+    OWNER_WAIVER_POLICY,
+    "",
     ...(item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : []),
     ...steeringNotesBlock(input.note),
     ...MERGE_RESOLUTION_TOOLS,

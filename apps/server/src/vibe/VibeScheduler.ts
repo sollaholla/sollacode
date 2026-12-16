@@ -2988,6 +2988,15 @@ export const make = Effect.gen(function* () {
       yield* note(item, `Full review: ${checkout.reason}.`);
       return false;
     }
+    // The Release Agent asked for changes. Skipping straight back to merging an
+    // unchanged commit could land it by fast-forward without that audit seeing it.
+    if (
+      item.mergeResolution.source === "release-kickback" &&
+      checkout.head === review.reviewedCommit
+    ) {
+      yield* note(item, "Full review: nothing changed since the Release Agent sent it back.");
+      return false;
+    }
     if (!(yield* reviewProofCarriesOver(item, review))) {
       yield* note(
         item,
@@ -4678,6 +4687,18 @@ export const make = Effect.gen(function* () {
             releaseAudit: null,
             releaseNudgedAt: null,
             releaseConflictFiles: [],
+            // A later failure of this merge builds on the commit that just passed.
+            ...(latest.mergeResolution
+              ? {
+                  mergeResolution: {
+                    ...latest.mergeResolution,
+                    reviewedCommit:
+                      (isWorktree && committedSha !== null
+                        ? committedSha
+                        : review.reviewedCommit) ?? null,
+                  },
+                }
+              : {}),
             updatedAt: now,
           }),
           prepared,

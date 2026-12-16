@@ -176,7 +176,9 @@ describe("vibe columns", () => {
         isDeployRecovery: true,
         isActive: true,
       }),
-    ).toContain("stop it to Cancel blocker or Veto hold; it keeps the hold while stopped");
+    ).toContain(
+      "move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there",
+    );
     expect(
       formatVibeQueuedBehindBlocker(
         { itemId, title: "Fix staging deploy", isDeployRecovery: true },

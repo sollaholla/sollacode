@@ -1511,7 +1511,7 @@ it.effect(
       const projectId = ProjectId.make("project-acme");
       const blockerId = VibeItemId.make("item-holder-1");
       const otherId = VibeItemId.make("item-other-2");
-      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and holds this board until it lands. Wait for it to finish, or stop it to Cancel blocker or Veto hold; it keeps the hold while stopped.`;
+      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and holds this board until it lands. Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.`;
 
       const layer = Layer.mergeAll(
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -1577,7 +1577,7 @@ it.effect(
       assert.include(accepted.detail, "release/stable");
       assert.include(accepted.detail, `Fix auth race (${blockerId})`);
       assert.include(accepted.detail, "once priority merge Fix auth race");
-      assert.include(accepted.detail, "stop it to Cancel blocker or Veto hold");
+      assert.include(accepted.detail, "move it back to Queue first to Cancel blocker or Veto hold");
       assert.notInclude(accepted.detail, "move it to the queue to release the hold");
     }),
 );

@@ -700,16 +700,6 @@ describe("change-scoped verification policy", () => {
         vibeWorkerStartPrompt(item),
         vibeWorkerRevisionPrompt({ item, grades: [], summary: null }),
         vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
-        vibeWorkerMergeResolutionPrompt({
-          item,
-          resolution: {
-            source: "release-kickback",
-            targetBranch: "main",
-            conflictFiles: [],
-            detail: "Fix the merge.",
-          },
-          freshChat: false,
-        }),
       ]) {
         expect(prompt).toContain(scopeMark);
         expect(prompt).toContain(
@@ -738,13 +728,15 @@ describe("change-scoped verification policy", () => {
       freshChat: false,
     });
     expect(prompt).toContain(
-      changeScopedChecksRule(
-        "the files you resolved and their direct dependants — not the item's whole diff, and not what `main` brought in",
-      ),
+      "Scope all verification to the files you resolved or fixed and their direct dependants — not the item's whole diff, and not what `main` brought in.",
     );
     expect(prompt).toContain("typecheck and lint only the files you resolved or fixed");
     expect(prompt).toContain("No repo-wide checks, no unrelated suites");
-    expect(prompt).not.toContain("the merged result");
+    // The general rule's shared-regression and release-gate clauses would widen it again.
+    expect(prompt).not.toContain("credible shared regressions");
+    expect(prompt).not.toContain("real release gates");
+    expect(prompt).toContain(PREEXISTING_FAILURE_POLICY);
+    expect(prompt).toContain(OWNER_WAIVER_POLICY);
   });
 
   it("the advisor plans the smallest sufficient checks under the same policy", () => {
