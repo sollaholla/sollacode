@@ -62,6 +62,10 @@ describe("vibeQuestionDecision", () => {
     ["Store the matrix results on another drive?", "write-scope"],
     ["Write the report outside the worktree?", "write-scope"],
     ["Use the \\\\buildbox\\share folder for artifacts?", "write-scope"],
+    ["Use the D: scratch volume for the matrix?", "write-scope"],
+    ["Put the temporary files in %TEMP%\\matrix?", "write-scope"],
+    ["Keep the cache in ~\\scratch instead?", "write-scope"],
+    ["Write the results to $HOME\\results?", "write-scope"],
     ["Delete the stale fixtures in the shared cache?", "destructive"],
     ["Overwrite the generated lockfile?", "destructive"],
     ["Run git reset --hard on the branch?", "destructive"],
@@ -163,7 +167,7 @@ describe("vibeQuestionPrompts", () => {
   it("marks a card with more questions than the board carries", () => {
     const many = {
       requestId: "request-4",
-      questions: Array.from({ length: 9 }, (_, index) => ({
+      questions: Array.from({ length: 5 }, (_, index) => ({
         id: `q${index}`,
         header: "Pick",
         question: "Which?",
@@ -171,7 +175,7 @@ describe("vibeQuestionPrompts", () => {
       })),
     };
     const { prompts, truncated } = vibeQuestionPrompts(many);
-    expect(prompts).toHaveLength(8);
+    expect(prompts).toHaveLength(4);
     expect(truncated).toBe(true);
   });
 });

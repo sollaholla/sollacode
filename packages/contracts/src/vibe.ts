@@ -653,12 +653,13 @@ export const VibeMergeResolution = Schema.Struct({
 export type VibeMergeResolution = typeof VibeMergeResolution.Type;
 
 export const VIBE_ITEM_QUESTIONS_MAX = 4;
-export const VIBE_ITEM_QUESTION_PROMPTS_MAX = 8;
-export const VIBE_ITEM_QUESTION_OPTIONS_MAX = 12;
+// Worst case about 50 KB per card: 4 questions of 4 KB with 8 options each.
+export const VIBE_ITEM_QUESTION_PROMPTS_MAX = 4;
+export const VIBE_ITEM_QUESTION_OPTIONS_MAX = 8;
 export const VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH = 4_000;
 export const VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH = 200;
-export const VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH = 500;
-export const VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH = 1_000;
+export const VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH = 300;
+export const VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH = 500;
 export const VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH = 512;
 
 /** The Vibe role whose chat asked a question. */

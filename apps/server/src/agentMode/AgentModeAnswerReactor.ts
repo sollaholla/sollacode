@@ -51,7 +51,7 @@ export interface AgentModeAnswer {
  * inside the Vibe safety boundary ({@link vibeQuestionDecision}); everything
  * else waits for the owner on the board.
  */
-export function agentModeAnswerForRequest(
+export function agentModeAnswerForThreadRequest(
   threadId: string,
   payload: unknown,
 ): Pick<AgentModeAnswer, "requestId" | "answers"> | null {
@@ -67,7 +67,7 @@ export function agentModeAnswerForEvent(event: OrchestrationEvent): AgentModeAns
   if (event.type !== "thread.activity-appended") return null;
   const { threadId, activity } = event.payload;
   if (activity.kind !== "user-input.requested") return null;
-  const answer = agentModeAnswerForRequest(threadId, activity.payload);
+  const answer = agentModeAnswerForThreadRequest(threadId, activity.payload);
   return answer === null ? null : { threadId, ...answer, createdAt: activity.createdAt };
 }
 
@@ -331,7 +331,7 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
         ),
       );
       for (const request of waiting) {
-        const answer = agentModeAnswerForRequest(request.threadId, request.payload);
+        const answer = agentModeAnswerForThreadRequest(request.threadId, request.payload);
         if (answer === null) continue;
         open.remember({
           threadId: request.threadId as ThreadId,

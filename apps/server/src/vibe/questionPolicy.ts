@@ -85,10 +85,13 @@ const BOUNDARY: ReadonlyArray<readonly [BoundaryReason, ReadonlyArray<RegExp>]> 
   [
     "write-scope",
     [
-      // A drive-letter path (D:\scratch), a drive named outright, or a UNC share.
-      /(?<![\w])[a-z]:[\\/]|\b[a-z]:? drive\b|\\\\[\w.$-]+\\/u,
-      // Any rooted or home-relative path, or a step out of the checkout.
-      /(?:^|[\s"'`([{=,])(?:~|\$home|\$\{home\}|%[a-z]+%)?\/[\w.@-]/u,
+      // A drive letter on its own or in a path (D:, D:\scratch), a drive named
+      // outright, or a UNC share.
+      /(?<![\w])[a-z]:(?=$|[\s\\/,.;:)"'`])|\b[a-z]:? drive\b|\\\\[\w.$-]+\\/u,
+      // Any rooted path, a home or environment-variable path with either
+      // separator, or a step out of the checkout.
+      /(?:^|[\s"'`([{=,])\/[\w.@-]/u,
+      /(?:~|\$home|\$\{home\}|%[a-z_]+%)[\\/]/u,
       /(?:^|[\s"'`([{=,/\\])\.\.[\\/]/u,
       /\b(?:outside|beyond) (?:of )?(?:the |this |its |my |your |our )?(?:assigned )?(?:worktree|checkout|repo|repository|workspace|project|sandbox)\b/u,
       /\b(?:another|different|separate|second|external|other) (?:drive|disk|volume|partition|folder|directory|location|path|machine|host|checkout|worktree)\b/u,

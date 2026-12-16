@@ -124,7 +124,7 @@ function VibeItemQuestionCard({
   readonly question: VibeItemQuestion;
 }) {
   const role = ROLE_LABELS[question.role];
-  const formId = useId();
+  const optionGroupId = useId();
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, { reportFailure: false });
   const [drafts, setDrafts] = useState<Record<string, PendingUserInputDraftAnswer>>({});
   // `sent` keeps the form shut until the board push removes the answered card.
@@ -196,7 +196,6 @@ function VibeItemQuestionCard({
         <p className="text-muted-foreground">The {role} is waiting for an answer in its chat.</p>
       ) : (
         <form
-          id={formId}
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
@@ -214,7 +213,7 @@ function VibeItemQuestionCard({
                 disabled={sending}
               >
                 <legend className="mb-1 text-xs font-medium text-muted-foreground">
-                  {prompt.header}
+                  <RedactedInlineText text={prompt.header} />
                 </legend>
                 <p className="whitespace-pre-wrap wrap-anywhere text-foreground">
                   <RedactedInlineText text={prompt.question} />
@@ -233,7 +232,7 @@ function VibeItemQuestionCard({
                       >
                         <input
                           type={prompt.multiSelect ? "checkbox" : "radio"}
-                          name={`${formId}-${prompt.id}`}
+                          name={`${optionGroupId}-${prompt.id}`}
                           className="mt-0.5 shrink-0 accent-primary"
                           checked={selected.has(option.label) && custom.trim().length === 0}
                           onChange={() =>
@@ -288,23 +287,22 @@ function VibeItemQuestionCard({
               </fieldset>
             );
           })}
+          {canAnswer ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {autoAnswer && !sending ? (
+                <div className="mr-auto">
+                  <AgentModeAutoAnswerCountdown countdown={autoAnswer} />
+                </div>
+              ) : null}
+              <Button type="submit" size="xs" disabled={answers === null || sending}>
+                {status === "sending" ? "Sending…" : status === "sent" ? "Sent" : "Answer"}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">Answer this card in the {role} chat.</p>
+          )}
         </form>
       )}
-
-      {canAnswer ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {autoAnswer && !sending ? (
-            <div className="mr-auto">
-              <AgentModeAutoAnswerCountdown countdown={autoAnswer} />
-            </div>
-          ) : null}
-          <Button type="submit" form={formId} size="xs" disabled={answers === null || sending}>
-            {status === "sending" ? "Sending…" : status === "sent" ? "Sent" : "Answer"}
-          </Button>
-        </div>
-      ) : question.questions.length > 0 ? (
-        <p className="text-xs text-muted-foreground">Answer this card in the {role} chat.</p>
-      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}

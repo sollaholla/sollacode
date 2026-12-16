@@ -110,7 +110,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { isResponseApprovalRequestId } from "@t3tools/shared/responseApprovalPrompt";
 import { isUserQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
-import { isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
+import { agentModeAnswersFrom, isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
 import {
   isChatReplySupersedeableUserInputRequestId,
   loadOpenUserInputRequestsForThread,
@@ -9030,27 +9030,58 @@ export const make = Effect.gen(function* () {
     );
 
   /**
-   * A role chat's question opened, closed, or was answered by Agent mode: push
-   * the item's board so its Question tag follows the chat, and record an
-   * automatic answer on the item (question, answer, "answered automatically")
-   * so the owner can check it and correct it with Steer.
+   * Whether each role chat last showed a waiting card, so turn and session
+   * events push its board only when that changed. Bounded; an unknown chat
+   * just pushes once.
+   */
+  const questionShownByThread = new Map<string, boolean>();
+  const QUESTION_SHOWN_MAX = 512;
+  /** Chat events after which a card may have closed without a resolve activity. */
+  const QUESTION_STATE_EVENTS: ReadonlySet<OrchestrationEvent["type"]> = new Set([
+    "thread.session-set",
+    "thread.turn-start-requested",
+    "thread.turn-diff-completed",
+    "thread.user-input-response-requested",
+    "thread.archived",
+    "thread.deleted",
+  ]);
+
+  /**
+   * Keeps an item's Question tag in step with its role chats: a card opened,
+   * closed, or answered by Agent mode pushes the item's board, and so does a
+   * card that closed with no answer (a newer turn superseded it, or its chat
+   * stopped). An automatic answer is also recorded on the item (question,
+   * answer, "answered automatically") so the owner can check it and Steer.
    */
   const onRoleQuestionEvent = (event: OrchestrationEvent) =>
     Effect.gen(function* () {
-      if (event.type !== "thread.activity-appended") return;
-      const { threadId, activity } = event.payload;
-      if (
-        activity.kind !== "user-input.requested" &&
-        activity.kind !== "user-input.resolved" &&
-        activity.kind !== "user-input.auto-answered"
-      )
-        return;
+      const threadId: unknown = (event.payload as { readonly threadId?: unknown }).threadId;
+      if (typeof threadId !== "string") return;
       const role = vibeQuestionRole(threadId);
       const rawItemId = role === null ? "" : itemIdOfVibeThread(threadId);
       if (role === null || !rawItemId) return;
+      const activity = event.type === "thread.activity-appended" ? event.payload.activity : null;
+      const questionActivity =
+        activity?.kind === "user-input.requested" ||
+        activity?.kind === "user-input.resolved" ||
+        activity?.kind === "user-input.auto-answered";
+      if (!questionActivity) {
+        if (!QUESTION_STATE_EVENTS.has(event.type)) return;
+        const shell = yield* projections
+          .getThreadShellById(ThreadId.make(threadId))
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        const shown = Option.isSome(shell) && shell.value.hasPendingUserInput;
+        if (questionShownByThread.get(threadId) === shown) return;
+        questionShownByThread.delete(threadId);
+        questionShownByThread.set(threadId, shown);
+        for (const stale of questionShownByThread.keys()) {
+          if (questionShownByThread.size <= QUESTION_SHOWN_MAX) break;
+          questionShownByThread.delete(stale);
+        }
+      }
       const item = Option.getOrNull(yield* store.getItem(VibeItemId.make(rawItemId)));
       if (item === null) return;
-      if (activity.kind === "user-input.auto-answered") {
+      if (activity?.kind === "user-input.auto-answered") {
         const payload = activity.payload as {
           readonly requestId?: unknown;
           readonly detail?: unknown;
@@ -9079,13 +9110,14 @@ export const make = Effect.gen(function* () {
   /** The Question tag says whether Agent mode will answer, so boards follow the switch. */
   const followAgentModeAnswers = Option.isSome(serverSettings)
     ? Effect.gen(function* () {
-        let answering: boolean | null = null;
+        // Seeded first: the change stream does not replay the current value.
+        let answering = yield* agentModeAnswersFrom(serverSettings.value);
         yield* serverSettings.value.streamChanges.pipe(
           Stream.runForEach((settings) =>
             Effect.gen(function* () {
               const was = answering;
               answering = settings.agentModeAnswers;
-              if (was === null || was === answering) return;
+              if (was === answering) return;
               const all = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
               for (const board of all) yield* boards.changed(board.projectId);
             }),

@@ -7925,13 +7925,19 @@ export const make = Effect.gen(function* () {
           });
         }
         const now = yield* nowIso;
+        // A Reviewer or Advisor waiting on a question takes the steer as its
+        // answer, even during the first Advisor consult, so steering never
+        // abandons a review that only waits on you.
+        const askingRole =
+          item.attention?.kind === "owner-question" ? null : yield* askingRoleThread(item);
         const shouldQueueOnItem =
-          item.status === "queued" ||
-          item.status === "waiting-merge" ||
-          item.status === "waiting-resource" ||
-          item.workerThreadId === null ||
-          (item.status === "working" && item.promptMessageId === null) ||
-          item.attention?.kind === "chat-deleted";
+          askingRole === null &&
+          (item.status === "queued" ||
+            item.status === "waiting-merge" ||
+            item.status === "waiting-resource" ||
+            item.workerThreadId === null ||
+            (item.status === "working" && item.promptMessageId === null) ||
+            item.attention?.kind === "chat-deleted");
 
         if (shouldQueueOnItem) {
           const existingAttachments = item.attachments ?? [];
@@ -8012,14 +8018,9 @@ export const make = Effect.gen(function* () {
         } else if (isOwnerQuestion && item.advisorThreadId !== null) {
           targetThreadId = item.advisorThreadId;
           roleLabel = "advisor";
-        } else if (!isOwnerQuestion) {
-          // A Reviewer or Advisor waiting on a question takes the steer as its
-          // answer, so steering never abandons a review that only waits on you.
-          const asking = yield* askingRoleThread(item);
-          if (asking !== null) {
-            targetThreadId = asking.threadId;
-            roleLabel = asking.role;
-          }
+        } else if (askingRole !== null) {
+          targetThreadId = askingRole.threadId;
+          roleLabel = askingRole.role;
         }
         if (targetThreadId === null) {
           return yield* new VibeInvalidRequestError({
