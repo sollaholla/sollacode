@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   dailyTokenSeries,
   formatTokenCount,
@@ -30,6 +30,7 @@ import {
   KanbanSquareIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  WifiOffIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -40,7 +41,9 @@ import { vibeHeaderLayout } from "./vibeHeaderLayout";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import { useActiveEnvironmentId, useProjects } from "../../state/entities";
-import { usePrimaryEnvironmentId } from "../../state/environments";
+import { environmentCatalog } from "../../connection/catalog";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
@@ -51,6 +54,8 @@ import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import { VibeConnectionNotice, vibeConnectionCopy } from "./VibeLiveConnection";
+import { useVibeLiveDataStatus, type VibeLiveDataStatus } from "./useVibeLiveDataStatus";
 
 type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
 const REFRESH_START_FALLBACK_MS = 500;
@@ -144,12 +149,21 @@ function sameStall(left: VibeSchedulerStall | null, right: VibeSchedulerStall | 
   );
 }
 
+/**
+ * Follows one environment's Vibe overview: reports its boards and stall, and
+ * shows a one-line notice while its connection keeps the statuses missing or
+ * out of date.
+ */
 function EnvironmentVibeOverviewWatcher({
   environmentId,
+  hostLabel,
   onBoardsChange,
   onStallChange,
+  onLiveDataChange,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly hostLabel: string;
+  readonly onLiveDataChange: (environmentId: EnvironmentId, status: VibeLiveDataStatus) => void;
   readonly onBoardsChange: (
     environmentId: EnvironmentId,
     boards: ReadonlyMap<ProjectId, VibeBoardSummary>,
@@ -161,6 +175,11 @@ function EnvironmentVibeOverviewWatcher({
     [environmentId],
   );
   const overviewResult = useAtomValue(overviewAtom);
+  const refreshOverview = useAtomRefresh(overviewAtom);
+  const overview = Option.getOrNull(AsyncResult.value(overviewResult));
+  const connection = useEnvironment(environmentId)?.connection ?? null;
+  const liveData = useVibeLiveDataStatus({ key: environmentId, value: overview, connection });
+  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const boards = useMemo<ReadonlyMap<ProjectId, VibeBoardSummary> | null>(() => {
     const value = Option.getOrNull(AsyncResult.value(overviewResult));
     if (!value) return null;
@@ -184,7 +203,28 @@ function EnvironmentVibeOverviewWatcher({
     onStallChange(environmentId, stall);
   }, [environmentId, onStallChange, stall]);
 
-  return null;
+  useEffect(() => {
+    onLiveDataChange(environmentId, liveData.status);
+  }, [environmentId, liveData.status, onLiveDataChange]);
+
+  if (liveData.status === "loading" || liveData.status === "live") return null;
+  const copy = vibeConnectionCopy({
+    status: liveData.status,
+    phase: connection?.phase ?? null,
+    hostLabel,
+    keepsDropping: liveData.keepsDropping,
+    view: "overview",
+  });
+  return (
+    <VibeConnectionNotice
+      status={liveData.status}
+      copy={copy}
+      onRetry={() => {
+        void retryEnvironment(environmentId);
+        refreshOverview();
+      }}
+    />
+  );
 }
 
 interface OverviewCardEntry {
@@ -204,6 +244,8 @@ interface OverviewCardEntry {
   readonly done: number;
   /** `null` until the environment's Vibe overview snapshot has hydrated. */
   readonly displayStatus: VibeBoardDisplayStatus | null;
+  /** Whether the environment's connection leaves the status missing or out of date. */
+  readonly liveData: VibeLiveDataStatus;
 }
 
 function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntry): number {
@@ -233,8 +275,16 @@ function VibeProjectCard({
 }) {
   const navigate = useNavigate();
   const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
-  const { environmentId, environmentLabel, project, board, series, tokens30d, displayStatus } =
-    entry;
+  const {
+    environmentId,
+    environmentLabel,
+    project,
+    board,
+    series,
+    tokens30d,
+    displayStatus,
+    liveData,
+  } = entry;
   const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
 
@@ -288,7 +338,21 @@ function VibeProjectCard({
               <span>Steering</span>
             </span>
           ) : null}
-          <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
+          {liveData === "stale" && displayStatus !== null ? (
+            <span
+              data-testid="vibe-overview-stale-badge"
+              title="Status may be out of date"
+              className="inline-flex shrink-0 items-center rounded-full bg-amber-500/12 px-1.5 py-0.5 text-amber-700 dark:text-amber-300"
+            >
+              <WifiOffIcon className="size-3 shrink-0" aria-hidden="true" />
+              <span className="sr-only">Status may be out of date</span>
+            </span>
+          ) : null}
+          <VibeBoardStatusBadge
+            status={displayStatus}
+            interactiveTooltip={false}
+            unreachable={liveData === "unreachable"}
+          />
         </div>
       </div>
 
@@ -487,6 +551,21 @@ export function VibeOverviewPage() {
     [],
   );
 
+  const [liveDataByEnv, setLiveDataByEnv] = useState<
+    ReadonlyMap<EnvironmentId, VibeLiveDataStatus>
+  >(() => new Map());
+  const handleEnvLiveDataChange = useCallback(
+    (environmentId: EnvironmentId, status: VibeLiveDataStatus) => {
+      setLiveDataByEnv((prev) => {
+        if (prev.get(environmentId) === status) return prev;
+        const next = new Map(prev);
+        next.set(environmentId, status);
+        return next;
+      });
+    },
+    [],
+  );
+
   const vibeEnvironments = useMemo(
     () =>
       [...configs.entries()]
@@ -620,12 +699,20 @@ export function VibeOverviewPage() {
           queued: board?.counts.queued ?? 0,
           done: board?.counts.done ?? 0,
           displayStatus,
+          liveData: liveDataByEnv.get(env.environmentId) ?? "loading",
         });
       }
     }
     entries.sort(compareOverviewEntries);
     return entries;
-  }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
+  }, [
+    boardsByEnv,
+    generatedAt,
+    liveDataByEnv,
+    projectsByEnv,
+    statsByEnvAndProject,
+    vibeEnvironments,
+  ]);
 
   const hasProjects = totalProjects > 0;
   const isRefreshingStats = projectOverviews.isLoading;
@@ -690,14 +777,6 @@ export function VibeOverviewPage() {
       tabIndex={-1}
       className="@container/overview flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background surface-grain outline-none max-md:pb-safe"
     >
-      {vibeEnvironments.map((env) => (
-        <EnvironmentVibeOverviewWatcher
-          key={env.environmentId}
-          environmentId={env.environmentId}
-          onBoardsChange={handleEnvBoardsChange}
-          onStallChange={handleEnvStallChange}
-        />
-      ))}
       <header
         data-slot="vibe-overview-header"
         className={getVibeOverviewHeaderClassName(isElectron)}
@@ -805,6 +884,17 @@ export function VibeOverviewPage() {
           ) : null}
         </div>
       </header>
+
+      {vibeEnvironments.map((env) => (
+        <EnvironmentVibeOverviewWatcher
+          key={env.environmentId}
+          environmentId={env.environmentId}
+          hostLabel={env.label}
+          onBoardsChange={handleEnvBoardsChange}
+          onStallChange={handleEnvStallChange}
+          onLiveDataChange={handleEnvLiveDataChange}
+        />
+      ))}
 
       {vibeEnvironments.map((env) => {
         const stall = stallsByEnv.get(env.environmentId);

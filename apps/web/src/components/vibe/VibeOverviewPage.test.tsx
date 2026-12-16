@@ -23,6 +23,15 @@ const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
   overviewAtom: { _tag: "overview" },
   overviewResult: null as unknown,
+  /** Bumped by `publishFixture` so mocked atom reads re-render like a real atom update. */
+  version: 0,
+  listeners: new Set<() => void>(),
+  refreshOverview: vi.fn(),
+  connection: { phase: "connected" } as {
+    readonly phase: "connected" | "connecting" | "reconnecting" | "offline" | "error";
+    readonly lostConnectionAt?: number;
+  },
+  retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
   navigate: vi.fn(),
   refresh: vi.fn(),
   isLoading: false,
@@ -59,13 +68,37 @@ const fixture = vi.hoisted(() => ({
   }>,
 }));
 
-vi.mock("@effect/atom-react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@effect/atom-react")>()),
-  useAtomValue: (atom: unknown) => {
-    if (atom === fixture.configsAtom) return fixture.configs;
-    return fixture.overviewResult;
-  },
-}));
+const useFixtureVersion = vi.hoisted(() => {
+  let useSyncExternalStore: typeof import("react").useSyncExternalStore | null = null;
+  const subscribe = (listener: () => void) => {
+    fixture.listeners.add(listener);
+    return () => fixture.listeners.delete(listener);
+  };
+  return Object.assign(() => useSyncExternalStore!(subscribe, () => fixture.version), {
+    bind: (hook: typeof import("react").useSyncExternalStore) => {
+      useSyncExternalStore = hook;
+    },
+  });
+});
+
+/** Tells every mocked atom and environment read that the fixture changed. */
+function publishFixture() {
+  fixture.version += 1;
+  for (const listener of fixture.listeners) listener();
+}
+
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  useFixtureVersion.bind((await import("react")).useSyncExternalStore);
+  return {
+    ...(await importOriginal<typeof import("@effect/atom-react")>()),
+    useAtomValue: (atom: unknown) => {
+      useFixtureVersion();
+      if (atom === fixture.configsAtom) return fixture.configs;
+      return fixture.overviewResult;
+    },
+    useAtomRefresh: () => fixture.refreshOverview,
+  };
+});
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => fixture.navigate,
@@ -82,13 +115,14 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironmentId: () => fixture.primaryEnvironmentId,
   useEnvironment: (id: EnvironmentId | null) => {
+    useFixtureVersion();
     if (!id) return null;
     const config = fixture.configs.get(id);
     if (!config) return null;
     return {
       environmentId: id,
       label: config.environment.label,
-      connection: { phase: "connected" },
+      connection: fixture.connection,
       serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
     };
   },
@@ -127,6 +161,7 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly _tag?: string }) => {
     if (cmd?._tag === "startStorageCleanup") return fixture.startStorageCleanup;
     if (cmd?._tag === "askChatsToCleanStorage") return fixture.askChatsToCleanStorage;
+    if (cmd?._tag === "retryNow") return fixture.retryNow;
     return vi.fn(async () => AsyncResult.success(undefined));
   },
 }));
@@ -152,6 +187,14 @@ vi.mock("../../lib/projectStatisticsState", () => ({
     refresh: fixture.refresh,
   }),
 }));
+
+vi.mock("../../connection/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../connection/catalog")>();
+  return {
+    ...actual,
+    environmentCatalog: { ...actual.environmentCatalog, retryNow: { _tag: "retryNow" } },
+  };
+});
 
 vi.mock("../ProjectFavicon", () => ({
   ProjectFavicon: () => null,
@@ -200,6 +243,9 @@ describe("VibeOverviewPage", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
     fixture.refresh.mockReset();
+    fixture.refreshOverview.mockReset();
+    fixture.retryNow.mockClear();
+    fixture.connection = { phase: "connected" };
     fixture.isLoading = false;
     fixture.error = null;
     fixture.isElectron = false;
@@ -1009,6 +1055,75 @@ describe("VibeOverviewPage", () => {
     }
   });
 
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps connection notices and badges compact in light and dark at phone and desktop widths",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-remote" as ProjectId,
+          title: "Acme Remote",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const hadDark = document.documentElement.classList.contains("dark");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+            for (const state of ["unreachable", "stale"] as const) {
+              fixture.overviewResult =
+                state === "unreachable"
+                  ? AsyncResult.initial(true)
+                  : AsyncResult.success({
+                      boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+                    });
+              fixture.connection = { phase: "reconnecting", lostConnectionAt: Date.now() - 5_000 };
+              const root = createRoot(container);
+              await act(async () =>
+                root.render(
+                  <SidebarProvider className="h-full">
+                    <VibeOverviewPage />
+                  </SidebarProvider>,
+                ),
+              );
+              await act(async () => publishFixture());
+              const notice = container.querySelector<HTMLElement>(
+                '[data-testid="vibe-connection-notice"]',
+              );
+              if (!notice) throw new Error(`Missing ${state} notice`);
+              expect(notice.dataset.status).toBe(state);
+              const retry = notice.querySelector("button")!;
+              const retryRect = retry.getBoundingClientRect();
+              expect(retryRect.height).toBeLessThanOrEqual(28);
+              expect(retryRect.right).toBeLessThanOrEqual(width);
+              const badge = container.querySelector<HTMLElement>(
+                state === "unreachable"
+                  ? '[data-testid="vibe-board-status-unreachable"]'
+                  : '[data-testid="vibe-overview-stale-badge"]',
+              );
+              expect(badge?.getBoundingClientRect().height).toBeLessThanOrEqual(22);
+              expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+              await act(async () => root.unmount());
+            }
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        container.remove();
+      }
+    },
+  );
+
   it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
     fixture.projects = [
       {
@@ -1041,6 +1156,138 @@ describe("VibeOverviewPage", () => {
       await act(async () => root.unmount());
       container.remove();
     }
+  });
+
+  describe("connection to a Vibe environment", () => {
+    const START = Date.parse("2026-12-10T12:00:00.000Z");
+    beforeEach(() => {
+      vi.useFakeTimers({ now: START, toFake: ["setTimeout", "clearTimeout", "Date"] });
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-remote" as ProjectId,
+          title: "Acme Remote",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function mount() {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      return {
+        container,
+        publish: () => act(async () => publishFixture()),
+        advance: (ms: number) =>
+          act(async () => {
+            vi.advanceTimersByTime(ms);
+          }),
+        notice: () =>
+          container.querySelector<HTMLElement>('[data-testid="vibe-connection-notice"]'),
+        unmount: async () => {
+          await act(async () => root.unmount());
+          container.remove();
+        },
+      };
+    }
+
+    it("says the computer is unreachable instead of Loading, with Retry", async () => {
+      fixture.overviewResult = AsyncResult.initial(true);
+      fixture.connection = { phase: "reconnecting", lostConnectionAt: START };
+      const page = await mount();
+      try {
+        await page.advance(2_900);
+        expect(page.notice()).toBeNull();
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-loading"]'),
+        ).not.toBeNull();
+
+        await page.advance(100);
+        expect(page.notice()?.dataset.status).toBe("unreachable");
+        expect(page.notice()?.textContent).toContain("Reconnecting to Studio Mac…");
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-loading"]'),
+        ).toBeNull();
+        const badge = page.container.querySelector('[data-testid="vibe-board-status-unreachable"]');
+        expect(badge?.textContent).toContain("Reconnecting");
+        expect(badge?.textContent).toContain(
+          "Board status unavailable until the connection is back",
+        );
+
+        const retry = [...(page.notice()?.querySelectorAll("button") ?? [])].find(
+          (button) => button.textContent === "Retry",
+        );
+        await act(async () => retry?.click());
+        expect(fixture.retryNow).toHaveBeenCalledWith("env-1");
+        expect(fixture.refreshOverview).toHaveBeenCalledOnce();
+
+        fixture.connection = { phase: "connected" };
+        fixture.overviewResult = AsyncResult.success({
+          boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+        });
+        await page.publish();
+        expect(page.notice()).toBeNull();
+        expect(
+          page.container.querySelector('[data-testid="vibe-board-status-unreachable"]'),
+        ).toBeNull();
+        expect(
+          page.container
+            .querySelector('[data-testid="vibe-board-status-badge"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+      } finally {
+        await page.unmount();
+      }
+    });
+
+    it("marks statuses out of date through a reconnect until the next overview arrives", async () => {
+      fixture.overviewResult = AsyncResult.success({
+        boards: [makeBoardSummary("proj-remote", { status: "paused" })],
+      });
+      const page = await mount();
+      try {
+        fixture.connection = { phase: "reconnecting", lostConnectionAt: START };
+        await page.publish();
+        await page.advance(3_000);
+        expect(page.notice()?.dataset.status).toBe("stale");
+        expect(
+          page.container.querySelector('[data-testid="vibe-overview-stale-badge"]'),
+        ).not.toBeNull();
+        expect(
+          page.container
+            .querySelector('[data-testid="vibe-board-status-badge"]')
+            ?.getAttribute("data-status-kind"),
+        ).toBe("paused");
+
+        fixture.connection = { phase: "connected" };
+        await page.publish();
+        expect(page.notice()?.dataset.status).toBe("stale");
+
+        fixture.overviewResult = AsyncResult.success({
+          boards: [makeBoardSummary("proj-remote", { status: "paused", maxConcurrentAgents: 3 })],
+        });
+        await page.publish();
+        expect(page.notice()?.dataset.status).toBe("updated");
+        expect(
+          page.container.querySelector('[data-testid="vibe-overview-stale-badge"]'),
+        ).toBeNull();
+        await page.advance(4_000);
+        expect(page.notice()).toBeNull();
+      } finally {
+        await page.unmount();
+      }
+    });
   });
 
   it("renders Idle, Running (including reviewing/merging), Paused, and Pausing (draining) states with accessible labels and correct ranking", async () => {
@@ -1699,15 +1946,7 @@ describe("VibeOverviewPage", () => {
           },
         ],
       });
-      await act(async () =>
-        root.render(
-          <TooltipProvider>
-            <SidebarProvider>
-              <VibeOverviewPage />
-            </SidebarProvider>
-          </TooltipProvider>,
-        ),
-      );
+      await act(async () => publishFixture());
       expect(container.querySelector('[data-testid="vibe-overview-steering-badge"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());

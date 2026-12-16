@@ -8,6 +8,14 @@ Select a project to open its board. On phones, the board header stays on a singl
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+## When the board's computer is hard to reach
+
+A board loads from the computer that runs the project. If that computer is unreachable, the page shows **Reconnecting to _computer_…** instead of **Loading Vibe board…**. It appears when the connection has been down for 3 seconds, or when the link has kept dropping for 10 seconds without delivering the board. A computer that has stopped retrying shows **Couldn't connect** at once. **Retry** reconnects and asks for the board again, and **Connections** opens the connection settings. The message stays until the board arrives, so it does not flicker while the link comes and goes.
+
+A board that has already loaded stays on screen when the connection drops. After 3 seconds an amber **Out of date** chip appears beside the board status (an icon-only chip on phones). Tap it for details and **Retry**. Reconnecting alone does not clear it. It changes to **Up to date** when the computer sends the next board, then disappears after 4 seconds.
+
+The **Vibe** overview behaves the same way for each computer. A line under the header names the computer and offers **Retry**. Cards show **Reconnecting** instead of **Loading**, and a small amber icon marks statuses that may be out of date.
+
 ## When all workers are busy
 
 Automatic pickup counts items in progress, in review, and merging. A pending reviewer edit decision or blocked review or release commit also holds a slot. At or above the board or host limit, queued items keep their order and use no provider retries. One free slot admits one eligible item. Switching builder models can also resume a paused item once a slot is available.

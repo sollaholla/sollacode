@@ -197,6 +197,7 @@ import { requestTerminalGeometryActivation } from "../../terminalGeometryActivat
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { DEFAULT_THREAD_TERMINAL_ID } from "../../types";
 import { useVibeNavigationStore } from "../../vibeStore";
+import { environmentCatalog } from "../../connection/catalog";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
   buildThreadTurnInterruptInput,
@@ -325,6 +326,8 @@ import {
 import { buildVibeRolePresets } from "./vibePresets";
 import { VibeHostResourcesSettingsSection, VibeHostResourcesStrip } from "./VibeHostResources";
 import { VibeSchedulerStallBanner } from "./VibeSchedulerStallBanner";
+import { VibeLiveDataChip, VibeUnreachableState, vibeConnectionCopy } from "./VibeLiveConnection";
+import { useVibeLiveDataStatus } from "./useVibeLiveDataStatus";
 import { VibeCardWorkflowChatActions } from "./VibeWorkflowChatLinks";
 import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
@@ -2115,6 +2118,21 @@ export function VibeBoardPage({
         return failure instanceof Error ? failure.message : String(failure);
       })()
     : null;
+  const boardEnvironment = useEnvironment(environmentId);
+  const boardConnection = boardEnvironment?.connection ?? null;
+  const boardLiveData = useVibeLiveDataStatus({
+    key: `${environmentId}:${projectId}`,
+    value: snapshot,
+    connection: boardConnection,
+  });
+  const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const retryBoardConnection = useCallback(() => {
+    void retryEnvironment(environmentId);
+    refreshBoard();
+  }, [environmentId, refreshBoard, retryEnvironment]);
+  const openConnectionSettings = useCallback(() => {
+    void navigate({ to: "/settings/connections" });
+  }, [navigate]);
 
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const steerBoard = useAtomCommand(vibeEnvironment.steerBoard, { reportFailure: false });
@@ -3058,8 +3076,17 @@ export function VibeBoardPage({
     [roleSwitchHandlers],
   );
 
-  const boardEnvironmentLabel =
-    useEnvironment(environmentId)?.label ?? config?.environment.label ?? null;
+  const boardEnvironmentLabel = boardEnvironment?.label ?? config?.environment.label ?? null;
+  const boardConnectionCopy =
+    boardLiveData.status === "loading" || boardLiveData.status === "live"
+      ? null
+      : vibeConnectionCopy({
+          status: boardLiveData.status,
+          phase: boardConnection?.phase ?? null,
+          hostLabel: boardEnvironmentLabel,
+          keepsDropping: boardLiveData.keepsDropping,
+          view: "board",
+        });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const openProviderSettings = useCallback(() => {
     void navigate({ to: "/settings/providers" });
@@ -4963,6 +4990,20 @@ export function VibeBoardPage({
       </Select>
     ) : null;
 
+  const renderBoardLiveDataChip = (iconOnly: boolean) =>
+    (boardLiveData.status === "stale" || boardLiveData.status === "updated") &&
+    boardConnectionCopy ? (
+      <VibeLiveDataChip
+        status={boardLiveData.status}
+        copy={boardConnectionCopy}
+        iconOnly={iconOnly}
+        onRetry={retryBoardConnection}
+        onConnections={openConnectionSettings}
+      />
+    ) : null;
+  const boardLiveDataChip = renderBoardLiveDataChip(false);
+  const boardLiveDataChipIconOnly = renderBoardLiveDataChip(true);
+
   const page = (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
@@ -5025,6 +5066,7 @@ export function VibeBoardPage({
                     }
                     className="vibe-project-status"
                   />
+                  {boardLiveDataChip}
                   <HostVitalsChip environmentId={environmentId} compact popoverAlign="start" />
                 </div>
 
@@ -5033,6 +5075,7 @@ export function VibeBoardPage({
                   data-slot="vibe-board-mobile-actions"
                   className="flex shrink-0 items-center gap-1 md:hidden"
                 >
+                  {boardLiveDataChipIconOnly}
                   <VibeBoardStatusLight
                     status={displayStatus}
                     open={mobileStatusOpen}
@@ -6573,8 +6616,17 @@ export function VibeBoardPage({
                       Retry
                     </Button>
                   </div>
+                ) : boardLiveData.status === "unreachable" && boardConnectionCopy ? (
+                  <VibeUnreachableState
+                    copy={boardConnectionCopy}
+                    onRetry={retryBoardConnection}
+                    onConnections={openConnectionSettings}
+                  />
                 ) : (
-                  <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                  <div
+                    role="status"
+                    className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
+                  >
                     Loading Vibe board…
                   </div>
                 )

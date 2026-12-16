@@ -12,6 +12,7 @@ import {
   PauseCircleIcon,
   PlayCircleIcon,
   RocketIcon,
+  WifiOffIcon,
 } from "lucide-react";
 import { useState, type RefObject } from "react";
 
@@ -32,6 +33,11 @@ interface VibeBoardStatusBadgeProps {
   /** Optional click handler that turns the badge into a button (for example, opening the Deploy tab while deploying). */
   readonly onClick?: (() => void) | undefined;
   readonly className?: string;
+  /**
+   * The status is still unknown because the environment's connection is down
+   * or keeps dropping: say so instead of "Loading".
+   */
+  readonly unreachable?: boolean;
 }
 
 function StatusIcon({ kind }: { readonly kind: VibeBoardDisplayStatus["kind"] }) {
@@ -57,7 +63,23 @@ export function VibeBoardStatusBadge({
   interactiveTooltip = true,
   onClick,
   className,
+  unreachable = false,
 }: VibeBoardStatusBadgeProps) {
+  if (status === null && unreachable) {
+    return (
+      <span
+        data-testid="vibe-board-status-unreachable"
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300",
+          className,
+        )}
+      >
+        <WifiOffIcon className="size-3 shrink-0" aria-hidden="true" />
+        <span aria-hidden="true">Reconnecting</span>
+        <span className="sr-only">Board status unavailable until the connection is back</span>
+      </span>
+    );
+  }
   if (status === null) {
     return (
       <span

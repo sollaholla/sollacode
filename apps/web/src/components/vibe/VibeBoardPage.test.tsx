@@ -54,6 +54,11 @@ const fixture = vi.hoisted(() => ({
   terminalMetadataAtom: { _tag: "terminalMetadata" },
   boardResult: null as unknown,
   refreshBoard: vi.fn(),
+  connection: { phase: "connected" } as {
+    readonly phase: "connected" | "connecting" | "reconnecting" | "offline" | "error";
+    readonly lostConnectionAt?: number;
+  },
+  retryNow: vi.fn(async (_environmentId?: unknown) => ({ _tag: "Success" })),
   configs: new Map<
     string,
     {
@@ -309,7 +314,7 @@ vi.mock("../../state/environments", () => ({
       ? {
           environmentId: id,
           label,
-          connection: { phase: "connected" },
+          connection: fixture.connection,
           serverConfig: { storageCleanupThreads: true, storageCleanupAskChats: true },
         }
       : null;
@@ -534,9 +539,18 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "terminalClose") return fixture.terminalClose;
     if (cmd?._tag === "refreshVcsStatus") return fixture.refreshVcsStatus;
     if (cmd?._tag === "vcsPull") return fixture.vcsPull;
+    if (cmd?._tag === "retryNow") return fixture.retryNow;
     return fixture.noopCommand;
   },
 }));
+
+vi.mock("../../connection/catalog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../connection/catalog")>();
+  return {
+    ...actual,
+    environmentCatalog: { ...actual.environmentCatalog, retryNow: { _tag: "retryNow" } },
+  };
+});
 
 vi.mock("../ProjectFavicon", () => ({
   ProjectFavicon: ({ className }: { className: string }) => (
@@ -756,6 +770,8 @@ describe("VibeBoardPage", () => {
       value: makeSnapshot({}),
     }));
     fixture.refreshBoard.mockClear();
+    fixture.connection = { phase: "connected" };
+    fixture.retryNow.mockClear();
     fixture.startItem.mockReset();
     fixture.startItem.mockResolvedValue({ _tag: "Success" as const });
     fixture.steerItem.mockReset();
@@ -1032,6 +1048,256 @@ describe("VibeBoardPage", () => {
       await board.unmount();
     }
   });
+
+  describe("connection to the board's environment", () => {
+    const unreachableCard = (container: HTMLElement) =>
+      container.querySelector('[data-testid="vibe-board-unreachable"]');
+    const liveDataChip = (container: HTMLElement) =>
+      container.querySelector<HTMLElement>('[data-testid="vibe-live-data-chip"]');
+
+    beforeEach(() => {
+      // A faked Date moves with the faked timers, starting at the file's fixed clock.
+      vi.useFakeTimers({ now: fixture.nowMs, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function connectionScript(board: ReturnType<typeof renderBoard>) {
+      const advance = async (ms: number) => {
+        fixture.nowMs += ms;
+        await act(async () => {
+          vi.advanceTimersByTime(ms);
+        });
+        expect(Date.now()).toBe(fixture.nowMs);
+      };
+      const setConnection = async (connection: typeof fixture.connection) => {
+        fixture.connection = connection;
+        await board.render();
+      };
+      return {
+        advance,
+        setConnection,
+        drop: () => setConnection({ phase: "reconnecting", lostConnectionAt: fixture.nowMs }),
+        restore: () => setConnection({ phase: "connected" }),
+      };
+    }
+
+    it("shows a link that keeps dropping before the first snapshot within 10 s instead of loading forever", async () => {
+      // The subscription restarts on every reconnect and never settles or fails.
+      fixture.boardResult = AsyncResult.initial(true);
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        expect(container.textContent).toContain("Loading Vibe board…");
+
+        // Every drop is shorter than the 3 s connection-loss delay, so no
+        // single drop is enough to show; the pattern is.
+        for (let flap = 0; flap < 2; flap += 1) {
+          await link.drop();
+          await link.advance(2_000);
+          await link.restore();
+          await link.advance(2_000);
+        }
+        expect(fixture.nowMs - Date.parse("2026-12-10T12:00:00.000Z")).toBe(8_000);
+        expect(unreachableCard(container)).toBeNull();
+        expect(container.textContent).toContain("Loading Vibe board…");
+
+        await link.drop();
+        await link.advance(1_000);
+        await link.restore();
+        await link.advance(1_000);
+        // 10 s after the first drop, while the link happens to be up.
+        expect(unreachableCard(container)).not.toBeNull();
+        expect(container.textContent).not.toContain("Loading Vibe board…");
+        expect(container.textContent).toContain("Reconnecting to Studio Mac…");
+        expect(container.textContent).toContain("The connection to Studio Mac keeps dropping.");
+
+        // Held while the link keeps flapping: no flashing back to "Loading".
+        await link.drop();
+        await link.advance(500);
+        await link.restore();
+        await link.advance(5_000);
+        expect(unreachableCard(container)).not.toBeNull();
+
+        const retry = [...container.querySelectorAll("button")].find(
+          (button) => button.textContent === "Retry",
+        );
+        await act(async () => retry?.click());
+        expect(fixture.retryNow).toHaveBeenCalledWith(ENV_ID);
+        expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("arrived", "queued")] }),
+        );
+        await board.render();
+        expect(unreachableCard(container)).toBeNull();
+        expect(container.textContent).toContain("Item arrived");
+        expect(liveDataChip(container)).toBeNull();
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("shows an environment that stays down after the shared 3 s delay, and a failed one at once", async () => {
+      fixture.boardResult = AsyncResult.initial(true);
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        await link.drop();
+        await link.advance(2_900);
+        expect(unreachableCard(container)).toBeNull();
+        await link.advance(100);
+        expect(unreachableCard(container)).not.toBeNull();
+        expect(container.textContent).toContain(
+          "The board loads as soon as Studio Mac is reachable again.",
+        );
+
+        await board.unmount();
+        fixture.connection = { phase: "error" };
+        const failed = renderBoard(container);
+        await failed.render();
+        expect(container.textContent).toContain("Couldn't connect to Studio Mac");
+        await failed.unmount();
+      } finally {
+        await board.unmount();
+      }
+    });
+
+    it("keeps a received board through a reconnect, marked out of date until the next snapshot", async () => {
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ items: [makeItem("first", "queued")] }),
+      );
+      const container = document.createElement("div");
+      const board = renderBoard(container);
+      const link = connectionScript(board);
+      try {
+        await board.render();
+        expect(liveDataChip(container)).toBeNull();
+
+        await link.drop();
+        await link.advance(2_900);
+        expect(liveDataChip(container)).toBeNull();
+        await link.advance(100);
+        expect(liveDataChip(container)?.dataset.status).toBe("stale");
+        expect(liveDataChip(container)?.getAttribute("aria-label")).toBe(
+          "Out of date. Reconnecting to Studio Mac… Show connection details.",
+        );
+        expect(container.textContent).toContain("Item first");
+        expect(unreachableCard(container)).toBeNull();
+
+        // Reconnected, but nothing newer has arrived yet: still out of date.
+        await link.restore();
+        await link.advance(1_000);
+        expect(liveDataChip(container)?.dataset.status).toBe("stale");
+
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [makeItem("first", "queued"), makeItem("second", "queued")] }),
+        );
+        await board.render();
+        expect(container.textContent).toContain("Item second");
+        expect(liveDataChip(container)?.dataset.status).toBe("updated");
+        expect(liveDataChip(container)?.textContent).toContain("Up to date");
+
+        await link.advance(3_900);
+        expect(liveDataChip(container)?.dataset.status).toBe("updated");
+        await link.advance(100);
+        expect(liveDataChip(container)).toBeNull();
+      } finally {
+        await board.unmount();
+      }
+    });
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the unreachable card and the out-of-date chip compact in light and dark at phone and desktop widths",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      const board = renderBoard(container);
+      const expectNoHorizontalOverflow = () =>
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+      try {
+        for (const dark of [false, true]) {
+          document.documentElement.classList.toggle("dark", dark);
+          for (const [width, height] of [
+            [375, 760],
+            [1280, 800],
+          ] as const) {
+            await page.viewport(width, height);
+
+            // No snapshot, and the computer stopped retrying: shown at once.
+            fixture.boardResult = AsyncResult.initial(true);
+            fixture.connection = { phase: "error" };
+            await board.render();
+            const card = container.querySelector<HTMLElement>(
+              '[data-testid="vibe-board-unreachable"]',
+            );
+            if (!card) throw new Error("Missing unreachable card");
+            expect(card.textContent).toContain("Couldn't connect to Studio Mac");
+            const retry = [...card.querySelectorAll("button")].find(
+              (button) => button.textContent === "Retry",
+            );
+            if (!retry) throw new Error("Missing Retry");
+            const retryRect = retry.getBoundingClientRect();
+            expect(retryRect.height).toBeLessThanOrEqual(36);
+            expect(retryRect.left).toBeGreaterThanOrEqual(0);
+            expect(retryRect.right).toBeLessThanOrEqual(width);
+            expect(getComputedStyle(card.querySelector("svg")!).animationName).toBe("none");
+            expectNoHorizontalOverflow();
+
+            // A snapshot on screen while the link has been down for 5 s.
+            fixture.boardResult = AsyncResult.success(
+              makeSnapshot({ items: [makeItem("kept", "queued")] }),
+            );
+            fixture.connection = { phase: "reconnecting", lostConnectionAt: fixture.nowMs - 5_000 };
+            await board.render();
+            await board.render();
+            const chip = [
+              ...container.querySelectorAll<HTMLElement>('[data-testid="vibe-live-data-chip"]'),
+            ].find((element) => element.getBoundingClientRect().width > 0);
+            if (!chip) throw new Error("Missing visible out-of-date chip");
+            expect(chip.dataset.status).toBe("stale");
+            const chipRect = chip.getBoundingClientRect();
+            const header = container.querySelector<HTMLElement>(
+              '[data-slot="vibe-project-header"]',
+            )!;
+            const headerRect = header.getBoundingClientRect();
+            if (width < 768) {
+              // Phone header controls share one 28px outlined size (index.css).
+              const neighbor = chip.parentElement!.querySelector<HTMLElement>(
+                'button:not([data-testid="vibe-live-data-chip"])',
+              )!;
+              expect(chipRect.height).toBe(neighbor.getBoundingClientRect().height);
+              expect(Math.abs(chipRect.top - neighbor.getBoundingClientRect().top)).toBeLessThan(1);
+            } else {
+              expect(chipRect.height).toBeLessThanOrEqual(24);
+            }
+            expect(chipRect.top).toBeGreaterThanOrEqual(headerRect.top);
+            expect(chipRect.bottom).toBeLessThanOrEqual(headerRect.bottom);
+            expect(chipRect.right).toBeLessThanOrEqual(width);
+            expect(container.textContent).toContain("Item kept");
+            expectNoHorizontalOverflow();
+            fixture.connection = { phase: "connected" };
+            await board.unmount();
+            Object.assign(board, renderBoard(container));
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        await board.unmount();
+        container.remove();
+      }
+    },
+  );
 
   it("keeps the board identity separate from a populated mobile action strip", async () => {
     const snapshot = makeSnapshot({
