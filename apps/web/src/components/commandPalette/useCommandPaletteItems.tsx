@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { isSharedBackendChatMode } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { isQuickChatProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -66,6 +68,9 @@ import {
 } from "../../state/entities";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useThreadSearch } from "../../state/queries";
+import { serverEnvironment } from "../../state/server";
+import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../state/sharedBackend";
+import { buildSharedBackendPaletteItems } from "./sharedBackendPaletteItems";
 import { COLOR_THEMES, THEME_CHOICE_GROUPS, themeChoiceLabel } from "../../theme/colorThemes";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../../uiStateStore";
@@ -162,6 +167,20 @@ export function useCommandPaletteItems({
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const { settleThread, snoozeThread, unarchiveThread, unsettleThread, unsnoozeThread } =
     useThreadActions();
+
+  const sharedBackendTargetEnvironmentId =
+    activeThread?.environmentId ?? activeDraftThread?.environmentId ?? primaryEnvironmentId;
+  const sharedBackendTargetConfig = useAtomValue(
+    serverEnvironment.configValueAtom(sharedBackendTargetEnvironmentId),
+  );
+  const sharedBackendTargetIsSharedMode = isSharedBackendChatMode(
+    sharedBackendTargetConfig?.settings,
+  );
+  const sharedBackendSnapshot = useSharedBackendSnapshot(
+    sharedBackendTargetEnvironmentId,
+    sharedBackendTargetIsSharedMode,
+  );
+  const sharedBackendCommands = useSharedBackendCommands(sharedBackendTargetEnvironmentId);
 
   const quickChatProject = useMemo(() => {
     const candidates = allProjects.filter((project) => isQuickChatProjectId(project.id));
@@ -550,9 +569,69 @@ export function useCommandPaletteItems({
   );
 
   // A live call's "End call" leads, ahead of everything else.
+  const sharedBackendPaletteItems = useMemo(
+    () =>
+      sharedBackendTargetEnvironmentId === null
+        ? []
+        : buildSharedBackendPaletteItems({
+            settings: sharedBackendTargetConfig?.settings,
+            snapshot: sharedBackendSnapshot,
+            environmentLabel:
+              primaryEnvironmentId !== null &&
+              sharedBackendTargetEnvironmentId !== primaryEnvironmentId
+                ? (environmentLabelById.get(sharedBackendTargetEnvironmentId) ?? null)
+                : null,
+            onSetChatMode: async (mode) => {
+              const result = await sharedBackendCommands.setChatMode(mode);
+              if (result && result._tag === "Success") {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "info",
+                    title:
+                      mode === "shared-backend"
+                        ? "Switched to Shared Backend Mode"
+                        : "Switched to Standard Chat Mode",
+                  }),
+                );
+              }
+            },
+            onSetConcurrency: async (maxActiveThreads) => {
+              const result = await sharedBackendCommands.setConcurrency({ maxActiveThreads });
+              if (result && result._tag === "Success") {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "info",
+                    title: `Shared Backend concurrency set to ${maxActiveThreads}`,
+                  }),
+                );
+              }
+            },
+            onRotatePools: async () => {
+              const result = await sharedBackendCommands.rotatePool({});
+              if (result && result._tag === "Success") {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "info",
+                    title: "Rotating active Shared Backend pools",
+                  }),
+                );
+              }
+            },
+          }),
+    [
+      environmentLabelById,
+      primaryEnvironmentId,
+      sharedBackendCommands,
+      sharedBackendSnapshot,
+      sharedBackendTargetConfig?.settings,
+      sharedBackendTargetEnvironmentId,
+    ],
+  );
+
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     ...agentCallItems,
     ...agentRenameItems,
+    ...sharedBackendPaletteItems,
   ];
 
   if (projects.length > 0 || quickChatProject !== null) {

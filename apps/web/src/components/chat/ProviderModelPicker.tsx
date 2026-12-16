@@ -1,3 +1,10 @@
+import {
+  isSharedBackendChatMode,
+  selectInstanceSharedBackendSummary,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
+import { formatSharedBackendTriggerBadge } from "../../lib/sharedBackendPresentation";
+import { Badge } from "../ui/badge";
+import { type SharedBackendModelPickerConfig } from "./SharedBackendModelPickerView";
 import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
@@ -91,6 +98,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   onOpenChange?: (open: boolean) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Opt-in Shared Backend configuration for chat composers; omitted for non-chat pickers. */
+  sharedBackend?: SharedBackendModelPickerConfig | undefined;
 }) {
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
@@ -115,13 +124,33 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const unavailableTriggerLabel =
     props.unavailableLabel ??
     (activeEntry ? `${activeEntry.displayName} unavailable` : "Provider unavailable");
+  const sharedBackendActive = Boolean(
+    props.sharedBackend && isSharedBackendChatMode(props.sharedBackend.settings),
+  );
+  const sharedBackendSummary = useMemo(() => {
+    if (!sharedBackendActive || !props.sharedBackend || !activeEntry || isPlaceholder) {
+      return null;
+    }
+    return selectInstanceSharedBackendSummary(
+      props.sharedBackend.snapshot,
+      props.sharedBackend.settings,
+      activeEntry.snapshot,
+    );
+  }, [activeEntry, isPlaceholder, props.sharedBackend, sharedBackendActive]);
+  const sharedBackendTriggerBadge = sharedBackendSummary
+    ? formatSharedBackendTriggerBadge(sharedBackendSummary)
+    : null;
+  const effectiveModelSlug =
+    sharedBackendSummary?.supported && sharedBackendSummary.modelSelection
+      ? sharedBackendSummary.modelSelection.model
+      : props.model;
   const selectedInstanceOptions = props.modelOptionsByInstance.get(activeInstanceId) ?? [];
   // If the current slug belongs to a different instance (for example after
   // a provider switch or disable), prefer the active instance's first
   // option so the trigger icon and label stay in sync instead of showing
   // a stale foreign slug.
   const selectedModel =
-    selectedInstanceOptions.find((option) => option.slug === props.model) ??
+    selectedInstanceOptions.find((option) => option.slug === effectiveModelSlug) ??
     selectedInstanceOptions[0];
   const triggerTitle = isPlaceholder
     ? props.placeholderLabel!
@@ -129,14 +158,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       ? unavailableTriggerLabel
       : selectedModel
         ? getTriggerDisplayModelName(selectedModel)
-        : props.model;
+        : effectiveModelSlug;
   const triggerLabel = isPlaceholder
     ? props.placeholderLabel!
     : isActiveProviderUnavailable
       ? unavailableTriggerLabel
       : selectedModel
         ? getTriggerDisplayModelLabel(selectedModel)
-        : props.model;
+        : effectiveModelSlug;
+  const fullTriggerLabel = sharedBackendTriggerBadge
+    ? `${triggerLabel} (${sharedBackendTriggerBadge})`
+    : triggerLabel;
   const duplicateDriverCount = props.instanceEntries.filter(
     (entry) => activeEntry !== null && entry.driverKind === activeEntry.driverKind,
   ).length;
@@ -216,22 +248,27 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         (isActiveProviderUnavailable
           ? `Choose provider, currently ${unavailableTriggerLabel}`
           : props.iconOnly
-            ? `Choose model, currently ${triggerLabel}`
+            ? `Choose model, currently ${fullTriggerLabel}`
             : undefined)
       }
-      title={props.iconOnly || isActiveProviderUnavailable ? triggerLabel : undefined}
+      title={props.iconOnly || isActiveProviderUnavailable ? fullTriggerLabel : undefined}
       variant={props.triggerVariant ?? "ghost"}
       data-chat-provider-model-picker="true"
       data-chat-provider-unavailable={isActiveProviderUnavailable ? "true" : undefined}
       data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
+      data-shared-backend-mode={sharedBackendActive ? "true" : undefined}
       className={cn(
         "min-w-0 justify-between whitespace-nowrap",
         (isPlaceholder || isActiveProviderUnavailable) && "text-muted-foreground",
         props.iconOnly
           ? "size-8 shrink-0 justify-center px-0"
-          : props.compact
-            ? "max-w-42 shrink-0"
-            : "max-w-48 shrink-0 sm:max-w-56",
+          : sharedBackendTriggerBadge
+            ? props.compact
+              ? "max-w-52 shrink-0"
+              : "max-w-64 shrink-0 sm:max-w-72"
+            : props.compact
+              ? "max-w-42 shrink-0"
+              : "max-w-48 shrink-0 sm:max-w-56",
         props.triggerClassName,
       )}
       disabled={props.disabled}
@@ -264,9 +301,23 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             <TooltipTrigger render={<span className="min-w-0 flex-1 overflow-hidden truncate" />}>
               {triggerTitle}
             </TooltipTrigger>
-            <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
+            <TooltipPopup side="top">{fullTriggerLabel}</TooltipPopup>
           </Tooltip>
         )}
+        {!props.iconOnly && sharedBackendTriggerBadge ? (
+          <Badge
+            variant="outline"
+            data-shared-backend-trigger-badge="true"
+            className={cn(
+              "inline-flex h-4 shrink-0 items-center rounded-full px-1.5 py-0 font-medium text-[10px] leading-none tabular-nums",
+              sharedBackendSummary?.supported
+                ? "border-primary/35 bg-primary/10 text-primary"
+                : "border-border/70 bg-muted/60 text-muted-foreground",
+            )}
+          >
+            {sharedBackendTriggerBadge}
+          </Badge>
+        ) : null}
       </span>
       {props.iconOnly ? null : (
         <span aria-hidden="true" className="flex items-center">
@@ -300,6 +351,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       {...(props.onManageModelRestrictions
         ? { onManageModelRestrictions: props.onManageModelRestrictions }
         : {})}
+      {...(props.sharedBackend ? { sharedBackend: props.sharedBackend } : {})}
     />
   );
 

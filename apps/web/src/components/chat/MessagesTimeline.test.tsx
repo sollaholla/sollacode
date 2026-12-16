@@ -681,6 +681,22 @@ describe("MessagesTimeline", () => {
     expect(continuingMarkup).toContain("Continuing conversation");
   });
 
+  it("renders an honest static queued row without a spinning working indicator when queued for Shared Backend", () => {
+    const queuedMarkup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        isWorking
+        workingStatusKind="queued"
+        workingStatusLabel="Queued #2 of 3 for Shared Backend"
+        timelineEntries={[]}
+      />,
+    );
+    expect(queuedMarkup).toContain('data-timeline-working-kind="queued"');
+    expect(queuedMarkup).toContain("Queued #2 of 3 for Shared Backend");
+    expect(queuedMarkup).not.toContain("working-pillars");
+    expect(queuedMarkup).not.toContain("Working for");
+  });
+
   it("highlights only direct assistant low-context warnings as an accessible action", () => {
     const compact = vi.fn();
     const warningMarkup = renderToStaticMarkup(

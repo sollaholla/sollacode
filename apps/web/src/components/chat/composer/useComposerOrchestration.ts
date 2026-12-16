@@ -215,6 +215,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setComposerDraftRuntimeMode: draft.setComposerDraftRuntimeMode,
     setComposerDraftInteractionMode: draft.setComposerDraftInteractionMode,
     scheduleComposerFocus,
+    onOpenSharedBackendSettings: props.onManageProviderAccounts,
   });
 
   const handleOpenModelPicker = useCallback(() => {
@@ -355,6 +356,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     persistSticky: persistModelSelectionAsDefault,
     prompt: draft.prompt,
     onPromptChange: editing.setPromptFromTraits,
+    sharedBackendScope: model.sharedBackendTraitsScope,
   });
   const providerTraitsPicker = renderProviderTraitsPicker({
     provider: model.selectedProvider,
@@ -368,6 +370,7 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     iconOnly: submit.composerFooterLayoutMode === "icons",
     prompt: draft.prompt,
     onPromptChange: editing.setPromptFromTraits,
+    sharedBackendScope: model.sharedBackendTraitsScope,
   });
 
   const handleInterruptPrimaryAction = useCallback(() => {

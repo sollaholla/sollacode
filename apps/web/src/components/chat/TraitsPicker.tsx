@@ -16,8 +16,9 @@ import {
 } from "@t3tools/shared/model";
 import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
-import { SlidersHorizontalIcon, ZapIcon } from "lucide-react";
+import { LayersIcon, SlidersHorizontalIcon, ZapIcon } from "lucide-react";
 import { buttonVariants } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   Menu,
   MenuGroup,
@@ -210,6 +211,13 @@ export function shouldRenderTraitsControls(input: {
   return getTraitsSectionVisibility(input).hasAnyControls;
 }
 
+export interface SharedBackendTraitsScope {
+  readonly providerDisplayName: string;
+  readonly onUpdateSharedOptions: (
+    nextOptions: ProviderOptions | undefined,
+  ) => void | Promise<unknown>;
+}
+
 export interface TraitsMenuContentProps {
   provider: ProviderDriverKind;
   instanceId?: ProviderInstanceId;
@@ -222,6 +230,8 @@ export interface TraitsMenuContentProps {
   triggerVariant?: VariantProps<typeof buttonVariants>["variant"];
   triggerClassName?: string;
   iconOnly?: boolean;
+  /** When set, traits represent the provider's Shared Backend pool config rather than a per-chat override. */
+  sharedBackendScope?: SharedBackendTraitsScope | undefined;
 }
 
 export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
@@ -234,11 +244,17 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
   modelOptions,
   allowPromptInjectedEffort = true,
   iconOnly: _iconOnly,
+  sharedBackendScope,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
   const setProviderModelOptions = useComposerDraftStore((store) => store.setProviderModelOptions);
+  const effectiveAllowPromptInjectedEffort = sharedBackendScope ? false : allowPromptInjectedEffort;
   const updateModelOptions = useCallback(
     (nextOptions: ProviderOptions | undefined) => {
+      if (sharedBackendScope) {
+        void sharedBackendScope.onUpdateSharedOptions(nextOptions);
+        return;
+      }
       if ("onModelOptionsChange" in persistence) {
         persistence.onModelOptionsChange(nextOptions);
         return;
@@ -253,7 +269,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
         persistSticky: persistence.persistSticky !== false,
       });
     },
-    [instanceId, model, persistence, provider, setProviderModelOptions],
+    [instanceId, model, persistence, provider, setProviderModelOptions, sharedBackendScope],
   );
   const {
     descriptors,
@@ -269,7 +285,7 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
     model,
     prompt,
     modelOptions,
-    allowPromptInjectedEffort,
+    allowPromptInjectedEffort: effectiveAllowPromptInjectedEffort,
   });
   const updateDescriptors = (nextDescriptors: ReadonlyArray<ProviderOptionDescriptor>) => {
     updateModelOptions(buildProviderOptionSelectionsFromDescriptors(nextDescriptors));
@@ -302,6 +318,24 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
 
   return (
     <>
+      {sharedBackendScope ? (
+        <>
+          <div
+            data-shared-backend-traits-banner="true"
+            className="max-w-60 px-2 py-1.5 text-[11px] leading-4 text-muted-foreground"
+          >
+            <div className="flex items-center gap-1 font-medium text-foreground">
+              <LayersIcon className="size-3 shrink-0 text-primary" aria-hidden="true" />
+              <span>Shared Backend pool option</span>
+            </div>
+            <p className="mt-0.5 text-pretty">
+              Applies to all chats using {sharedBackendScope.providerDisplayName}. Active turns
+              finish before rotating.
+            </p>
+          </div>
+          <MenuDivider />
+        </>
+      ) : null}
       {selectDescriptors.map((descriptor, index) => {
         const selectedValue =
           ultrathinkPromptControlled && descriptor.id === primarySelectDescriptor?.id
@@ -454,9 +488,11 @@ export const TraitsPicker = memo(function TraitsPicker({
   triggerVariant,
   triggerClassName,
   iconOnly = false,
+  sharedBackendScope,
   ...persistence
 }: TraitsMenuContentProps & TraitsPersistence) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const effectiveAllowPromptInjectedEffort = sharedBackendScope ? false : allowPromptInjectedEffort;
   const { descriptors, primarySelectDescriptor, ultrathinkPromptControlled, fastModeEnabled } =
     getTraitsSectionVisibility({
       provider,
@@ -464,7 +500,7 @@ export const TraitsPicker = memo(function TraitsPicker({
       model,
       prompt,
       modelOptions,
-      allowPromptInjectedEffort,
+      allowPromptInjectedEffort: effectiveAllowPromptInjectedEffort,
     });
   if (
     !shouldRenderTraitsControls({
@@ -473,7 +509,7 @@ export const TraitsPicker = memo(function TraitsPicker({
       model,
       prompt,
       modelOptions,
-      allowPromptInjectedEffort,
+      allowPromptInjectedEffort: effectiveAllowPromptInjectedEffort,
     })
   ) {
     return null;
@@ -499,6 +535,69 @@ export const TraitsPicker = memo(function TraitsPicker({
   ) : null;
 
   const isCodexStyle = provider === "codex";
+  const sharedPoolTooltip = sharedBackendScope
+    ? `Shared Backend effort for all ${sharedBackendScope.providerDisplayName} chats. Active turns finish before rotating.`
+    : null;
+
+  const triggerButton = (
+    <ComposerControl
+      variant={triggerVariant ?? "ghost"}
+      aria-label={
+        iconOnly
+          ? `Model options: ${triggerLabel}${sharedBackendScope ? " (Shared Backend pool)" : ""}`
+          : sharedBackendScope
+            ? `${triggerLabel} (Shared Backend pool option)`
+            : undefined
+      }
+      title={sharedPoolTooltip ?? (iconOnly ? triggerLabel : undefined)}
+      data-chat-composer-traits-picker="true"
+      data-chat-composer-control-display={iconOnly ? "icon" : "label"}
+      data-shared-backend-traits={sharedBackendScope ? "true" : undefined}
+      className={cn(
+        iconOnly
+          ? "size-8 shrink-0 justify-center px-0"
+          : isCodexStyle
+            ? "min-w-0 max-w-44 shrink-0 justify-start overflow-hidden whitespace-nowrap sm:max-w-52"
+            : "shrink-0 whitespace-nowrap",
+        triggerClassName,
+      )}
+    />
+  );
+
+  const triggerContents = iconOnly ? (
+    <>
+      {showFastModeIcon ? fastModeIcon : <ComposerControlIcon icon={SlidersHorizontalIcon} />}
+      <span className="sr-only">{triggerLabel}</span>
+    </>
+  ) : isCodexStyle ? (
+    <span className="flex min-w-0 w-full items-center gap-1.5 overflow-hidden">
+      {fastModeIcon}
+      <span className="min-w-0 truncate">{triggerLabel}</span>
+      {sharedBackendScope ? (
+        <Badge
+          variant="outline"
+          className="h-4 shrink-0 rounded-full border-primary/35 bg-primary/10 px-1 py-0 text-[9px] font-medium leading-none text-primary"
+        >
+          Pool
+        </Badge>
+      ) : null}
+      <ComposerControlChevron />
+    </span>
+  ) : (
+    <>
+      {fastModeIcon}
+      <span>{triggerLabel}</span>
+      {sharedBackendScope ? (
+        <Badge
+          variant="outline"
+          className="h-4 shrink-0 rounded-full border-primary/35 bg-primary/10 px-1 py-0 text-[9px] font-medium leading-none text-primary"
+        >
+          Pool
+        </Badge>
+      ) : null}
+      <ComposerControlChevron />
+    </>
+  );
 
   return (
     <Menu
@@ -507,44 +606,18 @@ export const TraitsPicker = memo(function TraitsPicker({
         setIsMenuOpen(open);
       }}
     >
-      <MenuTrigger
-        render={
-          <ComposerControl
-            variant={triggerVariant ?? "ghost"}
-            aria-label={iconOnly ? `Model options: ${triggerLabel}` : undefined}
-            title={iconOnly ? triggerLabel : undefined}
-            data-chat-composer-traits-picker="true"
-            data-chat-composer-control-display={iconOnly ? "icon" : "label"}
-            className={cn(
-              iconOnly
-                ? "size-8 shrink-0 justify-center px-0"
-                : isCodexStyle
-                  ? "min-w-0 max-w-40 shrink-0 justify-start overflow-hidden whitespace-nowrap sm:max-w-48"
-                  : "shrink-0 whitespace-nowrap",
-              triggerClassName,
-            )}
+      {sharedPoolTooltip ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={<MenuTrigger render={triggerButton}>{triggerContents}</MenuTrigger>}
           />
-        }
-      >
-        {iconOnly ? (
-          <>
-            {showFastModeIcon ? fastModeIcon : <ComposerControlIcon icon={SlidersHorizontalIcon} />}
-            <span className="sr-only">{triggerLabel}</span>
-          </>
-        ) : isCodexStyle ? (
-          <span className="flex min-w-0 w-full items-center gap-1.5 overflow-hidden">
-            {fastModeIcon}
-            <span className="min-w-0 truncate">{triggerLabel}</span>
-            <ComposerControlChevron />
-          </span>
-        ) : (
-          <>
-            {fastModeIcon}
-            <span>{triggerLabel}</span>
-            <ComposerControlChevron />
-          </>
-        )}
-      </MenuTrigger>
+          <TooltipPopup side="top" className="max-w-64">
+            {sharedPoolTooltip}
+          </TooltipPopup>
+        </Tooltip>
+      ) : (
+        <MenuTrigger render={triggerButton}>{triggerContents}</MenuTrigger>
+      )}
       <MenuPopup align="start">
         <TraitsMenuContent
           provider={provider}
@@ -554,7 +627,8 @@ export const TraitsPicker = memo(function TraitsPicker({
           prompt={prompt}
           onPromptChange={onPromptChange}
           modelOptions={modelOptions}
-          allowPromptInjectedEffort={allowPromptInjectedEffort}
+          allowPromptInjectedEffort={effectiveAllowPromptInjectedEffort}
+          {...(sharedBackendScope ? { sharedBackendScope } : {})}
           {...persistence}
         />
       </MenuPopup>
