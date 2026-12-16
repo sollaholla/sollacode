@@ -17,7 +17,7 @@ const tones = {
   unverified: "bg-muted-foreground/70",
 };
 
-function statusLabel(row: Row) {
+export function statusLabel(row: Row) {
   if (row.detail?.keepWorktree) return "Kept by you";
   if (row.state === "protected") return "Protected";
   if (row.state === "clean") return "Ready to remove";
@@ -27,7 +27,8 @@ function statusLabel(row: Row) {
   if (detail.dirtyFileCount && detail.dirtyFileCount === detail.ignoredFileCount)
     return "Ignored files only";
   if (detail.reason === "uncommitted-changes") return "Uncommitted changes";
-  if (detail.reason === "unregistered") return "Unregistered";
+  // Cleanup never touches these; the row's detail says what to do by hand.
+  if (detail.reason === "unregistered") return "Manual cleanup";
   if (detail.reason === "remove-failed") return "Cleanup deferred";
   return "Needs inspection";
 }

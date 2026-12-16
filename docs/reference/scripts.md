@@ -6,6 +6,7 @@
 - `vp run dev:web` - Starts just the Vite dev server for the web app.
 - Dev commands run from a linked **git worktree** default to that worktree's gitignored `.t3`, even when `T3CODE_HOME` is set, storing state in `<worktree>/.t3/userdata`. Pass `--home-dir <path>` to choose another isolated directory explicitly. Submodules are not worktrees and keep the normal precedence.
 - From the **main checkout**, dev commands implicitly use `~/.t3/dev`, keeping development state separate from `~/.t3/userdata`. An explicit `--home-dir <path>` stores state under `<path>/userdata`; the base directory remains available for caches, worktrees, and other shared data.
+- The server refuses a base directory that is itself the root of a git checkout (it contains `.git`), so a `--home-dir`, `--base-dir` or `T3CODE_HOME` that resolves to a repository fails at startup instead of leaving `userdata/`, `caches/` and `worktrees/` in the working tree. Subdirectories such as `<worktree>/.t3` are fine.
 - Web dev commands do not auto-open a browser. Open the one-time pairing URL printed by the server so the first browser navigation is authenticated. Set `T3CODE_NO_BROWSER=0` only when interactive auto-open is intentional.
 - Pass dev-runner flags directly after the root task name, for example:
   `vp run dev --home-dir /tmp/t3code-dev`
@@ -43,7 +44,26 @@ build that died is taken over automatically: when its process is gone, or after 
   can tighten this progressively to `2` or `1`, as described below. Retention scans direct files in
   `release/` and files under `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
   child subdirectories; arbitrary subdirectories directly under `release/` are skipped, and installs
-  from outside a verified `release/` root stay confined to the artifact directory.
+  from outside a verified `release/` root stay confined to the artifact directory. A hotfix build
+  in a named folder such as `release/mac/<name>/` is ranked with the top-level artifacts of its
+  architecture/format, so it is kept while it is among the newest five versions and pruned after
+  that; the folder and any logs beside it stay. `.app` bundles are folders, not artifacts: older
+  ones are pruned before each local Mac build (see below), never by retention.
+- The same post-install pass (and each low-disk recovery pass) also runs release housekeeping on
+  the verified `release/` root and reports it as a separate `release housekeeping` JSON line:
+  - **Leaked scratch folders.** The Windows release step works in `release/.windows-release-XXXXXX`
+    and removes it when it finishes; a release killed mid-run (an app restart or install) leaves it
+    behind. A leftover is removed once its newest file is over 24 hours old, no file in it is open,
+    and the process named in its `owner.json` stamp is not running (a stamp older than seven days is
+    ignored, since its pid may have been reused). Folders holding anything but a few flat files, or
+    a link in place of the folder, are reported as kept and never deleted.
+  - **Deploy and build logs.** Deploy runs write their logs to `release/logs/`. Those logs, plus
+    the older `vibe-<id>-*.log`, `windows-release-*.log` and `mac-release-install-*.log` files left
+    directly in `release/`, keep the newest 20; anything older than 30 days goes even within those
+    20, and nothing under 24 hours old is removed. `desktop-release-install.log` and its console
+    log stay in `release/` and are never pruned.
+  - Everything else is left alone: `release/mac/*/` and `release/win/*/` verification folders,
+    `history-backup-*`, `audits/`, `parked/`, `tools/`, and `.native-cache/`.
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does

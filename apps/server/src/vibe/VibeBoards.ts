@@ -292,6 +292,7 @@ import {
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
   countOrphanedVibeWorktreeDirs,
+  findLandedVibeCommit,
   findUntrackedVibeArchives,
   forceRemoveVibeWorktreeDetailed,
   formatUntrackedVibeArchiveDetail,
@@ -303,6 +304,7 @@ import {
   isUnlockedRegisteredVibeWorktree,
   isValidVibeBranchName,
   isMissingPathError,
+  releaseMissingCheckoutBranch,
   listLocalBranches,
   normalizeWorktreePathKey,
   pathExistsOnDisk,
@@ -702,6 +704,36 @@ export interface VibeBoardsShape {
     },
     ProjectionRepositoryError
   >;
+  /**
+   * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
+   * deploy holds cleared and its release member outcome (`cancelled` for an
+   * empty merge). Runs inside the caller's transaction.
+   */
+  readonly recordLandedItem: (
+    item: VibeItemRecord,
+    landing: {
+      readonly targetBranch: string;
+      readonly commit: string;
+      readonly noChanges?: boolean;
+    },
+    now: string,
+    legacyScope?: VibeReleaseDeployScopeOptions,
+  ) => Effect.Effect<
+    { readonly done: VibeItemRecord; readonly autoDeployQueued: boolean },
+    ProjectionRepositoryError
+  >;
+  /**
+   * The commit a release item already landed on `targetBranch` without Vibe
+   * recording it, or `null` when it still has something to merge or no work of
+   * its own. Retry and the merge step use it so a landed item is recorded as
+   * merged, never merged again. Fails when Git cannot answer.
+   */
+  readonly findAlreadyLandedCommit: (input: {
+    readonly item: VibeItemRecord;
+    readonly repositoryRoot: string;
+    readonly worktreePath: string;
+    readonly targetBranch: string;
+  }) => Effect.Effect<string | null, VibeError>;
   readonly releaseVersionContext: (input: {
     readonly projectId: ProjectId;
     readonly item: VibeItemRecord;
@@ -1464,6 +1496,30 @@ const CLEARED_RELEASE_STATE = {
   releaseVersion: null,
 } as const satisfies Partial<VibeItemRecord>;
 
+/** The Done record for an item whose commit landed on `targetBranch`. */
+const landedVibeItem = (
+  item: VibeItemRecord,
+  targetBranch: string,
+  commit: string,
+  now: string,
+): VibeItemRecord => ({
+  ...item,
+  status: "done",
+  attention: null,
+  baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
+  mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
+  mergePriority: false,
+  // Landing ends the merge resolution and its hold.
+  mergeResolution: null,
+  releaseAudit: null,
+  reviewAcknowledgment: null,
+  promptText: null,
+  resumeNote: null,
+  releaseConflictFiles: [],
+  completedAt: now,
+  updatedAt: now,
+});
+
 /** Why `replaceItem` cannot give up its agent slot to `item`, or `null`. */
 const swapTargetRefusal = (item: VibeItemRecord, replaceItem: VibeItemRecord): string | null => {
   if (replaceItem.itemId === item.itemId) return "Choose a different active item to swap out.";
@@ -2042,6 +2098,138 @@ export const make = Effect.gen(function* () {
       catch: () =>
         new VibeInvalidRequestError({ detail: "Could not check durable verification jobs." }),
     });
+  // A checkout folder counts as gone only when its parent folder, or the
+  // mounted managed worktrees folder holding it, is present. An unmounted
+  // drive or an unreadable path never clears a record.
+  const checkoutFolderGone = (worktree: string) =>
+    Effect.gen(function* () {
+      const managedRoots = yield* loadExistingManagedWorktreesDirs;
+      return yield* Effect.tryPromise(async () => {
+        try {
+          await NodeFSP.lstat(worktree);
+          return false;
+        } catch (error) {
+          if (!isMissingPathError(error)) return false;
+        }
+        const isDirectory = (path: string) =>
+          NodeFSP.stat(path).then(
+            (info) => info.isDirectory(),
+            () => false,
+          );
+        const resolved = NodePath.resolve(worktree);
+        if (await isDirectory(NodePath.dirname(resolved))) return true;
+        const key = normalizeWorktreePathKey(resolved, hostPlatform);
+        const holder = managedRoots.find((dir) =>
+          key.startsWith(`${normalizeWorktreePathKey(dir, hostPlatform)}/`),
+        );
+        return holder !== undefined && (await isDirectory(holder));
+      });
+    }).pipe(
+      Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
+      Effect.orElseSucceed(() => false),
+    );
+  // The sweep clears these records; see `forgetMissingCheckout`.
+  const clearsMissingCheckout = (item: CleanupCandidate) =>
+    "status" in item &&
+    item.status === "done" &&
+    item.workspaceKind === "worktree" &&
+    !item.keepWorktree &&
+    item.branch?.startsWith("vibe/") === true &&
+    !!item.repositoryRoot &&
+    !!item.baseBranch &&
+    !!item.worktreePath;
+
+  /**
+   * Clears a Done item's record of a checkout folder that is already gone,
+   * after dropping Git's registration for it and deleting the item's branch
+   * when the target contains it. A branch release that has to wait keeps the
+   * record, so the next pass retries it.
+   */
+  const forgetMissingCheckout = (
+    item: VibeItemRecord,
+    checkout: {
+      readonly root: string;
+      readonly worktree: string;
+      readonly branch: string;
+      readonly baseBranch: string;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const keptRecord = (note: string) => ({
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: [note],
+      });
+      const stillForgettable = Effect.gen(function* () {
+        const latest = yield* store.getItem(item.itemId);
+        if (
+          Option.isNone(latest) ||
+          latest.value.status !== "done" ||
+          latest.value.worktreePath !== checkout.worktree ||
+          latest.value.keepWorktree ||
+          !(yield* checkoutFolderGone(checkout.worktree))
+        )
+          return null;
+        // A deployment still reads the item's checkout record.
+        const [holds, ownership] = yield* Effect.all([
+          store.listDeployHolds(item.projectId),
+          loadWorktreeOwnershipState,
+        ]);
+        if (
+          ownership.deploying.has(item.itemId) ||
+          holds.some((hold) => hold.itemId === item.itemId)
+        )
+          return null;
+        return latest.value;
+      });
+      const changedNote =
+        "Kept the record of a missing worktree because the item changed or a deployment holds it.";
+      if ((yield* withLock(stillForgettable).pipe(Effect.orElseSucceed(() => null))) === null) {
+        return keptRecord(changedNote);
+      }
+      const branch = yield* releaseMissingCheckoutBranch(git, checkout).pipe(
+        Effect.orElseSucceed(() => ({
+          deleted: false,
+          note: `Kept the branch ${checkout.branch} because Git could not be read.`,
+          retry: true,
+        })),
+      );
+      if (branch.retry) return keptRecord(branch.note ?? changedNote);
+      const cleared = yield* withLock(
+        Effect.gen(function* () {
+          const done = yield* stillForgettable;
+          if (done === null) return false;
+          const updatedAt = yield* nowIso;
+          yield* store.withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveItem({ ...done, worktreePath: null, updatedAt });
+              yield* writeNote(
+                {
+                  item: done,
+                  kind: "system",
+                  text: `The worktree folder was already gone, so its record was cleared. Previous path: ${checkout.worktree}`,
+                },
+                { detailOnly: true },
+              );
+            }),
+          );
+          return true;
+        }),
+      ).pipe(Effect.orElseSucceed(() => false));
+      if (!cleared) return keptRecord(changedNote);
+      if (item.workerThreadId) yield* clearThreadWorktreePath(item.workerThreadId);
+      if (Option.isSome(serverConfig) && serverConfig.value.stateDir) {
+        yield* Effect.tryPromise(() =>
+          NodeFSP.unlink(journalPath(serverConfig.value.stateDir, item.itemId, checkout.worktree)),
+        ).pipe(Effect.ignoreCause({ log: false }));
+      }
+      return {
+        worktreeRemoved: true,
+        branchDeleted: branch.deleted,
+        notes: branch.note ? [branch.note] : [],
+      };
+    });
+
   const cleanUpItemWorktreeBestEffort = (
     item: CleanupCandidate,
     options?: {
@@ -2060,8 +2248,9 @@ export const make = Effect.gen(function* () {
       const managedDirs = yield* loadManagedWorktreesDirs;
       const isManaged = isManagedCheckout(item, managedDirs);
       const policy = autoCleanupPolicy(item, isManaged);
-      if (!isManaged || !root || !worktree || !branch || !baseBranch) return kept;
+      if (!root || !worktree || !branch || !baseBranch) return kept;
       if ("checkoutId" in item) {
+        if (!isManaged) return kept;
         const state = yield* checkDeletion(item, false);
         if (state !== "current") return { ...kept, obsolete: state === "obsolete" };
       }
@@ -2074,6 +2263,18 @@ export const make = Effect.gen(function* () {
         return kept;
       if (item.keepWorktree)
         return { ...kept, notes: ["Kept the checkout because Keep worktree is on."] };
+      // A Done item whose checkout folder is already gone only needs its record
+      // cleared, wherever the folder used to live.
+      if (
+        options?.clearItemRecord &&
+        !options.discardTokens &&
+        "status" in item &&
+        clearsMissingCheckout(item) &&
+        (yield* checkoutFolderGone(worktree))
+      ) {
+        return yield* forgetMissingCheckout(item, { root, worktree, branch, baseBranch });
+      }
+      if (!isManaged) return kept;
       if (!options?.discardTokens && !policy.eligible) return kept;
       // Deleted worktrees that were previously retained sparsely by Vibe still
       // have skip-worktree index flags + sparse metadata. Restore the verified
@@ -2250,7 +2451,16 @@ export const make = Effect.gen(function* () {
       };
       const result = yield* (
         options?.discardTokens
-          ? forceRemoveVibeWorktreeDetailed(git, { ...input, discardTokens: options.discardTokens })
+          ? forceRemoveVibeWorktreeDetailed(git, {
+              ...input,
+              discardTokens: options.discardTokens,
+              ...(policy.eligible
+                ? {
+                    shippedCommit: policy.shippedCommit,
+                    allowFinishedDirty: policy.allowFinishedDirty,
+                  }
+                : {}),
+            })
           : cleanUpVibeItemDetailed(git, {
               ...input,
               allowIgnoredCaches: policy.allowIgnoredCaches,
@@ -5914,6 +6124,51 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const findAlreadyLandedCommit: VibeBoardsShape["findAlreadyLandedCommit"] = ({
+    item,
+    repositoryRoot,
+    worktreePath,
+    targetBranch,
+  }) =>
+    item.branch === null
+      ? Effect.succeed(null)
+      : findLandedVibeCommit(git, {
+          root: repositoryRoot,
+          worktree: worktreePath,
+          targetBranch,
+          branch: item.branch,
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: `Checking whether the merge already landed on ${targetBranch}`,
+                detail: error.detail,
+              }),
+          ),
+        );
+
+  const recordLandedItem: VibeBoardsShape["recordLandedItem"] = (item, landing, now, legacyScope) =>
+    Effect.gen(function* () {
+      const done = landedVibeItem(item, landing.targetBranch, landing.commit, now);
+      yield* store.saveItem(done);
+      yield* store.deleteDeployHoldsForItem(done.itemId);
+      const recorded = yield* recordReleaseMember(
+        done,
+        landing.noChanges === true
+          ? { itemId: done.itemId, status: "cancelled" }
+          : { itemId: done.itemId, status: "landed", commit: landing.commit },
+        now,
+        legacyScope,
+      );
+      return {
+        done:
+          recorded.releaseVersion === done.releaseVersion
+            ? done
+            : { ...done, releaseVersion: recorded.releaseVersion },
+        autoDeployQueued: recorded.autoDeployQueued,
+      };
+    });
+
   const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (
     item,
     outcome,
@@ -6719,6 +6974,84 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** The repository and branch a release item merges into; either is `null` when unknown. */
+  const itemMergeTarget = Effect.fn("VibeBoards.itemMergeTarget")(function* (
+    item: VibeItemRecord,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) {
+    const scoped = yield* scopedBoard(board, context);
+    const repositoryRoot = yield* itemRepositoryRoot(item, context);
+    const inProjectRepository = sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot);
+    const targetBranch =
+      item.releaseTargetBranch ??
+      vibeItemTargetBranch(item, inProjectRepository ? scoped.targetBranch : null) ??
+      (context.detection.kind === "worktree" && inProjectRepository
+        ? context.detection.baseBranch
+        : null);
+    return { repositoryRoot, targetBranch };
+  });
+
+  /**
+   * Retry for a release item whose merge already landed on its target (a step
+   * that timed out, failed or was cut off by a restart after Git moved the
+   * target): checks the landed commit on the target and records the item as
+   * merged, with a landed release outcome. It never moves the item back to
+   * merging, clears its release audit or merges again. Returns `null` when
+   * nothing landed, so the caller retries the audit and merge as before. Like
+   * the merge step, it never merges without an answer: if Git cannot answer, the
+   * item stays in Needs you with the reason and Retry.
+   */
+  const retryLandedMerge = Effect.fn("VibeBoards.retryLandedMerge")(function* (
+    item: VibeItemRecord,
+    board: VibeStoredBoard,
+    now: string,
+  ) {
+    // A missing checkout is the merge step's to report, as before.
+    if (
+      item.workspaceKind !== "worktree" ||
+      item.worktreePath === null ||
+      !(yield* pathExistsOnDisk(item.worktreePath))
+    )
+      return null;
+    const context = yield* projectContext(item.projectId);
+    if (Option.isNone(context)) return null;
+    const { repositoryRoot, targetBranch } = yield* itemMergeTarget(item, board, context.value);
+    if (!repositoryRoot || !targetBranch) return null;
+    const checked = yield* findAlreadyLandedCommit({
+      item,
+      repositoryRoot,
+      worktreePath: item.worktreePath,
+      targetBranch,
+    }).pipe(Effect.result);
+    if (checked._tag === "Failure") {
+      const detail = "detail" in checked.failure ? checked.failure.detail : String(checked.failure);
+      const message = `Could not check ${targetBranch} for this item's merge before merging: ${clip(detail.replace(/\s+/gu, " "), 400)} Retry checks again.`;
+      const blocked: VibeItemRecord = {
+        ...item,
+        attention: { kind: item.attention?.kind ?? "merge-blocked", message, at: now },
+        updatedAt: now,
+      };
+      yield* store
+        .saveItem(blocked)
+        .pipe(Effect.mapError(storeFailure("recording the landed-merge check")));
+      yield* addNote({ item, kind: "system", text: `Needs you: ${message}` });
+      return blocked;
+    }
+    const commit = checked.success;
+    if (commit === null) return null;
+    const legacyScope = yield* releaseLegacyScope(board, context.value);
+    const { done } = yield* store
+      .withTransaction(recordLandedItem(item, { targetBranch, commit }, now, legacyScope))
+      .pipe(Effect.mapError(storeFailure("recording the landed merge")));
+    yield* addNote({
+      item,
+      kind: "system",
+      text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${done.releaseVersion ? ` (${done.releaseVersion})` : ""} without another release audit or merge.`,
+    });
+    return done;
+  });
+
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
   const retryItemLocked = (
     itemId: VibeItemId,
@@ -6809,6 +7142,11 @@ export const make = Effect.gen(function* () {
               item.attention.message.startsWith(
                 "There is no model configured for the Release Agent",
               )));
+        if (isReleaseAttention) {
+          // A merge that landed before it stopped needs no slot, audit or merge.
+          const landed = yield* retryLandedMerge(item, board, now);
+          if (landed !== null) return landed;
+        }
         if (retryReview || isReleaseAttention) {
           if (!retryCommitBlocked) {
             yield* requireActivation(item.projectId, itemId);
@@ -6818,21 +7156,11 @@ export const make = Effect.gen(function* () {
           });
           let stashNote: string | null = null;
           if (stashTargetChanges) {
-            const context = yield* requireProject(item.projectId);
-            const scoped = yield* scopedBoard(board, context);
-            const repositoryRoot = yield* itemRepositoryRoot(item, context);
-            const targetBranch =
-              item.releaseTargetBranch ??
-              vibeItemTargetBranch(
-                item,
-                sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot)
-                  ? scoped.targetBranch
-                  : null,
-              ) ??
-              (context.detection.kind === "worktree" &&
-              sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot)
-                ? context.detection.baseBranch
-                : null);
+            const { repositoryRoot, targetBranch } = yield* itemMergeTarget(
+              item,
+              board,
+              yield* requireProject(item.projectId),
+            );
             if (!repositoryRoot || !targetBranch) {
               return yield* new VibeInvalidRequestError({
                 detail: "Could not determine the merge target branch to stash local changes.",
@@ -7056,6 +7384,15 @@ export const make = Effect.gen(function* () {
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
+      // A retry that found the merge already landed finishes the item here. Both
+      // steps are best-effort (`reconcileMergeWaits` ignores its failures), so a
+      // landed retry never reports an error after it was recorded. The scheduler
+      // settles its chats and retires its worktree on the next sweep.
+      Effect.tap((item) =>
+        item.status === "done"
+          ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))
+          : Effect.void,
+      ),
       Effect.tap((item) => cleanUpItemReviewWorktreeBestEffort(item)),
       Effect.tap(() => reconcileResourceLeases()),
       Effect.tap((item) => finishChange(item.projectId)),
@@ -7286,7 +7623,8 @@ export const make = Effect.gen(function* () {
             item.status === "needs-you"
               ? yield* retryItemLocked(item.itemId, "front", { allowVetoed: true })
               : item;
-          if (!vibeItemHoldVetoed(resumed)) return resumed;
+          // A retry that found the merge already landed leaves nothing to hold.
+          if (resumed.status === "done" || !vibeItemHoldVetoed(resumed)) return resumed;
           const reinstated = reinstateHold(resumed, yield* nowIso);
           yield* store.saveItem(reinstated).pipe(Effect.mapError(storeFailure("lifting the veto")));
           yield* addNote({
@@ -8656,6 +8994,10 @@ export const make = Effect.gen(function* () {
           )
             return null;
           const deleted = "checkoutId" in item;
+          // The sweep clears a Done item's record once its folder is gone;
+          // until then there is nothing on disk to show or act on.
+          if (clearsMissingCheckout(item) && (yield* checkoutFolderGone(item.worktreePath)))
+            return null;
           const isManaged = isManagedCheckout(item, managedDirsForCleanup);
           const policy = autoCleanupPolicy(item, isManaged);
           const inspectPolicy = item.keepWorktree
@@ -12007,6 +12349,8 @@ export const make = Effect.gen(function* () {
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,
     recordReleaseMember,
+    recordLandedItem,
+    findAlreadyLandedCommit,
     releaseVersionContext,
     releaseLegacyScope,
     retryItem,

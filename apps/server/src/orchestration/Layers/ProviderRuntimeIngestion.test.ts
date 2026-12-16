@@ -821,7 +821,9 @@ describe("ProviderRuntimeIngestion", () => {
       Layer.provideMerge(threadWorkSchedulerLayer),
       Layer.provideMerge(makeTestServerSettingsLayer(options?.serverSettings)),
       Layer.provideMerge(previewLayer),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-runtime-ingestion-test-" }),
+      ),
       Layer.provideMerge(NodeServices.layer),
     );
     const managedRuntime = ManagedRuntime.make(layer);

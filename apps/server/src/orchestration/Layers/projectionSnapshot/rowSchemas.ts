@@ -599,12 +599,14 @@ export function mapPendingWork(row: {
   readonly pendingWorkKind?: string | null;
   readonly pendingWorkState?: string | null;
   readonly pendingWorkSince?: string | null;
+  readonly pendingWorkWaitingFor?: string | null;
 }): OrchestrationThreadPendingWork | null {
   return row.pendingWorkKind != null && row.pendingWorkState != null && row.pendingWorkSince != null
     ? {
         kind: row.pendingWorkKind,
         state: row.pendingWorkState,
         since: row.pendingWorkSince,
+        ...(row.pendingWorkWaitingFor != null ? { waitingFor: row.pendingWorkWaitingFor } : {}),
       }
     : null;
 }

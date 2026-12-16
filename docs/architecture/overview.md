@@ -56,5 +56,11 @@ six per provider by default, with a separate authentication recovery throttle. E
 user-message deliveries bypass the global and provider caps, but still acquire the
 thread's exclusive runtime lease and contribute to the active counts. This prevents
 long-running turns in other threads from indefinitely delaying a user send while
-keeping automatic work from adding load when the provider is already busy. Scheduled
-VM-agent prompts and synthetic continuation prompts do not receive this exemption.
+keeping automatic work from adding load when the provider is already busy. Vibe board
+prompts (`vibe:` message ids) are explicit deliveries too: item chats run only while
+their item holds one of its board's concurrency slots, and the rest are one-off board
+work. Scheduled VM-agent prompts and synthetic continuation prompts do
+not receive this exemption. When the cap holds one of those deliveries, the scheduler
+marks its pending obligation (`WAITING_FOR_PROVIDER_CAPACITY_REASON`), the thread shell
+reports `pendingWork.waitingFor: "provider-capacity"`, and the claim that admits it
+clears the mark.

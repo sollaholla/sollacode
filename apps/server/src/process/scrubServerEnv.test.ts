@@ -18,6 +18,7 @@ describe("scrubServerProcessEnv", () => {
       LD_AUDIT: "/tmp/audit.so",
       DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib",
       NODE_OPTIONS: "--require /tmp/inject.js",
+      NODE_COMPILE_CACHE: "/Users/me/.solla-code/caches/node-compile-cache",
       ELECTRON_RUN_AS_NODE: "1",
       APPIMAGE: "/tmp/Solla.AppImage",
     });
@@ -44,6 +45,7 @@ describe("createTerminalSpawnEnv scrubbing", () => {
         LD_AUDIT: "/tmp/audit.so",
         DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib",
         NODE_OPTIONS: "--require /tmp/inject.js",
+        NODE_COMPILE_CACHE: "/Users/me/.solla-code/caches/node-compile-cache",
       },
       {
         SOLLA_API_KEY_ACCOUNT_INSTANCE: "custom-instance",
@@ -64,5 +66,6 @@ describe("createTerminalSpawnEnv scrubbing", () => {
     expect(spawnEnv["LD_AUDIT"]).toBeUndefined();
     expect(spawnEnv["DYLD_INSERT_LIBRARIES"]).toBeUndefined();
     expect(spawnEnv["NODE_OPTIONS"]).toBeUndefined();
+    expect(spawnEnv["NODE_COMPILE_CACHE"]).toBeUndefined();
   });
 });

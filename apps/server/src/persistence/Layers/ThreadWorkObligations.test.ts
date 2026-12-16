@@ -1,4 +1,10 @@
-import { MessageId, ProviderInstanceId, ThreadId, TurnId } from "@t3tools/contracts";
+import {
+  MessageId,
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+  ProviderInstanceId,
+  ThreadId,
+  TurnId,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -19,6 +25,7 @@ import {
   STOPPED_BEFORE_SEND_REASON,
   SYNTHETIC_DISPATCH_ADMITTED_REASON,
   ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../Services/ThreadWorkObligations.ts";
 
 const repositoryLayer = it.layer(
@@ -2459,5 +2466,115 @@ repositoryLayer("ThreadWorkObligationRepository", (it) => {
 
       assert.strictEqual(Option.getOrThrow(yield* Fiber.join(announced)), threadId);
     }),
+  );
+
+  it.effect(
+    "notes a capacity wait on a pending delivery, projects it, and never overwrites another reason",
+    () =>
+      Effect.gen(function* () {
+        const repository = yield* ThreadWorkObligationRepository;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread-work-capacity-wait");
+        yield* insertThread(threadId);
+        const readWaitingFor = Effect.gen(function* () {
+          const rows = yield* sql<{ readonly waitingFor: string | null }>`
+            SELECT pending_work_waiting_for AS "waitingFor"
+            FROM projection_threads
+            WHERE thread_id = ${threadId}
+          `;
+          return rows[0]?.waitingFor ?? null;
+        });
+        const readReason = (obligationId: string) =>
+          repository
+            .getById(obligationId)
+            .pipe(Effect.map((row) => Option.getOrThrow(row).blockedReason));
+        const base = {
+          threadId,
+          providerInstanceId,
+          kind: "active-turn-recovery",
+          state: "pending",
+          attempt: 0,
+          nextAttemptAt: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          createdAt: now,
+          updatedAt: now,
+        } as const;
+
+        yield* repository.insert({
+          ...base,
+          obligationId: "capacity-task",
+          sourceTurnId: TurnId.make("turn-start:vm-task:nightly"),
+          blockedReason: null,
+        });
+        assert.isNull(yield* readWaitingFor);
+
+        assert.isTrue(
+          yield* repository.markProviderCapacityWait({
+            obligationId: "capacity-task",
+            expectedAttempt: 0,
+            waiting: true,
+          }),
+        );
+        assert.strictEqual(
+          yield* readReason("capacity-task"),
+          WAITING_FOR_PROVIDER_CAPACITY_REASON,
+        );
+        assert.strictEqual(yield* readWaitingFor, PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY);
+        // Idempotent: a second note changes nothing and reports so.
+        assert.isFalse(
+          yield* repository.markProviderCapacityWait({
+            obligationId: "capacity-task",
+            expectedAttempt: 0,
+            waiting: true,
+          }),
+        );
+
+        // The note goes when the wait is for something else.
+        assert.isTrue(
+          yield* repository.markProviderCapacityWait({
+            obligationId: "capacity-task",
+            expectedAttempt: 0,
+            waiting: false,
+          }),
+        );
+        assert.isNull(yield* readReason("capacity-task"));
+        assert.isNull(yield* readWaitingFor);
+
+        // The claim that admits the delivery clears the note and the projection.
+        yield* repository.markProviderCapacityWait({
+          obligationId: "capacity-task",
+          expectedAttempt: 0,
+          waiting: true,
+        });
+        const claimed = yield* repository.claim({
+          obligationId: "capacity-task",
+          now: later,
+          leaseExpiresAt: later,
+        });
+        assert.isNull(Option.getOrThrow(claimed).blockedReason);
+        assert.isNull(yield* readWaitingFor);
+
+        // A pending row carrying another reason keeps it.
+        const otherThreadId = ThreadId.make("thread-work-capacity-other-reason");
+        yield* repository.insert({
+          ...base,
+          threadId: otherThreadId,
+          obligationId: "capacity-other-reason",
+          sourceTurnId: TurnId.make("turn-start:vm-task:hourly"),
+          blockedReason: "recovered after scheduler restart",
+        });
+        assert.isFalse(
+          yield* repository.markProviderCapacityWait({
+            obligationId: "capacity-other-reason",
+            expectedAttempt: 0,
+            waiting: true,
+          }),
+        );
+        assert.strictEqual(
+          yield* readReason("capacity-other-reason"),
+          "recovered after scheduler restart",
+        );
+      }),
   );
 });

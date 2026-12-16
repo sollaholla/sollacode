@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Standalone release orchestration needs hard subprocess timeouts.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off - Standalone release orchestration needs hard subprocess timeouts.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -6,6 +6,11 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
+
+import {
+  RELEASE_SCRATCH_OWNER_FILE,
+  WINDOWS_RELEASE_SCRATCH_PREFIX,
+} from "@t3tools/shared/releaseRetentionPolicy";
 
 import { hashPaths } from "./lib/desktop-build-cache.ts";
 import {
@@ -755,6 +760,31 @@ async function verifyExternalWindowsHealth(probe: WindowsSshProbe): Promise<void
   });
 }
 
+/**
+ * Create this run's scratch folder under `release/` and stamp it with the owning process, so
+ * post-install housekeeping can tell a live run from one that was killed before its `finally`.
+ */
+export function createWindowsReleaseScratchDirectory(releaseDirectory: string): string {
+  const directory = NodeFS.mkdtempSync(
+    NodePath.join(releaseDirectory, WINDOWS_RELEASE_SCRATCH_PREFIX),
+  );
+  try {
+    NodeFS.writeFileSync(
+      NodePath.join(directory, RELEASE_SCRATCH_OWNER_FILE),
+      `${JSON.stringify({
+        pid: process.pid,
+        host: NodeOS.hostname(),
+        startedAt: new Date().toISOString(),
+      })}\n`,
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch (error) {
+    NodeFS.rmSync(directory, { force: true, recursive: true });
+    throw error;
+  }
+  return directory;
+}
+
 export async function installWindowsReleaseOverSshIfAvailable(
   context: WindowsReleaseBuildContext,
 ): Promise<boolean> {
@@ -772,9 +802,7 @@ export async function installWindowsReleaseOverSshIfAvailable(
   const workspaceRoot = context.workspaceRoot ?? context.repoRoot;
   const releaseDirectory = NodePath.join(workspaceRoot, "release");
   NodeFS.mkdirSync(releaseDirectory, { recursive: true });
-  const temporaryDirectory = NodeFS.mkdtempSync(
-    NodePath.join(releaseDirectory, ".windows-release-"),
-  );
+  const temporaryDirectory = createWindowsReleaseScratchDirectory(releaseDirectory);
   const remoteDirectory = `t3code-release-${NodeCrypto.randomBytes(6).toString("hex")}`;
   let remoteDirectoryCreated = false;
   try {

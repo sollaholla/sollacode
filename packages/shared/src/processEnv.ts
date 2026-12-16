@@ -2,6 +2,9 @@ const SCRUBBED_SERVER_ENV_KEYS = new Set<string>([
   "LD_PRELOAD",
   "LD_AUDIT",
   "NODE_OPTIONS",
+  // The desktop backend's own V8 bytecode cache. Inherited, every Node a child
+  // runs writes every module it loads there, and Node never evicts entries.
+  "NODE_COMPILE_CACHE",
   "ELECTRON_RUN_AS_NODE",
   "APPIMAGE",
   "APPDIR",
@@ -49,4 +52,13 @@ export function scrubServerProcessEnv(sourceEnv: Readonly<NodeJS.ProcessEnv>): N
     clean[key] = value;
   }
   return clean;
+}
+
+/**
+ * Removes `NODE_COMPILE_CACHE` from the server's own environment so nothing it
+ * spawns inherits it. Node reads the variable once while booting, so the server
+ * keeps its compile cache; call this at the entry point, before any spawn.
+ */
+export function detachNodeCompileCacheFromChildren(env: NodeJS.ProcessEnv): void {
+  delete env.NODE_COMPILE_CACHE;
 }

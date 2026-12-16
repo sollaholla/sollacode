@@ -8,11 +8,11 @@ import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 
 const decodeResolution = Schema.decodeUnknownSync(Schema.fromJsonString(VibeMergeResolution));
 
-it.layer(NodeSqliteClient.layerMemory())("147_VibeMergeResolution", (it) => {
+it.layer(NodeSqliteClient.layerMemory())("148_VibeMergeResolution", (it) => {
   it.effect("backfills every open merge priority, and only those", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 146 });
+      yield* runMigrations({ toMigrationInclusive: 147 });
       const now = "2026-12-16T10:00:00.000Z";
       yield* sql`INSERT INTO vibe_boards (project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
         VALUES ('proj-1','running',1,'A',6,${now},${now})`;
@@ -62,7 +62,7 @@ it.layer(NodeSqliteClient.layerMemory())("147_VibeMergeResolution", (it) => {
           ('r2', 'kicked', 2, 't-1', 'passed', 'A', '[]', 'm-2', ${now}, ${now}, 'bbbb')
       `;
 
-      yield* runMigrations({ toMigrationInclusive: 147 });
+      yield* runMigrations({ toMigrationInclusive: 148 });
       const rows = yield* sql<{ readonly id: string; readonly json: string | null }>`
         SELECT item_id AS id, merge_resolution_json AS json FROM vibe_items ORDER BY item_id
       `;

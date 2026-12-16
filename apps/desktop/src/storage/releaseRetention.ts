@@ -9,7 +9,8 @@ import {
 
 export { DEFAULT_KEEP_RELEASES };
 
-const MIN_AGE_MS = 24 * 60 * 60 * 1_000;
+/** Release outputs younger than this are never removed. */
+export const MIN_AGE_MS = 24 * 60 * 60 * 1_000;
 const RELEASE_NAME = /^Solla-Code-(\d+)\.(\d+)\.(\d+)-(arm64|x64)\.(zip|dmg|exe|AppImage)$/;
 const PLATFORM_RELEASE_DIRS = ["mac", "win", "linux"] as const;
 const PLATFORM_RELEASE_DIR_SET = new Set<string>(PLATFORM_RELEASE_DIRS);
@@ -42,7 +43,7 @@ function pathSegmentCount(value: string): number {
   return value.replaceAll("\\", "/").split("/").filter(Boolean).length;
 }
 
-function isTransientFsRaceError(error: unknown): boolean {
+export function isTransientFsRaceError(error: unknown): boolean {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -137,7 +138,7 @@ export function planReleaseCleanup<T extends ReleaseFile>(
  * Allows ancestor symlinks above `dirPath` (such as macOS `/var` -> `/private/var`), while
  * rejecting symlinks at `dirPath` itself and TOCTOU symlink swaps between `lstat` and `realpath`.
  */
-async function resolveNonSymlinkDirectory(dirPath: string): Promise<string | undefined> {
+export async function resolveNonSymlinkDirectory(dirPath: string): Promise<string | undefined> {
   const resolved = NodePath.resolve(dirPath);
   const stat = await NodeFSP.lstat(resolved).catch((error: unknown) => {
     if (isTransientFsRaceError(error)) return undefined;
@@ -196,23 +197,29 @@ async function isVerifiedSollaReleaseRoot(canonicalReleaseRoot: string): Promise
 }
 
 /**
- * Canonicalize and verify a `release/` root before returning scan targets.
+ * Canonicalize and verify a Solla Code `release/` root.
  * Rejects symlinked `release/` directories, TOCTOU symlink swaps, and unverified roots.
  */
+export async function resolveVerifiedReleaseRoot(releaseRoot: string): Promise<string | undefined> {
+  const trimmed = releaseRoot.trim();
+  if (!trimmed) return undefined;
+  const resolvedRoot = NodePath.resolve(trimmed);
+  if (NodePath.basename(resolvedRoot) !== RELEASE_ROOT_DIR_NAME) return undefined;
+
+  const canonicalReleaseRoot = await resolveNonSymlinkDirectory(resolvedRoot);
+  if (!canonicalReleaseRoot) return undefined;
+
+  return (await isVerifiedSollaReleaseRoot(canonicalReleaseRoot))
+    ? canonicalReleaseRoot
+    : undefined;
+}
+
+/** Scan targets under a verified `release/` root: the root itself plus each platform folder. */
 async function resolveVerifiedReleaseRootScanTargets(
   releaseRoot: string,
 ): Promise<ReadonlyArray<ScanTarget>> {
-  const trimmed = releaseRoot.trim();
-  if (!trimmed) return [];
-  const resolvedRoot = NodePath.resolve(trimmed);
-  if (NodePath.basename(resolvedRoot) !== RELEASE_ROOT_DIR_NAME) return [];
-
-  const canonicalReleaseRoot = await resolveNonSymlinkDirectory(resolvedRoot);
+  const canonicalReleaseRoot = await resolveVerifiedReleaseRoot(releaseRoot);
   if (!canonicalReleaseRoot) return [];
-
-  if (!(await isVerifiedSollaReleaseRoot(canonicalReleaseRoot))) {
-    return [];
-  }
 
   const targets: Array<ScanTarget> = [{ directory: canonicalReleaseRoot, includeChildDirs: false }];
   for (const platformDir of PLATFORM_RELEASE_DIRS) {
@@ -224,7 +231,8 @@ async function resolveVerifiedReleaseRootScanTargets(
   return targets;
 }
 
-function findCandidateReleaseRoot(dirPath: string): string | undefined {
+/** The `release/` folder an artifact directory sits in (itself, `release/<platform>/` or one below). */
+export function findCandidateReleaseRoot(dirPath: string): string | undefined {
   const base = NodePath.basename(dirPath);
   if (base === RELEASE_ROOT_DIR_NAME) return dirPath;
   const parent = NodePath.dirname(dirPath);
@@ -307,8 +315,10 @@ function inodeKey(dev: number, ino: number): string {
   return `${String(dev)}:${String(ino)}`;
 }
 
-async function buildOpenFileMatcher(open: ReadonlySet<string>): Promise<{
+export async function buildOpenFileMatcher(open: ReadonlySet<string>): Promise<{
   readonly isOpen: (filePath: string, dev: number, ino: number) => boolean;
+  /** Whether any reported open path is `directoryPath` itself or lies beneath it. */
+  readonly hasOpenWithin: (directoryPath: string) => boolean;
 }> {
   const canonicalPaths = new Set<string>();
   const openInodes = new Set<string>();
@@ -326,6 +336,12 @@ async function buildOpenFileMatcher(open: ReadonlySet<string>): Promise<{
   return {
     isOpen: (filePath: string, dev: number, ino: number) =>
       canonicalPaths.has(filePath) || openInodes.has(inodeKey(dev, ino)),
+    hasOpenWithin: (directoryPath: string) => {
+      for (const openPath of canonicalPaths) {
+        if (isContainedWithin(openPath, directoryPath)) return true;
+      }
+      return false;
+    },
   };
 }
 

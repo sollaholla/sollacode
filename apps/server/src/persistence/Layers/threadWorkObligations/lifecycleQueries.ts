@@ -8,6 +8,7 @@ import {
   ClaimThreadWorkInput,
   HeartbeatThreadWorkClaimInput,
   MarkExecutingThreadWorkReasonInput,
+  MarkProviderCapacityWaitInput,
   PruneTerminalThreadWorkInput,
   RecoverOrphanedThreadWorkInput,
   STOPPED_BEFORE_SEND_REASON,
@@ -15,6 +16,7 @@ import {
   ThreadWorkObligation,
   TransitionThreadWorkInput,
   TryAdmitSyntheticDispatchInput,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
 } from "../../Services/ThreadWorkObligations.ts";
 import {
   ReturnedId,
@@ -257,6 +259,20 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
         AND state = 'executing'
         AND attempt = ${input.expectedAttempt}
       RETURNING obligation_id AS "obligationId"
+    `,
+  });
+
+  const markProviderCapacityWaitRow = SqlSchema.findOneOption({
+    Request: MarkProviderCapacityWaitInput,
+    Result: ReturnedThreadRef,
+    execute: (input) => sql`
+      UPDATE thread_work_obligations
+      SET blocked_reason = ${input.waiting ? WAITING_FOR_PROVIDER_CAPACITY_REASON : null}
+      WHERE obligation_id = ${input.obligationId}
+        AND state = 'pending'
+        AND attempt = ${input.expectedAttempt}
+        AND blocked_reason IS ${input.waiting ? null : WAITING_FOR_PROVIDER_CAPACITY_REASON}
+      RETURNING obligation_id AS "obligationId", thread_id AS "threadId"
     `,
   });
 
@@ -565,6 +581,7 @@ export function makeThreadWorkLifecycleQueries(sql: SqlClient.SqlClient) {
     heartbeatClaimRow,
     tryAdmitSyntheticDispatchRow,
     markExecutingReasonRow,
+    markProviderCapacityWaitRow,
     settleUndeliveredQueuedDeliveries,
     cancelRowsByThread,
     recoverOrphanedClaimRows,

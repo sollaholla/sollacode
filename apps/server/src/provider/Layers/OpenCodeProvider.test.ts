@@ -112,7 +112,9 @@ beforeEach(() => {
 });
 
 const testLayer = Layer.succeed(OpenCodeRuntime, OpenCodeRuntimeTestDouble).pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), process.cwd())),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-opencode-provider-test-" }),
+  ),
   Layer.provideMerge(NodeServices.layer),
 );
 

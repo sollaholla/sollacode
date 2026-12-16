@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   MessageId,
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -1277,6 +1278,22 @@ describe("describePendingTurnStart", () => {
         providerName: "Codex",
       }),
     ).toBe(expected);
+  });
+
+  it("says a pending send is waiting for a free provider slot", () => {
+    expect(
+      describePendingTurnStart({
+        pendingWork: {
+          ...queued,
+          state: "pending",
+          waitingFor: PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
+        },
+        latestTurnState: "completed",
+        sessionProviderInstanceId: "codex",
+        requestedProviderInstanceId: "codex",
+        providerName: "Codex",
+      }),
+    ).toBe("Waiting for a free Codex slot");
   });
 
   it("names the provider a queued send is starting", () => {
