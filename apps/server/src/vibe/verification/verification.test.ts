@@ -641,6 +641,7 @@ describe("host-worktree verification security and isolation", () => {
     NodeAssert.equal(isSensitiveVerificationEnvKey("GITHUB_TOKEN"), true);
     NodeAssert.equal(isSensitiveVerificationEnvKey("SSH_AUTH_SOCK"), true);
     NodeAssert.equal(isSensitiveVerificationEnvKey("ELECTRON_RUN_AS_NODE"), true);
+    NodeAssert.equal(isSensitiveVerificationEnvKey("NODE_COMPILE_CACHE"), true);
     NodeAssert.equal(isSensitiveVerificationEnvKey("CUSTOM_PASSWORD"), true);
     NodeAssert.equal(isSensitiveVerificationEnvKey("FLUTTER_ROOT"), false);
     NodeAssert.equal(isSensitiveVerificationEnvKey("PUB_CACHE"), false);

@@ -12150,6 +12150,154 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "reclaims shipped checkouts Git no longer lists: clean ones automatically, gone ones by clearing the record, and local work only by confirmed discard",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-unregistered-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      NodeFS.writeFileSync(NodePath.join(repo, ".gitignore"), "node_modules/\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+      const bucket = NodePath.join(worktreesDir, NodePath.basename(repo));
+      NodeFS.mkdirSync(bucket, { recursive: true });
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+
+        // A Done item whose checkout shipped: one commit fast-forwarded onto main.
+        const shipped = (slug: string) =>
+          Effect.gen(function* () {
+            const branch = `vibe/${slug}`;
+            const path = NodePath.join(bucket, `vibe-${slug}`);
+            git(repo, "worktree", "add", "-b", branch, path, "main");
+            NodeFS.writeFileSync(NodePath.join(path, `${slug}.txt`), `${slug}\n`);
+            git(path, "add", "--all");
+            git(path, "commit", "--message", slug);
+            git(repo, "merge", "--ff-only", branch);
+            NodeFS.mkdirSync(NodePath.join(path, "node_modules"), { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(path, "node_modules", "cache.js"), "1\n");
+            const created = yield* boards.createItem({
+              projectId,
+              title: `Shipped ${slug}`,
+              description: "Done",
+            });
+            yield* store.saveItem({
+              ...Option.getOrThrow(yield* store.getItem(created.itemId)),
+              status: "done",
+              workspaceKind: "worktree",
+              baseBranch: "main",
+              repositoryRoot: repo,
+              completedAt: "2026-06-01T12:00:00.000Z",
+              mergedCommit: git(repo, "rev-parse", "main"),
+              worktreePath: path,
+              branch,
+            });
+            return { itemId: created.itemId, branch, path };
+          });
+        // Git forgets a checkout when its admin entry is pruned with its .git file gone.
+        const forget = (path: string) => {
+          NodeFS.rmSync(NodePath.join(path, ".git"));
+          git(repo, "worktree", "prune");
+        };
+
+        const clean = yield* shipped("clean-leftover");
+        forget(clean.path);
+        const dirty = yield* shipped("local-work");
+        forget(dirty.path);
+        NodeFS.writeFileSync(NodePath.join(dirty.path, "notes.txt"), "unsaved notes\n");
+        const gone = yield* shipped("already-gone");
+        NodeFS.rmSync(gone.path, { recursive: true, force: true });
+
+        const inventory = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        const rowFor = (path: string) =>
+          inventory.keptDetails?.find((row) => row.worktreePath === path);
+        assert.strictEqual(rowFor(clean.path)?.removableCleanly, true);
+        assert.strictEqual(rowFor(clean.path)?.reason, null);
+        const dirtyRow = rowFor(dirty.path);
+        assert.strictEqual(dirtyRow?.itemId, dirty.itemId);
+        assert.strictEqual(dirtyRow?.reason, "uncommitted-changes");
+        assert.strictEqual(dirtyRow?.discardable, true);
+        assert.include(dirtyRow?.dirtyFiles ?? [], "notes.txt");
+        assert.include(dirtyRow?.detail ?? "", "differs from the shipped commit");
+        assert.isUndefined(rowFor(gone.path));
+        assert.isFalse((inventory.keptDetails ?? []).some((row) => row.reason === "unregistered"));
+
+        // The background sweep reclaims what is provably disposable on its own.
+        yield* boards.retireDoneWorktrees();
+        assert.isFalse(NodeFS.existsSync(clean.path));
+        assert.strictEqual(git(repo, "branch", "--list", clean.branch), "");
+        assert.strictEqual((yield* getItem(clean.itemId)).worktreePath, null);
+        assert.strictEqual((yield* getItem(gone.itemId)).worktreePath, null);
+        assert.strictEqual(git(repo, "branch", "--list", gone.branch), "");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(dirty.path, "notes.txt"), "utf8"),
+          "unsaved notes\n",
+        );
+        assert.strictEqual((yield* getItem(dirty.itemId)).worktreePath, dirty.path);
+
+        const discarded = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [dirty.itemId],
+          discardTokens: [dirtyRow!.discardToken!],
+        });
+        assert.strictEqual(discarded.removedWorktrees, 1, discarded.notes.join(" | "));
+        assert.isFalse(NodeFS.existsSync(dirty.path));
+        assert.strictEqual(git(repo, "branch", "--list", dirty.branch), "");
+        assert.strictEqual((yield* getItem(dirty.itemId)).worktreePath, null);
+        assert.deepStrictEqual(discarded.keptDetails, []);
+
+        // The whole repository folder under the managed worktrees root was
+        // deleted: the root itself is present, so the checkout is gone too.
+        const bucketGone = yield* shipped("bucket-gone");
+        NodeFS.rmSync(bucket, { recursive: true, force: true });
+        git(repo, "worktree", "prune");
+        const afterBucket = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.deepStrictEqual(afterBucket.keptDetails, []);
+        yield* boards.retireDoneWorktrees();
+        assert.strictEqual((yield* getItem(bucketGone.itemId)).worktreePath, null);
+        assert.strictEqual(git(repo, "branch", "--list", bucketGone.branch), "");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
 });
 
 describe("Vibe review acceptance cutoff across merge conflicts and deploy errors", () => {
@@ -21078,18 +21226,24 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
         const repo = world.workspaceRoot;
         const item = yield* mergingItem(world, "Add a sidebar");
 
-        // Hold the step at the final ancestry check, after its last status check.
+        // Hold the step at the landing's first ancestry check, after it checked
+        // the worktree's status. The already-landed check before it asks its
+        // ancestry questions without reading the status while nothing has landed.
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
+        let checkedStatus = false;
         let paused = false;
-        world.onGitExecute = ({ args }) =>
-          !paused && args[0] === "merge-base" && args[1] === "--is-ancestor"
+        world.onGitExecute = ({ cwd, args }) => {
+          if (args[0] === "status" && NodePath.resolve(cwd) === NodePath.resolve(item.worktreePath))
+            checkedStatus = true;
+          return !paused && checkedStatus && args[0] === "merge-base" && args[1] === "--is-ancestor"
             ? Effect.gen(function* () {
                 paused = true;
                 yield* Deferred.succeed(entered, undefined);
                 yield* Deferred.await(release);
               })
             : Effect.void;
+        };
         const pass = yield* Effect.forkChild(scheduler.drain);
         yield* Deferred.await(entered);
         yield* boards.cancelMerge(item.itemId);
@@ -21115,6 +21269,160 @@ describe("VibeScheduler stuck merges and abandoned deploys", () => {
           status: "landed",
           commit: done.mergedCommit,
         });
+      }),
+    ),
+  );
+
+  /**
+   * Moves main to the item's work outside Vibe's records, like a merge step that
+   * landed and then timed out, failed or was cut off by a restart.
+   */
+  const landUnrecorded = (world: World, worktreePath: string) => {
+    git(worktreePath, "add", "--all");
+    git(worktreePath, "commit", "--allow-empty", "--message", "Item work");
+    const head = git(worktreePath, "rev-parse", "HEAD");
+    git(world.workspaceRoot, "merge", "--ff-only", head);
+    return head;
+  };
+
+  /** Puts a merging item in Needs you the way a timed-out merge step does. */
+  const stopMerge = (itemId: VibeItemId) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const merging = yield* getItem(itemId);
+      assert.strictEqual(merging.status, "merging");
+      yield* store.saveItem({
+        ...merging,
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: "Merging into main did not finish within 12 minutes and was stopped.",
+          at: merging.updatedAt,
+        },
+      });
+    });
+
+  const landedOutcome = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const release = Option.getOrThrow(
+        yield* store.getRelease(item.acceptedReleaseId as VibeReleaseId),
+      );
+      return release.memberOutcomes?.find((member) => member.itemId === item.itemId);
+    });
+
+  it.effect(
+    "Retry on a merge that already landed records it as merged without another audit or merge",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const repo = world.workspaceRoot;
+          const item = yield* mergingItem(world, "Add a status bar");
+          const landed = landUnrecorded(world, item.worktreePath);
+          yield* stopMerge(item.itemId);
+
+          const retried = yield* boards.retryItem(item.itemId, "front");
+          assert.strictEqual(retried.status, "done");
+          assert.isNull(retried.attention);
+          assert.strictEqual(retried.mergedCommit, landed);
+          const notes = yield* noteTexts(item.itemId);
+          assert.isFalse(notes.some((text) => text.startsWith("Retrying")));
+          assert.isTrue(notes.some((text) => text.includes("already landed at")));
+          assert.deepStrictEqual(yield* landedOutcome(item), {
+            itemId: item.itemId,
+            status: "landed",
+            commit: landed,
+          });
+
+          // Nothing is left for the scheduler to merge or audit.
+          yield* scheduler.drain;
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done");
+          assert.isNull(done.releaseThreadId);
+          assert.strictEqual(git(repo, "rev-parse", "main"), landed);
+        }),
+      ),
+  );
+
+  it.effect("a merging item whose merge already landed is recorded as landed", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a breadcrumb");
+        const landed = landUnrecorded(world, item.worktreePath);
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(done.mergedCommit, landed);
+        assert.strictEqual(git(repo, "rev-parse", "main"), landed);
+        // A real landing, not an empty merge that skips deployment.
+        assert.deepStrictEqual(yield* landedOutcome(item), {
+          itemId: item.itemId,
+          status: "landed",
+          commit: landed,
+        });
+        const notes = yield* noteTexts(item.itemId);
+        assert.isTrue(notes.some((text) => text.includes("its merge landed before it stopped")));
+        assert.isFalse(notes.some((text) => text.includes("skipped deployment")));
+      }),
+    ),
+  );
+
+  it.effect("Retry on a stopped merge that never landed still merges it", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        const item = yield* mergingItem(world, "Add a tooltip");
+        const mainBefore = git(repo, "rev-parse", "main");
+        yield* stopMerge(item.itemId);
+
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "merging");
+        assert.strictEqual(git(repo, "rev-parse", "main"), mainBefore);
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.ok(done.mergedCommit);
+        assert.notStrictEqual(done.mergedCommit, mainBefore);
+        assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+        assert.deepStrictEqual(yield* landedOutcome(item), {
+          itemId: item.itemId,
+          status: "landed",
+          commit: done.mergedCommit,
+        });
+      }),
+    ),
+  );
+
+  it.effect("an item branch only fast-forwarded to main still finishes as an empty merge", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const repo = world.workspaceRoot;
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto" });
+        const item = yield* startItem(world, "Already done by its prerequisite");
+        assert.ok(item.worktreePath);
+        // A prerequisite lands on main and the Builder fast-forwards to it,
+        // making no commits of its own, so its branch tip is already on main.
+        git(repo, "commit", "--allow-empty", "--message", "Prerequisite");
+        git(item.worktreePath, "merge", "--ff-only", "main");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(done.mergedCommit, git(repo, "rev-parse", "main"));
+        const notes = yield* noteTexts(item.itemId);
+        assert.isTrue(notes.some((text) => text.includes("skipped deployment")));
+        assert.isFalse(notes.some((text) => text.includes("its merge landed before it stopped")));
       }),
     ),
   );
