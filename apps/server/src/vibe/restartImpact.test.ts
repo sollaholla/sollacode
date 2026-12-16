@@ -256,7 +256,7 @@ it.layer(NodeSqliteClient.layerMemory())("collectRestartImpact entry cap", (it) 
   );
 });
 
-it("writes the install-script file atomically without paths or thread ids", async () => {
+it("writes the install-script file atomically, flagging only leftovers, without paths or thread ids", async () => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-restart-impact-"));
   try {
     await writeRestartImpactFile(dir, at(0), [
@@ -270,6 +270,18 @@ it("writes the install-script file atomically without paths or thread ids", asyn
         label: "Unity (41)",
         pid: 41,
         startedAt: null,
+      },
+      {
+        threadId: "vibe-item:old:r1" as never,
+        role: "Reviewer",
+        projectId: "game" as never,
+        itemId: "old" as never,
+        itemTitle: "Old round",
+        kind: "process",
+        label: "gradle (20)",
+        pid: 20,
+        startedAt: null,
+        leftover: true,
       },
     ]);
     assert.deepStrictEqual(NodeFS.readdirSync(dir), [RESTART_IMPACT_FILE]);
@@ -286,6 +298,15 @@ it("writes the install-script file atomically without paths or thread ids", asyn
             label: "Unity (41)",
             pid: 41,
             startedAt: null,
+          },
+          {
+            role: "Reviewer",
+            itemTitle: "Old round",
+            kind: "process",
+            label: "gradle (20)",
+            pid: 20,
+            startedAt: null,
+            leftover: true,
           },
         ],
       },

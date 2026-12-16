@@ -250,10 +250,26 @@ try {
   if ($broken -notmatch 'unavailable \(unreadable') { throw "Expected unreadable list, got [$broken]" }
   Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('{"version":1,"checkedAt":"' + $fresh + '","entries":[' +
     '{"role":"Builder","itemTitle":"Release\nbuild","kind":"process","label":"Unity (41)","pid":41,"startedAt":"2026-12-14T02:40:00.000Z"},' +
-    '{"role":"Reviewer","itemTitle":"Docs","kind":"background-task","label":"Run tests","startedAt":null}]}')
+    '{"role":"Reviewer","itemTitle":"Docs","kind":"background-task","label":"Run tests","startedAt":null,"leftover":true},' +
+    '{"role":"Advisor","itemTitle":"Docs","kind":"process","label":"adb (22)","startedAt":null,"leftover":"true"},' +
+    '{"role":"Reviewer","itemTitle":"Old round","kind":"process","label":"gradle (20)","pid":20,"startedAt":null,"leftover":true}]}')
   $listed = Write-VibeRestartImpact $impactFile
-  foreach ($expected in @('ends 2 running Vibe job', 'Builder chat of "Release build": detached process Unity (41), since 2026-12-14T02:40:00', 'Reviewer chat of "Docs": background task Run tests')) {
+  # Only the boolean on a process row marks a leftover; the other rows count as running.
+  foreach ($expected in @(
+      'this restart ends 3 running Vibe job(s), plus 1 possibly orphaned detached process(es):',
+      'Builder chat of "Release build": detached process Unity (41), since 2026-12-14T02:40:00',
+      'Reviewer chat of "Docs": background task Run tests',
+      'Advisor chat of "Docs": detached process adb (22)',
+      'Reviewer chat of "Old round": possibly orphaned detached process gradle (20)')) {
     if (-not $listed.Contains($expected)) { throw "Missing [$expected] in [$listed]" }
+  }
+  Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('{"version":1,"checkedAt":"' + $fresh + '","entries":[' +
+    '{"role":"Reviewer","itemTitle":"Old round","kind":"process","label":"gradle (20)","startedAt":null,"leftover":true}]}')
+  $orphans = Write-VibeRestartImpact $impactFile
+  foreach ($expected in @(
+      'no running Vibe jobs, only 1 possibly orphaned detached process(es):',
+      'Reviewer chat of "Old round": possibly orphaned detached process gradle (20)')) {
+    if (-not $orphans.Contains($expected)) { throw "Missing [$expected] in [$orphans]" }
   }
   Set-Content -LiteralPath $impactFile -Encoding UTF8 -Value ('{"version":1,"checkedAt":"' + $fresh + '","entries":[]}')
   if ((Write-VibeRestartImpact $impactFile) -notmatch 'no Vibe background tasks') { throw 'Expected an empty list' }

@@ -253,6 +253,8 @@ export const RESTART_IMPACT_FILE = "vibe-restart-impact.json";
  * Writes the restart-impact list for install scripts, atomically. The file
  * holds the same fields as the deploy summary and stays in the host's own
  * state directory. Scripts must treat it as display data and never act on it.
+ * `leftover: true` marks a possibly orphaned process that install scripts list
+ * but leave out of the running-job count; the key is absent otherwise.
  */
 export async function writeRestartImpactFile(
   stateDir: string,
@@ -271,6 +273,7 @@ export async function writeRestartImpactFile(
       label: entry.label,
       ...(entry.pid === undefined ? {} : { pid: entry.pid }),
       startedAt: entry.startedAt,
+      ...(entry.leftover ? { leftover: true } : {}),
     })),
   });
   await NodeFSP.writeFile(temporary, body, { encoding: "utf8", mode: 0o600 });
