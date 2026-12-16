@@ -26,6 +26,7 @@ import {
   type VibeRefUpdateError,
 } from "./vibeRefTransaction.ts";
 import {
+  findAllSensitiveFilesInFolder,
   findSensitiveFilesInDirectory,
   findSensitiveWorktreePaths,
   reviewWorktreeCaches,
@@ -3068,6 +3069,38 @@ async function removeWorktreeDirectoryPreservingDotGitLast(worktree: string): Pr
   await NodeFSP.rm(worktree, { recursive: true, force: true });
 }
 
+/**
+ * `git worktree prune` has no path filter, so it runs only when no other
+ * prunable registration sits under a missing folder: a disconnected drive
+ * must never lose its checkouts' registrations. `except` names a checkout
+ * whose own folder is known to be gone. Returns whether the prune ran.
+ */
+const pruneWorktreeRegistrationsSafely = (
+  git: VibeGitRunner,
+  root: string,
+  except: string | null = null,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const listed = yield* git.run(root, ["worktree", "list", "--porcelain", "-z"]);
+    if (listed.exitCode !== 0 || listed.stdoutTruncated) return false;
+    const target = except === null ? null : yield* canonicalizeMaybeMissingPath(except);
+    for (const registration of parseWorktreeRegistrations(listed.stdout)) {
+      if (registration.isMain || registration.lockReason !== null || !registration.prunable)
+        continue;
+      if (target !== null && (yield* canonicalizeMaybeMissingPath(registration.path)) === target)
+        continue;
+      const parentPresent = yield* Effect.tryPromise(() =>
+        NodeFSP.stat(NodePath.dirname(registration.path)),
+      ).pipe(
+        Effect.map((info) => info.isDirectory()),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!parentPresent) return false;
+    }
+    yield* git.run(root, ["worktree", "prune"]);
+    return true;
+  }).pipe(Effect.orElseSucceed(() => false));
+
 const removeWorktreeDirectoryShellWithRetries = (
   git: VibeGitRunner,
   input: RemovalGuard & {
@@ -3094,9 +3127,7 @@ const removeWorktreeDirectoryShellWithRetries = (
             return "aborted" as const;
           }
           if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
-            yield* git
-              .run(input.root, ["worktree", "prune"])
-              .pipe(Effect.ignoreCause({ log: false }));
+            yield* pruneWorktreeRegistrationsSafely(git, input.root);
             return "removed" as const;
           }
           const stillRegistered = yield* isVibeWorktreeOfRepository(
@@ -3120,9 +3151,7 @@ const removeWorktreeDirectoryShellWithRetries = (
             removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
           ).pipe(Effect.ignoreCause({ log: false }));
           if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
-            yield* git
-              .run(input.root, ["worktree", "prune"])
-              .pipe(Effect.ignoreCause({ log: false }));
+            yield* pruneWorktreeRegistrationsSafely(git, input.root);
             return "removed" as const;
           }
           return "retry" as const;
@@ -3211,9 +3240,7 @@ const removeUnregisteredCheckout = (
             removeWorktreeDirectoryPreservingDotGitLast(resolvedWorktree),
           ).pipe(Effect.result);
           if (!(yield* pathExistsOnDisk(resolvedWorktree))) {
-            yield* git
-              .run(input.root, ["worktree", "prune"])
-              .pipe(Effect.ignoreCause({ log: false }));
+            yield* pruneWorktreeRegistrationsSafely(git, input.root);
             return { exitCode: 0, stdout: "", stderr: "" };
           }
           const detail =
@@ -3294,37 +3321,30 @@ export const releaseMissingCheckoutBranch = Effect.fn("releaseMissingCheckoutBra
     readonly branch: string;
     readonly baseBranch: string;
   },
-): Effect.fn.Return<{ readonly deleted: boolean; readonly note: string | null }, VibeGitError> {
-  if (!input.branch.startsWith("vibe/")) return { deleted: false, note: null };
-  const keep = (why: string) => ({
+): Effect.fn.Return<
+  { readonly deleted: boolean; readonly note: string | null; readonly retry: boolean },
+  VibeGitError
+> {
+  if (!input.branch.startsWith("vibe/")) return { deleted: false, note: null, retry: false };
+  const keep = (why: string, retry = false) => ({
     deleted: false,
     note: `Kept the branch ${input.branch} because ${why}`,
+    retry,
   });
   const listed = yield* git.run(input.root, ["worktree", "list", "--porcelain", "-z"]);
-  if (listed.exitCode !== 0 || listed.stdoutTruncated) return keep("Git could not list worktrees.");
+  if (listed.exitCode !== 0 || listed.stdoutTruncated) {
+    return keep("Git could not list worktrees.", true);
+  }
   const target = yield* canonicalizeMaybeMissingPath(input.worktree);
   let registered = false;
-  let prunableElsewhere = false;
   for (const registration of parseWorktreeRegistrations(listed.stdout)) {
-    if (registration.isMain || registration.lockReason !== null || !registration.prunable) continue;
-    if ((yield* canonicalizeMaybeMissingPath(registration.path)) === target) {
-      registered = true;
-      continue;
-    }
-    const parentPresent = yield* Effect.tryPromise(() =>
-      NodeFSP.stat(NodePath.dirname(registration.path)),
-    ).pipe(
-      Effect.map((info) => info.isDirectory()),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!parentPresent) prunableElsewhere = true;
+    if ((yield* canonicalizeMaybeMissingPath(registration.path)) === target) registered = true;
   }
-  if (registered) {
-    if (prunableElsewhere) return keep("another checkout's folder is unavailable.");
-    yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+  if (registered && !(yield* pruneWorktreeRegistrationsSafely(git, input.root, input.worktree))) {
+    return keep("another checkout's folder is unavailable.", true);
   }
   const head = yield* localBranchHead(git, input.root, input.branch);
-  if (head === null) return { deleted: false, note: null };
+  if (head === null) return { deleted: false, note: null, retry: false };
   const merged = yield* git.run(input.root, [
     "merge-base",
     "--is-ancestor",
@@ -3332,12 +3352,14 @@ export const releaseMissingCheckoutBranch = Effect.fn("releaseMissingCheckoutBra
     `refs/heads/${input.baseBranch}`,
   ]);
   if (merged.exitCode === 1) return keep(`it has commits that are not on ${input.baseBranch}.`);
-  if (merged.exitCode !== 0) return keep(`Git could not compare it with ${input.baseBranch}.`);
-  return yield* deleteVibeBranchAfterWorktreeRemoval(git, {
+  if (merged.exitCode !== 0)
+    return keep(`Git could not compare it with ${input.baseBranch}.`, true);
+  const result = yield* deleteVibeBranchAfterWorktreeRemoval(git, {
     root: input.root,
     branch: input.branch,
     forceBranchHead: head,
   });
+  return { ...result, retry: false };
 });
 
 /** Revalidate at removal time. Git's normal remove alone silently deletes ignored files. */
@@ -3794,6 +3816,9 @@ const prepareUnregisteredRemnantCleanup = Effect.fn("vibeGit.prepareUnregistered
 const SHIPPED_INDEX_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const SHIPPED_COMPARE_TIMEOUT_MS = 10 * 60_000;
 const SHIPPED_COMPARE_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+const SHIPPED_SENSITIVE_SCAN_MAX_ENTRIES = 500_000;
+const SHIPPED_SENSITIVE_SCAN_MAX_MATCHES = 256;
+const SHIPPED_SIGNATURE_STAT_LIMIT = 4096;
 // The repository's sparse, split-index and monitor settings describe its own
 // checkouts, never this private index. Sparse patterns would hide edits.
 const SHIPPED_COMPARE_CONFIG = [
@@ -3818,6 +3843,7 @@ const shippedIndexCacheDirectory = Effect.gen(function* () {
     await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
     const info = await NodeFSP.lstat(directory);
     // A shared POSIX temp folder: never reuse a directory someone else controls.
+    // Windows has no uid here, but its temp folder is per-user already.
     if (!info.isDirectory() || info.isSymbolicLink()) return null;
     const uid = process.getuid?.();
     if (uid !== undefined && (info.uid !== uid || (info.mode & 0o022) !== 0)) return null;
@@ -3993,12 +4019,22 @@ const compareShippedCheckout = (
       if (unique.length === 0) break;
     }
     const sorted = [...(unique ?? [])].sort();
+    // Names alone miss an edit to a file that already differed, so the
+    // signature also covers each differing path's size, change time and inode.
+    const stamps = yield* Effect.forEach(sorted.slice(0, SHIPPED_SIGNATURE_STAT_LIMIT), (path) =>
+      Effect.tryPromise(() =>
+        NodeFSP.lstat(NodePath.join(input.worktree, path), { bigint: true }),
+      ).pipe(
+        Effect.map((info) => `${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.ino}`),
+        Effect.orElseSucceed(() => "missing"),
+      ),
+    );
     return {
       unique: sorted,
       untracked,
       ignored,
       signature: NodeCrypto.createHash("sha256")
-        .update([...sorted, "\0", ...[...ignored].sort()].join("\0"))
+        .update([...sorted, "\0", ...stamps, "\0", ...[...ignored].sort()].join("\0"))
         .digest("hex"),
       caches,
     };
@@ -4189,13 +4225,69 @@ const prepareUnregisteredShippedCheckout = Effect.fn("vibeGit.prepareUnregistere
       baselines,
       cacheDir,
     });
+    // Walk the whole folder: Git collapses ignored and untracked directories,
+    // so a secret deep inside one never shows up in the comparison's lists.
+    // A walk that cannot finish means nothing is provably disposable.
     const scanSensitive = (comparison: ShippedContentComparison) =>
-      Effect.tryPromise(() =>
-        findSensitiveWorktreePaths(location.real, [
-          ...comparison.untracked.map((path) => `?? ${path}`),
-          ...comparison.ignored.map((path) => `!! ${path}`),
-        ]),
-      ).pipe(Effect.orElseSucceed(() => null));
+      Effect.gen(function* () {
+        const scanFailed = (error: unknown) =>
+          new VibeGitError({
+            operation: "Scan checkout for sensitive files",
+            detail: String(error),
+          });
+        const [listed, walked] = yield* Effect.all([
+          Effect.tryPromise({
+            try: () =>
+              findSensitiveWorktreePaths(location.real, [
+                ...comparison.untracked.map((path) => `?? ${path}`),
+                ...comparison.ignored.map((path) => `!! ${path}`),
+              ]),
+            catch: scanFailed,
+          }),
+          Effect.tryPromise({
+            try: () =>
+              findAllSensitiveFilesInFolder(location.real, {
+                maxEntries: SHIPPED_SENSITIVE_SCAN_MAX_ENTRIES,
+                maxMatches: SHIPPED_SENSITIVE_SCAN_MAX_MATCHES,
+              }),
+            catch: scanFailed,
+          }),
+        ]);
+        if (walked === null) return null;
+        // A sensitive name a kept commit tracks, with no local change at or
+        // around it, holds nothing that is not already in Git.
+        const touched = [...comparison.unique, ...comparison.ignored];
+        const candidates = walked.filter(
+          (path) =>
+            !listed.includes(path) &&
+            !touched.some(
+              (other) =>
+                other === path ||
+                (other.endsWith("/") && path.startsWith(other)) ||
+                (path.endsWith("/") && other.startsWith(path)),
+            ),
+        );
+        const tracked = new Set<string>();
+        if (candidates.length > 0) {
+          for (const commit of baselines) {
+            const listedInTree = yield* git.run(input.root, [
+              "--literal-pathspecs",
+              "ls-tree",
+              "-z",
+              "--name-only",
+              commit,
+              "--",
+              ...candidates.map((path) => path.replace(/\/$/u, "")),
+            ]);
+            if (listedInTree.exitCode !== 0 || listedInTree.stdoutTruncated) return null;
+            for (const path of splitNul(listedInTree.stdout)) tracked.add(path);
+          }
+        }
+        const local = walked.filter(
+          (path) => !candidates.includes(path) || !tracked.has(path.replace(/\/$/u, "")),
+        );
+        return [...new Set([...listed, ...local])];
+      }).pipe(Effect.orElseSucceed(() => null));
     const comparison = yield* compare;
     const sensitive = comparison === null ? null : yield* scanSensitive(comparison);
     const signature = comparison?.signature ?? "unavailable";
@@ -4357,6 +4449,9 @@ const prepareVibeWorktreeCleanupStatus = Effect.fn("vibeGit.prepareVibeWorktreeC
       const remnant = yield* prepareUnregisteredRemnantCleanup(git, input);
       if (remnant?.removableCleanly) return remnant;
       const shipped = yield* prepareUnregisteredShippedCheckout(git, input);
+      // A remnant refused for sensitive files stays refused, whatever the
+      // shipped comparison concludes. The shipped row only adds a discard.
+      if (shipped?.removableCleanly && remnant?.reason === "uncommitted-changes") return remnant;
       if (shipped !== null) return shipped;
       if (remnant !== null) return remnant;
       return {

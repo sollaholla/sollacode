@@ -1894,26 +1894,52 @@ export const make = Effect.gen(function* () {
       catch: () =>
         new VibeInvalidRequestError({ detail: "Could not check durable verification jobs." }),
     });
-  // Only a missing checkout inside a present parent folder counts as gone: an
-  // unmounted drive or an unreadable path never clears a record.
+  // A checkout folder counts as gone only when its parent folder, or the
+  // mounted managed worktrees folder holding it, is present. An unmounted
+  // drive or an unreadable path never clears a record.
   const checkoutFolderGone = (worktree: string) =>
-    Effect.tryPromise(async () => {
-      try {
-        await NodeFSP.lstat(worktree);
-        return false;
-      } catch (error) {
-        if (!isMissingPathError(error)) return false;
-      }
-      return (await NodeFSP.stat(NodePath.dirname(NodePath.resolve(worktree)))).isDirectory();
+    Effect.gen(function* () {
+      const managedRoots = yield* loadExistingManagedWorktreesDirs;
+      return yield* Effect.tryPromise(async () => {
+        try {
+          await NodeFSP.lstat(worktree);
+          return false;
+        } catch (error) {
+          if (!isMissingPathError(error)) return false;
+        }
+        const isDirectory = (path: string) =>
+          NodeFSP.stat(path).then(
+            (info) => info.isDirectory(),
+            () => false,
+          );
+        const resolved = NodePath.resolve(worktree);
+        if (await isDirectory(NodePath.dirname(resolved))) return true;
+        const key = normalizeWorktreePathKey(resolved, hostPlatform);
+        const holder = managedRoots.find((dir) =>
+          key.startsWith(`${normalizeWorktreePathKey(dir, hostPlatform)}/`),
+        );
+        return holder !== undefined && (await isDirectory(holder));
+      });
     }).pipe(
       Effect.timeout(Duration.millis(VIBE_BOARDS_FS_TIMEOUT_MS)),
       Effect.orElseSucceed(() => false),
     );
+  // The sweep clears these records; see `forgetMissingCheckout`.
+  const clearsMissingCheckout = (item: CleanupCandidate) =>
+    "status" in item &&
+    item.status === "done" &&
+    item.workspaceKind === "worktree" &&
+    !item.keepWorktree &&
+    item.branch?.startsWith("vibe/") === true &&
+    !!item.repositoryRoot &&
+    !!item.baseBranch &&
+    !!item.worktreePath;
 
   /**
    * Clears a Done item's record of a checkout folder that is already gone,
-   * drops Git's registration for it, and deletes the item's branch when the
-   * target contains it.
+   * after dropping Git's registration for it and deleting the item's branch
+   * when the target contains it. A branch release that has to wait keeps the
+   * record, so the next pass retries it.
    */
   const forgetMissingCheckout = (
     item: VibeItemRecord,
@@ -1925,28 +1951,50 @@ export const make = Effect.gen(function* () {
     },
   ) =>
     Effect.gen(function* () {
+      const keptRecord = (note: string) => ({
+        worktreeRemoved: false,
+        branchDeleted: false,
+        notes: [note],
+      });
+      const stillForgettable = Effect.gen(function* () {
+        const latest = yield* store.getItem(item.itemId);
+        if (
+          Option.isNone(latest) ||
+          latest.value.status !== "done" ||
+          latest.value.worktreePath !== checkout.worktree ||
+          latest.value.keepWorktree ||
+          !(yield* checkoutFolderGone(checkout.worktree))
+        )
+          return null;
+        // A deployment still reads the item's checkout record.
+        const [holds, ownership] = yield* Effect.all([
+          store.listDeployHolds(item.projectId),
+          loadWorktreeOwnershipState,
+        ]);
+        if (
+          ownership.deploying.has(item.itemId) ||
+          holds.some((hold) => hold.itemId === item.itemId)
+        )
+          return null;
+        return latest.value;
+      });
+      const changedNote =
+        "Kept the record of a missing worktree because the item changed or a deployment holds it.";
+      if ((yield* withLock(stillForgettable).pipe(Effect.orElseSucceed(() => null))) === null) {
+        return keptRecord(changedNote);
+      }
+      const branch = yield* releaseMissingCheckoutBranch(git, checkout).pipe(
+        Effect.orElseSucceed(() => ({
+          deleted: false,
+          note: `Kept the branch ${checkout.branch} because Git could not be read.`,
+          retry: true,
+        })),
+      );
+      if (branch.retry) return keptRecord(branch.note ?? changedNote);
       const cleared = yield* withLock(
         Effect.gen(function* () {
-          const latest = yield* store.getItem(item.itemId);
-          if (
-            Option.isNone(latest) ||
-            latest.value.status !== "done" ||
-            latest.value.worktreePath !== checkout.worktree ||
-            latest.value.keepWorktree ||
-            !(yield* checkoutFolderGone(checkout.worktree))
-          )
-            return false;
-          // A deployment still reads the item's checkout record.
-          const [holds, ownership] = yield* Effect.all([
-            store.listDeployHolds(item.projectId),
-            loadWorktreeOwnershipState,
-          ]);
-          if (
-            ownership.deploying.has(item.itemId) ||
-            holds.some((hold) => hold.itemId === item.itemId)
-          )
-            return false;
-          const done = latest.value;
+          const done = yield* stillForgettable;
+          if (done === null) return false;
           const updatedAt = yield* nowIso;
           yield* store.withTransaction(
             Effect.gen(function* () {
@@ -1964,27 +2012,13 @@ export const make = Effect.gen(function* () {
           return true;
         }),
       ).pipe(Effect.orElseSucceed(() => false));
-      if (!cleared) {
-        return {
-          worktreeRemoved: false,
-          branchDeleted: false,
-          notes: [
-            "Kept the record of a missing worktree because the item changed or a deployment holds it.",
-          ],
-        };
-      }
+      if (!cleared) return keptRecord(changedNote);
       if (item.workerThreadId) yield* clearThreadWorktreePath(item.workerThreadId);
       if (Option.isSome(serverConfig) && serverConfig.value.stateDir) {
         yield* Effect.tryPromise(() =>
           NodeFSP.unlink(journalPath(serverConfig.value.stateDir, item.itemId, checkout.worktree)),
         ).pipe(Effect.ignoreCause({ log: false }));
       }
-      const branch = yield* releaseMissingCheckoutBranch(git, checkout).pipe(
-        Effect.orElseSucceed(() => ({
-          deleted: false,
-          note: `Kept the branch ${checkout.branch} because Git could not be read.`,
-        })),
-      );
       return {
         worktreeRemoved: true,
         branchDeleted: branch.deleted,
@@ -2031,9 +2065,7 @@ export const make = Effect.gen(function* () {
         options?.clearItemRecord &&
         !options.discardTokens &&
         "status" in item &&
-        item.status === "done" &&
-        item.workspaceKind === "worktree" &&
-        branch.startsWith("vibe/") &&
+        clearsMissingCheckout(item) &&
         (yield* checkoutFolderGone(worktree))
       ) {
         return yield* forgetMissingCheckout(item, { root, worktree, branch, baseBranch });
@@ -8190,6 +8222,10 @@ export const make = Effect.gen(function* () {
           )
             return null;
           const deleted = "checkoutId" in item;
+          // The sweep clears a Done item's record once its folder is gone;
+          // until then there is nothing on disk to show or act on.
+          if (clearsMissingCheckout(item) && (yield* checkoutFolderGone(item.worktreePath)))
+            return null;
           const isManaged = isManagedCheckout(item, managedDirsForCleanup);
           const policy = autoCleanupPolicy(item, isManaged);
           const inspectPolicy = item.keepWorktree
@@ -8218,9 +8254,6 @@ export const make = Effect.gen(function* () {
                   : {}),
               }).pipe(Effect.orElseSucceed(() => null))
             : null;
-          // The sweep clears a Done item's record once its folder is gone;
-          // until then there is nothing on disk to show or act on.
-          if (!deleted && inspection?.checkoutMissing) return null;
           const ownerVerified =
             isManaged &&
             !!item.branch &&

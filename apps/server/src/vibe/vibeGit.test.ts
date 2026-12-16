@@ -3900,9 +3900,9 @@ describe("unregistered shipped checkouts", () => {
       expect(kept.worktreeRemoved).toBe(false);
       expect(read(worktree, "notes.txt")).toBe("untracked work\n");
 
-      // A stale confirmation never discards a checkout that changed since.
+      // A stale confirmation never discards a checkout that changed since,
+      // even when only the content of an already listed file changed.
       write(worktree, "notes.txt", "more untracked work\n");
-      write(worktree, "second.txt", "new\n");
       const stale = yield* forceRemoveVibeWorktreeDetailed(runner, {
         ...input,
         discardTokens: new Set([token!]),
@@ -3937,6 +3937,69 @@ describe("unregistered shipped checkouts", () => {
       expect(inspected.discard?.token).toBeTruthy();
       expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
       expect(read(worktree, ".env")).toBe("API_TOKEN=keep-me\n");
+    }),
+  );
+
+  for (const dotGit of ["keep", "remove"] as const) {
+    it.effect(`keeps a secret deep inside an ignored folder (.git ${dotGit})`, () =>
+      Effect.gen(function* () {
+        initRepo();
+        write(repo, ".git/info/exclude", "local/\n");
+        const { worktree, input } = shipItem(`deep-secret-${dotGit}`);
+        forget(worktree, dotGit);
+        NodeFS.mkdirSync(NodePath.join(worktree, "local", "a", "b"), { recursive: true });
+        write(worktree, "local/a/b/.env", "API_TOKEN=keep-me\n");
+
+        const inspected = yield* inspect(input);
+        expect(inspected.removableCleanly).toBe(false);
+        expect(inspected.detail).toContain("Sensitive local files");
+        expect(inspected.dirtyFiles).toContain("local/a/b/.env");
+        const token = inspected.discard?.token;
+        expect(token).toBeTruthy();
+        expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+        expect(read(worktree, "local/a/b/.env")).toBe("API_TOKEN=keep-me\n");
+
+        // Explicit confirmation still removes it.
+        const discarded = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          ...input,
+          discardTokens: new Set([token!]),
+        });
+        expect(discarded.worktreeRemoved).toBe(true);
+        expect(NodeFS.existsSync(worktree)).toBe(false);
+      }),
+    );
+  }
+
+  it.effect("treats an unchanged sensitive file the shipped commit tracks as nothing local", () =>
+    Effect.gen(function* () {
+      initRepo();
+      NodeFS.mkdirSync(NodePath.join(repo, "deploy", "keys"), { recursive: true });
+      write(repo, "deploy/keys/service.pem", "public test fixture\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "tracked fixture");
+      const { worktree, input } = shipItem("tracked-fixture");
+      forget(worktree, "remove");
+      expect((yield* inspect(input)).removableCleanly).toBe(true);
+      expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(true);
+      expect(NodeFS.existsSync(worktree)).toBe(false);
+    }),
+  );
+
+  it.effect("never prunes registrations of checkouts on a disconnected drive", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("prune-guard");
+      forget(worktree, "remove");
+      const elsewhere = addWorktree({ cwd: repo, baseBranch: "main", branch: "vibe/on-drive" });
+      const drive = NodePath.join(scratch, "drive");
+      NodeFS.mkdirSync(drive);
+      git(repo, "worktree", "move", elsewhere, NodePath.join(drive, "vibe-on-drive"));
+      NodeFS.rmSync(drive, { recursive: true, force: true });
+
+      const result = yield* cleanUpVibeItemDetailed(runner, input);
+      expect(result.worktreeRemoved).toBe(true);
+      expect(NodeFS.existsSync(worktree)).toBe(false);
+      expect(git(repo, "worktree", "list", "--porcelain")).toContain("vibe-on-drive");
     }),
   );
 
@@ -4041,13 +4104,14 @@ describe("unregistered shipped checkouts", () => {
       NodeFS.rmSync(drive, { recursive: true, force: true });
       const deferred = yield* releaseMissingCheckoutBranch(runner, input);
       expect(deferred.deleted).toBe(false);
+      expect(deferred.retry).toBe(true);
       expect(deferred.note).toContain("unavailable");
       expect(git(repo, "worktree", "list", "--porcelain")).toContain("vibe-elsewhere");
 
       // The drive is back (its checkout was deleted meanwhile): pruning is safe again.
       NodeFS.mkdirSync(drive);
       const released = yield* releaseMissingCheckoutBranch(runner, input);
-      expect(released).toEqual({ deleted: true, note: null });
+      expect(released).toEqual({ deleted: true, note: null, retry: false });
       expect(git(repo, "branch", "--list", branch)).toBe("");
       expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree);
     }),

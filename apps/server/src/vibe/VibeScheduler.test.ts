@@ -12236,6 +12236,17 @@ describe("VibeBoards", () => {
         assert.strictEqual(git(repo, "branch", "--list", dirty.branch), "");
         assert.strictEqual((yield* getItem(dirty.itemId)).worktreePath, null);
         assert.deepStrictEqual(discarded.keptDetails, []);
+
+        // The whole repository folder under the managed worktrees root was
+        // deleted: the root itself is present, so the checkout is gone too.
+        const bucketGone = yield* shipped("bucket-gone");
+        NodeFS.rmSync(bucket, { recursive: true, force: true });
+        git(repo, "worktree", "prune");
+        const afterBucket = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.deepStrictEqual(afterBucket.keptDetails, []);
+        yield* boards.retireDoneWorktrees();
+        assert.strictEqual((yield* getItem(bucketGone.itemId)).worktreePath, null);
+        assert.strictEqual(git(repo, "branch", "--list", bucketGone.branch), "");
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
