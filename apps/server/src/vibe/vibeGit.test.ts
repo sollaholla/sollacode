@@ -43,6 +43,7 @@ import {
   parseWorktreeRegistrations,
   pruneStaleVibeWorktreeRegistrations,
   prepareVibeMergeInWorktree,
+  releaseMissingCheckoutBranch,
   prepareVibeReviewWorktree,
   removeVibeReviewWorktree,
   restoreMissingVibeWorktree,
@@ -3769,6 +3770,287 @@ describe("isReleasePrepOnlyCheckout", () => {
       expect(yield* check(worktree, "tree-v1:not-a-fingerprint")).toBe(false);
       expect(yield* check(worktree, reviewed, null)).toBe(false);
       expect(yield* check(worktree, reviewed, reviewed)).toBe(false);
+    }),
+  );
+});
+
+describe("unregistered shipped checkouts", () => {
+  // A finished item's checkout: its branch carries one commit, fast-forwarded
+  // onto main (how a Vibe release lands), and then main moves on.
+  const shipItem = (name: string) => {
+    write(repo, ".gitignore", "node_modules/\n.env\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "ignore caches");
+    const branch = `vibe/${name}`;
+    const worktree = addWorktree({ cwd: repo, baseBranch: "main", branch });
+    write(worktree, "feature.txt", `${name}\n`);
+    git(worktree, "add", "--all");
+    git(worktree, "commit", "--message", name);
+    git(repo, "merge", "--ff-only", branch);
+    const shippedCommit = git(repo, "rev-parse", "main");
+    write(repo, "after.txt", "main moved on\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "later work on main");
+    // Build caches that Git ignores never count as local work.
+    NodeFS.mkdirSync(NodePath.join(worktree, "node_modules", "pkg"), { recursive: true });
+    write(worktree, "node_modules/pkg/index.js", "module.exports = 1;\n");
+    const input = {
+      root: repo,
+      worktree,
+      branch,
+      baseBranch: "main",
+      shippedCommit,
+      allowFinishedDirty: true,
+      stillInactive: Effect.succeed(true),
+      ownerId: `owner-${name}`,
+      retryDelaysMs: [] as ReadonlyArray<number>,
+    };
+    return { branch, worktree, shippedCommit, input };
+  };
+  // Git forgets the checkout: the admin entry goes, and optionally the .git file.
+  const adminDir = (worktree: string) =>
+    NodePath.join(repo, ".git", "worktrees", NodePath.basename(worktree));
+  const forget = (worktree: string, dotGit: "keep" | "remove" | "stale") => {
+    NodeFS.rmSync(adminDir(worktree), { recursive: true, force: true });
+    if (dotGit === "remove") NodeFS.rmSync(NodePath.join(worktree, ".git"));
+    if (dotGit === "stale") {
+      write(
+        worktree,
+        ".git",
+        `gitdir: ${NodePath.join(scratch, "moved", ".git", "worktrees", "x")}\n`,
+      );
+    }
+  };
+  const inspect = (input: ReturnType<typeof shipItem>["input"]) =>
+    inspectVibeWorktreeCleanupStatus(runner, { ...input, requireMergedAncestor: true });
+
+  for (const dotGit of ["keep", "remove", "stale"] as const) {
+    it.effect(`removes a clean checkout Git no longer lists (.git ${dotGit})`, () =>
+      Effect.gen(function* () {
+        initRepo();
+        const { branch, worktree, input } = shipItem(`clean-${dotGit}`);
+        forget(worktree, dotGit);
+        expect(yield* isVibeWorktreeOfRepository(runner, repo, worktree)).toBe(false);
+        // The comparison never touches the repository's own index or staging.
+        write(repo, "app.txt", "staged change\n");
+        git(repo, "add", "app.txt");
+        const indexBefore = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
+        const statusBefore = git(repo, "status", "--porcelain=v1");
+
+        const inspected = yield* inspect(input);
+        expect(inspected.reason).toBeNull();
+        expect(inspected.removableCleanly).toBe(true);
+        expect(NodeFS.readFileSync(NodePath.join(repo, ".git", "index"))).toEqual(indexBefore);
+
+        const result = yield* cleanUpVibeItemDetailed(runner, input);
+        expect(result).toEqual({ worktreeRemoved: true, branchDeleted: true, notes: [] });
+        expect(NodeFS.existsSync(worktree)).toBe(false);
+        expect(git(repo, "branch", "--list", branch)).toBe("");
+        expect(NodeFS.readFileSync(NodePath.join(repo, ".git", "index"))).toEqual(indexBefore);
+        expect(git(repo, "status", "--porcelain=v1")).toBe(statusBefore);
+        expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree);
+      }),
+    );
+  }
+
+  it.effect("removes the folder but keeps a branch that gained commits after shipping", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { branch, worktree, input } = shipItem("later-commit");
+      write(worktree, "feature.txt", "follow-up\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "follow-up after release");
+      const tip = git(worktree, "rev-parse", "HEAD");
+      forget(worktree, "remove");
+
+      // The folder matches the branch tip, which stays in Git.
+      expect((yield* inspect(input)).removableCleanly).toBe(true);
+      const result = yield* cleanUpVibeItemDetailed(runner, input);
+      expect(result.worktreeRemoved).toBe(true);
+      expect(result.branchDeleted).toBe(false);
+      expect(result.notes.join(" ")).toContain("not on the target branch");
+      expect(NodeFS.existsSync(worktree)).toBe(false);
+      expect(git(repo, "rev-parse", branch)).toBe(tip);
+    }),
+  );
+
+  it.effect("offers a confirmed discard for local differences instead of deleting them", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { branch, worktree, input } = shipItem("dirty");
+      forget(worktree, "remove");
+      write(worktree, "feature.txt", "edited after shipping\n");
+      write(worktree, "notes.txt", "untracked work\n");
+      NodeFS.rmSync(NodePath.join(worktree, "app.txt"));
+
+      const inspected = yield* inspect(input);
+      expect(inspected.removableCleanly).toBe(false);
+      expect(inspected.reason).toBe("uncommitted-changes");
+      // A deleted tracked file loses nothing: only the edit and the new file count.
+      expect(inspected.detail).toContain("2 files or folders differ from the shipped commit");
+      expect(inspected.dirtyFiles).toEqual(
+        expect.arrayContaining(["feature.txt", "notes.txt", "Ignored · node_modules/"]),
+      );
+      expect(inspected.dirtyFileCount).toBe(3);
+      expect(inspected.ignoredFileCount).toBe(1);
+      const token = inspected.discard?.token;
+      expect(token).toBeTruthy();
+
+      const kept = yield* cleanUpVibeItemDetailed(runner, input);
+      expect(kept.worktreeRemoved).toBe(false);
+      expect(read(worktree, "notes.txt")).toBe("untracked work\n");
+
+      // A stale confirmation never discards a checkout that changed since.
+      write(worktree, "notes.txt", "more untracked work\n");
+      write(worktree, "second.txt", "new\n");
+      const stale = yield* forceRemoveVibeWorktreeDetailed(runner, {
+        ...input,
+        discardTokens: new Set([token!]),
+      });
+      expect(stale.worktreeRemoved).toBe(false);
+      expect(NodeFS.existsSync(worktree)).toBe(true);
+
+      const refreshed = yield* inspect(input);
+      expect(refreshed.discard?.token).not.toBe(token);
+      const discarded = yield* forceRemoveVibeWorktreeDetailed(runner, {
+        ...input,
+        discardTokens: new Set([refreshed.discard!.token]),
+      });
+      expect(discarded).toEqual({ worktreeRemoved: true, branchDeleted: true, notes: [] });
+      expect(NodeFS.existsSync(worktree)).toBe(false);
+      expect(git(repo, "branch", "--list", branch)).toBe("");
+    }),
+  );
+
+  it.effect("preserves sensitive files from automatic cleanup", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("secret");
+      forget(worktree, "stale");
+      write(worktree, ".env", "API_TOKEN=keep-me\n");
+
+      const inspected = yield* inspect(input);
+      expect(inspected.removableCleanly).toBe(false);
+      expect(inspected.reason).toBe("uncommitted-changes");
+      expect(inspected.detail).toContain("Sensitive local files");
+      expect(inspected.dirtyFiles?.[0]).toBe(".env");
+      expect(inspected.discard?.token).toBeTruthy();
+      expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+      expect(read(worktree, ".env")).toBe("API_TOKEN=keep-me\n");
+    }),
+  );
+
+  it.effect("defers removal when a file changes between inspection and removal", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("racing-edit");
+      forget(worktree, "remove");
+      let checks = 0;
+      const result = yield* cleanUpVibeItemDetailed(runner, {
+        ...input,
+        // The second check runs under the removal lock, just before the recheck.
+        stillInactive: Effect.sync(() => {
+          checks += 1;
+          if (checks === 2) write(worktree, "feature.txt", "edited during cleanup\n");
+          return true;
+        }),
+      });
+      expect(result.worktreeRemoved).toBe(false);
+      expect(read(worktree, "feature.txt")).toBe("edited during cleanup\n");
+    }),
+  );
+
+  it.effect("never touches a folder that holds another repository", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("foreign");
+      forget(worktree, "remove");
+      // A nested clone at the same path: its own .git directory.
+      git(worktree, "init", "--initial-branch=main");
+      const nested = yield* inspect(input);
+      expect(nested.reason).toBe("unregistered");
+      expect(nested.detail).toContain("different Git repository");
+      expect(nested.discard).toBeUndefined();
+      expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+      const discard = yield* forceRemoveVibeWorktreeDetailed(runner, {
+        ...input,
+        discardTokens: new Set(["anything"]),
+      });
+      expect(discard.worktreeRemoved).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(worktree, "feature.txt"))).toBe(true);
+
+      // A linked checkout of a different, live repository.
+      NodeFS.rmSync(NodePath.join(worktree, ".git"), { recursive: true, force: true });
+      const other = NodePath.join(scratch, "other");
+      NodeFS.mkdirSync(other);
+      git(other, "init", "--initial-branch=main");
+      git(other, "commit", "--allow-empty", "--message", "other");
+      const otherCheckout = NodePath.join(scratch, "other-checkout");
+      git(other, "worktree", "add", "--detach", otherCheckout);
+      NodeFS.copyFileSync(NodePath.join(otherCheckout, ".git"), NodePath.join(worktree, ".git"));
+      const linked = yield* inspect(input);
+      expect(linked.reason).toBe("unregistered");
+      expect(linked.detail).toContain("different Git repository");
+      expect((yield* cleanUpVibeItemDetailed(runner, input)).worktreeRemoved).toBe(false);
+      expect(NodeFS.existsSync(worktree)).toBe(true);
+    }),
+  );
+
+  it.effect("needs a shipped commit to prove anything", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("unshipped");
+      forget(worktree, "remove");
+      const { shippedCommit: _shipped, ...withoutShipped } = input;
+      const inspected = yield* inspect({ ...withoutShipped, shippedCommit: null });
+      expect(inspected.reason).toBe("unregistered");
+      expect(inspected.removableCleanly).toBe(false);
+      expect(
+        (yield* cleanUpVibeItemDetailed(runner, { ...input, shippedCommit: null })).worktreeRemoved,
+      ).toBe(false);
+      expect(NodeFS.existsSync(worktree)).toBe(true);
+    }),
+  );
+
+  it.effect("reports a missing checkout folder only when its parent folder is present", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { worktree, input } = shipItem("gone");
+      NodeFS.rmSync(worktree, { recursive: true, force: true });
+      const gone = yield* inspect(input);
+      expect(gone.checkoutMissing).toBe(true);
+      const unmounted = yield* inspect({
+        ...input,
+        worktree: NodePath.join(scratch, "unmounted-drive", "repo", "vibe-gone"),
+      });
+      expect(unmounted.checkoutMissing).toBeUndefined();
+      expect(unmounted.detail).toContain("unavailable");
+    }),
+  );
+
+  it.effect("settles a missing checkout's registration and merged branch", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const { branch, worktree, input } = shipItem("vanished");
+      NodeFS.rmSync(worktree, { recursive: true, force: true });
+      // Another checkout's folder sits on a disconnected drive: no prune yet.
+      const elsewhere = addWorktree({ cwd: repo, baseBranch: "main", branch: "vibe/elsewhere" });
+      const drive = NodePath.join(scratch, "drive");
+      NodeFS.mkdirSync(drive);
+      const onDrive = NodePath.join(drive, "vibe-elsewhere");
+      git(repo, "worktree", "move", elsewhere, onDrive);
+      NodeFS.rmSync(drive, { recursive: true, force: true });
+      const deferred = yield* releaseMissingCheckoutBranch(runner, input);
+      expect(deferred.deleted).toBe(false);
+      expect(deferred.note).toContain("unavailable");
+      expect(git(repo, "worktree", "list", "--porcelain")).toContain("vibe-elsewhere");
+
+      // The drive is back (its checkout was deleted meanwhile): pruning is safe again.
+      NodeFS.mkdirSync(drive);
+      const released = yield* releaseMissingCheckoutBranch(runner, input);
+      expect(released).toEqual({ deleted: true, note: null });
+      expect(git(repo, "branch", "--list", branch)).toBe("");
+      expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(worktree);
     }),
   );
 });
