@@ -196,6 +196,7 @@ import {
   isVibeWorktreeOfRepository,
   isValidVibeBranchName,
   landVibeItem,
+  listVibeLandedChangedPaths,
   prepareVibeMergeInWorktree,
   prepareVibeReviewWorktree,
   pathExistsOnDisk,
@@ -206,6 +207,7 @@ import {
   vibeReviewWorktreePath,
   workspaceFingerprint,
 } from "./vibeGit.ts";
+import { classifyVibeLandedChanges, type VibeLandedChanges } from "./vibeReleaseVersion.ts";
 import {
   formatGitFailureDetail,
   markdownCodeBlock,
@@ -5968,9 +5970,25 @@ export const make = Effect.gen(function* () {
         Effect.map((latest) => Option.isSome(latest) && latest.value.status === "merging"),
         Effect.orElseSucceed(() => false),
       );
-      const finalizeLanded = (commit: string, options?: { readonly noChanges?: boolean }) =>
+      const finalizeLanded = (
+        commit: string,
+        options?: { readonly noChanges?: boolean; readonly previousCommit?: string | undefined },
+      ) =>
         Effect.gen(function* () {
           const noChanges = options?.noChanges === true;
+          // Read what landed before taking the lock; without a known base (a
+          // merge found already landed) the release is versioned as a build change.
+          const previousCommit = options?.previousCommit;
+          const changes: VibeLandedChanges =
+            noChanges || previousCommit === undefined
+              ? "unknown"
+              : classifyVibeLandedChanges(
+                  yield* listVibeLandedChangedPaths(boards.git, {
+                    root: repositoryRoot,
+                    from: previousCommit,
+                    to: commit,
+                  }).pipe(Effect.orElseSucceed(() => null)),
+                );
           const legacyScope = yield* boards.releaseLegacyScope(board, context);
           const saved = yield* boards
             .withLock(
@@ -5997,7 +6015,7 @@ export const make = Effect.gen(function* () {
                   if (latest.status !== "merging" && !landedAfterStop) return null;
                   const recorded = yield* boards.recordLandedItem(
                     latest,
-                    { targetBranch, commit, noChanges },
+                    { targetBranch, commit, noChanges, changes },
                     yield* nowIso,
                     legacyScope,
                   );
@@ -6030,7 +6048,13 @@ export const make = Effect.gen(function* () {
             item,
             noChanges
               ? `Already up to date with ${targetBranch} at ${commit.slice(0, 10)}; marked complete and skipped deployment.`
-              : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
+              : `Merged into ${targetBranch} at ${commit.slice(0, 10)}${
+                  saved?.done.releaseVersion
+                    ? ` (${saved.done.releaseVersion})`
+                    : saved?.releaseVersionSkip === "no-build-changes"
+                      ? " (no version: it changed no build files)"
+                      : ""
+                }.`,
           );
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
@@ -6130,7 +6154,10 @@ export const make = Effect.gen(function* () {
         const result = landed.success;
         switch (result.kind) {
           case "landed":
-            return yield* finalizeLanded(result.commit, { noChanges: result.noChanges === true });
+            return yield* finalizeLanded(result.commit, {
+              noChanges: result.noChanges === true,
+              previousCommit: result.previousCommit,
+            });
           case "conflict": {
             yield* routeMergeConflictToBuilder(
               item,
@@ -6322,6 +6349,7 @@ export const make = Effect.gen(function* () {
         if (landed.success.kind === "landed") {
           return yield* finalizeLanded(landed.success.commit, {
             noChanges: landed.success.noChanges === true,
+            previousCommit: landed.success.previousCommit,
           });
         }
         yield* needsYou(
@@ -6417,6 +6445,7 @@ export const make = Effect.gen(function* () {
                   if (fastPathNote) yield* note(item, fastPathNote);
                   return yield* finalizeLanded(fastLanded.success.commit, {
                     noChanges: fastLanded.success.noChanges === true,
+                    previousCommit: fastLanded.success.previousCommit,
                   });
                 }
                 if (fastLanded.success.kind === "blocked") {

@@ -108,6 +108,7 @@ import {
   type VibeReleaseHistoryInput,
   type VibeReleaseHistoryPage,
   type VibeReleaseMemberOutcome,
+  type VibeReleaseVersionSkip,
   type VibeReviewerEditRef,
   type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
@@ -359,6 +360,8 @@ import {
 import {
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
+  VIBE_FIRST_RELEASE_VERSION,
+  type VibeLandedChanges,
 } from "./vibeReleaseVersion.ts";
 
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
@@ -692,22 +695,32 @@ export interface VibeBoardsShape {
   readonly inspectReviewerEdit: (
     input: VibeReviewerEditRef,
   ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
+  /**
+   * Settles `item`'s membership in its open releases. A landed member gives a
+   * release without a version the next one in its scope, unless `changes` says
+   * the landing touched no build files: then the release records that skip.
+   * Unknown changes are versioned. Runs under the caller's lock and transaction,
+   * so two landings never read the same latest version.
+   */
   readonly recordReleaseMember: (
     item: VibeItemRecord,
     outcome: VibeReleaseMemberOutcome,
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
+    changes?: VibeLandedChanges,
   ) => Effect.Effect<
     {
       readonly autoDeployQueued: boolean;
       readonly releaseVersion: VibeItemRecord["releaseVersion"];
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
     },
     ProjectionRepositoryError
   >;
   /**
    * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
    * deploy holds cleared and its release member outcome (`cancelled` for an
-   * empty merge). Runs inside the caller's transaction.
+   * empty merge). `changes` classifies what the landing changed (default
+   * `unknown`). Runs inside the caller's transaction.
    */
   readonly recordLandedItem: (
     item: VibeItemRecord,
@@ -715,11 +728,16 @@ export interface VibeBoardsShape {
       readonly targetBranch: string;
       readonly commit: string;
       readonly noChanges?: boolean;
+      readonly changes?: VibeLandedChanges;
     },
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
   ) => Effect.Effect<
-    { readonly done: VibeItemRecord; readonly autoDeployQueued: boolean },
+    {
+      readonly done: VibeItemRecord;
+      readonly autoDeployQueued: boolean;
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
+    },
     ProjectionRepositoryError
   >;
   /**
@@ -1266,6 +1284,9 @@ export function toVibeReleaseHistoryEntry(
     projectId: record.projectId,
     baseBranch: record.baseBranch,
     releaseVersion: record.releaseVersion ?? null,
+    ...(record.releaseVersion == null && record.releaseVersionSkip
+      ? { releaseVersionSkip: record.releaseVersionSkip }
+      : {}),
     status: record.status,
     autoApproved: record.autoApproved,
     itemIds: record.itemIds,
@@ -6165,6 +6186,7 @@ export const make = Effect.gen(function* () {
           : { itemId: done.itemId, status: "landed", commit: landing.commit },
         now,
         legacyScope,
+        landing.changes,
       );
       return {
         done:
@@ -6172,6 +6194,7 @@ export const make = Effect.gen(function* () {
             ? done
             : { ...done, releaseVersion: recorded.releaseVersion },
         autoDeployQueued: recorded.autoDeployQueued,
+        releaseVersionSkip: recorded.releaseVersionSkip,
       };
     });
 
@@ -6180,6 +6203,7 @@ export const make = Effect.gen(function* () {
     outcome,
     now,
     legacyScope,
+    changes = "unknown",
   ) =>
     Effect.gen(function* () {
       const releases = (yield* store.listShippingReleases(item.projectId)).filter(
@@ -6188,20 +6212,28 @@ export const make = Effect.gen(function* () {
           !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
       );
       if (releases.length === 0) {
-        return { autoDeployQueued: false, releaseVersion: item.releaseVersion };
+        return {
+          autoDeployQueued: false,
+          releaseVersion: item.releaseVersion,
+          releaseVersionSkip: null,
+        };
       }
       const items = new Map(
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
       );
-      const needsMonotonicCheck =
+      // An explicit or Release Agent version always lands; otherwise only a
+      // landing that may change the build takes the next version.
+      const skipVersion = item.releaseVersion === null && changes === "non-build";
+      const needsVersion =
         outcome.status === "landed" &&
-        item.releaseVersion !== null &&
+        !skipVersion &&
         releases.some((release) => release.releaseVersion === null);
-      const existingVersionRows = needsMonotonicCheck
+      const existingVersionRows = needsVersion
         ? [...(yield* store.listReleaseVersions(item.projectId))]
         : [];
       let autoDeployQueued = false;
       let resolvedItemVersion = item.releaseVersion;
+      let resolvedVersionSkip: VibeReleaseVersionSkip | null = null;
       // Older servers could leave several open approvals across a restart.
       // The newest batch owns this member. Settle only its redundant memberships
       // so other items in a partially landed batch can still ship.
@@ -6252,11 +6284,17 @@ export const make = Effect.gen(function* () {
           autoDeployQueued = true;
         }
         let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
+        let nextVersionSkip = release.releaseVersionSkip ?? null;
         if (nextReleaseVersion !== null) {
+          nextVersionSkip = null;
           if (member.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
             resolvedItemVersion = nextReleaseVersion;
           }
-        } else if (member.status === "landed" && item.releaseVersion !== null) {
+        } else if (member.status === "landed" && skipVersion) {
+          // A later build-affecting member of the same batch still versions it.
+          nextVersionSkip = "no-build-changes";
+          resolvedVersionSkip = nextVersionSkip;
+        } else if (member.status === "landed") {
           const scope = legacyScope ?? {
             fallbackWorkspaceRoot: release.workspaceRoot,
             fallbackBranch: release.baseBranch,
@@ -6273,7 +6311,10 @@ export const make = Effect.gen(function* () {
             candidate: item.releaseVersion,
             priorVersions,
           });
-          nextReleaseVersion = resolved.version as VibeReleaseRecord["releaseVersion"];
+          // With no candidate and nothing earlier in scope, start the sequence.
+          nextReleaseVersion = (resolved.version ??
+            VIBE_FIRST_RELEASE_VERSION) as VibeReleaseRecord["releaseVersion"];
+          nextVersionSkip = null;
           resolvedItemVersion = nextReleaseVersion;
           if (nextReleaseVersion !== null) {
             existingVersionRows.unshift({
@@ -6297,6 +6338,7 @@ export const make = Effect.gen(function* () {
           memberOutcomes,
           landedCommits,
           releaseVersion: nextReleaseVersion,
+          releaseVersionSkip: nextVersionSkip,
           status,
           shippedAt: status === "shipped" ? now : null,
           deployStatus: nextDeployStatus,
@@ -6319,7 +6361,11 @@ export const make = Effect.gen(function* () {
           releaseVersion: resolvedItemVersion,
         });
       }
-      return { autoDeployQueued, releaseVersion: resolvedItemVersion };
+      return {
+        autoDeployQueued,
+        releaseVersion: resolvedItemVersion,
+        releaseVersionSkip: resolvedItemVersion === null ? resolvedVersionSkip : null,
+      };
     });
 
   const requireReviewerEdit = (item: VibeItemRecord, pauseId: string) => {

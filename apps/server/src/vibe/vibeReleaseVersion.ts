@@ -253,3 +253,55 @@ export function summarizePriorVibeReleaseVersions(
     suggestedNextVersion: resolved.version,
   };
 }
+
+/**
+ * What a landing changed, for deciding whether its release gets a version:
+ * `build` and `unknown` are versioned, `non-build` is recorded as skipped.
+ */
+export type VibeLandedChanges = "build" | "non-build" | "unknown";
+
+const NON_BUILD_ROOT_DIRECTORIES = new Set(["docs", "doc", "documentation"]);
+const PROSE_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]);
+const METADATA_FILE_STEMS = new Set([
+  "license",
+  "licence",
+  "notice",
+  "authors",
+  "contributors",
+  "codeowners",
+  "changelog",
+]);
+
+/**
+ * True for paths that never reach a project's build: anything in a root-level
+ * docs folder, and prose or repository metadata files at the repository root
+ * (README.md, CHANGELOG.md, LICENSE). Prose elsewhere can ship (bundled skills,
+ * resources), so it counts as build-affecting, as do source, tests, scripts and
+ * CI workflows.
+ */
+export function isVibeNonBuildPath(path: string): boolean {
+  const segments = path.replaceAll("\\", "/").split("/").filter(Boolean);
+  const name = segments.at(-1)?.toLowerCase();
+  if (name === undefined) return false;
+  if (segments.length > 1) {
+    return NON_BUILD_ROOT_DIRECTORIES.has(segments[0]!.toLowerCase());
+  }
+  const dot = name.lastIndexOf(".");
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  if (extension === ".txt") return METADATA_FILE_STEMS.has(stem);
+  return (
+    PROSE_EXTENSIONS.has(extension) ||
+    (METADATA_FILE_STEMS.has(stem) && (extension === "" || PROSE_EXTENSIONS.has(extension)))
+  );
+}
+
+/** Classifies a landing's changed paths; `null` (unreadable) counts as `unknown`. */
+export function classifyVibeLandedChanges(paths: ReadonlyArray<string> | null): VibeLandedChanges {
+  if (paths === null) return "unknown";
+  if (paths.length === 0) return "non-build";
+  return paths.every(isVibeNonBuildPath) ? "non-build" : "build";
+}
+
+/** First version a scope gets when nothing earlier carries one. */
+export const VIBE_FIRST_RELEASE_VERSION = incrementVibeReleaseVersion("");
