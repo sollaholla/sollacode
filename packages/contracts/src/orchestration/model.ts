@@ -422,12 +422,24 @@ export type OrchestrationLatestTurn = typeof OrchestrationLatestTurn.Type;
  * exposed). `since` is when the obligation was created. When several
  * obligations are active, still-waiting states win over claimed/executing so
  * the surfaced entry is the one that explains what happens next.
+ *
+ * `waitingFor` names what a still-`pending` obligation is waiting on, when the
+ * server knows and it is not simply about to start. Open string for the same
+ * reason as `kind`; the known value is
+ * {@link PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY}. Absent from older servers.
  */
 export const OrchestrationThreadPendingWork = Schema.Struct({
   kind: TrimmedNonEmptyString,
   state: TrimmedNonEmptyString,
   since: IsoDateTime,
+  waitingFor: Schema.optional(TrimmedNonEmptyString),
 });
+
+/**
+ * `pendingWork.waitingFor` while the scheduler holds the work because the
+ * provider already runs as many automatic turns as it admits at once.
+ */
+export const PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY = "provider-capacity";
 export type OrchestrationThreadPendingWork = typeof OrchestrationThreadPendingWork.Type;
 
 /**

@@ -234,6 +234,17 @@ const make = Effect.gen(function* () {
       lifecycle
         .markExecutingReasonRow(input)
         .pipe(mapError("markExecutingReason"), Effect.map(Option.isSome)),
+    markProviderCapacityWait: (input) =>
+      lifecycle.markProviderCapacityWaitRow(input).pipe(
+        mapError("markProviderCapacityWait"),
+        Effect.tap(
+          Option.match({
+            onNone: () => Effect.void,
+            onSome: (marked) => refreshPendingWork(marked.threadId),
+          }),
+        ),
+        Effect.map(Option.isSome),
+      ),
     tryAdmitSyntheticDispatch: (input) =>
       lifecycle
         .tryAdmitSyntheticDispatchRow(input)

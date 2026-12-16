@@ -152,6 +152,32 @@ describe("provider-independent MCP shell bridge", () => {
     }
   });
 
+  it("tells a Shared Backend pool session about its mux tools only", async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-mcp-bridge-pool-"));
+    try {
+      const instructions = await createMcpShellBridge(
+        {
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make("shared-backend-pool:pool-acme:host-1"),
+          providerInstanceId: ProviderInstanceId.make("kimi"),
+          providerSessionId: "pool-session",
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorizationHeader: "Bearer pool-token",
+          capabilities: new Set(["shared-backend-mux"]),
+        },
+        dir,
+        "linux",
+      );
+      expect(instructions).toContain("[Shared Backend pool tools]");
+      expect(instructions).toContain("call mux_list_active_threads");
+      expect(instructions).toContain("mux_complete_thread");
+      expect(instructions).not.toContain("thread_history_query");
+      expect(instructions).not.toContain("pool-token");
+    } finally {
+      await NodeFSP.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("uses console node.exe on Windows Electron when available and falls back to Out-String otherwise", async () => {
     const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-mcp-bridge-win-"));
     try {

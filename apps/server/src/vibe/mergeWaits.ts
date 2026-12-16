@@ -376,6 +376,14 @@ export const requestMergeWaitTx = (input: {
         detail: "An item cannot wait on itself to merge.",
       });
     }
+    // Waiting would free the board while it holds it, and its hold stops a
+    // queued target from ever starting.
+    if (item.mergePriority) {
+      return yield* new VibeInvalidRequestError({
+        detail:
+          "This item holds the board as a priority merge, so it cannot wait on other items. Resolve the merge against the current target branch instead.",
+      });
+    }
 
     const reconciled = yield* reconcileMergeWaitsTx({
       store,

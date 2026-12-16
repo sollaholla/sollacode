@@ -124,7 +124,10 @@ import {
   type VibeTag,
   type VibeTagRenameInput,
   type VibeTagStyle,
+  type VibeMergeResolution,
   VibeDeployedCommit,
+  VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
+  VIBE_MERGE_RESOLUTION_MAX_FILES,
 } from "@t3tools/contracts";
 import {
   buildHostResourceView,
@@ -164,8 +167,10 @@ import {
 } from "./reviewEvidence.ts";
 import {
   holdDecisionNote,
+  holdKindOf,
   reinstateHold,
   STALE_HOLD_REFUSAL,
+  STALE_MERGE_HOLD_REFUSAL,
   VETOED_HOLD_REFUSAL,
   vetoHold,
   withoutHoldVeto,
@@ -184,6 +189,7 @@ import {
   hasVibeDeployConfig,
   isVibeItemInShippedArchive,
   isVibeReleaseOpen,
+  isVibeReleaseRetestPause,
   isVibeReviewInvalidatedForAccept,
   latestAcceptableVibeReview,
   lowestVibeGrade,
@@ -202,6 +208,7 @@ import {
   vibeColumnForStatus,
   vibeItemAwaitsReviewerEditDecision,
   vibeHoldDecisionRefusal,
+  vibeHoldStaleToken,
   vibeItemHasLegacyTags,
   vibeItemHoldVetoed,
   vibeItemHoldsAgentSlot,
@@ -347,7 +354,7 @@ import {
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeBoardSteerPrompt,
-  vibeWorkerReleaseKickbackPrompt,
+  vibeWorkerMergeResolutionPrompt,
 } from "./vibePrompts.ts";
 import {
   resolveMonotonicVibeReleaseVersion,
@@ -609,6 +616,7 @@ export interface VibeBoardsShape {
       readonly blockerId: VibeItemId | null;
       readonly blockerTitle: string | null;
       readonly blockerQueued: boolean;
+      readonly blockerStatus: VibeItemStatus | null;
       readonly blockerIsDeployRecovery: boolean;
       readonly blockerIsCapacityHold: boolean;
       /** The blocker is running, so the owner must return it to Queue before deciding on its hold. */
@@ -1036,6 +1044,7 @@ export function toVibeItem(
       ? { pendingCheckoutHandoff: true }
       : {}),
     ...(record.deployRecovery ? { deployRecovery: record.deployRecovery } : {}),
+    ...(record.mergeResolution ? { mergeResolution: record.mergeResolution } : {}),
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
     tags: record.tags ?? [],
@@ -1481,6 +1490,7 @@ const CLEARED_RELEASE_STATE = {
   ...CLEARED_RELEASE_AUDIT_FIELDS,
   ownerAcceptedFingerprint: null,
   mergePriority: false,
+  mergeResolution: null,
   releaseApprovedAt: null,
   releaseSummary: null,
   releaseVersion: null,
@@ -1499,6 +1509,8 @@ const landedVibeItem = (
   baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
   mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
   mergePriority: false,
+  // Landing ends the merge resolution and its hold.
+  mergeResolution: null,
   releaseAudit: null,
   reviewAcknowledgment: null,
   promptText: null,
@@ -1532,7 +1544,7 @@ const swapTargetRefusal = (item: VibeItemRecord, replaceItem: VibeItemRecord): s
  * queue that keeps its worktree, chat and review history. Its release
  * membership and recovery metadata are dropped; the failed release is untouched.
  */
-const cancelledRecovery = (
+const cancelledHold = (
   item: VibeItemRecord,
   now: string,
   position: number,
@@ -1540,7 +1552,13 @@ const cancelledRecovery = (
 ): VibeItemRecord => {
   const { deployRecovery: _cancelled, ...rest } = item;
   const attention = item.status === "needs-you" ? item.attention : null;
-  const base = `The owner cancelled this item's deploy-recovery hold, so it is now an ordinary item. Continue only if the work is still useful.${
+  const base = `${
+    item.deployRecovery
+      ? "The owner cancelled this item's deploy-recovery hold, so it is now an ordinary item."
+      : item.mergePriority || vibeItemHoldVetoed(item)
+        ? "The owner cancelled this item's merge-priority hold, so it is now an ordinary item and the Release Agent's earlier verdict no longer applies."
+        : "The owner sent this item back to a normal build round instead of only finishing its merge, so the Release Agent's earlier verdict no longer applies."
+  } Continue only if the work is still useful.${
     attention ? ` It had stopped because: ${attention.message}` : ""
   }`;
   const earlier =
@@ -1551,6 +1569,7 @@ const cancelledRecovery = (
     ...(attention === null ? {} : CLEARED_ADVISOR_FIELDS),
     ...CLEARED_RELEASE_STATE,
     acceptedReleaseId: null,
+    mergeResolution: null,
     status: "queued",
     position,
     attention: null,
@@ -2892,6 +2911,35 @@ export const make = Effect.gen(function* () {
   const resumeItemReleases: VibeBoardsShape["resumeItemReleases"] = (projectId, itemId) =>
     resumeOpenReleasesForItems(projectId, new Set([itemId])).pipe(Effect.asVoid);
 
+  /** The commit of the item's latest review when it passed, for a merge resolution to build on. */
+  const passedReviewCommit = (itemId: VibeItemId) =>
+    store.latestReview(itemId).pipe(
+      Effect.map((latest) =>
+        Option.isSome(latest) && latest.value.status === "passed"
+          ? (latest.value.reviewedCommit ?? null)
+          : null,
+      ),
+      Effect.mapError(storeFailure("reading the passed review")),
+    );
+
+  /**
+   * Marks the open releases an item has not landed in as Changes requested while
+   * it goes back to finish its merge; `resumeItemReleases` returns them to
+   * Shipping when it merges again. Runs inside the caller's transaction.
+   */
+  const parkOpenReleasesForItem = (item: Pick<VibeItemRecord, "projectId" | "itemId">) =>
+    Effect.gen(function* () {
+      for (const release of yield* store.listShippingReleases(item.projectId)) {
+        if (
+          release.status === "shipping" &&
+          release.itemIds.includes(item.itemId) &&
+          !release.memberOutcomes?.some((member) => member.itemId === item.itemId)
+        ) {
+          yield* store.saveRelease({ ...release, status: "changes-requested" });
+        }
+      }
+    });
+
   const recordRelease = Effect.fn("VibeBoards.recordRelease")(function* (
     release: VibeReleaseRecord,
     plan?: Effect.Success<ReturnType<typeof planRelease>>,
@@ -2992,6 +3040,7 @@ export const make = Effect.gen(function* () {
         blockerId: blocker?.itemId ?? null,
         blockerTitle: blocker?.title ?? null,
         blockerQueued: blocker?.status === "queued",
+        blockerStatus: blocker?.status ?? null,
         blockerIsDeployRecovery: blocker?.isDeployRecovery ?? false,
         blockerIsCapacityHold: blocker?.isCapacityHold ?? false,
         blockerActive: blocker !== null && vibeItemHoldsAgentSlot(blocker.status),
@@ -5783,9 +5832,13 @@ export const make = Effect.gen(function* () {
                 }
               }
 
+              // A merge resolution keeps its hold, release and narrow brief: the
+              // item comes back to finish its merge, not to start a build round.
+              const resolvingMerge = item.mergeResolution != null;
               const cancellingRelease =
                 returningToQueue &&
                 !item.deployRecovery &&
+                !resolvingMerge &&
                 (item.mergePriority || item.releaseDecision === "changes-requested");
               const next: VibeItemRecord = returningToQueue
                 ? {
@@ -5801,8 +5854,9 @@ export const make = Effect.gen(function* () {
                     attention: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
                     resumeNote: (() => {
-                      const base =
-                        item.status === "reviewing"
+                      const base = resolvingMerge
+                        ? "Returned to the queue while finishing its merge. Pick the merge resolution up where you left off."
+                        : item.status === "reviewing"
                           ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
                           : "Returned to the queue while in progress. Pick up right where you left off.";
                       const priorSteering = extractQueuedSteeringSection(item.resumeNote);
@@ -7201,14 +7255,46 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const position = placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1;
         const wasCommitBlocked = vibeItemHasBlockedCheckoutCommit(item);
+        // A reviewed item that failed to land comes back to finish its merge,
+        // with the narrow merge brief: it keeps its hold, release and rounds.
+        // A "Retest before release" pause, or a checkout commit that failed and
+        // resets the review, means the review no longer covers the checkout, so
+        // the next hand-in needs a full review. A merge priority stopped on a
+        // failed checkout commit still keeps its hold. A requeue only starts a
+        // merge resolution for an ordinary reviewed item: a deploy recovery keeps
+        // its own recovery flow unless the Release Agent already sent it back.
+        const retestPause = isVibeReleaseRetestPause(item.attention);
+        const needsFullReview = retestPause || wasCommitBlocked;
+        const stopMessage = item.attention.message;
+        const failedMerge = (reviewedCommit: string | null): VibeMergeResolution => ({
+          source: "merge-failed",
+          targetBranch: item.releaseTargetBranch ?? vibeItemTargetBranch(item, null) ?? "main",
+          conflictFiles: item.releaseConflictFiles.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
+          reviewedCommit,
+          detail: clip(stopMessage, VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH),
+          since: now,
+        });
+        const mergeResolution: VibeMergeResolution | null = item.mergeResolution
+          ? needsFullReview
+            ? { ...item.mergeResolution, reviewedCommit: null }
+            : item.mergeResolution
+          : item.deployRecovery
+            ? null
+            : wasCommitBlocked && item.mergePriority
+              ? failedMerge(null)
+              : item.attention.kind === "merge-blocked" && !needsFullReview
+                ? failedMerge(yield* passedReviewCommit(item.itemId))
+                : null;
+        const resolvingMerge = mergeResolution !== null;
         const wasReleaseBlocked =
           item.attention.kind === "release-commit-blocked" ||
           item.attention.kind === "merge-blocked";
         const cancellingRelease =
-          wasReleaseBlocked ||
-          (placement === "end" &&
-            (item.mergePriority || item.releaseDecision === "changes-requested") &&
-            !item.deployRecovery);
+          !resolvingMerge &&
+          (wasReleaseBlocked ||
+            (placement === "end" &&
+              (item.mergePriority || item.releaseDecision === "changes-requested") &&
+              !item.deployRecovery));
         const isVerificationOnlyReviewCap =
           item.attention.kind === "review-cap" &&
           /only verification findings|verification runner|attested CI/iu.test(
@@ -7225,7 +7311,10 @@ export const make = Effect.gen(function* () {
                   ? `The owner retried this item after a verification-only review stop (${item.attention.message}). The host environment or verification runner may now be updated. If the existing commit already satisfies the task, submit it straight away via vibe_submit_work so the Reviewer can re-run verification instead of asking the owner again.`
                   : `It stopped because: ${item.attention.message}`;
         const priorSteering = extractQueuedSteeringSection(item.resumeNote);
-        const resumeNote = priorSteering ? `${baseResumeNote}\n\n${priorSteering}` : baseResumeNote;
+        const reason = resolvingMerge
+          ? `Retried while finishing its merge. It stopped because: ${item.attention.message}`
+          : baseResumeNote;
+        const resumeNote = priorSteering ? `${reason}\n\n${priorSteering}` : reason;
         const next: VibeItemRecord = {
           ...item,
           // Keep the failed prompt through queueing. A resume note alongside a
@@ -7242,7 +7331,10 @@ export const make = Effect.gen(function* () {
                 reviewAcknowledgment: null,
               }),
           ...(cancellingRelease ? { ...CLEARED_RELEASE_STATE, acceptedReleaseId: null } : {}),
-          ...(wasCommitBlocked || placement === "end" ? { mergePriority: false } : {}),
+          ...(resolvingMerge ? { ...CLEARED_RELEASE_AUDIT_FIELDS, mergeResolution } : {}),
+          ...(!resolvingMerge && (wasCommitBlocked || placement === "end")
+            ? { mergePriority: false }
+            : {}),
           ...(item.deployRecovery
             ? { deployRecovery: { ...item.deployRecovery, manual: false } }
             : {}),
@@ -7273,6 +7365,8 @@ export const make = Effect.gen(function* () {
               yield* store.saveItem(next);
               if (cancellingRelease) {
                 yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
+              } else if (resolvingMerge) {
+                yield* parkOpenReleasesForItem(item);
               }
             }),
           )
@@ -7469,25 +7563,33 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const checkDecision = Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        if (item.deployRecovery && item.deployRecovery.failedAt !== input.expectedFailedAt) {
-          return yield* new VibeInvalidRequestError({ detail: STALE_HOLD_REFUSAL });
-        }
-        const refusal = vibeHoldDecisionRefusal(item, input.decision);
-        if (refusal !== null || !item.deployRecovery) {
+        const staleToken = vibeHoldStaleToken(item);
+        if (staleToken !== null && staleToken !== input.expectedFailedAt) {
           return yield* new VibeInvalidRequestError({
-            detail: refusal ?? "Only deploy-recovery items hold the board this way.",
+            detail: item.deployRecovery ? STALE_HOLD_REFUSAL : STALE_MERGE_HOLD_REFUSAL,
           });
         }
-        return { ...item, deployRecovery: item.deployRecovery };
+        const refusal = vibeHoldDecisionRefusal(item, input.decision);
+        const kind = holdKindOf(item);
+        if (refusal !== null || kind === null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              refusal ?? "Only deploy-recovery and merge-priority items hold the board this way.",
+          });
+        }
+        return { item, kind };
       });
 
       if (input.decision === "escalate") {
         const prelude = Effect.gen(function* () {
-          const item = yield* checkDecision;
+          const { item, kind } = yield* checkDecision;
           const board = yield* ensureBoard(item.projectId);
           if (board.status !== "running") {
             return yield* new VibeInvalidRequestError({
-              detail: "Resume the board to escalate this recovery.",
+              detail:
+                kind === "merge-resolution"
+                  ? "Resume the board to escalate this merge."
+                  : "Resume the board to escalate this recovery.",
             });
           }
           const gate = yield* activationGate(item.projectId);
@@ -7522,17 +7624,13 @@ export const make = Effect.gen(function* () {
               ? yield* retryItemLocked(item.itemId, "front", { allowVetoed: true })
               : item;
           // A retry that found the merge already landed leaves nothing to hold.
-          if (resumed.status === "done" || !vibeItemHoldVetoed(resumed) || !resumed.deployRecovery)
-            return resumed;
-          const reinstated = reinstateHold(
-            { ...resumed, deployRecovery: resumed.deployRecovery },
-            yield* nowIso,
-          );
+          if (resumed.status === "done" || !vibeItemHoldVetoed(resumed)) return resumed;
+          const reinstated = reinstateHold(resumed, yield* nowIso);
           yield* store.saveItem(reinstated).pipe(Effect.mapError(storeFailure("lifting the veto")));
           yield* addNote({
             item: reinstated,
             kind: "system",
-            text: `${actor} lifted the veto to escalate this recovery; the hold is in force again.`,
+            text: `${actor} lifted the veto to escalate this ${kind === "merge-resolution" ? "merge" : "recovery"}; the hold is in force again.`,
           });
           return reinstated;
         });
@@ -7541,10 +7639,11 @@ export const make = Effect.gen(function* () {
           input.replaceItemId !== undefined ? { replaceItemId: input.replaceItemId } : undefined,
           prelude,
         );
+        const startedKind = holdKindOf(started) ?? "deploy-recovery";
         yield* addNote({
           item: started,
           kind: "system",
-          text: holdDecisionNote("escalate", actor),
+          text: holdDecisionNote("escalate", actor, startedKind),
         });
         yield* cleanUpItemReviewWorktreeBestEffort(started);
         yield* reconcileResourceLeases();
@@ -7553,7 +7652,9 @@ export const make = Effect.gen(function* () {
           item: toVibeItem(started),
           detail: `Escalated "${started.title}": ${
             started.status === "working"
-              ? "the recovery started now."
+              ? startedKind === "merge-resolution"
+                ? "its merge resolution started now."
+                : "the recovery started now."
               : started.status === "reviewing"
                 ? "its review resumed now."
                 : started.status === "merging"
@@ -7565,7 +7666,7 @@ export const make = Effect.gen(function* () {
 
       const outcome = yield* withLock(
         Effect.gen(function* () {
-          const item = yield* checkDecision;
+          const { item, kind } = yield* checkDecision;
           const now = yield* nowIso;
           if (input.decision === "veto" || input.decision === "reinstate") {
             const vetoed = vibeItemHoldVetoed(item);
@@ -7583,7 +7684,7 @@ export const make = Effect.gen(function* () {
             yield* addNote({
               item: next,
               kind: "system",
-              text: holdDecisionNote(input.decision, actor),
+              text: holdDecisionNote(input.decision, actor, kind),
             });
             return {
               kind: "kept" as const,
@@ -7594,7 +7695,7 @@ export const make = Effect.gen(function* () {
                   : `Reinstated the hold on "${item.title}". New work waits behind it again.`,
             };
           }
-          if (item.deployRecovery.capacityHold) {
+          if (item.deployRecovery?.capacityHold) {
             const deleted = yield* deleteItemLocked(item.itemId, { dropHolds: true });
             return {
               kind: "deleted" as const,
@@ -7602,7 +7703,7 @@ export const make = Effect.gen(function* () {
               detail: `Removed the capacity hold "${item.title}". The failed deploys stay in Release History.`,
             };
           }
-          const next = cancelledRecovery(
+          const next = cancelledHold(
             item,
             now,
             ((yield* store
@@ -7619,11 +7720,23 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(Effect.mapError(storeFailure("cancelling the hold")));
-          yield* addNote({ item: next, kind: "system", text: holdDecisionNote("cancel", actor) });
+          const heldBoard = item.mergePriority || vibeItemHoldVetoed(item);
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: heldBoard
+              ? holdDecisionNote("cancel", actor, kind)
+              : `${actor} sent this item back to a normal build round; the Release Agent's earlier verdict no longer applies.`,
+          });
           return {
             kind: "kept" as const,
             item: next,
-            detail: `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue; the failed deploy stays in Release History.`,
+            detail:
+              kind === "deploy-recovery"
+                ? `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue; the failed deploy stays in Release History.`
+                : heldBoard
+                  ? `Cancelled the hold on "${item.title}". It is an ordinary item at the end of the queue and no longer holds the board.`
+                  : `Sent "${item.title}" back to a normal build round at the end of the queue.`,
           };
         }),
       );
@@ -8178,6 +8291,8 @@ export const make = Effect.gen(function* () {
           releaseTargetBranch: shouldMergeNow ? releaseTargetBranch : null,
           completedAt: nextStatus === "done" ? now : item.completedAt,
           mergePriority: nextStatus === "done" ? false : item.mergePriority,
+          // The owner accepted this checkout as-is: no merge-resolution turn follows.
+          mergeResolution: null,
           // Accepting is the owner's own call on the work, so a veto no longer applies.
           ...(item.deployRecovery ? { deployRecovery: withoutHoldVeto(item.deployRecovery) } : {}),
           ...(nextStatus === "done" ? { resumeNote: null } : {}),
@@ -10920,7 +11035,19 @@ export const make = Effect.gen(function* () {
         }
 
         const blocker = input.blocker === true;
-        const promptText = vibeWorkerReleaseKickbackPrompt({
+        const issues = input.issues?.trim() ?? "";
+        const mergeResolution: VibeMergeResolution = {
+          source: "release-kickback",
+          targetBranch,
+          conflictFiles: item.releaseConflictFiles.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
+          reviewedCommit: yield* passedReviewCommit(item.itemId),
+          detail: clip(
+            issues.length > 0 ? `${cleanSummary}\n\nRequired fixes:\n${issues}` : cleanSummary,
+            VIBE_MERGE_RESOLUTION_DETAIL_MAX_LENGTH,
+          ),
+          since: now,
+        };
+        const promptText = vibeWorkerMergeResolutionPrompt({
           item: {
             title: item.title,
             description: item.description,
@@ -10935,11 +11062,9 @@ export const make = Effect.gen(function* () {
               folderReason: null,
             },
           },
-          targetBranch,
-          summary: cleanSummary,
-          issues: input.issues ?? null,
-          conflictFiles: item.releaseConflictFiles,
-          blocker,
+          resolution: mergeResolution,
+          // The Builder chat that built the item may be gone; the description is cheap context.
+          freshChat: item.workerThreadId === null,
         });
 
         const kickedBack: VibeItemRecord = {
@@ -10950,6 +11075,14 @@ export const make = Effect.gen(function* () {
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
           ...(item.deployRecovery ? { deployRecovery: withoutHoldVeto(item.deployRecovery) } : {}),
+          // A new kickback drops any earlier veto. A deploy recovery keeps its
+          // own hold record; the resolution only narrows its Builder brief.
+          mergeResolution,
+          // The resolution gets one review round even at the round limit.
+          reviewRoundLimit:
+            item.reviewRoundLimit > 0
+              ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
+              : item.reviewRoundLimit,
           reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item),
           releaseApprovedAt: null,
           releaseTargetBranch: targetBranch,
@@ -10967,16 +11100,7 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               yield* store.saveItem(kickedBack);
-              const openReleases = yield* store.listShippingReleases(item.projectId);
-              for (const release of openReleases) {
-                if (
-                  release.status === "shipping" &&
-                  release.itemIds.includes(item.itemId) &&
-                  !release.memberOutcomes?.some((member) => member.itemId === item.itemId)
-                ) {
-                  yield* store.saveRelease({ ...release, status: "changes-requested" });
-                }
-              }
+              yield* parkOpenReleasesForItem(item);
               if (!blocker) return null;
               return yield* pauseActiveItems(item.projectId, now, {
                 except: item.itemId,
@@ -11540,6 +11664,7 @@ export const make = Effect.gen(function* () {
               releaseConflictFiles: [],
               releaseAudit: null,
               reviewAcknowledgment: null,
+              mergeResolution: null,
             }
           : {}),
         mergePriority: false,
@@ -12110,6 +12235,7 @@ export const make = Effect.gen(function* () {
                   releaseSummary: null,
                   releaseVersion: null,
                   mergePriority: false,
+                  mergeResolution: null,
                   releaseAudit: null,
                   reviewAcknowledgment: null,
                   releasePromptMessageId: null,

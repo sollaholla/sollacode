@@ -6,6 +6,8 @@ import {
   discardSharedBackendInstanceDraft,
   EMPTY_SHARED_BACKEND_DRAFT,
   formatSharedBackendModelLabel,
+  describeSharedBackendPooledRuntimeModes,
+  describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
   resolveSharedBackendConcurrency,
@@ -416,7 +418,7 @@ export function SharedBackendModelsSettings(props: {
       <SettingsRow
         id="setting-chat-mode"
         title="Chat Mode"
-        description="Standard runs each chat in its own dedicated session. Shared Backend shares a single warm model pool per supporting provider across main chats, side chats, and multi-worktree chats for higher prompt-cache reuse, queuing excess turns when slots are full."
+        description="Standard runs each chat in its own dedicated session. Shared Backend shares a single warm model pool per supporting provider across your main chats, even in different worktrees, for higher prompt-cache reuse, queuing excess turns when slots are full. Side chats, delegated workers and Vibe chats keep dedicated sessions."
         resetAction={
           settings.chatMode !== DEFAULT_CHAT_MODE ? (
             <SettingResetButton
@@ -752,7 +754,7 @@ function SharedBackendProviderCard(props: {
               </div>
             ) : (
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Runs dedicated per-chat sessions even when Shared Backend mode is enabled.
+                {describeSharedBackendUnsupportedReason(provider)}
               </p>
             )}
             <SharedBackendPoolError error={summary.lastError} className="text-xs" />
@@ -901,6 +903,9 @@ function SharedBackendProviderCard(props: {
               </SelectPopup>
             </Select>
           </div>
+          <p className="basis-full text-[11px] text-muted-foreground">
+            {describeSharedBackendPooledRuntimeModes(provider)}
+          </p>
         </div>
       ) : null}
 

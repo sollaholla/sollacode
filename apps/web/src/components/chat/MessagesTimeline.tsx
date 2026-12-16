@@ -126,6 +126,7 @@ interface MessagesTimelineProps {
   pendingMessageIds?: ReadonlySet<string>;
   deliveryProviderName?: string;
   deliveryReceiptsExpected?: boolean;
+  deliveryWaitingForCapacity?: boolean;
   unsentMessage?: UnsentMessage | null;
   sendingAgainMessageIds?: ReadonlySet<string>;
   onSendAgain?: (messageId: MessageId) => void;
@@ -210,6 +211,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   pendingMessageIds = EMPTY_DELIVERED_MESSAGE_IDS,
   deliveryProviderName = "provider CLI",
   deliveryReceiptsExpected = false,
+  deliveryWaitingForCapacity = false,
   unsentMessage = null,
   sendingAgainMessageIds = EMPTY_DELIVERED_MESSAGE_IDS,
   onSendAgain = noopSendAgain,
@@ -629,6 +631,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       pendingMessageIds: stablePendingMessageIds,
       deliveryProviderName,
       deliveryReceiptsExpected,
+      deliveryWaitingForCapacity,
       unsentMessage,
       sendingAgainMessageIds,
       onSendAgain,
@@ -675,6 +678,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       stablePendingMessageIds,
       deliveryProviderName,
       deliveryReceiptsExpected,
+      deliveryWaitingForCapacity,
       unsentMessage,
       sendingAgainMessageIds,
       onSendAgain,

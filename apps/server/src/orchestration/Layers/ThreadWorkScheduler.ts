@@ -11,7 +11,10 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 
 import { metricAttributes, threadWorkRecoveredTotal } from "../../observability/Metrics.ts";
-import { ThreadWorkObligationRepository } from "../../persistence/Services/ThreadWorkObligations.ts";
+import {
+  ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
+} from "../../persistence/Services/ThreadWorkObligations.ts";
 import type {
   ThreadWorkKind,
   ThreadWorkObligation,
@@ -33,6 +36,7 @@ import {
   DEFAULT_WINDOW_SIZE,
   TERMINAL_RETENTION_DAYS,
   emptyAdmissionState,
+  exceedsCapacity,
   makeAdmissionController,
   type ActiveRuntimeObservation,
   type AdmissionState,
@@ -159,6 +163,35 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
       yield* Ref.set(lastPrunedAt, nowMs);
     });
 
+    // A queued message refused for capacity is otherwise indistinguishable
+    // from one about to start, so the chat read a bare "Queued" for as long
+    // as the provider stayed full. Record why it waits (and drop the note once
+    // it waits for something else); the claim clears it on admission.
+    // Best-effort: it only explains the wait, so a failure must not end the
+    // drain that admits everything else.
+    const noteCapacityWait = (candidate: ThreadWorkObligation) =>
+      Effect.gen(function* () {
+        if (candidate.kind !== "active-turn-recovery" || candidate.state !== "pending") return;
+        const waiting = exceedsCapacity(yield* Ref.get(admissions), candidate, {
+          maxGlobal,
+          maxPerProvider,
+        });
+        if (waiting === (candidate.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON)) return;
+        yield* obligations.markProviderCapacityWait({
+          obligationId: candidate.obligationId,
+          expectedAttempt: candidate.attempt,
+          waiting,
+        });
+      }).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          return Effect.logWarning("thread-work.scheduler.capacity-note-failed", {
+            obligationId: candidate.obligationId,
+            cause: Cause.pretty(cause),
+          });
+        }),
+      );
+
     const drain = Effect.gen(function* () {
       yield* maybePruneTerminal;
       yield* reconcileRetainedRetryLeases;
@@ -244,7 +277,10 @@ const make = (options?: ThreadWorkSchedulerLiveOptions) =>
             reconciledAdmissions = true;
             admission = yield* tryReserve(candidate);
           }
-          if (Option.isNone(admission)) continue;
+          if (Option.isNone(admission)) {
+            yield* noteCapacityWait(candidate);
+            continue;
+          }
 
           const claimExpiresAt = DateTime.formatIso(
             DateTime.add(now, { milliseconds: claimLeaseMs }),

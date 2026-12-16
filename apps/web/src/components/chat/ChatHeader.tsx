@@ -41,7 +41,11 @@ import {
   RemoteConnectionControl,
   type RemoteConnectionHeaderActionHandle,
 } from "../remoteControl/RemoteConnectionControl";
-import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
+import {
+  HEADER_ACTION_LABEL,
+  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+  ToolbarControl,
+} from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
 import {
   openActiveChatLocalSearch,
@@ -257,7 +261,7 @@ export const ChatHeader = memo(function ChatHeader({
       <div
         data-chat-header-actions
         className={cn(
-          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @3xl/header-actions:[--chat-header-actions-gap:0.75rem]",
+          "flex shrink-0 items-center justify-end gap-[var(--chat-header-actions-gap)] [--chat-header-actions-gap:0.375rem] sm:[--chat-header-actions-gap:0.5rem] @4xl/header-actions:[--chat-header-actions-gap:0.75rem]",
           // The right-panel toggle is parked absolutely over this row's end
           // while the panel is closed. Stop one ordinary gap before it: its
           // footprint plus this row's gap, less the header's own padding.
@@ -306,10 +310,7 @@ export const ChatHeader = memo(function ChatHeader({
                 )}
                 {/* Names the surface the button switches to, like every sibling
                     control's label: shown once the header is wide enough. */}
-                <span
-                  aria-hidden
-                  className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-                >
+                <span aria-hidden className={HEADER_ACTION_LABEL}>
                   {mainSurface === "terminal" ? "Chat" : "Terminal"}
                 </span>
               </TooltipTrigger>
@@ -420,7 +421,7 @@ export const ChatHeader = memo(function ChatHeader({
             stays readable. */}
         <HostVitalsChip
           environmentId={activeThreadEnvironmentId}
-          className="hidden @5xl/header-actions:inline-flex"
+          className="hidden @7xl/header-actions:inline-flex"
         />
       </div>
     </div>

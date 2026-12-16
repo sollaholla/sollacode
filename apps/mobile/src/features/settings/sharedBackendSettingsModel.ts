@@ -1,4 +1,5 @@
 import {
+  describeSharedBackendUnsupportedReason,
   findSharedBackendPolicyConflicts,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
@@ -16,6 +17,7 @@ import {
   type SharedBackendConcurrency,
   type SharedBackendStatusSnapshot,
 } from "@t3tools/contracts";
+import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 
 export const CHAT_MODE_SETTINGS_SEARCH_TERMS: ReadonlyArray<string> = [
@@ -198,4 +200,22 @@ export function buildSharedBackendEnvironmentSettingsView(input: {
     aggregateCacheHitRate,
     hasLivePools: (snapshot?.pools.length ?? 0) > 0,
   };
+}
+
+/**
+ * Dedicated-only providers grouped by why they stay dedicated, so Settings
+ * says each reason once after the provider names it covers.
+ */
+export function groupDedicatedProvidersByReason(
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<{ readonly reason: string; readonly names: ReadonlyArray<string> }> {
+  const groups = new Map<string, string[]>();
+  for (const provider of providers) {
+    const reason = describeSharedBackendUnsupportedReason(provider);
+    const name = formatAssignmentProviderName(provider.driver);
+    const names = groups.get(reason) ?? [];
+    if (!names.includes(name)) names.push(name);
+    groups.set(reason, names);
+  }
+  return [...groups].map(([reason, names]) => ({ reason, names }));
 }

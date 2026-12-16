@@ -275,7 +275,11 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           </div>
         ) : null}
         {showDeliveryIndicator ? (
-          <MessageDeliveryIndicator state={deliveryState} providerName={ctx.deliveryProviderName} />
+          <MessageDeliveryIndicator
+            state={deliveryState}
+            providerName={ctx.deliveryProviderName}
+            waitingForCapacity={ctx.deliveryWaitingForCapacity}
+          />
         ) : null}
         {unsent ? (
           <UnsentMessageIndicator messageId={row.message.id} detail={unsent.detail} />
@@ -364,7 +368,11 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
     const deliveryNotice = (
       <>
         {showDeliveryIndicator ? (
-          <MessageDeliveryIndicator state={deliveryState} providerName={ctx.deliveryProviderName} />
+          <MessageDeliveryIndicator
+            state={deliveryState}
+            providerName={ctx.deliveryProviderName}
+            waitingForCapacity={ctx.deliveryWaitingForCapacity}
+          />
         ) : null}
         {unsent ? (
           <UnsentMessageIndicator messageId={row.message.id} detail={unsent.detail} />
@@ -493,7 +501,11 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
     const deliveryNotice = (
       <>
         {showDeliveryIndicator ? (
-          <MessageDeliveryIndicator state={deliveryState} providerName={ctx.deliveryProviderName} />
+          <MessageDeliveryIndicator
+            state={deliveryState}
+            providerName={ctx.deliveryProviderName}
+            waitingForCapacity={ctx.deliveryWaitingForCapacity}
+          />
         ) : null}
         {unsent ? (
           <UnsentMessageIndicator messageId={row.message.id} detail={unsent.detail} />
@@ -611,7 +623,11 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         </div>
       </div>
       {showDeliveryIndicator ? (
-        <MessageDeliveryIndicator state={deliveryState} providerName={ctx.deliveryProviderName} />
+        <MessageDeliveryIndicator
+          state={deliveryState}
+          providerName={ctx.deliveryProviderName}
+          waitingForCapacity={ctx.deliveryWaitingForCapacity}
+        />
       ) : null}
       {unsent ? (
         <UnsentMessageIndicator
@@ -816,11 +832,13 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
 function MessageDeliveryIndicator({
   state,
   providerName,
+  waitingForCapacity,
 }: {
   state: Exclude<MessageDeliveryState, "pending"> | "pending";
   providerName: string;
+  waitingForCapacity: boolean;
 }) {
-  const label = messageDeliveryLabel(state, providerName);
+  const label = messageDeliveryLabel(state, providerName, waitingForCapacity);
   const showInlineStatus = state !== "read";
 
   return (

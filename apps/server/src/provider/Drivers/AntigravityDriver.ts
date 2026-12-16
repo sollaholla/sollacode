@@ -20,7 +20,7 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
+import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
 import {
   isCommandMissingCause,
@@ -202,8 +202,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         threadFork: false,
         textGeneration: true,
         modelSwitchRequiresNewThread: false,
-        sharedBackend:
-          getProviderOrchestrationCapabilities(ANTIGRAVITY_DRIVER_KIND).supportsSharedBackend,
+        ...sharedBackendRuntimeCapabilities(ANTIGRAVITY_DRIVER_KIND),
       },
     });
 

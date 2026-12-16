@@ -201,6 +201,12 @@ describe("messageDeliveryLabel", () => {
     expect(messageDeliveryLabel("sent", "Codex")).toBe("Queued for Codex");
     expect(messageDeliveryLabel("read", "Codex")).toBe("Received by Codex");
   });
+
+  it("says why a held send waits when the provider has no free slot", () => {
+    expect(messageDeliveryLabel("sent", "Codex", true)).toBe("Waiting for a free Codex slot");
+    // Only an unconfirmed send can be waiting for one.
+    expect(messageDeliveryLabel("read", "Codex", true)).toBe("Received by Codex");
+  });
 });
 
 describe("expandDeliveredMessageIds", () => {

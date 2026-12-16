@@ -76,6 +76,15 @@ export const SYNTHETIC_DISPATCH_ADMITTED_REASON = "native synthetic dispatch adm
  */
 export const ACTIVE_TURN_DELIVERY_QUEUED_BEHIND_TURN_REASON = "queued behind the active turn";
 
+/**
+ * Marker on a `pending` obligation the scheduler cannot admit because its
+ * provider (or the whole scheduler) already runs as many turns as it admits at
+ * once. Written by the drain when admission refuses the row for capacity and
+ * cleared by the claim, so the thread can say what it is waiting for instead of
+ * a bare "Queued". Projected as `pendingWork.waitingFor`.
+ */
+export const WAITING_FOR_PROVIDER_CAPACITY_REASON = "waiting for provider capacity";
+
 export const ActiveThreadWorkState = Schema.Literals([
   "claimed",
   "executing",
@@ -197,6 +206,13 @@ export const MarkExecutingThreadWorkReasonInput = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type MarkExecutingThreadWorkReasonInput = typeof MarkExecutingThreadWorkReasonInput.Type;
+
+export const MarkProviderCapacityWaitInput = Schema.Struct({
+  obligationId: TrimmedNonEmptyString,
+  expectedAttempt: NonNegativeInt,
+  waiting: Schema.Boolean,
+});
+export type MarkProviderCapacityWaitInput = typeof MarkProviderCapacityWaitInput.Type;
 
 export const TryAdmitSyntheticDispatchInput = Schema.Struct({
   obligationId: TrimmedNonEmptyString,
@@ -384,6 +400,17 @@ export interface ThreadWorkObligationRepositoryShape {
    */
   readonly markExecutingReason: (
     input: MarkExecutingThreadWorkReasonInput,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+
+  /**
+   * Set (`waiting: true`) or clear the WAITING_FOR_PROVIDER_CAPACITY_REASON
+   * marker on this attempt's `pending` row. Only swaps between no reason and
+   * the marker, so it never overwrites another reason, and it leaves
+   * `updated_at` alone: the row's state did not change. False when there was
+   * nothing to change.
+   */
+  readonly markProviderCapacityWait: (
+    input: MarkProviderCapacityWaitInput,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
 
   readonly cancelByThread: (

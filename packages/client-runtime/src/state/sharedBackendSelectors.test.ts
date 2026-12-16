@@ -1,4 +1,5 @@
 import {
+  AGENT_BUILDER_THREAD_PREFIX,
   AGENTS_PROJECT_ID,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
@@ -6,8 +7,14 @@ import {
   ProviderInstanceId,
   ProjectId,
   SharedBackendPoolId,
+  ORCHESTRATOR_THREAD_ID,
   ThreadId,
   TurnId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelAccessPolicy,
   type ModelCapabilities,
   type ModelSelection,
@@ -33,12 +40,16 @@ import {
   stageSharedBackendDefaults,
   stageSharedBackendInstanceDraft,
   type SharedBackendAffectedThreadLike,
+  describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
+  describeSharedBackendPooledRuntimeModes,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendConcurrency,
   resolveSharedBackendModelSelection,
   selectInstanceSharedBackendSummary,
   selectThreadSharedBackendState,
+  sharedBackendSettingsForThread,
 } from "./sharedBackendSelectors.ts";
 
 const agyInstance = ProviderInstanceId.make("antigravity");
@@ -177,6 +188,27 @@ describe("sharedBackendSelectors", () => {
     expect(
       isProviderSharedBackendSupported(makeProvider(agyInstance, { sharedBackend: true })),
     ).toBe(true);
+  });
+
+  it("explains why a provider stays on dedicated sessions", () => {
+    const extension = makeProvider(codexInstance, { sharedBackend: false });
+    const withReason: ServerProvider = {
+      ...extension,
+      runtimeCapabilities: {
+        ...extension.runtimeCapabilities!,
+        sharedBackendUnsupportedReason: "extension-provider",
+      },
+    };
+    expect(describeSharedBackendUnsupportedReason(withReason)).toBe(
+      "Extension providers run their own sessions, so their chats can't share a pool.",
+    );
+    // Older servers send no reason.
+    expect(describeSharedBackendUnsupportedReason(extension)).toBe(
+      "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.",
+    );
+    expect(describeSharedBackendUnsupportedReason(null)).toBe(
+      "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.",
+    );
   });
 
   it("resolves global and per-instance concurrency overrides with clean fallback", () => {
@@ -581,6 +613,88 @@ describe("sharedBackendSelectors", () => {
     expect(findSharedBackendPolicyConflicts(null, sharedSelection)).toEqual([]);
     expect(findSharedBackendPolicyConflicts(policiesByThread, null)).toEqual([]);
   });
+
+  it("pools only main project chats, matching the server's default eligibility", () => {
+    expect(isSharedBackendPoolThread({ id: "thread-1", projectId: "project-acme" })).toBe(true);
+    const dedicated = [
+      { id: "thread-2", projectId: "project-acme", isSideChat: true },
+      { id: "thread-3", projectId: AGENTS_PROJECT_ID },
+      { id: "delegation-worker:abc" },
+      { id: ORCHESTRATOR_THREAD_ID },
+      { id: `${AGENT_BUILDER_THREAD_PREFIX}abc` },
+      { id: `${VIBE_WORKER_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_REVIEW_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_ADVISOR_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_RELEASE_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_DEPLOY_THREAD_ID_PREFIX}abc` },
+    ];
+    for (const thread of dedicated) {
+      expect(isSharedBackendPoolThread(thread), thread.id).toBe(false);
+    }
+  });
+
+  it("shows dedicated chats Standard mode so they keep their own model", () => {
+    const settings = { ...DEFAULT_SERVER_SETTINGS, chatMode: "shared-backend" as const };
+    const mainChat = { id: "thread-1", projectId: "project-acme" };
+    const sideChat = { ...mainChat, id: "thread-2", isSideChat: true };
+
+    expect(sharedBackendSettingsForThread(settings, mainChat)).toBe(settings);
+    expect(sharedBackendSettingsForThread(settings, null)).toBe(settings);
+    const sideSettings = sharedBackendSettingsForThread(settings, sideChat);
+    expect(isSharedBackendChatMode(sideSettings)).toBe(false);
+    expect(sideSettings.sharedBackend).toBe(settings.sharedBackend);
+    // Standard environments are left alone.
+    expect(sharedBackendSettingsForThread(DEFAULT_SERVER_SETTINGS, sideChat)).toBe(
+      DEFAULT_SERVER_SETTINGS,
+    );
+  });
+
+  it("pools a chat only in the access modes its provider advertises", () => {
+    const capabilities = {
+      taskStop: true,
+      textGeneration: true,
+      threadRollback: true,
+      threadFork: true,
+      modelSwitchRequiresNewThread: false,
+      sharedBackend: true,
+    };
+    const adapterPool = {
+      runtimeCapabilities: { ...capabilities, sharedBackendRuntimeModes: ["full-access" as const] },
+    };
+    const acpPool = {
+      runtimeCapabilities: {
+        ...capabilities,
+        sharedBackendRuntimeModes: ["full-access" as const, "auto" as const],
+      },
+    };
+    const olderServer = { runtimeCapabilities: capabilities };
+    const dedicatedOnly = { runtimeCapabilities: { ...capabilities, sharedBackend: false } };
+    const autoChat = { id: "thread-1", projectId: "project-acme", runtimeMode: "auto" as const };
+    const fullAccessChat = { ...autoChat, runtimeMode: "full-access" as const };
+
+    expect(isSharedBackendPoolThread(fullAccessChat, adapterPool)).toBe(true);
+    expect(isSharedBackendPoolThread(autoChat, adapterPool)).toBe(false);
+    expect(isSharedBackendPoolThread(autoChat, acpPool)).toBe(true);
+    expect(isSharedBackendPoolThread(autoChat, olderServer)).toBe(true);
+    expect(
+      isSharedBackendPoolThread({ ...autoChat, runtimeMode: "approval-required" }, olderServer),
+    ).toBe(false);
+    // A provider that never pools leaves the decision to the caller's support check.
+    expect(isSharedBackendPoolThread(autoChat, dedicatedOnly)).toBe(true);
+
+    const settings = { ...DEFAULT_SERVER_SETTINGS, chatMode: "shared-backend" as const };
+    expect(
+      isSharedBackendChatMode(sharedBackendSettingsForThread(settings, autoChat, adapterPool)),
+    ).toBe(false);
+    expect(sharedBackendSettingsForThread(settings, fullAccessChat, adapterPool)).toBe(settings);
+
+    expect(describeSharedBackendPooledRuntimeModes(adapterPool)).toBe(
+      "Pools Full access chats; other chats keep dedicated sessions.",
+    );
+    expect(describeSharedBackendPooledRuntimeModes(acpPool)).toBe(
+      "Pools Full access and Auto chats; other chats keep dedicated sessions.",
+    );
+  });
 });
 
 function makeThread(
@@ -809,6 +923,36 @@ describe("selectSharedBackendAffectedChats", () => {
       "approval-on-pool",
       "plain",
     ]);
+  });
+
+  it("follows the server's pooling rules: chat kind and the provider's pooled access modes", () => {
+    const threads = [
+      makeThread("main-chat"),
+      makeThread("side-chat", { isSideChat: true }),
+      makeThread(`${VIBE_WORKER_THREAD_ID_PREFIX}item-1`),
+      makeThread("delegation-worker:task-1"),
+      makeThread("auto-chat", { runtimeMode: "auto" }),
+    ];
+    const withModes = (modes: ReadonlyArray<"full-access" | "auto">): ServerProvider => {
+      const provider = makeProvider(agyInstance, { sharedBackend: true });
+      return {
+        ...provider,
+        runtimeCapabilities: { ...provider.runtimeCapabilities!, sharedBackendRuntimeModes: modes },
+      };
+    };
+    const listed = (modes: ReadonlyArray<"full-access" | "auto">) =>
+      selectSharedBackendAffectedChats({
+        threads,
+        snapshot: null,
+        settings: shared,
+        providers: [withModes(modes)],
+        instanceId: agyInstance,
+      }).chats.map((chat) => String(chat.threadId));
+
+    // Side chats, Vibe workers and delegated workers never pool; Auto pools
+    // only where the provider advertises it (Antigravity does, others do not).
+    expect(listed(["full-access"])).toEqual(["main-chat"]);
+    expect(listed(["full-access", "auto"]).toSorted()).toEqual(["auto-chat", "main-chat"]);
   });
 
   it("hides emails, addresses and home paths in listed titles", () => {

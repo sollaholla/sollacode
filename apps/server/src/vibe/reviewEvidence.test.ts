@@ -19,6 +19,7 @@ import {
   reviewBlockers,
   reviewRevision,
   reviewCriteria,
+  reviewProofBoundToCommit,
 } from "./reviewEvidence.ts";
 import type { ProvenReceipt, RunnerGate } from "./verification/VibeVerification.ts";
 
@@ -1647,5 +1648,55 @@ describe("fast (expedited) review rounds", () => {
     expect(standard).not.toContain("Fast mode");
     expect(standard).toContain("C1 [requires execution]");
     expect(standard).toContain("Independently verify every acceptance check");
+  });
+});
+
+describe("review proof bound to its commit", () => {
+  const evidence = (overrides: Partial<VibeReviewEvidence> = {}): VibeReviewEvidence => ({
+    revision: "rev",
+    checks: checks.map(({ grade: _grade, findings: _findings, ...check }) => ({
+      ...check,
+      kind: "inspection" as const,
+    })),
+    ...overrides,
+  });
+
+  it("lets a reviewer-inspected review carry over to a merge resolution", () => {
+    expect(reviewProofBoundToCommit(item, { evidence: evidence() })).toBe(false);
+    expect(reviewProofBoundToCommit(item, {})).toBe(false);
+  });
+
+  it("binds owner criteria, owner attestations, runner receipts and attested CI to the reviewed commit", () => {
+    const ownerItem = {
+      ...item,
+      description: "## Acceptance\n- [inspection] Inspect the fountain\n- [owner] Play the level",
+    };
+    expect(reviewProofBoundToCommit(ownerItem, { evidence: evidence() })).toBe(true);
+    const runnerChecks = evidence().checks.map((check, index) =>
+      index === 0 ? { ...check, source: "runner" as const, artifact: "receipt:r1" } : check,
+    );
+    expect(reviewProofBoundToCommit(item, { evidence: evidence({ checks: runnerChecks }) })).toBe(
+      true,
+    );
+    const ciChecks = evidence().checks.map((check, index) =>
+      index === 0 ? { ...check, source: "attested-ci" as const } : check,
+    );
+    expect(reviewProofBoundToCommit(item, { evidence: evidence({ checks: ciChecks }) })).toBe(true);
+    expect(
+      reviewProofBoundToCommit(item, {
+        evidence: evidence({
+          ownerAttestations: [
+            {
+              criterion: "C1",
+              textSha256: "0".repeat(64),
+              commit: "abc",
+              attestedBy: "Owner",
+              attestedAt: "2026-12-16T10:00:00.000Z",
+              note: "Played it.",
+            },
+          ],
+        }),
+      }),
+    ).toBe(true);
   });
 });

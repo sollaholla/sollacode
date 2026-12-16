@@ -1,9 +1,6 @@
 import {
+  AGENTS_PROJECT_ID,
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
-  isVibeAdvisorThreadId,
-  isVibeDeployThreadId,
-  isVibeReleaseThreadId,
-  isVibeReviewThreadId,
   MAX_SHARED_BACKEND_CONCURRENCY,
   MIN_SHARED_BACKEND_CONCURRENCY,
   ThreadId,
@@ -31,9 +28,11 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import { modelAccessPolicyAllows } from "@t3tools/shared/modelAccessPolicy";
-import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
-import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
+import {
+  classifySharedBackendSurface,
+  DEFAULT_POOLED_SHARED_BACKEND_SURFACES,
+} from "@t3tools/shared/sharedBackendSurface";
 
 export type SharedBackendSettingsLike = Pick<ServerSettings, "chatMode" | "sharedBackend">;
 export type SharedBackendChatModeSettingsLike = Pick<ServerSettings, "chatMode">;
@@ -150,11 +149,123 @@ export function isSharedBackendChatMode(
   return settings?.chatMode === "shared-backend";
 }
 
+/** The thread fields that decide whether a chat can join a Shared Backend pool. */
+export interface SharedBackendThreadKindLike {
+  readonly id: string;
+  readonly projectId?: string | null | undefined;
+  readonly isSideChat?: boolean | undefined;
+  /** The chat's access mode. A pool runs only the modes its provider advertises. */
+  readonly runtimeMode?: RuntimeMode | undefined;
+}
+
+/** Access modes servers pooled before they advertised `sharedBackendRuntimeModes`. */
+const LEGACY_POOLED_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = ["full-access", "auto"];
+
+/** Whether a provider's Shared Backend pool runs chats in this access mode. */
+export function isProviderPoolingRuntimeMode(
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
+  runtimeMode: RuntimeMode,
+): boolean {
+  if (!isProviderSharedBackendSupported(provider)) return false;
+  const modes = provider?.runtimeCapabilities?.sharedBackendRuntimeModes;
+  return (modes ?? LEGACY_POOLED_RUNTIME_MODES).includes(runtimeMode);
+}
+
+const POOLED_RUNTIME_MODE_LABELS: Readonly<Record<RuntimeMode, string>> = {
+  "full-access": "Full access",
+  auto: "Auto",
+  "auto-accept-edits": "Auto-accept edits",
+  "approval-required": "Approve actions",
+};
+
+/**
+ * Which chats a supporting provider's pool takes, as one line for its Settings
+ * card, e.g. "Pools Full access chats; other chats keep dedicated sessions."
+ */
+export function describeSharedBackendPooledRuntimeModes(
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
+): string {
+  const modes =
+    provider?.runtimeCapabilities?.sharedBackendRuntimeModes ?? LEGACY_POOLED_RUNTIME_MODES;
+  const labels = modes.map((mode) => POOLED_RUNTIME_MODE_LABELS[mode]);
+  const list =
+    labels.length <= 1
+      ? (labels[0] ?? "no")
+      : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+  return `Pools ${list} chats; other chats keep dedicated sessions.`;
+}
+
+/**
+ * Whether nothing about this chat keeps it out of a Shared Backend pool: its
+ * kind (the server's own classifier and default policy, from
+ * `@t3tools/shared/sharedBackendSurface`) and, when `provider` pools at all,
+ * its access mode on that provider. Side chats, delegated workers, Vibe chats,
+ * the Orchestrator, Agent Builder, custom agents, and chats outside the
+ * provider's pooled access modes run on dedicated sessions and keep their own
+ * model and effort. Callers still check `isProviderSharedBackendSupported`.
+ */
+export function isSharedBackendPoolThread(
+  thread: SharedBackendThreadKindLike,
+  provider?: Pick<ServerProvider, "runtimeCapabilities"> | null,
+): boolean {
+  const { surface } = classifySharedBackendSurface({
+    threadId: thread.id,
+    isSideChat: thread.isSideChat,
+    // The server asks its VM agent store; every agent chat lives in the agents project.
+    isVmAgent: thread.projectId === AGENTS_PROJECT_ID,
+  });
+  if (!DEFAULT_POOLED_SHARED_BACKEND_SURFACES.has(surface)) return false;
+  if (thread.runtimeMode === undefined || !isProviderSharedBackendSupported(provider)) {
+    return true;
+  }
+  return isProviderPoolingRuntimeMode(provider, thread.runtimeMode);
+}
+
+/**
+ * Settings as one chat sees them on `provider` (its current provider when
+ * given). A chat that never pools there reads Standard mode, so model pickers
+ * and assignment helpers leave its own model alone instead of forcing the
+ * pool's. Returns the same object when nothing changes, so callers can memoize
+ * on it.
+ */
+export function sharedBackendSettingsForThread<
+  S extends SharedBackendChatModeSettingsLike | null | undefined,
+>(
+  settings: S,
+  thread: SharedBackendThreadKindLike | null | undefined,
+  provider?: Pick<ServerProvider, "runtimeCapabilities"> | null,
+): S {
+  if (
+    !settings ||
+    !thread ||
+    !isSharedBackendChatMode(settings) ||
+    isSharedBackendPoolThread(thread, provider)
+  ) {
+    return settings;
+  }
+  return { ...settings, chatMode: "standard" };
+}
+
 /** Returns `true` only when a provider instance advertises Shared Backend runtime support. */
 export function isProviderSharedBackendSupported(
   provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
 ): boolean {
   return provider?.runtimeCapabilities?.sharedBackend === true;
+}
+
+/**
+ * Why a provider stays on dedicated per-chat sessions in Shared Backend mode,
+ * as one sentence for Settings. Older servers send no reason.
+ */
+export function describeSharedBackendUnsupportedReason(
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
+): string {
+  switch (provider?.runtimeCapabilities?.sharedBackendUnsupportedReason) {
+    case "extension-provider":
+      return "Extension providers run their own sessions, so their chats can't share a pool.";
+    default:
+      return "Runs dedicated per-chat sessions even when Shared Backend mode is enabled.";
+  }
 }
 
 /**
@@ -947,6 +1058,7 @@ export type SharedBackendAffectedThreadLike = Pick<
   OrchestrationThreadShell,
   | "id"
   | "projectId"
+  | "isSideChat"
   | "title"
   | "modelSelection"
   | "runtimeMode"
@@ -955,36 +1067,21 @@ export type SharedBackendAffectedThreadLike = Pick<
   | "updatedAt"
 > & { readonly environmentId?: EnvironmentId };
 
-/** Runtime modes the server lets onto a shared pool; approval modes stay dedicated. */
-const SHARED_BACKEND_RUNTIME_MODES: ReadonlySet<RuntimeMode> = new Set(["full-access", "auto"]);
-
 /**
- * The per-chat Shared Backend rules a client can check ahead of a turn, matching
- * the server's eligibility: approval runtime modes, isolated surfaces (Orchestrator,
- * Agent Builder, agents, Vibe review/advisor/release/deploy) and model
- * restrictions that block the shared model keep a chat on its own session.
+ * Whether a change to `provider`'s pool reaches this chat ahead of a turn: the
+ * chat pools there ({@link isSharedBackendPoolThread}, the server's own kind and
+ * access-mode rules) and its model restrictions allow the shared model.
  */
 export function isChatSharedBackendCandidate(
-  thread: Pick<SharedBackendAffectedThreadLike, "id" | "projectId" | "runtimeMode">,
+  thread: Pick<SharedBackendAffectedThreadLike, "id" | "projectId" | "isSideChat" | "runtimeMode">,
+  provider: Pick<ServerProvider, "runtimeCapabilities"> | null | undefined,
   restriction?: {
     readonly threadModelPolicies: Readonly<Record<string, ModelAccessPolicy>> | null | undefined;
     readonly modelSelection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined;
   },
 ): boolean {
-  const id = String(thread.id);
-  if (!SHARED_BACKEND_RUNTIME_MODES.has(thread.runtimeMode)) return false;
-  if (
-    isOrchestratorThreadId(id) ||
-    isAgentBuilderThreadId(id) ||
-    isAgentsProjectId(thread.projectId) ||
-    isVibeReviewThreadId(id) ||
-    isVibeAdvisorThreadId(id) ||
-    isVibeReleaseThreadId(id) ||
-    isVibeDeployThreadId(id)
-  ) {
-    return false;
-  }
-  const policy = restriction?.threadModelPolicies?.[id];
+  if (!isSharedBackendPoolThread(thread, provider)) return false;
+  const policy = restriction?.threadModelPolicies?.[String(thread.id)];
   const selection = restriction?.modelSelection;
   return !(policy && selection && !modelAccessPolicyAllows(policy, selection));
 }
@@ -1065,7 +1162,7 @@ export function selectSharedBackendAffectedChats(input: {
     if (
       phase === undefined &&
       (thread.modelSelection.instanceId !== instanceId ||
-        !isChatSharedBackendCandidate(thread, restriction))
+        !isChatSharedBackendCandidate(thread, provider, restriction))
     ) {
       continue;
     }

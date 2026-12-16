@@ -5,6 +5,7 @@ import {
   applySharedBackendDraft,
   buildSharedBackendDraftPatch,
   describeSharedBackendAffectedChats,
+  describeSharedBackendPooledRuntimeModes,
   discardSharedBackendInstanceDraft,
   EMPTY_SHARED_BACKEND_DRAFT,
   findSharedBackendPolicyConflicts,
@@ -67,6 +68,7 @@ import {
   formatCacheHitRateLabel,
   formatContextUsageLabel,
   formatSharedBackendPoolError,
+  groupDedicatedProvidersByReason,
   SHARED_BACKEND_CONCURRENCY_PRESETS,
   type SharedBackendProviderSettingsRow,
 } from "./sharedBackendSettingsModel";
@@ -725,14 +727,16 @@ function SharedBackendEnvironmentCard(props: {
           ) : null}
 
           {view.dedicatedProviders.length > 0 ? (
-            <Text className="text-xs text-foreground-muted">
-              Dedicated sessions only:{" "}
-              {view.dedicatedProviders
-                .map((provider) => formatAssignmentProviderName(provider.driver))
-                .filter((name, idx, all) => all.indexOf(name) === idx)
-                .join(", ")}
-              .
-            </Text>
+            <View className="gap-0.5">
+              <Text className="text-xs font-t3-semibold text-foreground-muted">
+                Dedicated sessions only
+              </Text>
+              {groupDedicatedProvidersByReason(view.dedicatedProviders).map((group) => (
+                <Text key={group.reason} className="text-xs text-foreground-muted">
+                  {group.names.join(", ")}. {group.reason}
+                </Text>
+              ))}
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -953,6 +957,10 @@ function SharedBackendProviderCard(props: {
           </Text>
         </Pressable>
       </View>
+
+      <Text className="text-xs text-foreground-muted">
+        {describeSharedBackendPooledRuntimeModes(provider)}
+      </Text>
 
       {props.policyConflictCount > 0 ? (
         <Text accessibilityRole="alert" className="text-xs text-amber-800 dark:text-amber-200">

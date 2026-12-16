@@ -77,6 +77,8 @@ import Migration0143 from "./Migrations/143_VibeItemRoleModels.ts";
 import Migration0144 from "./Migrations/144_VibeItemOwnerAcceptedFingerprint.ts";
 import Migration0145 from "./Migrations/145_VibeFastMode.ts";
 import Migration0146 from "./Migrations/146_VibeDeployAbandonment.ts";
+import Migration0147 from "./Migrations/147_ProjectionThreadPendingWorkWaitingFor.ts";
+import Migration0148 from "./Migrations/148_VibeMergeResolution.ts";
 import Migration0132 from "./Migrations/132_VibeReviewEvidence.ts";
 import Migration0133 from "./Migrations/133_VibeDeployQueuePolicy.ts";
 import Migration0134 from "./Migrations/134_VibeDuplicateReleases.ts";
@@ -318,6 +320,8 @@ export const migrationEntries = [
   [144, "VibeItemOwnerAcceptedFingerprint", Migration0144],
   [145, "VibeFastMode", Migration0145],
   [146, "VibeDeployAbandonment", Migration0146],
+  [147, "ProjectionThreadPendingWorkWaitingFor", Migration0147],
+  [148, "VibeMergeResolution", Migration0148],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

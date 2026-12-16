@@ -104,8 +104,8 @@ import {
   vibeCanActivate,
   vibeColumnForStatus,
   vibeItemAwaitsReviewerEditDecision,
-  vibeItemHoldsAgentSlot,
   vibeItemHoldVetoed,
+  vibeItemHoldsAgentSlot,
   type VibeItemWorkflowChats,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -4061,8 +4061,8 @@ export function VibeBoardPage({
         : deployConfigured
           ? "Manual deploy: shipped releases wait until you click Deploy. Click to enable auto-deploy."
           : "Manual deploy: shipped releases wait until you deploy them on demand. Configure deploy instructions in Release → Deploy or click to enable auto-deploy.";
-  const isPriorityMergeBlocker =
-    blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
+  // Every non-deploy hold is a priority merge, whether it is running or stopped.
+  const isPriorityMergeBlocker = blocker !== undefined && !blocker.deployRecovery;
   const canDropDraggedQueuedToInProgress =
     Boolean(
       draggingQueuedItem &&
@@ -4395,7 +4395,9 @@ export function VibeBoardPage({
   const queueHoldMessage =
     acceptHoldMessage ??
     (blocker?.status === "needs-you"
-      ? "The blocker needs your input."
+      ? blocker.mergeResolution && !blocker.deployRecovery
+        ? "It stopped before landing and still holds the board. Open it to retry, or decide on the hold."
+        : "The blocker needs your input."
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
         : "Other board work is paused until the blocker is resolved.");
@@ -4407,6 +4409,7 @@ export function VibeBoardPage({
           title: blocker.title,
           isDeployRecovery: blocker.deployRecovery != null,
           isCapacityHold: blocker.deployRecovery?.capacityHold === true,
+          isActive: vibeItemHoldsAgentSlot(blocker.status),
         })
       : queueHoldMessage);
   const handleStartQueuedItem = async (
@@ -6322,6 +6325,18 @@ export function VibeBoardPage({
                         >
                           {queueHoldMessage}
                         </div>
+                        {isPriorityMergeBlocker &&
+                        acceptHoldMessage === null &&
+                        blocker?.status === "needs-you" &&
+                        blocker.attention ? (
+                          <div
+                            data-testid="vibe-queue-hold-reason"
+                            className="line-clamp-2 wrap-anywhere text-rose-900/80 dark:text-rose-200/85"
+                          >
+                            <span className="font-medium">Stopped: </span>
+                            <RedactedInlineText text={blocker.attention.message} />
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                     {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
@@ -6400,14 +6415,17 @@ export function VibeBoardPage({
                           Open blocker
                         </Button>
                       ) : null}
-                      {blocker?.deployRecovery ? (
+                      {blocker?.deployRecovery || blocker?.mergeResolution ? (
                         <VibeHoldDecisionControls
                           environmentId={environmentId}
                           item={blocker}
                           variant="banner"
                           slotsFull={slotsFull}
                           swappableActiveItems={swappableActiveItems}
-                          buttonClassName="border-amber-500/40 bg-background/80 text-xs"
+                          buttonClassName={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
                         />
                       ) : null}
                     </div>

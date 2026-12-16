@@ -72,7 +72,8 @@ export function applyShellPendingWorkItem(
       item.pendingWork !== null &&
       existing.kind === item.pendingWork.kind &&
       existing.state === item.pendingWork.state &&
-      existing.since === item.pendingWork.since)
+      existing.since === item.pendingWork.since &&
+      existing.waitingFor === item.pendingWork.waitingFor)
   ) {
     return snapshot;
   }

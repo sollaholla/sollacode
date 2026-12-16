@@ -2177,6 +2177,44 @@ export const isCleanZeroDriftReviewedWorktree = Effect.fn(
 const RELEASE_PREP_MAX_COMMITS = 32;
 
 /**
+ * The first-parent commits from `head` down to (not including) `base`, newest
+ * first, each as `[commit, ...parents]`. `null` when Git fails or the chain is
+ * longer than `RELEASE_PREP_MAX_COMMITS`.
+ */
+const firstParentChain = Effect.fn("vibeGit.firstParentChain")(function* (
+  git: VibeGitRunner,
+  root: string,
+  head: string,
+  base: string,
+): Effect.fn.Return<ReadonlyArray<ReadonlyArray<string>> | null, VibeGitError> {
+  const walk = yield* git.run(root, [
+    "rev-list",
+    "--first-parent",
+    `--max-count=${RELEASE_PREP_MAX_COMMITS + 1}`,
+    head,
+    `^${base}`,
+  ]);
+  if (walk.exitCode !== 0) return null;
+  const commits = walk.stdout
+    .trim()
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0);
+  if (commits.length > RELEASE_PREP_MAX_COMMITS) return null;
+  if (commits.length === 0) return [];
+  // Read every parent separately: `--first-parent` output need not list second parents.
+  const parents = yield* git.run(root, ["rev-list", "--no-walk=unsorted", "--parents", ...commits]);
+  if (parents.exitCode !== 0) return null;
+  const parentsOf = new Map(
+    parents.stdout
+      .trim()
+      .split(/\r?\n/u)
+      .map((line) => line.split(" "))
+      .map(([commit, ...rest]) => [commit, rest] as const),
+  );
+  return commits.map((commit) => [commit, ...(parentsOf.get(commit) ?? [])]);
+});
+
+/**
  * True when the only thing between the reviewed checkout and the current one is
  * Vibe's own release preparation, so the review still describes the content:
  *
@@ -2226,35 +2264,8 @@ export const isReleasePrepOnlyCheckout = Effect.fn("vibeGit.isReleasePrepOnlyChe
   // A fast-forward onto the target adds nothing the target does not already have.
   if (reviewedClean && (yield* isAncestor(current.head, target))) return true;
 
-  const walk = yield* git.run(input.root, [
-    "rev-list",
-    "--first-parent",
-    `--max-count=${RELEASE_PREP_MAX_COMMITS + 1}`,
-    current.head,
-    `^${reviewed.head}`,
-  ]);
-  if (walk.exitCode !== 0) return false;
-  const commits = walk.stdout
-    .trim()
-    .split(/\r?\n/u)
-    .filter((line) => line.length > 0);
-  if (commits.length === 0 || commits.length > RELEASE_PREP_MAX_COMMITS) return false;
-  // Read every parent separately: `--first-parent` output need not list second parents.
-  const parents = yield* git.run(input.root, [
-    "rev-list",
-    "--no-walk=unsorted",
-    "--parents",
-    ...commits,
-  ]);
-  if (parents.exitCode !== 0) return false;
-  const parentsOf = new Map(
-    parents.stdout
-      .trim()
-      .split(/\r?\n/u)
-      .map((line) => line.split(" "))
-      .map(([commit, ...rest]) => [commit, rest] as const),
-  );
-  const chain = commits.map((commit) => [commit, ...(parentsOf.get(commit) ?? [])]);
+  const chain = yield* firstParentChain(git, input.root, current.head, reviewed.head);
+  if (chain === null || chain.length === 0) return false;
 
   for (let index = 0; index < chain.length; index += 1) {
     const [commit, firstParent, secondParent, ...extra] = chain[index]!;
@@ -2281,6 +2292,117 @@ export const isReleasePrepOnlyCheckout = Effect.fn("vibeGit.isReleasePrepOnlyChe
   }
   return true;
 });
+
+export type VibeMergeResolutionCheckout =
+  | {
+      /** The checkout is the reviewed commit plus only merges of the target. */
+      readonly kind: "resolution-only";
+      readonly head: string;
+      /** Files whose merge result was resolved by hand: each was conflicted in its merge. */
+      readonly resolvedFiles: ReadonlyArray<string>;
+    }
+  | { readonly kind: "edited"; readonly reason: string };
+
+const MERGE_RESOLUTION_MAX_FILES = 200;
+
+/**
+ * Decides whether a merge-resolution checkout still carries exactly the reviewed
+ * work, so it can skip a full re-review: it is clean, `reviewedCommit` is on its
+ * first-parent chain, and every commit since is a two-parent merge of a commit
+ * already on `targetBranch` whose tree differs from what `git merge-tree`
+ * computes for its parents only in files that merge conflicted. Any other
+ * commit, an edit outside a conflicted file, a dirty checkout or a Git failure
+ * answers `edited`, which means a normal review round.
+ */
+export const classifyVibeMergeResolution = Effect.fn("vibeGit.classifyVibeMergeResolution")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly root: string;
+      readonly worktree: string;
+      readonly targetBranch: string;
+      readonly reviewedCommit: string;
+    },
+  ): Effect.fn.Return<VibeMergeResolutionCheckout, VibeGitError> {
+    const edited = (reason: string) => ({ kind: "edited", reason }) as const;
+    yield* ensureVibeScratchExcluded(git, input.worktree);
+    const status = yield* git.run(input.worktree, [
+      "status",
+      "--porcelain=v1",
+      "--untracked-files=all",
+    ]);
+    if (status.exitCode !== 0) return edited("Git could not read the checkout");
+    if (status.stdout.trim().length > 0) return edited("the checkout has uncommitted changes");
+    const headResult = yield* git.run(input.worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    const head = firstLine(headResult.stdout);
+    if (headResult.exitCode !== 0 || head.length === 0) return edited("Git could not read HEAD");
+    if (head === input.reviewedCommit) return { kind: "resolution-only", head, resolvedFiles: [] };
+    const target = yield* localBranchHead(git, input.root, input.targetBranch);
+    if (target === null) return edited(`\`${input.targetBranch}\` was not found`);
+    const isAncestor = (commit: string, of: string) =>
+      git
+        .run(input.root, ["merge-base", "--is-ancestor", commit, of])
+        .pipe(Effect.map((result) => result.exitCode === 0));
+    if (!(yield* isAncestor(input.reviewedCommit, head))) {
+      return edited("the reviewed commit is no longer in the branch history");
+    }
+    const chain = yield* firstParentChain(git, input.root, head, input.reviewedCommit);
+    if (chain === null) return edited("too many commits since the review");
+    const resolved = new Set<string>();
+    for (let index = 0; index < chain.length; index += 1) {
+      const [commit, firstParent, secondParent, ...extra] = chain[index]!;
+      const below = index + 1 < chain.length ? chain[index + 1]![0] : input.reviewedCommit;
+      if (!commit || !firstParent || firstParent !== below) {
+        return edited("the branch history was rewritten");
+      }
+      if (secondParent === undefined || extra.length > 0) {
+        return edited(`commit ${commit.slice(0, 10)} is not a merge of \`${input.targetBranch}\``);
+      }
+      if (!(yield* isAncestor(secondParent, target))) {
+        return edited(
+          `commit ${commit.slice(0, 10)} merges something other than \`${input.targetBranch}\``,
+        );
+      }
+      // Exit 1 means conflicts: the tree then holds conflict markers and the
+      // conflicted paths follow it, NUL-separated.
+      const merged = yield* git.run(input.root, [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        firstParent,
+        secondParent,
+      ]);
+      if (merged.exitCode !== 0 && merged.exitCode !== 1) {
+        return edited("Git could not recompute a merge");
+      }
+      const [autoTree = "", ...conflictPaths] = merged.stdout.split("\0");
+      if (!/^[0-9a-f]{40,64}$/u.test(autoTree.trim())) {
+        return edited("Git could not recompute a merge");
+      }
+      const conflicted = new Set(conflictPaths.filter(Boolean));
+      const changed = yield* git.run(input.root, [
+        "diff-tree",
+        "-r",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        autoTree.trim(),
+        commit,
+      ]);
+      if (changed.exitCode !== 0) return edited("Git could not compare a merge result");
+      for (const path of changed.stdout.split("\0").filter(Boolean)) {
+        if (!conflicted.has(path)) {
+          return edited(`${path} was edited outside the merge's conflicts`);
+        }
+        resolved.add(path);
+      }
+    }
+    if (resolved.size > MERGE_RESOLUTION_MAX_FILES) return edited("too many resolved files");
+    return { kind: "resolution-only", head, resolvedFiles: [...resolved].toSorted() };
+  },
+);
 
 /**
  * Phase 2 of a Release Agent merge: fast-forwards `targetBranch` to the already-prepared

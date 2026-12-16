@@ -35,7 +35,7 @@ import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { getProviderOrchestrationCapabilities } from "../providerCapabilities.ts";
+import { sharedBackendRuntimeCapabilities } from "../providerCapabilities.ts";
 import {
   claudeAccountUsageEnvelope,
   claudeAccountUsageMessage,
@@ -123,7 +123,7 @@ const CLAUDE_RUNTIME_CAPABILITIES: ServerProviderRuntimeCapabilities = {
   threadRollback: true,
   threadFork: true,
   modelSwitchRequiresNewThread: false,
-  sharedBackend: getProviderOrchestrationCapabilities(DRIVER_KIND).supportsSharedBackend,
+  ...sharedBackendRuntimeCapabilities(DRIVER_KIND),
 };
 
 const withInstanceIdentity =

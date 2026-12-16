@@ -34,6 +34,7 @@ import {
   isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
   isReleasePrepOnlyCheckout,
+  classifyVibeMergeResolution,
   isVibeNoOpAgainstTarget,
   isVibeWorktreeOfRepository,
   itemWorkingDirectory,
@@ -3788,6 +3789,116 @@ describe("isReleasePrepOnlyCheckout", () => {
       expect(yield* check(worktree, reviewed, null)).toBe(false);
       expect(yield* check(worktree, reviewed, reviewed)).toBe(false);
     }),
+  );
+});
+
+describe("classifyVibeMergeResolution", () => {
+  const commitAll = (dir: string, message: string) => {
+    git(dir, "add", "--all");
+    git(dir, "commit", "--message", message);
+  };
+  // A reviewed item that edits app.txt, then main edits the same line.
+  const conflicted = () => {
+    initRepo();
+    const worktree = makeItemWorktree();
+    write(worktree, "app.txt", "line one\nitem line\n");
+    write(worktree, "feature.txt", "reviewed work\n");
+    commitAll(worktree, "feature");
+    const reviewedCommit = git(worktree, "rev-parse", "HEAD");
+    write(repo, "app.txt", "line one\nmain line\n");
+    write(repo, "main.txt", "landed meanwhile\n");
+    commitAll(repo, "main moved");
+    expect(runGit(worktree, ["merge", "main"]).exitCode).not.toBe(0);
+    return { worktree, reviewedCommit };
+  };
+  /** A fresh repository for a second scenario in the same test. */
+  const initRepoAgain = () => {
+    NodeFS.rmSync(scratch, { recursive: true, force: true });
+    NodeFS.mkdirSync(scratch);
+    initRepo();
+  };
+  const classify = (worktree: string, reviewedCommit: string) =>
+    classifyVibeMergeResolution(runner, {
+      root: repo,
+      worktree,
+      targetBranch: "main",
+      reviewedCommit,
+    });
+
+  it.effect("names the hand-resolved files of a merge that only resolves its conflicts", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewedCommit } = conflicted();
+      write(worktree, "app.txt", "line one\nmain line\nitem line\n");
+      git(worktree, "add", "app.txt");
+      git(worktree, "commit", "--no-edit");
+      const result = yield* classify(worktree, reviewedCommit);
+      expect(result).toEqual({
+        kind: "resolution-only",
+        head: git(worktree, "rev-parse", "HEAD"),
+        resolvedFiles: ["app.txt"],
+      });
+    }),
+  );
+
+  it.effect("accepts the reviewed commit itself and a clean merge with nothing resolved", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "reviewed work\n");
+      commitAll(worktree, "feature");
+      const reviewedCommit = git(worktree, "rev-parse", "HEAD");
+      expect((yield* classify(worktree, reviewedCommit)).kind).toBe("resolution-only");
+      write(repo, "main.txt", "landed meanwhile\n");
+      commitAll(repo, "main moved");
+      git(worktree, "merge", "--no-edit", "main");
+      expect(yield* classify(worktree, reviewedCommit)).toMatchObject({
+        kind: "resolution-only",
+        resolvedFiles: [],
+      });
+    }),
+  );
+
+  it.effect("sends an edit outside the merge's conflicts to a full review", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewedCommit } = conflicted();
+      write(worktree, "app.txt", "line one\nmain line\nitem line\n");
+      write(worktree, "feature.txt", "extended while resolving\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--no-edit");
+      const result = yield* classify(worktree, reviewedCommit);
+      expect(result).toMatchObject({ kind: "edited" });
+      expect(result.kind === "edited" ? result.reason : "").toContain("feature.txt");
+    }),
+  );
+
+  it.effect(
+    "sends a new commit, a dirty checkout or a merge of another branch to a full review",
+    () =>
+      Effect.gen(function* () {
+        const { worktree, reviewedCommit } = conflicted();
+        write(worktree, "app.txt", "line one\nmain line\nitem line\n");
+        git(worktree, "add", "app.txt");
+        git(worktree, "commit", "--no-edit");
+        write(worktree, "notes.txt", "untracked\n");
+        expect((yield* classify(worktree, reviewedCommit)).kind).toBe("edited");
+        NodeFS.unlinkSync(NodePath.join(worktree, "notes.txt"));
+        write(worktree, "feature.txt", "follow-up\n");
+        commitAll(worktree, "follow-up");
+        expect(yield* classify(worktree, reviewedCommit)).toMatchObject({ kind: "edited" });
+
+        initRepoAgain();
+        const other = makeItemWorktree();
+        write(other, "feature.txt", "reviewed work\n");
+        commitAll(other, "feature");
+        const reviewed = git(other, "rev-parse", "HEAD");
+        git(repo, "branch", "side", "main");
+        git(repo, "checkout", "side");
+        write(repo, "side.txt", "never reviewed\n");
+        commitAll(repo, "side");
+        git(repo, "checkout", "main");
+        git(other, "merge", "--no-edit", "--no-ff", "side");
+        expect(yield* classify(other, reviewed)).toMatchObject({ kind: "edited" });
+      }),
   );
 });
 
