@@ -106,9 +106,11 @@ Solla Code keeps a phone's data use low without changing what you see.
 
 The thread name in the header stays on one line and is cut off with an ellipsis when it does not fit.
 When the row is tight, a long project name shortens first so the thread name always keeps room to be
-tapped. Tap the thread name to see its full name in a popover under the header (a mouse can also hover
-it). A name that already fits does nothing when tapped. The header has a fixed height, so the name never expands in
-place.
+tapped. Header buttons such as Terminal, project actions, Open and Git show only their icons until the
+header is wide enough for their labels too, so the name is not squeezed to a few letters. Tap the thread
+name to see its full name in a popover that opens below the header, clear of its buttons (a mouse can
+also hover it, with the same delay as other tooltips). A name that already fits does nothing when
+tapped. The header has a fixed height, so the name never expands in place.
 
 ## Host battery and storage
 

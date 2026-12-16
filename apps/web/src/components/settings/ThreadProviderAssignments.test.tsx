@@ -301,6 +301,14 @@ it("locks model and effort columns for Shared Backend providers and displays poo
   const targetThread = fixture.threads[29]!;
   const originalThreadSelection = targetThread.modelSelection;
   targetThread.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon" };
+  // A side chat on the same provider runs dedicated, so it keeps its own model.
+  const sideChat = fixture.threads[28]!;
+  const originalSideChatSelection = sideChat.modelSelection;
+  Object.assign(sideChat, {
+    isSideChat: true,
+    sideChatParentThreadId: targetThread.id,
+    modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+  });
   fixture.configs.set("host", {
     ...originalConfig,
     settings: {
@@ -348,10 +356,22 @@ it("locks model and effort columns for Shared Backend providers and displays poo
     );
     expect(lockedEffortCell?.textContent).toContain("High");
     expect(lockedEffortCell?.textContent).toContain("Pool");
+    expect(
+      container.querySelector(`[aria-label="Provider for ${sideChat.title}: Antigravity"]`),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(`[data-shared-backend-locked-model="${sideChat.id}"]`),
+    ).toBeNull();
+    expect(
+      container.querySelector(`[data-shared-backend-locked-effort="${sideChat.id}"]`),
+    ).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();
     targetThread.modelSelection = originalThreadSelection;
+    sideChat.modelSelection = originalSideChatSelection;
+    Reflect.deleteProperty(sideChat, "isSideChat");
+    Reflect.deleteProperty(sideChat, "sideChatParentThreadId");
     fixture.configs.set("host", originalConfig);
   }
 });

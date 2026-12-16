@@ -82,6 +82,10 @@ import {
   SharedBackendPoolManager,
   type SharedBackendThreadRoutingInput,
 } from "../../sharedBackend/SharedBackendPoolManager.ts";
+import {
+  deliverSharedBackendHostEvent,
+  isAccountWideRuntimeEvent,
+} from "../../sharedBackend/hostThreads.ts";
 import type { SharedMuxHistoryMessage } from "../../sharedBackend/types.ts";
 import * as ProviderEventLoggers from "../ProviderEventLoggers.ts";
 import {
@@ -785,13 +789,17 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       const adapter = adapterOption.value;
       next.set(id, adapter);
       if (previous.get(id) !== adapter) {
+        const source = { instanceId: id, provider: adapter.provider };
         yield* Stream.runForEach(adapter.streamEvents, (event) =>
-          processRuntimeEvent(
-            {
-              instanceId: id,
-              provider: adapter.provider,
-            },
-            event,
+          // A Shared Backend pool's hidden host thread is not a chat: its
+          // events go to the pool's host. Account-wide events still reach
+          // ProviderService so usage and sign-in state stay current.
+          deliverSharedBackendHostEvent(event).pipe(
+            Effect.flatMap((hostOwned) =>
+              hostOwned && !isAccountWideRuntimeEvent(event)
+                ? Effect.void
+                : processRuntimeEvent(source, event),
+            ),
           ),
         ).pipe(Effect.forkScoped);
       }

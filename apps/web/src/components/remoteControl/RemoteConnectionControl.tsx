@@ -136,9 +136,9 @@ export function RemoteConnectionControl(props: {
         <TooltipTrigger
           render={
             <ToolbarControl
-              // Square like the panel toggle beside it until the wide desktop label shows.
+              // Square like the panel toggle beside it until its label shows (`5xl`).
               className={cn(
-                "@max-4xl/header-actions:w-7 @max-4xl/header-actions:px-0 max-sm:w-9",
+                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0 max-sm:w-9",
                 props.className,
               )}
               aria-label={label}
@@ -152,7 +152,9 @@ export function RemoteConnectionControl(props: {
           ) : (
             <MonitorSmartphoneIcon className="size-3.5 text-foreground opacity-100" />
           )}
-          <span className="sr-only @4xl/header-actions:not-sr-only @4xl/header-actions:ml-0.5">
+          {/* One step after the other header labels: this one names a computer
+              and is the widest, so it waits until the title has room. */}
+          <span className="sr-only @5xl/header-actions:not-sr-only @5xl/header-actions:ml-0.5">
             {isConnecting ? `Connecting to ${environment.label}` : label}
           </span>
         </TooltipTrigger>

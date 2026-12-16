@@ -1,6 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import {
+  applySharedBackendDraft,
+  buildSharedBackendDraftPatch,
+  describeSharedBackendAffectedChats,
+  describeSharedBackendPooledRuntimeModes,
+  discardSharedBackendInstanceDraft,
+  EMPTY_SHARED_BACKEND_DRAFT,
+  findSharedBackendPolicyConflicts,
+  formatSharedBackendAffectedChatsMessage,
+  formatSharedBackendModelLabel,
+  pageSharedBackendAffectedChats,
+  resolveSharedBackendModelSelection,
+  selectSharedBackendAffectedChats,
+  selectSharedBackendDraftChanges,
+  SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT,
+  SHARED_BACKEND_AFFECTED_CHATS_SCOPE_NOTE,
+  stageSharedBackendInstanceDraft,
+  type SharedBackendAffectedChats,
+  type SharedBackendAffectedThreadLike,
+  type SharedBackendChangeKind,
+  type SharedBackendInstanceDraftChange,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { formatAssignmentProviderName } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -12,10 +34,12 @@ import {
   type ServerConfig,
   type ServerProvider,
   type SharedBackendConcurrency,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";
@@ -32,8 +56,10 @@ import {
   resolveProviderOptionDescriptors,
 } from "../../lib/providerOptions";
 import { useThemeColor } from "../../lib/useThemeColor";
+import { readThreadShells, useThreadShellsWhen } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { sharedBackendEnvironment } from "../../state/sharedBackend";
+import { useSharedBackendDraft } from "../../state/sharedBackendDraft";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "./components/SettingsSection";
 import {
@@ -42,6 +68,7 @@ import {
   formatCacheHitRateLabel,
   formatContextUsageLabel,
   formatSharedBackendPoolError,
+  groupDedicatedProvidersByReason,
   SHARED_BACKEND_CONCURRENCY_PRESETS,
   type SharedBackendProviderSettingsRow,
 } from "./sharedBackendSettingsModel";
@@ -139,10 +166,9 @@ function SharedBackendEnvironmentCard(props: {
     sharedBackendEnvironment.setSharedBackendConcurrency,
     { reportFailure: false },
   );
-  const setInstanceModelCommand = useAtomCommand(
-    sharedBackendEnvironment.setSharedBackendInstanceModel,
-    { reportFailure: false },
-  );
+  const updateSettingsCommand = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const rotatePoolCommand = useAtomCommand(sharedBackendEnvironment.rotateSharedBackendPool, {
     reportFailure: false,
   });
@@ -166,6 +192,119 @@ function SharedBackendEnvironmentCard(props: {
 
   const isUnsupported = sharedBackendState.support === "unsupported";
   const showSharedDetails = view.sharedBackendEnabled || view.hasLivePools;
+
+  // Provider model and effort edits are staged here and written only by Apply.
+  const navigation = useNavigation();
+  const [draft, setDraft] = useSharedBackendDraft(props.environmentId);
+  const stagedSettings = useMemo(() => applySharedBackendDraft(settings, draft), [draft, settings]);
+  const draftChanges = useMemo(
+    () =>
+      view.sharedBackendEnabled
+        ? selectSharedBackendDraftChanges(settings, props.config.providers, draft)
+        : [],
+    [draft, props.config.providers, settings, view.sharedBackendEnabled],
+  );
+  const hasDraftChanges = draftChanges.length > 0;
+  // Every chat's activity changes the shell list, so subscribe only while a
+  // preview is on screen; one-off confirmations read it on demand.
+  const threadShells = useThreadShellsWhen(hasDraftChanges);
+  const affectedFor = useCallback(
+    (
+      instanceId: ServerProvider["instanceId"],
+      modelSelection: ModelSelection | null,
+      threads: ReadonlyArray<SharedBackendAffectedThreadLike> = threadShells,
+    ) =>
+      selectSharedBackendAffectedChats({
+        threads,
+        snapshot: sharedBackendState.snapshot,
+        settings,
+        providers: props.config.providers,
+        instanceId,
+        modelSelection,
+        environmentId: props.environmentId,
+      }),
+    [
+      props.config.providers,
+      props.environmentId,
+      settings,
+      sharedBackendState.snapshot,
+      threadShells,
+    ],
+  );
+
+  const discardDraft = useCallback(() => {
+    setDraft(EMPTY_SHARED_BACKEND_DRAFT);
+    setFeedback(null);
+  }, [setDraft]);
+
+  const applyDraft = useCallback(async (): Promise<boolean> => {
+    const patch = buildSharedBackendDraftPatch(settings, props.config.providers, draft);
+    if (patch === null) {
+      setDraft(EMPTY_SHARED_BACKEND_DRAFT);
+      return true;
+    }
+    setBusyAction("apply");
+    setFeedback(null);
+    try {
+      const result = await updateSettingsCommand({
+        environmentId: props.environmentId,
+        input: { patch: { sharedBackend: patch } },
+      });
+      if (result._tag === "Failure") {
+        setFeedback({
+          text: "Could not apply the changes. They are still staged; try again.",
+          isError: true,
+        });
+        return false;
+      }
+      setDraft(EMPTY_SHARED_BACKEND_DRAFT);
+      setFeedback({ text: "Applied Shared Backend changes." });
+      return true;
+    } finally {
+      setBusyAction(null);
+    }
+  }, [
+    draft,
+    props.config.providers,
+    props.environmentId,
+    setDraft,
+    settings,
+    updateSettingsCommand,
+  ]);
+
+  // Leaving Settings asks first, so staged edits are never silently lost or applied.
+  // The leave waits until the draft clears, so the guard is off when it dispatches.
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  useEffect(() => {
+    if (pendingLeave === null || hasDraftChanges) return;
+    setPendingLeave(null);
+    pendingLeave();
+  }, [hasDraftChanges, pendingLeave]);
+  usePreventRemove(hasDraftChanges && busyAction !== "apply", ({ data }) => {
+    const leave = () => navigation.dispatch(data.action);
+    Alert.alert(
+      "Apply Shared Backend changes?",
+      "Your provider model changes are not applied yet.",
+      [
+        { text: "Keep editing", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            discardDraft();
+            setPendingLeave(() => leave);
+          },
+        },
+        {
+          text: "Apply",
+          onPress: () =>
+            void applyDraft().then((applied) => {
+              if (applied) setPendingLeave(() => leave);
+            }),
+        },
+      ],
+    );
+  });
 
   async function handleSelectChatMode(nextMode: ChatMode) {
     if (nextMode === view.chatMode || busyAction !== null) return;
@@ -207,31 +346,15 @@ function SharedBackendEnvironmentCard(props: {
     }
   }
 
-  async function handleUpdateInstanceModel(
-    provider: ServerProvider,
-    nextSelection: ModelSelection,
-  ) {
+  function handleStageInstanceModel(provider: ServerProvider, nextSelection: ModelSelection) {
     if (busyAction !== null) return;
-    setBusyAction(`model:${provider.instanceId}`);
+    void Haptics.selectionAsync();
     setFeedback(null);
-    try {
-      const result = await setInstanceModelCommand({
-        environmentId: props.environmentId,
-        input: {
-          instanceId: provider.instanceId,
-          modelSelection: nextSelection,
-        },
-      });
-      if (result._tag === "Failure") {
-        setFeedback({ text: "Could not update shared provider model.", isError: true });
-      } else {
-        setFeedback({
-          text: `Updated ${formatAssignmentProviderName(provider.driver)} shared model for all chats.`,
-        });
-      }
-    } finally {
-      setBusyAction(null);
-    }
+    setDraft((current) =>
+      stageSharedBackendInstanceDraft(current, provider.instanceId, {
+        modelSelection: nextSelection,
+      }),
+    );
   }
 
   function handleRotatePool(row: SharedBackendProviderSettingsRow) {
@@ -264,19 +387,19 @@ function SharedBackendEnvironmentCard(props: {
       }
     };
 
-    if (row.summary.activeThreadCount > 0) {
-      Alert.alert(
-        `Rotate ${providerTitle} pool?`,
-        `${row.summary.activeThreadCount} active ${row.summary.activeThreadCount === 1 ? "turn" : "turns"} will finish safely on the current session while queued and new turns move to a fresh session.`,
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Rotate pool", onPress: () => void runRotate() },
-        ],
-      );
-      return;
-    }
-
-    void runRotate();
+    Alert.alert(
+      `Rotate ${providerTitle} pool?`,
+      formatSharedBackendAffectedChatsMessage(
+        affectedFor(row.provider.instanceId, row.summary.modelSelection, readThreadShells()),
+        {
+          kind: "rotate",
+        },
+      ),
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Rotate pool", onPress: () => void runRotate() },
+      ],
+    );
   }
 
   const concurrencyMenuActions: MenuAction[] = useMemo(
@@ -514,18 +637,52 @@ function SharedBackendEnvironmentCard(props: {
           {/* Per-provider shared model & pool controls */}
           {view.supportingProviders.length > 0 ? (
             <View className="gap-2.5">
-              {view.supportingProviders.map((row) => (
-                <SharedBackendProviderCard
-                  key={row.provider.instanceId}
-                  row={row}
-                  busy={busyAction !== null}
-                  rotating={busyAction === `rotate:${row.provider.instanceId}`}
-                  onUpdateModel={(selection) =>
-                    void handleUpdateInstanceModel(row.provider, selection)
-                  }
-                  onRotatePool={() => handleRotatePool(row)}
-                />
-              ))}
+              {view.supportingProviders.map((row) => {
+                const change =
+                  draftChanges.find((entry) => entry.instanceId === row.provider.instanceId) ??
+                  null;
+                const stagedSelection = resolveSharedBackendModelSelection(
+                  stagedSettings,
+                  props.config.providers,
+                  row.provider.instanceId,
+                );
+                return (
+                  <SharedBackendProviderCard
+                    key={row.provider.instanceId}
+                    row={row}
+                    modelSelection={stagedSelection}
+                    policyConflictCount={
+                      change !== null
+                        ? findSharedBackendPolicyConflicts(
+                            settings.threadModelPolicies,
+                            stagedSelection,
+                          ).length
+                        : row.policyConflicts.length
+                    }
+                    change={change}
+                    affected={
+                      change !== null
+                        ? affectedFor(row.provider.instanceId, change.nextModelSelection)
+                        : null
+                    }
+                    busy={busyAction !== null}
+                    rotating={busyAction === `rotate:${row.provider.instanceId}`}
+                    onUpdateModel={(selection) => handleStageInstanceModel(row.provider, selection)}
+                    onDiscard={() =>
+                      setDraft((current) =>
+                        discardSharedBackendInstanceDraft(current, row.provider.instanceId),
+                      )
+                    }
+                    onOpenThread={(threadId) =>
+                      navigation.navigate("Thread", {
+                        environmentId: String(props.environmentId),
+                        threadId: String(threadId),
+                      })
+                    }
+                    onRotatePool={() => handleRotatePool(row)}
+                  />
+                );
+              })}
             </View>
           ) : (
             <Text className="text-xs text-foreground-muted">
@@ -534,15 +691,52 @@ function SharedBackendEnvironmentCard(props: {
             </Text>
           )}
 
+          {hasDraftChanges ? (
+            <View className="gap-2 rounded-xl border border-primary/40 bg-primary/10 p-3">
+              <Text accessibilityRole="text" className="text-xs text-foreground">
+                <Text className="text-xs font-t3-semibold text-foreground">
+                  Unapplied changes.{" "}
+                </Text>
+                Nothing changes until you apply.
+              </Text>
+              <View className="flex-row justify-end gap-2">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Discard Shared Backend changes"
+                  disabled={busyAction !== null}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                  onPress={discardDraft}
+                  className="rounded-full border border-border bg-subtle px-3 py-1 active:opacity-70 disabled:opacity-45"
+                >
+                  <Text className="text-xs font-t3-semibold text-foreground">Discard</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Apply Shared Backend changes"
+                  disabled={busyAction !== null}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                  onPress={() => void applyDraft()}
+                  className="rounded-full bg-primary px-3 py-1 active:opacity-70 disabled:opacity-45"
+                >
+                  <Text className="text-xs font-t3-semibold text-primary-foreground">
+                    {busyAction === "apply" ? "Applying…" : "Apply"}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+
           {view.dedicatedProviders.length > 0 ? (
-            <Text className="text-xs text-foreground-muted">
-              Dedicated sessions only:{" "}
-              {view.dedicatedProviders
-                .map((provider) => formatAssignmentProviderName(provider.driver))
-                .filter((name, idx, all) => all.indexOf(name) === idx)
-                .join(", ")}
-              .
-            </Text>
+            <View className="gap-0.5">
+              <Text className="text-xs font-t3-semibold text-foreground-muted">
+                Dedicated sessions only
+              </Text>
+              {groupDedicatedProvidersByReason(view.dedicatedProviders).map((group) => (
+                <Text key={group.reason} className="text-xs text-foreground-muted">
+                  {group.names.join(", ")}. {group.reason}
+                </Text>
+              ))}
+            </View>
           ) : null}
         </View>
       ) : null}
@@ -561,14 +755,21 @@ function SharedBackendEnvironmentCard(props: {
 
 function SharedBackendProviderCard(props: {
   readonly row: SharedBackendProviderSettingsRow;
+  /** Staged shared model (the saved one when nothing is staged). */
+  readonly modelSelection: ModelSelection | null;
+  readonly policyConflictCount: number;
+  readonly change: SharedBackendInstanceDraftChange | null;
+  readonly affected: SharedBackendAffectedChats | null;
   readonly busy: boolean;
   readonly rotating: boolean;
   readonly onUpdateModel: (selection: ModelSelection) => void;
+  readonly onDiscard: () => void;
+  readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onRotatePool: () => void;
 }) {
-  const { provider, summary, policyConflicts } = props.row;
+  const { provider, summary } = props.row;
   const iconColor = useThemeColor("--color-icon");
-  const modelSelection = summary.modelSelection;
+  const modelSelection = props.modelSelection;
   const currentModel =
     provider.models.find((entry) => entry.slug === modelSelection?.model) ??
     provider.models.find((entry) => entry.isDefault) ??
@@ -617,7 +818,12 @@ function SharedBackendProviderCard(props: {
   const poolError = formatSharedBackendPoolError(summary.lastError);
 
   return (
-    <View className="gap-2 rounded-xl border border-border bg-card p-3">
+    <View
+      className={cn(
+        "gap-2 rounded-xl border bg-card p-3",
+        props.change !== null ? "border-primary/50" : "border-border",
+      )}
+    >
       <View className="flex-row items-center justify-between gap-2">
         <View className="min-w-0 flex-1 flex-row items-center gap-2">
           <ProviderIcon provider={provider.driver} size={18} />
@@ -641,8 +847,19 @@ function SharedBackendProviderCard(props: {
             ) : null}
           </View>
         </View>
-        <View className={cn("shrink-0 rounded-full px-2 py-0.5", tone.bg)}>
-          <Text className={cn("text-[11px] font-t3-semibold", tone.text)}>{summary.badgeText}</Text>
+        <View className="shrink-0 flex-row items-center gap-1">
+          {props.change !== null ? (
+            <View className="rounded-full bg-amber-500/18 px-2 py-0.5">
+              <Text className="text-[11px] font-t3-semibold text-amber-800 dark:text-amber-200">
+                Unapplied
+              </Text>
+            </View>
+          ) : null}
+          <View className={cn("rounded-full px-2 py-0.5", tone.bg)}>
+            <Text className={cn("text-[11px] font-t3-semibold", tone.text)}>
+              {summary.badgeText}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -741,16 +958,149 @@ function SharedBackendProviderCard(props: {
         </Pressable>
       </View>
 
-      {policyConflicts.length > 0 ? (
+      <Text className="text-xs text-foreground-muted">
+        {describeSharedBackendPooledRuntimeModes(provider)}
+      </Text>
+
+      {props.policyConflictCount > 0 ? (
         <Text accessibilityRole="alert" className="text-xs text-amber-800 dark:text-amber-200">
-          {policyConflicts.length} {policyConflicts.length === 1 ? "chat has" : "chats have"} model
-          restrictions that block {currentModel?.name ?? modelSelection?.model}.
+          {props.policyConflictCount} {props.policyConflictCount === 1 ? "chat has" : "chats have"}{" "}
+          model restrictions that block {currentModel?.name ?? modelSelection?.model}.
         </Text>
+      ) : null}
+
+      {props.change !== null && props.affected !== null ? (
+        <View className="gap-1.5 rounded-lg border border-border bg-subtle/60 p-2.5">
+          <SharedBackendAffectedChatsList
+            affected={props.affected}
+            change={{
+              kind: "model",
+              targetLabel: formatSharedBackendModelLabel(provider, props.change.nextModelSelection),
+            }}
+            onOpenThread={props.onOpenThread}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Discard ${driverName} changes`}
+            disabled={props.busy}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+            onPress={props.onDiscard}
+            className="self-end active:opacity-70 disabled:opacity-45"
+          >
+            <Text className="text-xs font-t3-semibold text-foreground-muted">Discard</Text>
+          </Pressable>
+        </View>
       ) : null}
 
       {poolError ? (
         <Text accessibilityRole="alert" numberOfLines={2} className="text-xs text-danger">
           {poolError}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Count, consequence, and a bounded list of the chats a staged change reaches.
+ * Shows a short slice inline; "Show all" pages through the rest, one fixed-size
+ * page at a time, so hundreds of chats never render at once.
+ */
+function SharedBackendAffectedChatsList(props: {
+  readonly affected: SharedBackendAffectedChats;
+  readonly change: SharedBackendChangeKind;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  const [requestedPage, setRequestedPage] = useState<number | null>(null);
+  const { headline, detail } = describeSharedBackendAffectedChats(props.affected, props.change);
+  const paged =
+    requestedPage === null
+      ? null
+      : pageSharedBackendAffectedChats(props.affected.chats, requestedPage);
+  const rows =
+    paged?.chats ?? props.affected.chats.slice(0, SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT);
+  const hidden = props.affected.total - SHARED_BACKEND_AFFECTED_CHATS_INLINE_LIMIT;
+
+  return (
+    <View className="gap-1">
+      <Text className="text-xs font-t3-semibold text-foreground">{headline}</Text>
+      {detail ? <Text className="text-xs text-foreground-muted">{detail}</Text> : null}
+      {rows.map((chat) => (
+        <Pressable
+          key={chat.threadId}
+          accessibilityRole="link"
+          accessibilityLabel={`Open ${chat.title}`}
+          onPress={() => props.onOpenThread(chat.threadId)}
+          className="flex-row items-center gap-2 py-0.5 active:opacity-70"
+        >
+          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs text-foreground">
+            {chat.title}
+          </Text>
+          {chat.state !== "idle" ? (
+            <Text
+              className={cn(
+                "text-[10px] font-t3-semibold",
+                chat.state === "working"
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-amber-800 dark:text-amber-200",
+              )}
+            >
+              {chat.state === "working" ? "Working" : "Queued"}
+            </Text>
+          ) : null}
+        </Pressable>
+      ))}
+      {paged ? (
+        <View className="flex-row flex-wrap items-center justify-between gap-2 pt-1">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previous page"
+            disabled={paged.page === 0}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+            onPress={() => setRequestedPage(paged.page - 1)}
+            className="active:opacity-70 disabled:opacity-40"
+          >
+            <Text className="text-xs font-t3-semibold text-foreground">Previous</Text>
+          </Pressable>
+          <Text className="text-[11px] text-foreground-muted">
+            {paged.firstIndex}–{paged.lastIndex} of {props.affected.total}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Next page"
+            disabled={paged.page >= paged.pageCount - 1}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+            onPress={() => setRequestedPage(paged.page + 1)}
+            className="active:opacity-70 disabled:opacity-40"
+          >
+            <Text className="text-xs font-t3-semibold text-foreground">Next</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Show fewer chats"
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+            onPress={() => setRequestedPage(null)}
+            className="active:opacity-70"
+          >
+            <Text className="text-xs font-t3-semibold text-primary">Show fewer</Text>
+          </Pressable>
+        </View>
+      ) : hidden > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Show all ${props.affected.total} chats`}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+          onPress={() => setRequestedPage(0)}
+          className="self-start active:opacity-70"
+        >
+          <Text className="text-xs font-t3-semibold text-primary">
+            Show all {props.affected.total} chats
+          </Text>
+        </Pressable>
+      ) : null}
+      {props.affected.total > 0 ? (
+        <Text className="text-[11px] text-foreground-muted">
+          {SHARED_BACKEND_AFFECTED_CHATS_SCOPE_NOTE}
         </Text>
       ) : null}
     </View>

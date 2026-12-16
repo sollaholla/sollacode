@@ -4,12 +4,27 @@ import { cn } from "~/lib/utils";
 import { Button } from "./button";
 import { GroupSeparator } from "./group";
 
-/**
- * For a header control whose label is `sr-only` below the header's `3xl`
- * container width: square, like the panel toggle, until the label shows.
+/*
+ * Header action labels (Terminal, project actions, Open, Git) show only once
+ * the `header-actions` container reaches `4xl` (56rem). With those labels the
+ * actions row needs roughly 570px and the project crumb up to ~190px, which
+ * still leaves the thread title well over its 80px floor; at the old `3xl`
+ * the title was squeezed to a few letters. The wider labels come later still
+ * (Remote at `5xl`, host vitals at `7xl`) so each step keeps the title room.
+ * These three classes move together: a label that shows on a still-square
+ * control gets clipped.
  */
+
+/** A header control's text label: announced always, visible from `4xl`. */
+export const HEADER_ACTION_LABEL =
+  "sr-only @4xl/header-actions:not-sr-only @4xl/header-actions:ml-0.5";
+
+/** The divider inside a labelled split header control, shown with the label. */
+export const HEADER_ACTION_LABEL_SEPARATOR = "hidden @4xl/header-actions:block";
+
+/** Square, like the panel toggle, until the control's label shows. */
 export const TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL =
-  "@max-3xl/header-actions:w-7 @max-3xl/header-actions:px-0 max-sm:w-8";
+  "@max-4xl/header-actions:w-7 @max-4xl/header-actions:px-0 max-sm:w-8";
 
 /** Compact project menus and the terminal own a single outline on the trigger. */
 export const COMPACT_PROJECT_TRIGGER =

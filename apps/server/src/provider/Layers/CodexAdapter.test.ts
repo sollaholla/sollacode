@@ -19,6 +19,7 @@ import {
   type ProviderUserInputAnswers,
   ThreadId,
   RuntimeTaskId,
+  SharedBackendPoolId,
   TurnId,
 } from "@t3tools/contracts";
 import { readImageToolOutputPath } from "@t3tools/shared/filePreview";
@@ -42,8 +43,14 @@ import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderAdapterValidationError } from "../Errors.ts";
+import type { ProviderInstance } from "../ProviderDriver.ts";
 import type { CodexAdapterShape } from "../Services/CodexAdapter.ts";
 import { ProviderSessionDirectory } from "../Services/ProviderSessionDirectory.ts";
+import { makeAdapterSharedBackendHostFactory } from "../sharedBackend/AdapterSharedBackendHost.ts";
+import {
+  deliverSharedBackendHostEvent,
+  isSharedBackendHostThreadId,
+} from "../sharedBackend/hostThreads.ts";
 import {
   codexBackgroundImageViewEvent,
   type CodexSessionRuntimeOptions,
@@ -2023,3 +2030,118 @@ it.effect("flushes managed native logs when the adapter layer shuts down", () =>
     }
   }),
 );
+
+const poolRuntimeFactory = makeRuntimeFactory();
+const poolLayer = it.layer(
+  Layer.effect(
+    CodexAdapter,
+    Effect.gen(function* () {
+      return yield* makeCodexAdapter(decodeCodexSettings({}), {
+        makeRuntime: poolRuntimeFactory.factory,
+      });
+    }),
+  ).pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-codex-adapter-test-" })),
+    Layer.provideMerge(ServerSettingsService.layerTest()),
+    Layer.provideMerge(providerSessionDirectoryTestLayer),
+    Layer.provideMerge(NodeServices.layer),
+  ),
+);
+
+poolLayer("CodexAdapterLive as a Shared Backend pool host", (it) => {
+  it.effect("runs a pool dispatch with the mux endpoint and the pool's rules", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const instanceId = ProviderInstanceId.make("codex");
+      const driverKind = ProviderDriverKind.make("codex");
+      // ProviderService hands host-thread events to the pool's host.
+      yield* Stream.runForEach(adapter.streamEvents, deliverSharedBackendHostEvent).pipe(
+        Effect.forkChild,
+      );
+      const host = yield* makeAdapterSharedBackendHostFactory({
+        instanceId,
+        driverKind,
+        resolveInstance: Effect.succeed({
+          instanceId,
+          driverKind,
+          enabled: true,
+          adapter,
+        } as unknown as ProviderInstance),
+      }).start({
+        poolId: SharedBackendPoolId.make("pool-codex-real"),
+        instanceId,
+        anchorCwd: "/Users/me/acme",
+        allowedRoots: ["/Users/me/acme"],
+        modelSelection: createModelSelection(instanceId, "gpt-5.3-codex", [
+          { id: "reasoningEffort", value: "high" },
+        ]),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        mcpServer: { name: "t3-code", url: "http://127.0.0.1:3773/mcp", authorizationHeader: "x" },
+        mcpCredential: {
+          environmentId: EnvironmentId.make("environment-pool"),
+          threadId: ThreadId.make("shared-backend-pool:pool-codex-real"),
+          providerSessionId: "pool-session",
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer pool-token",
+          capabilities: new Set(["shared-backend-mux"]),
+        },
+        systemPromptAppend: "POOL RULES for the shared Codex session.",
+        disableSubagents: true,
+      });
+
+      const runtime = poolRuntimeFactory.lastRuntime;
+      NodeAssert.ok(runtime);
+      // The real adapter attached the pool's mux endpoint natively.
+      NodeAssert.ok(isSharedBackendHostThreadId(runtime.options.threadId));
+      NodeAssert.equal(runtime.options.cwd, "/Users/me/acme");
+      NodeAssert.equal(runtime.options.model, "gpt-5.3-codex");
+      NodeAssert.ok(
+        runtime.options.appServerArgs?.includes(
+          "mcp_servers.t3-code.url=http://127.0.0.1:3773/mcp",
+        ),
+      );
+      NodeAssert.equal(runtime.options.environment?.T3_MCP_BEARER_TOKEN, "pool-token");
+
+      let markSent: () => void = () => undefined;
+      const sent = new Promise<void>((resolve) => {
+        markSent = resolve;
+      });
+      runtime.sendTurnImpl.mockImplementationOnce(async () => {
+        markSent();
+        return { threadId: runtime.options.threadId, turnId: asTurnId("turn-1") };
+      });
+      const dispatch = yield* host.sendPrompt("Serve the admitted threads.").pipe(Effect.forkChild);
+      yield* Effect.promise(() => sent);
+      // The pool rules ride as Codex's every-turn agent context, with the effort.
+      NodeAssert.deepEqual(runtime.sendTurnImpl.mock.calls[0]?.[0], {
+        input: "Serve the admitted threads.",
+        model: "gpt-5.3-codex",
+        effort: "high",
+        interactionMode: "default",
+        agentContext: "POOL RULES for the shared Codex session.",
+      });
+      yield* runtime.emit({
+        id: asEventId("pool-turn-completed"),
+        kind: "notification",
+        provider: driverKind,
+        createdAt: "2026-12-16T12:00:00.000Z",
+        threadId: runtime.options.threadId,
+        turnId: asTurnId("turn-1"),
+        method: "turn/completed",
+        payload: {
+          threadId: "provider-thread-1",
+          turn: { id: "turn-1", items: [], status: "completed", error: null },
+        },
+      });
+
+      // The dispatch ends on the adapter's own turn.completed.
+      const result = yield* Fiber.join(dispatch);
+      NodeAssert.equal(result.stopReason, "end_turn");
+
+      yield* host.close;
+      NodeAssert.equal(runtime.closeImpl.mock.calls.length, 1);
+    }),
+  );
+});

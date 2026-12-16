@@ -1,4 +1,8 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type RuntimeMode,
+  type ServerProviderRuntimeCapabilities,
+} from "@t3tools/contracts";
 
 import { isDeepCodeContextOverflow } from "./deepcodeContext.ts";
 
@@ -45,8 +49,20 @@ export interface ProviderOrchestrationCapabilities {
   readonly supportsNativeHostTools: boolean;
   /** Provider supports proactive pre-expiry idle session compaction. */
   readonly supportsIdleCompaction: boolean;
-  /** Provider supports app-wide Shared Backend Chat Mode session multiplexing. */
+  /**
+   * Provider supports app-wide Shared Backend Chat Mode session multiplexing.
+   * Antigravity runs its own ACP host; every other built-in driver runs its
+   * pool session through its adapter (`AdapterSharedBackendHost`). Extension
+   * providers are not in this table and stay dedicated-only.
+   */
   readonly supportsSharedBackend: boolean;
+  /**
+   * Access modes a Shared Backend pool runs for this provider. Antigravity's
+   * ACP host pools `auto` too; adapter-backed pools run `full-access` only,
+   * because a provider's own Auto sandbox is scoped to the session's folder
+   * while a pool works in each chat's worktree. Advertised to clients.
+   */
+  readonly sharedBackendRuntimeModes: ReadonlyArray<RuntimeMode>;
   /** Task-ID prefix for child background tasks owned by the provider's local session process. */
   readonly sessionProcessOwnedBackgroundTaskPrefix: string | null;
 }
@@ -64,8 +80,11 @@ const DEFAULT_CAPABILITIES: ProviderOrchestrationCapabilities = {
   supportsNativeHostTools: false,
   supportsIdleCompaction: false,
   supportsSharedBackend: false,
+  sharedBackendRuntimeModes: [],
   sessionProcessOwnedBackgroundTaskPrefix: null,
 };
+
+const ADAPTER_POOL_RUNTIME_MODES: ReadonlyArray<RuntimeMode> = ["full-access"];
 
 const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapabilities>> = {
   claudeAgent: {
@@ -77,7 +96,8 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
     supportsIdleCompaction: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   codex: {
     ...DEFAULT_CAPABILITIES,
@@ -85,41 +105,63 @@ const CAPABILITIES_BY_DRIVER: Readonly<Record<string, ProviderOrchestrationCapab
     tracksRestartedSessionIdentity: true,
     reportsCacheUsage: true,
     supportsNativeHostTools: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
     sessionProcessOwnedBackgroundTaskPrefix: "codex-subagent:",
   },
   cursor: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   grok: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   opencode: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   antigravity: {
     ...DEFAULT_CAPABILITIES,
     reportsCacheUsage: true,
     supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ["full-access", "auto"],
   },
   deepcode: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   muse: {
     ...DEFAULT_CAPABILITIES,
     replacesStreamedAssistantWithSnapshots: true,
     supportsTranscriptReplayRecovery: true,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
   kimi: {
     ...DEFAULT_CAPABILITIES,
-    supportsSharedBackend: false,
+    supportsSharedBackend: true,
+    sharedBackendRuntimeModes: ADAPTER_POOL_RUNTIME_MODES,
   },
 };
+
+/**
+ * The Shared Backend half of a driver's `ServerProviderRuntimeCapabilities`,
+ * so every driver advertises the same support and access modes.
+ */
+export function sharedBackendRuntimeCapabilities(
+  driver: ProviderDriverKind | string,
+): Pick<ServerProviderRuntimeCapabilities, "sharedBackend" | "sharedBackendRuntimeModes"> {
+  const capabilities = getProviderOrchestrationCapabilities(driver);
+  return {
+    sharedBackend: capabilities.supportsSharedBackend,
+    sharedBackendRuntimeModes: capabilities.sharedBackendRuntimeModes,
+  };
+}
 
 export function getProviderOrchestrationCapabilities(
   driver: ProviderDriverKind | string | null | undefined,

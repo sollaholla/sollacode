@@ -19,14 +19,23 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const settingsFixture = vi.hoisted(() => ({
   chatMode: "standard" as "standard" | "shared-backend",
   maxActiveThreads: 4,
+  instances: {} as Record<string, { modelSelection: null; maxActiveThreads?: number }>,
   providers: [] as ServerProvider[],
   snapshot: null as SharedBackendStatusSnapshot | null,
-  updateSettings: vi.fn(),
+  updateSettings: vi.fn(async () => true),
   setChatMode: vi.fn(async () => ({ _tag: "Success" })),
   setConcurrency: vi.fn(async () => ({ _tag: "Success" })),
   setInstanceModel: vi.fn(async () => ({ _tag: "Success" })),
   rotatePool: vi.fn(async () => ({ _tag: "Success" })),
   stopPool: vi.fn(async () => ({ _tag: "Success" })),
+  blocker: null as null | {
+    readonly disabled?: boolean;
+    readonly shouldBlockFn: (args: {
+      current: { pathname: string };
+      next: { pathname: string };
+    }) => Promise<boolean>;
+  },
+  choice: "cancel" as "confirm" | "alternate" | "cancel",
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => ({
@@ -60,6 +69,7 @@ vi.mock("../../../hooks/useSettings", () => ({
     sharedBackend: {
       ...DEFAULT_SERVER_SETTINGS.sharedBackend,
       maxActiveThreads: settingsFixture.maxActiveThreads,
+      instances: settingsFixture.instances,
     },
   }),
   useUpdatePrimarySettings: () => settingsFixture.updateSettings,
@@ -71,7 +81,26 @@ vi.mock("@tanstack/react-router", () => ({
       {children}
     </a>
   ),
+  useBlocker: (opts: NonNullable<typeof settingsFixture.blocker>) => {
+    settingsFixture.blocker = opts;
+  },
 }));
+
+vi.mock("../../ui/appConfirm", () => ({
+  chooseInApp: async () => settingsFixture.choice,
+}));
+
+vi.mock("../../../state/entities", () => ({
+  useThreadShellsWhen: () => [],
+}));
+
+// Component-local draft so each render starts clean.
+vi.mock("../../../state/sharedBackendDraft", async () => {
+  const { useState } = await import("react");
+  const { EMPTY_SHARED_BACKEND_DRAFT } =
+    await import("@t3tools/client-runtime/state/shared-backend-selectors");
+  return { useSharedBackendDraft: () => useState(EMPTY_SHARED_BACKEND_DRAFT) };
+});
 
 import { GeneralModelsSection } from "./GeneralModelsAndVoiceSections";
 
@@ -142,6 +171,15 @@ const codexProvider: ServerProvider = {
   slashCommands: [],
   skills: [],
 };
+
+function confirmButton(label: string): HTMLButtonElement {
+  const popup = document.querySelector('[data-slot="alert-dialog-popup"]');
+  const button = Array.from(popup?.querySelectorAll("button") ?? []).find(
+    (candidate) => candidate.textContent === label,
+  );
+  if (!button) throw new Error(`No "${label}" button in the confirmation dialog`);
+  return button;
+}
 
 describe("GeneralModelsSection Shared Backend settings", () => {
   it("hides Shared Backend pool settings in Standard mode and leaves Utility AI picker unaffected", () => {
@@ -230,11 +268,16 @@ describe("GeneralModelsSection Shared Backend settings", () => {
     });
     expect(settingsFixture.setConcurrency).toHaveBeenCalledWith({ maxActiveThreads: 5 });
 
+    // Rotate and Drain & Stop act only after the in-app confirmation.
     const rotateButton = container.querySelector(
       'button[aria-label="Rotate Antigravity shared pool"]',
     ) as HTMLButtonElement;
     await act(async () => {
       rotateButton.click();
+    });
+    expect(settingsFixture.rotatePool).not.toHaveBeenCalled();
+    await act(async () => {
+      confirmButton("Rotate").click();
     });
     expect(settingsFixture.rotatePool).toHaveBeenCalledWith({ instanceId: AGY_ID });
 
@@ -244,8 +287,153 @@ describe("GeneralModelsSection Shared Backend settings", () => {
     await act(async () => {
       stopButton.click();
     });
+    expect(settingsFixture.stopPool).not.toHaveBeenCalled();
+    await act(async () => {
+      confirmButton("Drain & Stop").click();
+    });
     expect(settingsFixture.stopPool).toHaveBeenCalledWith({ instanceId: AGY_ID });
 
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("stages provider edits until Apply, and Discard leaves the saved settings untouched", async () => {
+    settingsFixture.chatMode = "shared-backend";
+    settingsFixture.maxActiveThreads = 4;
+    settingsFixture.instances = { [AGY_ID]: { modelSelection: null, maxActiveThreads: 8 } };
+    settingsFixture.providers = [agyProvider, codexProvider];
+    settingsFixture.snapshot = null;
+    settingsFixture.updateSettings.mockClear();
+    settingsFixture.setConcurrency.mockClear();
+    settingsFixture.setInstanceModel.mockClear();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(<GeneralModelsSection />);
+    });
+
+    const applyBar = () =>
+      container.querySelector('[data-settings-shared-backend-apply-bar="true"]');
+    const resetProviders = () =>
+      container.querySelector(
+        'button[aria-label="Reset Shared Backend providers to default"]',
+      ) as HTMLButtonElement;
+    const slotTrigger = () =>
+      container.querySelector('[aria-label="Concurrency override for Antigravity"]');
+
+    expect(applyBar()).toBeNull();
+    expect(slotTrigger()?.textContent).toContain("Limit: 8 slots");
+
+    // Reset stages the defaults: the controls preview them, nothing is written.
+    await act(async () => {
+      resetProviders().click();
+    });
+    expect(applyBar()).not.toBeNull();
+    expect(slotTrigger()?.textContent).toContain("Default (4 slots)");
+    expect(
+      container.querySelector(`[data-shared-backend-unapplied="true"]`)?.textContent,
+    ).toContain("Unapplied");
+    expect(
+      container.querySelector(`[data-settings-shared-backend-preview="${AGY_ID}"]`)?.textContent,
+    ).toContain("It will run up to 4 turns at once.");
+    expect(settingsFixture.updateSettings).not.toHaveBeenCalled();
+    expect(settingsFixture.setConcurrency).not.toHaveBeenCalled();
+    expect(settingsFixture.setInstanceModel).not.toHaveBeenCalled();
+
+    // Discard returns to the saved values without a write.
+    const discard = Array.from(applyBar()!.querySelectorAll("button")).find(
+      (button) => button.textContent === "Discard",
+    )!;
+    await act(async () => {
+      discard.click();
+    });
+    expect(applyBar()).toBeNull();
+    expect(slotTrigger()?.textContent).toContain("Limit: 8 slots");
+    expect(settingsFixture.updateSettings).not.toHaveBeenCalled();
+
+    // Apply sends one settings update carrying only the staged change.
+    await act(async () => {
+      resetProviders().click();
+    });
+    await act(async () => {
+      (
+        container.querySelector('[data-settings-shared-backend-apply="true"]') as HTMLButtonElement
+      ).click();
+    });
+    expect(settingsFixture.updateSettings).toHaveBeenCalledTimes(1);
+    expect(settingsFixture.updateSettings).toHaveBeenCalledWith({
+      sharedBackend: { instances: { [AGY_ID]: { maxActiveThreads: null } } },
+    });
+    expect(applyBar()).toBeNull();
+
+    settingsFixture.instances = {};
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it("asks before leaving with staged changes: keep editing, discard, or apply", async () => {
+    settingsFixture.chatMode = "shared-backend";
+    settingsFixture.instances = { [AGY_ID]: { modelSelection: null, maxActiveThreads: 8 } };
+    settingsFixture.providers = [agyProvider, codexProvider];
+    settingsFixture.snapshot = null;
+    settingsFixture.updateSettings.mockClear();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(<GeneralModelsSection />);
+    });
+    const leave = () =>
+      settingsFixture.blocker!.shouldBlockFn({
+        current: { pathname: "/settings/providers" },
+        next: { pathname: "/settings/general" },
+      });
+    const stageReset = async () => {
+      await act(async () => {
+        (
+          container.querySelector(
+            'button[aria-label="Reset Shared Backend providers to default"]',
+          ) as HTMLButtonElement
+        ).click();
+      });
+    };
+    const applyBar = () =>
+      container.querySelector('[data-settings-shared-backend-apply-bar="true"]');
+
+    expect(settingsFixture.blocker?.disabled).toBe(true);
+    await stageReset();
+    expect(settingsFixture.blocker?.disabled).toBe(false);
+
+    settingsFixture.choice = "cancel";
+    let blocked = false;
+    await act(async () => {
+      blocked = await leave();
+    });
+    expect(blocked).toBe(true);
+    expect(applyBar()).not.toBeNull();
+
+    settingsFixture.choice = "alternate";
+    await act(async () => {
+      blocked = await leave();
+    });
+    expect(blocked).toBe(false);
+    expect(applyBar()).toBeNull();
+    expect(settingsFixture.updateSettings).not.toHaveBeenCalled();
+
+    await stageReset();
+    settingsFixture.choice = "confirm";
+    await act(async () => {
+      blocked = await leave();
+    });
+    expect(blocked).toBe(false);
+    expect(settingsFixture.updateSettings).toHaveBeenCalledTimes(1);
+    expect(applyBar()).toBeNull();
+
+    settingsFixture.instances = {};
+    settingsFixture.choice = "cancel";
     act(() => root.unmount());
     container.remove();
   });

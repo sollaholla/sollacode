@@ -326,6 +326,8 @@ export function makeSessionLifecycle(
           sessionModelSwitchMode === "unsupported") ||
         (getProviderOrchestrationCapabilities(preferredProvider)
           .restartsSessionOnModelSelectionChange &&
+          // A pooled thread has no session of its own to restart.
+          !(yield* base.isSharedBackendThread(threadId)) &&
           !Equal.equals(providerSessionModelSelections.get(threadId), requestedModelSelection)));
     const switchingProviderDuringActiveTurn =
       activeThreadSession !== null &&
@@ -497,7 +499,8 @@ export function makeSessionLifecycle(
         getProviderOrchestrationCapabilities(preferredProvider)
           .restartsSessionOnModelSelectionChange &&
         requestedModelSelection !== undefined &&
-        !Equal.equals(previousModelSelection, requestedModelSelection);
+        !Equal.equals(previousModelSelection, requestedModelSelection) &&
+        !(yield* base.isSharedBackendThread(threadId));
 
       if (
         !runtimeModeChanged &&
