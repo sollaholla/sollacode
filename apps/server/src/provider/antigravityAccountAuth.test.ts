@@ -149,7 +149,7 @@ describe("Antigravity native account switching", () => {
   });
 
   it.effect.each(["signed-out", "session-kept"] as const)(
-    "retries an idle terminal 15 seconds after /logout in a fresh process (%s)",
+    "retries an idle terminal 12 seconds after /logout in a fresh process (%s)",
     (outcome) =>
       Effect.gen(function* () {
         const registered = yield* Deferred.make<void>();
@@ -205,9 +205,10 @@ describe("Antigravity native account switching", () => {
         // The first terminal takes `/logout` but never redraws its login picker.
         emit("? for shortcuts");
         expect(writes).toEqual(["/logout\r"]);
-        yield* Effect.yieldNow;
         // The post-logout bound, not the 30-second start-up wait, opens the fresh terminal.
-        yield* TestClock.adjust("16 seconds");
+        // Two steps keep the assertion independent of when that 12-second clock registers.
+        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("12 seconds");
         yield* Deferred.await(reopened);
         expect(kill).toHaveBeenCalledTimes(1);
         expect(signedOut).toBe(0);

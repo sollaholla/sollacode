@@ -39,15 +39,15 @@ const authError = (message: string) => new AntigravityAccountAuthError({ message
 const DEFAULT_AUTH_STATUS_TIMEOUT: Duration.Input = "20 seconds";
 const AUTH_PROMPT_TIMEOUT = "30 seconds";
 /**
- * After `/logout`, AGY clears its credentials and redraws the login picker
- * within a few seconds. A terminal still on its chat screen after this long is
- * retried in a fresh process, which shows the picker or proves the old session
- * survived.
+ * How long sign-out may go without AGY's signed-out login picker: after typing
+ * `/logout`, and again in the fresh process that retries an idle terminal. A
+ * fresh process that opens signed in fails at once, so a sign-out that does
+ * not take ends with an error well inside 30 seconds.
  */
-const SIGNED_OUT_SCREEN_TIMEOUT = "15 seconds";
+const SIGNED_OUT_SCREEN_TIMEOUT = "12 seconds";
 /** `agy login --status` (AGY 1.5.28+) reads saved credentials locally: exit 0 signed in, 1 not. */
 const LOGIN_STATUS_MIN_VERSION = "1.5.28";
-const LOGIN_STATUS_TIMEOUT = "8 seconds";
+const LOGIN_STATUS_TIMEOUT_MS = 8_000;
 const INELIGIBLE_ACCOUNT =
   /your current account is not eligible for Antigravity|account ineligible/i;
 const INELIGIBLE_ACCOUNT_MESSAGE =
@@ -257,7 +257,14 @@ export const readAntigravityAuthStatus = Effect.fn("readAntigravityAuthStatus")(
               }),
             ),
           ),
-          Effect.timeout(LOGIN_STATUS_TIMEOUT),
+          Effect.timeout(
+            Duration.millis(
+              Math.min(
+                LOGIN_STATUS_TIMEOUT_MS,
+                Duration.toMillis(Duration.fromInputUnsafe(timeout)),
+              ),
+            ),
+          ),
           // Anything other than a clear answer falls through to the /usage probe.
           Effect.option,
         );
@@ -613,9 +620,18 @@ export function makeAntigravityAccountAuth(config: {
         catch: () => authError("Could not send the authentication code to Antigravity."),
       });
     });
+    // A fresh process that retries an idle terminal after `/logout` gets the short clock from start.
+    const retryingSignOut = input.allowLogout && !allowLogout;
+    const signedOutScreenDeadline = (
+      retryingSignOut ? Effect.void : Deferred.await(logoutTyped)
+    ).pipe(
+      Effect.andThen(Effect.sleep(SIGNED_OUT_SCREEN_TIMEOUT)),
+      // Once the picker was chosen the account is signed out: the link gets the full wait.
+      Effect.andThen(Effect.suspend(() => (selectedOAuth ? Effect.never : Effect.void))),
+    );
     const promptDeadline = Effect.raceFirst(
       Effect.sleep(AUTH_PROMPT_TIMEOUT),
-      Deferred.await(logoutTyped).pipe(Effect.andThen(Effect.sleep(SIGNED_OUT_SCREEN_TIMEOUT))),
+      signedOutScreenDeadline,
     );
     const opened = yield* Effect.raceFirst(
       Deferred.await(authPrompt).pipe(Effect.as(true)),
