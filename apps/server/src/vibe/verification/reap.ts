@@ -145,8 +145,10 @@ export async function reapProcessesReferencing(
         "-NonInteractive",
         "-ExecutionPolicy",
         "Bypass",
-        "-Command",
-        buildReapScript(),
+        // Encoded, as windowsJobs.ts does: -Command re-parses quotes from the
+        // command line and corrupts the embedded C# and `-split "`n"`.
+        "-EncodedCommand",
+        Buffer.from(buildReapScript(), "utf16le").toString("base64"),
       ],
       cwd: system,
       env: {
