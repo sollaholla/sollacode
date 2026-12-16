@@ -8050,8 +8050,146 @@ describe("VibeBoardPage", () => {
           '#vibe-board-mobile-menu button[aria-label="Models and board settings"]',
         )!;
         await act(async () => mobileModelsToggle.click());
-        const mobileSettings = container.querySelector("#vibe-board-model-settings")!;
-        assertStackGeometry(mobileSettings);
+        // On phones the open settings panel replaces everything below it, alerts included.
+        expect(container.querySelector("#vibe-board-model-settings")).not.toBeNull();
+        expect(
+          container
+            .querySelector<HTMLElement>('[data-testid="vibe-board-alerts"]')!
+            .checkVisibility(),
+        ).toBe(false);
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>(
+              'button[aria-label="Collapse models and board settings"]',
+            )!
+            .click(),
+        );
+        assertStackGeometry(header);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "opens phone models & settings full height below the header with a pinned Hide bar and restores the board",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const queued = Array.from({ length: 12 }, (_, index) => ({
+        ...makeItem(`full-${index}`, "queued"),
+        position: index,
+      }));
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: queued }));
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      const settingsPanel = () =>
+        container.querySelector<HTMLElement>("#vibe-board-model-settings");
+      const columnTabs = () =>
+        container.querySelector<HTMLElement>('[role="tablist"][aria-label="Board columns"]')!;
+      const firstCard = () =>
+        Array.from(container.querySelectorAll<HTMLElement>("button")).find((button) =>
+          button.textContent?.startsWith("Item full-0"),
+        )!;
+
+      try {
+        await page.viewport(375, 812);
+        await render();
+        const scrollport = container.querySelector<HTMLElement>(boardScrollportSelector)!;
+        const header = container.querySelector<HTMLElement>("header")!;
+        expect(scrollport.scrollHeight).toBeGreaterThan(scrollport.clientHeight);
+        scrollport.scrollTop = 240;
+        const savedTop = scrollport.scrollTop;
+        expect(savedTop).toBeGreaterThan(0);
+
+        const menuToggle = header.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-mobile-menu-toggle"]',
+        )!;
+        await act(async () => menuToggle.click());
+        await act(async () =>
+          document
+            .querySelector<HTMLButtonElement>(
+              '#vibe-board-mobile-menu button[aria-label="Models and board settings"]',
+            )!
+            .click(),
+        );
+
+        // The panel fills from the header to the bottom of the scrollport, and is the only scroller.
+        const panel = settingsPanel()!;
+        expect(panel.getAttribute("role")).toBe("region");
+        expect(panel.getAttribute("aria-labelledby")).toBeTruthy();
+        const panelRect = panel.getBoundingClientRect();
+        expect(Math.abs(panelRect.top - header.getBoundingClientRect().bottom)).toBeLessThanOrEqual(
+          1,
+        );
+        expect(
+          Math.abs(panelRect.bottom - scrollport.getBoundingClientRect().bottom),
+        ).toBeLessThanOrEqual(1);
+        expect(scrollport.scrollHeight).toBeLessThanOrEqual(scrollport.clientHeight + 1);
+        expect(columnTabs().checkVisibility()).toBe(false);
+        expect(firstCard().checkVisibility()).toBe(false);
+        expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+
+        // Hide stays pinned and tappable at the top, middle and bottom of the panel's scroll range.
+        const bar = panel.querySelector<HTMLElement>('[data-slot="vibe-board-settings-bar"]')!;
+        expect(bar.parentElement).toBe(panel);
+        const hideButton = bar.querySelector<HTMLButtonElement>(
+          'button[aria-label="Collapse models and board settings"]',
+        )!;
+        // The board menu anchors over the same corner; let its exit finish before hit-testing.
+        await expect
+          .poll(
+            () =>
+              document
+                .querySelector<HTMLElement>('[data-slot="vibe-board-mobile-menu"]')
+                ?.checkVisibility() ?? false,
+          )
+          .toBe(false);
+        const maxScroll = panel.scrollHeight - panel.clientHeight;
+        for (const top of [0, maxScroll / 2, maxScroll]) {
+          panel.scrollTop = top;
+          const visible = panel.getBoundingClientRect();
+          const rect = hideButton.getBoundingClientRect();
+          expect(rect.top, `scrollTop ${top}`).toBeGreaterThanOrEqual(visible.top - 1);
+          expect(rect.bottom, `scrollTop ${top}`).toBeLessThanOrEqual(visible.bottom + 1);
+          const hit = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          expect(hideButton.contains(hit), `scrollTop ${top}`).toBe(true);
+        }
+
+        // It reads as a compact real button: label, chevron, no 44px inflation.
+        const hideRect = hideButton.getBoundingClientRect();
+        expect(hideRect.height).toBeGreaterThanOrEqual(20);
+        expect(hideRect.height).toBeLessThanOrEqual(36);
+        expect(hideButton.textContent?.trim()).toBe("Hide");
+        expect(hideButton.querySelector("svg")).not.toBeNull();
+
+        // Hiding brings the lanes back where they were and returns focus to the menu toggle.
+        await act(async () => hideButton.click());
+        await Promise.resolve();
+        expect(settingsPanel()).toBeNull();
+        expect(columnTabs().checkVisibility()).toBe(true);
+        expect(Math.abs(scrollport.scrollTop - savedTop)).toBeLessThanOrEqual(1);
+        expect(document.activeElement).toBe(menuToggle);
+
+        // Desktop keeps the capped drawer beside the lanes, without the phone bar.
+        await page.viewport(1280, 800);
+        await render();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')!
+            .click(),
+        );
+        const desktopPanel = settingsPanel()!;
+        expect(desktopPanel.querySelector('[data-slot="vibe-board-settings-bar"]')).toBeNull();
+        expect(getComputedStyle(desktopPanel).maxHeight).not.toBe("none");
+        expect(firstCard().checkVisibility()).toBe(true);
       } finally {
         await unmount();
         container.remove();
