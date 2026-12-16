@@ -7603,22 +7603,62 @@ export const make = Effect.gen(function* () {
     }
   };
 
-  const buildDeployPrompt = (
-    release: VibeReleaseRecord,
-    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
-    context: VibeProjectContext,
-    workspaceRoot: string,
-  ) => {
+  /** Landed (not cancelled/removed) members of a release, by id and title. */
+  const landedReleaseMembers = (release: VibeReleaseRecord) => {
     const excluded = new Set(
       (release.memberOutcomes ?? [])
         .filter((entry) => entry.status === "cancelled" || entry.status === "removed")
         .map((entry) => entry.itemId),
     );
-    const landedItemTitles = release.itemTitles.filter((_title, index) => {
-      const id = release.itemIds[index];
-      return id === undefined || !excluded.has(id);
-    });
+    return release.itemIds.flatMap((itemId, index) =>
+      excluded.has(itemId) ? [] : [{ itemId, title: release.itemTitles[index] ?? String(itemId) }],
+    );
+  };
+
+  /**
+   * Owner steering recorded on the deployed items — this release's landed
+   * members plus every carried release's — so explicit owner test exclusions
+   * reach the Deploy Agent scoped to their originating item. Bounded by the
+   * prompt's own caps; a missing note read never blocks a deploy.
+   */
+  const deployOwnerExclusions = Effect.fn("VibeScheduler.deployOwnerExclusions")(function* (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+  ) {
+    const members = [...landedReleaseMembers(release)];
+    for (const carried of execution.carriedReleases ?? []) {
+      const record = Option.getOrNull(
+        yield* store
+          .getRelease(carried.releaseId)
+          .pipe(Effect.orElseSucceed(() => Option.none<VibeReleaseRecord>())),
+      );
+      if (!record) continue;
+      for (const member of landedReleaseMembers(record)) {
+        members.push({ ...member, title: `${member.title} (carried: ${carried.label})` });
+      }
+    }
+    const exclusions: { itemTitle: string; steering: string }[] = [];
+    for (const member of members.slice(0, 24)) {
+      const steering = ownerSteeringFromNotes(
+        yield* store
+          .listItemNotes(member.itemId, VIBE_MAX_NOTES_PER_ITEM)
+          .pipe(Effect.orElseSucceed(() => [])),
+      );
+      if (steering) exclusions.push({ itemTitle: member.title, steering });
+    }
+    return exclusions;
+  });
+
+  const buildDeployPrompt = (
+    release: VibeReleaseRecord,
+    execution: NonNullable<VibeReleaseRecord["deployExecution"]>,
+    context: VibeProjectContext,
+    workspaceRoot: string,
+    ownerExclusions: ReadonlyArray<{ itemTitle: string; steering: string }> = [],
+  ) => {
+    const landedItemTitles = landedReleaseMembers(release).map((member) => member.title);
     return vibeDeployAgentPrompt({
+      ownerExclusions,
       projectTitle: context.title,
       workspaceRoot,
       releaseId: release.releaseId,
@@ -7940,6 +7980,7 @@ export const make = Effect.gen(function* () {
           saved.deployExecution ?? execution,
           context,
           workspaceRoot,
+          yield* deployOwnerExclusions(saved, saved.deployExecution ?? execution),
         );
         if (!(yield* validateExecution(saved))) return;
         const dispatched = yield* dispatchTurn({
@@ -7992,7 +8033,13 @@ export const make = Effect.gen(function* () {
         const retryMsgId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-retry:${release.releaseId}:${randomSuffix()}`,
         );
-        const retryText = buildDeployPrompt(release, execution, context, workspaceRoot);
+        const retryText = buildDeployPrompt(
+          release,
+          execution,
+          context,
+          workspaceRoot,
+          yield* deployOwnerExclusions(release, execution),
+        );
         const sent = yield* dispatchTurn({
           commandId: `vibe-deploy-retry:${deployThreadId}:${randomSuffix()}`,
           threadId: deployThreadId,
