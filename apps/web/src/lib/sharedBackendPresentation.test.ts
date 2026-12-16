@@ -16,6 +16,8 @@ import {
   formatSharedBackendAggregateCounts,
   formatSharedBackendCacheHitRate,
   formatSharedBackendHeaderBadge,
+  formatSharedBackendHeaderBadgeCompact,
+  formatSharedBackendPoolError,
   formatSharedBackendSidebarQueueLabel,
   formatSharedBackendThreadQueueLabel,
   formatSharedBackendTriggerBadge,
@@ -70,6 +72,21 @@ describe("sharedBackendPresentation", () => {
       snapshotOf([makePool("p1", "antigravity", 4, 0), makePool("p2", "codex", 4, 0)]),
     );
     expect(formatSharedBackendHeaderBadge(idle, 4)).toBe("Shared · 2 pools idle");
+  });
+
+  it("collapses multi-line pool errors so they can be clamped", () => {
+    expect(
+      formatSharedBackendPoolError("agy exited: boom\n    at Socket.connect (node:net:1:1)\n"),
+    ).toBe("agy exited: boom at Socket.connect (node:net:1:1)");
+    expect(formatSharedBackendPoolError(" \n ")).toBeNull();
+    expect(formatSharedBackendPoolError(null)).toBeNull();
+  });
+
+  it("drops the Shared prefix and separators for the narrow phone header", () => {
+    expect(formatSharedBackendHeaderBadgeCompact("Shared · 2/4 · +1q")).toBe("2/4 +1q");
+    expect(formatSharedBackendHeaderBadgeCompact("Shared · 6 active · +1q")).toBe("6 active +1q");
+    expect(formatSharedBackendHeaderBadgeCompact("Shared · Error")).toBe("Error");
+    expect(formatSharedBackendHeaderBadgeCompact("Shared · 0/4")).toBe("0/4");
   });
 
   it("uses a single pool's own limit, including per-instance overrides", () => {

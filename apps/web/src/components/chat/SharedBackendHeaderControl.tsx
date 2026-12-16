@@ -27,6 +27,7 @@ import {
   formatSharedBackendCacheHitRate,
   formatSharedBackendAggregateCounts,
   formatSharedBackendHeaderBadge,
+  formatSharedBackendHeaderBadgeCompact,
   formatSharedBackendWorktreeCount,
   formatWorktreeLeafLabel,
   summarizeSharedBackendSnapshot,
@@ -35,12 +36,12 @@ import { cn } from "~/lib/utils";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../state/sharedBackend";
-import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ToolbarControl } from "../ui/toolbar-control";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { SharedBackendPoolError } from "./SharedBackendPoolError";
 
 export interface SharedBackendHeaderControlProps {
   readonly environmentId: EnvironmentId;
@@ -157,7 +158,19 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
         }
       >
         <LayersIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-        <span className="truncate tabular-nums">{triggerBadge}</span>
+        {/* Phone headers collapse to the icon plus counts, like the other header labels. */}
+        <span
+          className="truncate tabular-nums @md/header-actions:hidden"
+          data-shared-backend-header-badge="compact"
+        >
+          {formatSharedBackendHeaderBadgeCompact(triggerBadge)}
+        </span>
+        <span
+          className="hidden truncate tabular-nums @md/header-actions:inline"
+          data-shared-backend-header-badge="full"
+        >
+          {triggerBadge}
+        </span>
       </PopoverTrigger>
       <PopoverPopup
         align="end"
@@ -345,11 +358,7 @@ export const SharedBackendHeaderControl = memo(function SharedBackendHeaderContr
                             {poolCache ? <span>· {poolCache} cache</span> : null}
                             {poolWorktrees ? <span>· {poolWorktrees}</span> : null}
                           </div>
-                          {pool.lastError ? (
-                            <p className="mt-1 text-[11px] text-destructive">
-                              <RedactedInlineText text={pool.lastError} />
-                            </p>
-                          ) : null}
+                          <SharedBackendPoolError error={pool.lastError} className="text-[11px]" />
                         </div>
                       </div>
                       <Button

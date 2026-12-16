@@ -76,6 +76,7 @@ Chat Mode settings are server-authoritative and scoped per environment (`environ
   - Opening the model menu and choosing another supporting provider routes this chat to that provider's shared backend immediately without altering the pool model.
   - Picking a model marked **Shared model · updates all chats** under a supporting provider, or changing a supporting provider's effort/configuration from the composer, presents clear pool-scoped labeling and confirmation so you know the update applies to all chats using that provider instance.
   - Non-supporting providers keep normal per-chat model and effort selection.
+- **Chat header pool status:** the header shows the same badge. On a phone, or the web app saved to your home screen, it shrinks to the pool icon plus counts (for example `2/4 +1q`), and the full text stays in its accessible label. A pool error shows at most two lines, with any host, IP address or email hidden until you tap to reveal it.
 - **Chat assignments (`Settings → Providers → Chat assignments`):** Switching a chat's provider or account in Shared Backend mode routes supporting providers straight to their shared model and labels each row **Shared** vs **Dedicated** (while locking per-chat model/effort divergence on supporting providers so you edit the pool model in **Settings → Chat Mode**).
 
 ### Honest queued-for-slot indicators and Stop/Cancel

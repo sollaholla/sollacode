@@ -44,11 +44,12 @@ import { primaryServerProvidersAtom } from "../../../state/server";
 import { useSharedBackendCommands, useSharedBackendSnapshot } from "../../../state/sharedBackend";
 import { cn } from "~/lib/utils";
 import { ProviderInstanceIcon } from "../../chat/ProviderInstanceIcon";
+import { SharedBackendPoolError } from "../../chat/SharedBackendPoolError";
 import { TraitsPicker } from "../../chat/TraitsPicker";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
-import { RedactedInlineText, RedactedSensitiveText } from "../RedactedSensitiveText";
+import { RedactedSensitiveText } from "../RedactedSensitiveText";
 import { SettingResetButton, SettingsRow } from "../settingsLayout";
 
 const CHAT_MODE_LABELS: Record<ChatMode, string> = {
@@ -108,10 +109,10 @@ export function GeneralChatModeRow() {
         ) : null
       }
       control={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
           <Select value={settings.chatMode} onValueChange={handleModeChange}>
-            <SelectTrigger className="w-full sm:w-64" aria-label="Chat Mode">
-              <SelectValue>{CHAT_MODE_LABELS[settings.chatMode]}</SelectValue>
+            <SelectTrigger className="w-full min-w-0 sm:w-64" aria-label="Chat Mode">
+              <SelectValue className="min-w-0">{CHAT_MODE_LABELS[settings.chatMode]}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               <SelectItem hideIndicator value="standard">
@@ -469,11 +470,7 @@ export function SharedBackendModelsSettings(props: {
                                 enabled.
                               </p>
                             )}
-                            {summary.lastError ? (
-                              <p className="mt-1 text-xs text-destructive">
-                                <RedactedInlineText text={summary.lastError} />
-                              </p>
-                            ) : null}
+                            <SharedBackendPoolError error={summary.lastError} className="text-xs" />
                           </div>
                         </div>
 

@@ -159,6 +159,25 @@ export function formatSharedBackendAggregateCounts(summary: SharedBackendAggrega
  * shows its own `active/max`; several pools show plain counts.
  * `defaultMaxActiveThreads` is only used before any pool has started.
  */
+/**
+ * Pool `lastError` text comes straight from provider stderr, ACP error detail
+ * or `Cause.pretty` stack dumps. Collapse it to one flowing line so callers can
+ * clamp it; redaction of hosts, IPs and emails stays with `RedactedInlineText`.
+ */
+export function formatSharedBackendPoolError(lastError: string | null | undefined): string | null {
+  if (!lastError) return null;
+  const collapsed = lastError.replace(/\s+/gu, " ").trim();
+  return collapsed.length > 0 ? collapsed : null;
+}
+
+/**
+ * Narrow-header form of {@link formatSharedBackendHeaderBadge}: the pool icon
+ * already says "Shared", so phones show only the counts (`2/4 +1q`, `Error`).
+ */
+export function formatSharedBackendHeaderBadgeCompact(fullBadge: string): string {
+  return fullBadge.replace(/^Shared · /u, "").replaceAll(" · ", " ");
+}
+
 export function formatSharedBackendHeaderBadge(
   summary: SharedBackendAggregateSummary,
   defaultMaxActiveThreads: number,
