@@ -264,4 +264,102 @@ describe("VibeHoldDecisionControls", () => {
     expect(container.textContent).toBe("");
     await unmount();
   });
+
+  describe("merge-priority holds", () => {
+    const since = "2026-12-16T11:00:00.000Z";
+    const mergeItem = (overrides: Partial<VibeItem> = {}): VibeItem =>
+      ({
+        itemId: "merge-blocker-1" as VibeItemId,
+        title: "Fix auth race",
+        status: "needs-you",
+        attention: { kind: "turn-failed", message: "Provider error.", at: since },
+        mergePriority: true,
+        mergeResolution: {
+          source: "release-kickback",
+          targetBranch: "main",
+          conflictFiles: ["src/auth.ts"],
+          reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+          detail: "Resolve the conflict.",
+          since,
+        },
+        ...overrides,
+      }) as unknown as VibeItem;
+
+    it("offers the same decisions, worded for a merge, and names the resolution it saw", async () => {
+      fixture.decideHold.mockResolvedValue({
+        _tag: "Success",
+        value: { item: null, detail: "Escalated." },
+      });
+      const { container, unmount } = await render({ item: mergeItem(), variant: "banner" });
+      expect(labels(container)).toEqual(["Escalate", "Veto hold", "Cancel blocker"]);
+
+      await click(button("Escalate"));
+      expect(dialog()?.textContent).toContain("Escalate this merge?");
+      expect(dialog()?.textContent).toContain("Resumes “Fix auth race”'s merge now");
+      expect(dialog()?.textContent).toContain("it does not start the item again");
+      await click(document.querySelector<HTMLElement>('[data-testid="vibe-hold-confirm"]')!);
+      expect(fixture.decideHold).toHaveBeenCalledWith({
+        environmentId,
+        input: { itemId: "merge-blocker-1", decision: "escalate", expectedFailedAt: since },
+      });
+      expect(fixture.toast).toHaveBeenCalledWith({
+        type: "success",
+        title: "Merge escalated",
+        description: "Escalated.",
+      });
+      await unmount();
+    });
+
+    it("words Cancel blocker as leaving the merge priority", async () => {
+      const { unmount } = await render({ item: mergeItem(), variant: "panel" });
+      await click(button("Cancel blocker"));
+      expect(dialog()?.textContent).toContain("stops being a priority merge");
+      expect(dialog()?.textContent).toContain("goes through a normal build round");
+      expect(dialog()?.textContent).not.toContain("Release History");
+      await unmount();
+    });
+
+    it("offers only a way back to a build round for a resolution that never held the board", async () => {
+      fixture.decideHold.mockResolvedValue({
+        _tag: "Success",
+        value: { item: null, detail: "Sent back." },
+      });
+      const item = mergeItem({ mergePriority: false });
+      const banner = await render({ item, variant: "banner" });
+      expect(banner.container.textContent).toBe("");
+      await banner.unmount();
+      const working = await render({
+        item: mergeItem({ mergePriority: false, status: "working" }),
+        variant: "panel",
+      });
+      expect(working.container.textContent).toBe("");
+      await working.unmount();
+
+      const { container, unmount } = await render({ item, variant: "panel" });
+      expect(labels(container)).toEqual(["Back to a build round"]);
+      await click(button("Back to a build round"));
+      expect(dialog()?.textContent).toContain("Return to a build round?");
+      expect(dialog()?.textContent).toContain("goes back to a normal build round");
+      await click(document.querySelector<HTMLElement>('[data-testid="vibe-hold-confirm"]')!);
+      expect(fixture.decideHold.mock.calls[0]?.[0].input).toEqual({
+        itemId: "merge-blocker-1",
+        decision: "cancel",
+        expectedFailedAt: since,
+      });
+      expect(fixture.toast.mock.calls[0]?.[0].title).toBe("Back to a build round");
+      await unmount();
+    });
+
+    it("shows a vetoed merge hold with its time and Reinstate", async () => {
+      const vetoedAt = "2026-12-16T11:30:00.000Z";
+      const item = mergeItem({
+        mergePriority: false,
+        mergeResolution: { ...mergeItem().mergeResolution!, holdVetoedAt: vetoedAt },
+      });
+      const { container, unmount } = await render({ item, variant: "panel" });
+      expect(container.querySelector("time")?.getAttribute("dateTime")).toBe(vetoedAt);
+      expect(labels(container)).toEqual(["Escalate", "Reinstate hold", "Cancel blocker"]);
+      await unmount();
+    });
+  });
 });

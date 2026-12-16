@@ -10,6 +10,7 @@ import {
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeHostResourceConfig,
+  type VibeMergeResolutionSource,
 } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
@@ -323,27 +324,117 @@ export function vibeWorkerRevisionPrompt(input: {
   ].join("\n");
 }
 
-/** Hands a merge conflict with the base branch back to the worker. */
-export function vibeWorkerMergeConflictPrompt(input: {
+/** What a merge-resolution turn resolves; persisted on the item as `mergeResolution`. */
+export interface VibeMergeResolutionBrief {
+  readonly source: VibeMergeResolutionSource;
+  readonly targetBranch: string;
+  readonly conflictFiles: ReadonlyArray<string>;
+  readonly detail: string | null;
+}
+
+const MERGE_RESOLUTION_DESCRIPTION_MAX_LENGTH = 2_000;
+
+/** Worker tools minus `vibe_merge_wait` (a merge priority cannot wait on work its hold stops) and the generic hand-in line. */
+const MERGE_RESOLUTION_TOOLS = TOOLS_FOR_WORKER.filter(
+  (line) => line !== STANDARD_SUBMIT_LINE && !line.includes("vibe_merge_wait"),
+);
+
+const MERGE_RESOLUTION_FILES_SHOWN = 50;
+
+/**
+ * The check-selection rule for a merge resolution. It replaces the general
+ * `changeScopedChecksRule`, whose shared-regression and release-gate clauses
+ * would widen a resolution back into a full verification pass: the item was
+ * already verified, and the Release Agent audits the merged result.
+ */
+const mergeResolutionScopeRule = (target: string): string =>
+  `Scope all verification to the files you resolved or fixed and their direct dependants — not the item's whole diff, and not what ${target} brought in. Do not run repo-wide checks, full or unrelated suites, builds, installs, smoke tests or other release gates; the item already passed review and the Release Agent audits the merged result before it lands.`;
+
+/**
+ * The only Builder brief a reviewed item gets while it finishes its merge: from
+ * a Release Agent kickback, a merge conflict, a failed merge step, and every
+ * requeue, retry or failed resolution review after them. It resolves the
+ * conflict or failure against the current target and keeps the reviewed
+ * intent; it never re-opens the item as a build round.
+ *
+ * `freshChat` adds the item description as context, because a new chat has
+ * not seen it; a chat that built the item already has it.
+ */
+export function vibeWorkerMergeResolutionPrompt(input: {
   readonly item: VibeItemBrief;
-  readonly files: ReadonlyArray<string>;
+  readonly resolution: VibeMergeResolutionBrief;
+  readonly freshChat: boolean;
+  /** One-shot reason it resumed, and queued owner steering. */
+  readonly note?: string | null;
+  /** Findings from a review of the resolution that did not pass. */
+  readonly openFindings?: ReadonlyArray<VibeDisciplineGrade>;
 }): string {
-  const base = input.item.workspace.baseBranch ?? "the base branch";
+  const { item, resolution } = input;
+  const target = `\`${resolution.targetBranch}\``;
+  const detail = resolution.detail?.trim() ?? "";
+  const files = resolution.conflictFiles;
+  const description = item.description.trim();
+  const openFindings = input.openFindings ?? [];
   return [
-    `"${input.item.title}" passed review, but \`${base}\` has moved on and merging it into your branch conflicts in:`,
+    `MERGE RESOLUTION: "${item.title}" already passed review. The only work left is to land it on ${target}. Do not re-open, re-implement, extend or refactor it.`,
     "",
-    ...input.files.slice(0, 50).map((file) => `- ${file}`),
-    ...(input.files.length > 50 ? [`- …and ${input.files.length - 50} more`] : []),
+    ...(detail.length > 0
+      ? [
+          resolution.source === "release-kickback"
+            ? "The Release Agent sent it back:"
+            : resolution.source === "merge-conflict"
+              ? "Merging it conflicted:"
+              : "The merge step failed:",
+          detail,
+          "",
+        ]
+      : []),
+    ...(files.length > 0
+      ? [
+          `Conflicting files against ${target}:`,
+          ...files.slice(0, MERGE_RESOLUTION_FILES_SHOWN).map((file) => `- ${file}`),
+          ...(files.length > MERGE_RESOLUTION_FILES_SHOWN
+            ? [`- …and ${files.length - MERGE_RESOLUTION_FILES_SHOWN} more`]
+            : []),
+          "",
+        ]
+      : []),
+    ...(openFindings.length > 0
+      ? [
+          "The review of your resolution found these problems. Fix only these, without widening the change:",
+          "",
+          ...findingsBlock(openFindings),
+        ]
+      : []),
+    ...(input.freshChat && description.length > 0
+      ? [
+          "Item description, for context only (it is already built and reviewed):",
+          description.length > MERGE_RESOLUTION_DESCRIPTION_MAX_LENGTH
+            ? `${description.slice(0, MERGE_RESOLUTION_DESCRIPTION_MAX_LENGTH)}…`
+            : description,
+          "",
+        ]
+      : []),
+    ...(item.workspace.kind === "worktree"
+      ? [`Worktree: ${item.workspace.directory}, branch \`${item.workspace.branch}\`.`, ""]
+      : [`Project folder: ${item.workspace.directory}.`, ""]),
+    "Steps:",
+    `1. Run \`git status\`. If a merge is in progress, finish it; otherwise merge ${target} into your branch. Keep it a merge commit: no rebase, amend, squash or reset.`,
+    `2. Resolve only what is listed above: the conflicting hunks, so both sides' intent survives, and any issue the Release Agent named. Leave every other file alone. Edits outside the conflicting files send the item back for a full review round.`,
+    item.fast
+      ? "3. Fast mode: do not run tests. Typecheck or lint only the files you resolved."
+      : "3. Checks: typecheck and lint only the files you resolved or fixed. Run tests only when a resolved hunk combines logic from both sides, and then only the test files that directly cover those files. No repo-wide checks, no unrelated suites, and no dev servers or browsers unless a resolved hunk changes rendered UI.",
+    "4. Commit, then call `vibe_submit_work` once with the files you resolved and the checks you ran, and end with AGENT_STOP on its own line. When your only changes are the merge and its conflict resolutions, Vibe skips the full re-review and the Release Agent audits the resolution before it lands.",
+    "If the failure is outside your worktree (for example the target checkout has local changes), change nothing: explain it in the summary you submit.",
     "",
-    input.item.fast
-      ? `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, and commit. Fast mode: skip test runs. The item is reviewed again afterwards.`
-      : `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, re-run the checks that cover the merged result, and commit. The item is reviewed again afterwards.`,
+    mergeResolutionScopeRule(target),
+    PREEXISTING_FAILURE_POLICY,
+    OWNER_WAIVER_POLICY,
     "",
-    ...builderScopeLines(
-      input.item,
-      `the merged result (\`git diff ${base}..HEAD\` after the merge, your conflict resolutions included)`,
-    ),
-    ...toolsForWorker(input.item),
+    ...(item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : []),
+    ...steeringNotesBlock(input.note),
+    ...MERGE_RESOLUTION_TOOLS,
+    ...hostResourceLines(item.hostResources),
   ].join("\n");
 }
 
@@ -592,7 +683,17 @@ export function vibeReleaseAgentPrompt(input: {
   readonly fast?: boolean;
   /** Owner steering recorded on the item, so explicit waivers survive the handoff. */
   readonly ownerSteering?: string | null;
+  /**
+   * Set when the candidate skipped its re-review because its only changes since
+   * the passed review are merges of the target: the hand-resolved hunks in
+   * `resolvedFiles` reach this audit unreviewed.
+   */
+  readonly unreviewedResolution?: {
+    readonly reviewedCommit: string;
+    readonly resolvedFiles: ReadonlyArray<string>;
+  } | null;
 }): string {
+  const resolution = input.unreviewedResolution ?? null;
   const reviewHistory =
     input.priorReviews.length > 0
       ? input.priorReviews.flatMap((review) => [
@@ -642,6 +743,17 @@ export function vibeReleaseAgentPrompt(input: {
             ? ["", "Candidate merge diff stat:", "```", input.diffStat.trim().slice(0, 3000), "```"]
             : []),
         ]),
+    ...(resolution
+      ? [
+          "",
+          `UNREVIEWED MERGE RESOLUTION: this item passed review at \`${resolution.reviewedCommit.slice(0, 12)}\`. Its only changes since are merges of \`${input.targetBranch}\`, so it skipped a full re-review. Nobody has reviewed the conflict hunks resolved by hand in:`,
+          ...resolution.resolvedFiles.slice(0, 50).map((file) => `- ${file}`),
+          ...(resolution.resolvedFiles.length > 50
+            ? [`- …and ${resolution.resolvedFiles.length - 50} more`]
+            : []),
+          `Read exactly those hunks with \`git log --first-parent --remerge-diff -p ${resolution.reviewedCommit.slice(0, 12)}..HEAD\` and audit them closely: both sides' intent survives, nothing is dropped or duplicated. Check them with targeted checks on those files only; the rest of the item was already reviewed.`,
+        ]
+      : []),
     "",
     ...ownerSteeringBlock(input.ownerSteering, "release"),
     "Prior review history on this item:",
@@ -837,42 +949,6 @@ export function vibeDeployAgentNudgePrompt(): string {
   return [
     "Your deploy result has not been submitted yet.",
     'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
-  ].join("\n");
-}
-
-/** Sends Release Agent findings back to the item's Builder chat with top priority. */
-export function vibeWorkerReleaseKickbackPrompt(input: {
-  readonly item: VibeItemBrief;
-  readonly targetBranch: string;
-  readonly summary: string;
-  readonly issues: string | null;
-  readonly conflictFiles: ReadonlyArray<string>;
-  readonly blocker: boolean;
-}): string {
-  return [
-    input.blocker
-      ? `PRIORITY MERGE BLOCKER: The Release Agent paused other board work and sent "${input.item.title}" back with top priority before merging into \`${input.targetBranch}\`.`
-      : `The Release Agent requested fixes on "${input.item.title}" before merging into \`${input.targetBranch}\`.`,
-    "",
-    "Release Agent summary:",
-    input.summary.trim(),
-    ...(input.issues && input.issues.trim().length > 0
-      ? ["", "Required fixes:", input.issues.trim()]
-      : []),
-    ...(input.conflictFiles.length > 0
-      ? [
-          "",
-          `Conflicting files against \`${input.targetBranch}\`:`,
-          ...input.conflictFiles.slice(0, 50).map((file) => `- ${file}`),
-          "",
-          `Merge \`${input.targetBranch}\` into your branch in your worktree and resolve every conflict cleanly so both sides' intent survives.`,
-        ]
-      : []),
-    "",
-    ...builderScopeLines(input.item, "the required fixes and the merged result"),
-    input.item.fast
-      ? "Fix every issue above, commit your changes on your branch (fast mode: skip test runs), and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line."
-      : "Fix every issue above, verify with checks that cover those fixes and the merged result, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
 

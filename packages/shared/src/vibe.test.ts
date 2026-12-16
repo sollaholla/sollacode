@@ -58,6 +58,10 @@ import {
   validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
   vibeActivationBlocker,
+  VIBE_BOARD_HOLDING_STATUSES,
+  vibeItemHoldsBoard,
+  vibeItemHoldVetoedAt,
+  vibeHoldStaleToken,
   vibeColumnForStatus,
   vibeHoldDecisionRefusal,
   vibeItemHoldVetoed,
@@ -144,7 +148,7 @@ describe("vibe columns", () => {
   it("formats named priority-blocker refusals, queued-merge notices, and open release states", () => {
     const itemId = VibeItemId.make("item-42");
     expect(formatVibePriorityBlockerRefusal({ itemId, title: "Fix auth race" })).toBe(
-      "Fix auth race (item-42) is a priority merge and must land first; move it to the queue to release the hold.",
+      "Fix auth race (item-42) is a priority merge and holds this board until it lands. Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.",
     );
     expect(
       formatVibePriorityBlockerRefusal({
@@ -172,7 +176,9 @@ describe("vibe columns", () => {
         isDeployRecovery: true,
         isActive: true,
       }),
-    ).toContain("move it back to Queue to Cancel blocker or Veto hold");
+    ).toContain(
+      "move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there",
+    );
     expect(
       formatVibeQueuedBehindBlocker(
         { itemId, title: "Fix staging deploy", isDeployRecovery: true },
@@ -180,7 +186,7 @@ describe("vibe columns", () => {
       ),
     ).toContain("finishes. Escalate it to start the recovery now");
     expect(formatVibeQueuedBehindBlocker({ itemId, title: "Fix auth race" }, "main")).toBe(
-      "Queued to merge into main automatically once priority merge Fix auth race (item-42) lands; move it to the queue to release the hold.",
+      "Queued to merge into main automatically once priority merge Fix auth race (item-42) lands. Escalate it to resume the merge now, Cancel blocker to turn it into an ordinary item, Veto hold to let other work continue while it stays visible, or delete it.",
     );
     expect(isVibeReleaseOpen("shipping")).toBe(true);
     expect(isVibeReleaseOpen("changes-requested")).toBe(true);
@@ -231,7 +237,9 @@ describe("vibe deploy-recovery hold decisions", () => {
 
   it("explains what to do first when a decision cannot apply", () => {
     const { deployRecovery: _none, ...ordinary } = hold;
-    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toContain("Only deploy-recovery items");
+    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toContain(
+      "Only deploy-recovery and merge-priority items",
+    );
     expect(vibeHoldDecisionRefusal({ ...hold, mergePriority: false }, "veto")).toBe(
       "This item does not hold the board.",
     );
@@ -1647,5 +1655,88 @@ describe("resolveVibeFastMode", () => {
     expect(resolveVibeFastMode({ fastMode: null }, { fastMode: true })).toBe(true);
     expect(resolveVibeFastMode({}, { fastMode: false })).toBe(false);
     expect(resolveVibeFastMode({}, null)).toBe(false);
+  });
+});
+
+describe("vibe merge-priority board hold", () => {
+  const now = "2026-12-16T10:00:00.000Z" as NonNullable<VibeItem["completedAt"]>;
+  const resolution = {
+    source: "release-kickback",
+    targetBranch: "main",
+    conflictFiles: ["src/a.ts"],
+    reviewedCommit: "0123456789abcdef0123456789abcdef01234567",
+    detail: "Resolve the import conflict.",
+    since: now,
+  } satisfies NonNullable<VibeItem["mergeResolution"]>;
+  const item = (itemId: string, overrides: Partial<VibeItem>) =>
+    ({
+      itemId: VibeItemId.make(itemId),
+      status: "queued",
+      attention: null,
+      mergePriority: false,
+      ...overrides,
+    }) as unknown as VibeItem;
+
+  it("holds the board in every status a stopped merge can sit in, whatever stopped it", () => {
+    for (const status of VIBE_BOARD_HOLDING_STATUSES) {
+      expect(vibeItemHoldsBoard({ status, mergePriority: true })).toBe(true);
+      expect(vibeItemHoldsBoard({ status, mergePriority: false })).toBe(false);
+    }
+    expect(vibeItemHoldsBoard({ status: "waiting-merge", mergePriority: true })).toBe(false);
+    expect(vibeItemHoldsBoard({ status: "done", mergePriority: true })).toBe(false);
+    for (const kind of ["dispatch-failed", "turn-failed", "merge-blocked", "review-cap"] as const) {
+      const stopped = item("stopped", {
+        status: "needs-you",
+        mergePriority: true,
+        mergeResolution: resolution,
+        attention: { kind, message: "Stopped.", at: now },
+      });
+      expect(vibeActivationBlocker([item("other", {}), stopped])?.itemId).toBe("stopped");
+    }
+  });
+
+  it("prefers a running holder, then a queued one, then a stopped one", () => {
+    const stopped = item("stopped", {
+      status: "needs-you",
+      mergePriority: true,
+      attention: { kind: "turn-failed", message: "Provider error.", at: now },
+    });
+    const queued = item("queued", { mergePriority: true });
+    const waiting = item("waiting", { status: "waiting-resource", mergePriority: true });
+    expect(vibeActivationBlocker([stopped, queued, waiting])?.itemId).toBe("waiting");
+    expect(vibeActivationBlocker([stopped, queued])?.itemId).toBe("queued");
+    expect(vibeActivationBlocker([stopped])?.itemId).toBe("stopped");
+  });
+
+  it("offers every hold decision on a stopped merge, and a vetoed one no longer holds", () => {
+    const held = {
+      status: "needs-you",
+      attention: { kind: "turn-failed", message: "Provider error.", at: now },
+      mergePriority: true,
+      mergeResolution: resolution,
+    } satisfies Pick<VibeItem, "status" | "attention" | "mergePriority" | "mergeResolution">;
+    for (const decision of ["escalate", "cancel", "veto", "reinstate"] as const) {
+      expect(vibeHoldDecisionRefusal(held, decision)).toBeNull();
+    }
+    expect(vibeHoldDecisionRefusal({ ...held, status: "working" }, "veto")).toBe(
+      "Move it back to Queue first.",
+    );
+    const vetoed = {
+      ...held,
+      mergePriority: false,
+      mergeResolution: { ...resolution, holdVetoedAt: now },
+    };
+    expect(vibeItemHoldVetoed(vetoed)).toBe(true);
+    expect(vibeItemHoldVetoedAt(vetoed)).toBe(now);
+    expect(vibeHoldStaleToken(vetoed)).toBe(now);
+    expect(vibeHoldDecisionRefusal(vetoed, "reinstate")).toBeNull();
+    // A resolution that never held the board can only go back to a normal round.
+    const ordinary = { ...held, mergePriority: false };
+    expect(vibeHoldDecisionRefusal(ordinary, "cancel")).toBeNull();
+    expect(vibeHoldDecisionRefusal(ordinary, "veto")).toBe("This item does not hold the board.");
+    expect(vibeHoldDecisionRefusal(ordinary, "escalate")).toBe(
+      "This item does not hold the board.",
+    );
+    expect(vibeActivationBlocker([item("vetoed", vetoed)])).toBe(undefined);
   });
 });

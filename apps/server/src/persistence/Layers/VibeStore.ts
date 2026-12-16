@@ -28,6 +28,7 @@ import {
   VibeDeployedCommit,
   VibeDeployRecovery,
   VibeDeployWorkflowFile,
+  VibeMergeResolution,
   VibeDisciplineGrade,
   VibeGrade,
   VibeHostResourceConfig,
@@ -63,6 +64,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
+import { VIBE_BOARD_HOLDING_STATUSES } from "@t3tools/shared/vibe";
 
 import { loadOpenUserInputRequestsForThread } from "../../agentMode/openUserInputRequests.ts";
 import { activeTurnWorkSourceId } from "../../orchestration/agentModeContinuation.ts";
@@ -289,6 +291,7 @@ const ItemDbRow = Schema.Struct({
   title: Schema.String,
   description: Schema.String,
   deployRecovery: Schema.NullOr(Schema.fromJsonString(VibeDeployRecovery)),
+  mergeResolution: Schema.NullOr(Schema.fromJsonString(VibeMergeResolution)),
   status: VibeItemStatus,
   position: Schema.Number,
   workerThreadId: Schema.NullOr(ThreadId),
@@ -396,6 +399,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     keepWorktree: !!row.keepWorktree,
     description: row.description,
     ...(row.deployRecovery === null ? {} : { deployRecovery: row.deployRecovery }),
+    ...(row.mergeResolution === null ? {} : { mergeResolution: row.mergeResolution }),
     status: row.status,
     position: row.position,
     workerThreadId: row.workerThreadId,
@@ -489,6 +493,7 @@ const ITEM_COLUMNS = `
   title,
   description,
   deploy_recovery_json AS "deployRecovery",
+  merge_resolution_json AS "mergeResolution",
   status,
   position,
   worker_thread_id AS "workerThreadId",
@@ -912,9 +917,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
     `,
     });
 
-    // An owner-vetoed deploy-recovery hold parks its item: visible, never picked up automatically.
+    // An owner-vetoed deploy-recovery or merge hold parks its item: visible, never picked up automatically.
     const notHoldVetoed = sql.literal(
-      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL",
+      "(CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL" +
+        " AND (CASE WHEN json_valid(merge_resolution_json) THEN json_extract(merge_resolution_json, '$.holdVetoedAt') END) IS NULL",
     );
 
     const nextQueuedItemRow = SqlSchema.findOneOption({
@@ -1350,6 +1356,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         title: item.title,
         description: item.description,
         deployRecovery: item.deployRecovery ? JSON.stringify(item.deployRecovery) : null,
+        mergeResolution: item.mergeResolution ? JSON.stringify(item.mergeResolution) : null,
         status: item.status,
         position: item.position,
         workerThreadId: item.workerThreadId,
@@ -1420,7 +1427,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
         ? sql`
           INSERT INTO vibe_items (
             keep_worktree, repository_root, release_target_branch,
-            item_id, project_id, title, description, deploy_recovery_json, status, position, worker_thread_id,
+            item_id, project_id, title, description, deploy_recovery_json, merge_resolution_json, status, position, worker_thread_id,
             advisor_thread_id, workspace_kind, branch, base_branch, worktree_path, review_round,
             review_round_limit, review_invalidated_through_round, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
@@ -1437,7 +1444,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           ) VALUES (
             ${item.keepWorktree ? 1 : 0},             ${item.repositoryRoot ?? null}, ${item.releaseTargetBranch ?? null},
             ${item.itemId}, ${item.projectId}, ${values.title}, ${values.description}, ${values.deployRecovery},
-            ${values.status}, ${values.position}, ${values.workerThreadId},
+            ${values.mergeResolution}, ${values.status}, ${values.position}, ${values.workerThreadId},
             ${values.advisorThreadId}, ${values.workspaceKind}, ${values.branch},
             ${values.baseBranch}, ${values.worktreePath}, ${values.reviewRound},
             ${values.reviewRoundLimit}, ${values.reviewInvalidatedThroughRound}, ${values.activeReviewId}, ${values.promptSeq},
@@ -1466,6 +1473,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             title = ${values.title},
             description = ${values.description},
             deploy_recovery_json = ${values.deployRecovery},
+            merge_resolution_json = ${values.mergeResolution},
             status = ${values.status},
             position = ${values.position},
             worker_thread_id = ${values.workerThreadId},
@@ -2301,6 +2309,8 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           Effect.map((rows) => Number(rows[0]?.count ?? 0)),
           Effect.mapError(mapStoreError("VibeStore.countActiveItems")),
         ),
+      // Mirrors `vibeActivationBlocker` in @t3tools/shared/vibe: every merge
+      // priority in a holding status holds the board, whatever stopped it.
       activationBlocker: (projectId) =>
         sql<{
           itemId: VibeItemId;
@@ -2315,21 +2325,9 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           deploy_recovery_json AS "deployRecoveryJson"
         FROM vibe_items
         WHERE project_id = ${projectId} AND merge_priority = 1
-          AND status IN ('working', 'reviewing', 'merging', 'queued', 'needs-you')
-          AND (
-            status IN ('working', 'reviewing', 'merging')
-            OR (
-              status = 'needs-you'
-              AND attention_kind IN (
-                'reviewer-edited',
-                'review-commit-blocked',
-                'release-commit-blocked'
-              )
-            )
-            OR deploy_recovery_json IS NOT NULL
-          )
+          AND ${sql.in("status", VIBE_BOARD_HOLDING_STATUSES)}
         ORDER BY CASE
-          WHEN status IN ('working', 'reviewing', 'merging')
+          WHEN status IN ('working', 'reviewing', 'merging', 'waiting-resource')
             OR (
               status = 'needs-you'
               AND attention_kind IN (
