@@ -318,9 +318,10 @@ function SharedBackendEnvironmentCard(props: {
       ) : null}
 
       {/* Mode segmented selector */}
+      {/* The container stays non-accessible so iOS exposes each radio on its own. */}
       <View
         accessibilityRole="radiogroup"
-        accessibilityLabel="Chat Mode"
+        accessible={false}
         className="flex-row rounded-xl border border-border bg-subtle p-1"
       >
         {(
@@ -334,6 +335,7 @@ function SharedBackendEnvironmentCard(props: {
             <Pressable
               key={option.id}
               accessibilityRole="radio"
+              accessibilityLabel={`${option.label} chat mode`}
               accessibilityState={{
                 selected,
                 checked: selected,
