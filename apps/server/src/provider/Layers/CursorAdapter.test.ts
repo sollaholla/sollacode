@@ -31,6 +31,14 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import type { CursorAdapterShape } from "../Services/CursorAdapter.ts";
+import {
+  POOL_DISPATCH,
+  POOL_MCP_ENDPOINT,
+  POOL_RULES,
+  POOL_SHELL_INSTRUCTIONS,
+  requestText,
+  runSharedBackendPoolDispatch,
+} from "../testUtils/sharedBackendAdapterHost.ts";
 import { cursorPromptFinalizerOwnsActiveTurn, makeCursorAdapter } from "./CursorAdapter.ts";
 const decodeCursorSettings = Schema.decodeSync(CursorSettings);
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.UnknownFromJsonString);
@@ -41,6 +49,14 @@ class CursorAdapter extends Context.Service<CursorAdapter, CursorAdapterShape>()
 ) {}
 
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+const decodeLoggedRequest = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      method: Schema.optional(Schema.String),
+      params: Schema.optional(Schema.Unknown),
+    }),
+  ),
+);
 const mockAgentPath = NodePath.join(__dirname, "../../../scripts/acp-mock-agent.ts");
 const mockAgentCommand = "node";
 const mockAgentArgs = [mockAgentPath] as const;
@@ -571,6 +587,49 @@ cursorAdapterTestLayer("CursorAdapterLive", (it) => {
       yield* Fiber.interrupt(firstTurnFiber);
       yield* Fiber.interrupt(eventsFiber);
     }).pipe(TestClock.withLive),
+  );
+
+  it.effect("runs a Shared Backend pool dispatch on the real Cursor adapter", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CursorAdapter;
+      const settings = yield* ServerSettingsService;
+      const tempDir = yield* Effect.promise(() =>
+        NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cursor-pool-host-")),
+      );
+      const requestLogPath = NodePath.join(tempDir, "requests.ndjson");
+      const wrapperPath = yield* Effect.promise(() =>
+        makeMockAgentWrapper({ T3_ACP_REQUEST_LOG_PATH: requestLogPath }),
+      );
+      yield* settings.updateSettings({ providers: { cursor: { binaryPath: wrapperPath } } });
+      const instanceId = ProviderInstanceId.make("cursor");
+
+      // The dispatch ends on the adapter's own turn.completed.
+      const { result, hostSessionLeftOver } = yield* runSharedBackendPoolDispatch({
+        adapter,
+        instanceId,
+        driverKind: ProviderDriverKind.make("cursor"),
+        anchorCwd: process.cwd(),
+        modelSelection: { instanceId, model: "default" },
+      });
+      assert.equal(result.assistantText, "hello from mock");
+      assert.isFalse(hostSessionLeftOver);
+
+      const requests = (yield* Effect.promise(() => NodeFSP.readFile(requestLogPath, "utf8")))
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .map((line) => decodeLoggedRequest(line));
+      // Cursor attaches the pool's mux endpoint natively and gets the rules
+      // and shell client on the prompt.
+      const sessionNew = requests.find((request) => request.method === "session/new");
+      assert.include(requestText(sessionNew?.params), POOL_MCP_ENDPOINT);
+      const prompt = requestText(
+        requests.find((request) => request.method === "session/prompt")?.params,
+      );
+      assert.include(prompt, POOL_RULES);
+      assert.include(prompt, POOL_DISPATCH);
+      assert.include(prompt, POOL_SHELL_INSTRUCTIONS);
+      yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
+    }),
   );
 
   it.effect("closes the ACP child process when a session stops", () =>

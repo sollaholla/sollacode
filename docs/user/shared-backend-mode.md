@@ -1,8 +1,8 @@
 # Shared Backend Chat Mode
 
-**Shared Backend** is an app-wide **Chat Mode** in Solla Code. Instead of starting a cold, separate provider process for every thread, eligible chats on supporting providers share one warm backend session pool per provider instance and trust boundary — keeping the prompt cache hot across concurrent chats, side chats, and Git worktrees while preserving each thread's independent transcript, worktree, diff, and checkpoints.
+**Shared Backend** is an app-wide **Chat Mode** in Solla Code. Instead of starting a cold, separate provider process for every thread, eligible chats on supporting providers share one warm backend session pool per provider instance and trust boundary — keeping the prompt cache hot across concurrent chats and Git worktrees while preserving each thread's independent transcript, worktree, diff, and checkpoints.
 
-Shared Backend is a core, app-wide Solla Code execution mode — not limited to Vibe. It works across ordinary project chats, follow-ups, side chats, delegated chats, and background workers on web, desktop, and mobile, across both local and connected remote/relay environments.
+Shared Backend is a core, app-wide Solla Code execution mode. It works for ordinary project chats and their follow-ups on web, desktop, and mobile, across both local and connected remote/relay environments.
 
 ## Standard vs. Shared Backend tradeoffs
 
@@ -25,8 +25,8 @@ Provider support is advertised through each provider's runtime capabilities (`ru
 - **Supporting providers:** every built-in provider — **Antigravity, Claude, Codex, Cursor, Grok, OpenCode, Deep Code, Muse Code and Kimi Code** — runs eligible turns through Shared Backend pools when Chat Mode is set to **Shared Backend**. Each provider's pool uses the same account, binary and sign-in as its ordinary chats, so switching the account on a provider also moves its pool to the new account.
 - **Dedicated sessions only:** extension providers (external MCP provider bridges) run their own sessions, so their chats stay on dedicated sessions. Settings shows **Dedicated sessions only** with that reason on their card.
 - **Automatic per-turn isolation:** Even on a supporting provider, Solla Code fails closed to a dedicated session whenever a turn requires isolation or dedicated-only capabilities:
-  - Interactive approval runtime modes (`Approve actions` / `approval-required` and `Auto-accept edits` / `auto-accept-edits`), so Shared Backend never silently escalates privileges. Shared Backend runs for `Auto` and `Full access` chats.
-  - Strictly isolated surfaces: the Orchestrator, custom VM agents, Agent Builder, and every Vibe chat (Builders as well as Reviewer, Advisor, Release and Deploy threads). A Builder has to hand in its work with Solla's chat tools, which a shared pool does not carry.
+  - Interactive approval runtime modes (`Approve actions` / `approval-required` and `Auto-accept edits` / `auto-accept-edits`), so Shared Backend never silently escalates privileges. Antigravity pools run `Auto` and `Full access` chats; every other provider pools `Full access` chats only, because its own Auto sandbox is limited to the project folder while a pool works in each chat's worktree.
+  - Chats that need Solla's chat tools: side chats, delegated workers, the Orchestrator, custom VM agents, Agent Builder, and every Vibe chat (Builders as well as Reviewer, Advisor, Release and Deploy threads). They talk to other chats or hand in work with tools a shared pool does not carry.
   - Turns with image/file attachments, standalone provider slash commands, live mid-turn steering into an existing dedicated turn, pending context recovery, or threads whose [Model restrictions](./model-restrictions.md) disallow the provider's configured shared model.
   - A provider instance that is turned off or missing: its chats keep using dedicated sessions instead of failing.
 
@@ -34,6 +34,7 @@ Provider support is advertised through each provider's runtime capabilities (`ru
 
 - A pooled chat works in its own worktree with the provider's own tools (files, shell, search). Solla's chat tools — the preview browser, artifacts, side-chat messaging, other chats and agents — belong to a chat's own session, so use **Standard** mode for chats that need them.
 - The pool starts in the project's main folder, so the provider reads that folder's `AGENTS.md` or `CLAUDE.md`.
+- If a provider goes 15 minutes without reporting anything, the pool restarts its session and carries on with the same chats.
 - The pool answers its own questions: provider approval prompts are accepted in `Auto` and `Full access`, and a provider question is returned to the agent with a note to ask in the chat's reply instead.
 - Sub-agents are turned off in a pool. If the agent tries one anyway, Solla stops that step and the pool carries on with the chat itself.
 - A project's **check** script runs after every pooled turn, since a pool cannot tell Solla which files it changed.

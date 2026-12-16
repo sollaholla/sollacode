@@ -159,7 +159,7 @@ The environment-wide execution mode in `ServerSettings.chatMode` ([server.ts](..
 
 #### Shared Backend
 
-An app-wide Solla Code Chat Mode (`"shared-backend"`) that multiplexes eligible chats — including ordinary project chats, side chats, delegated chats, background workers, and concurrent Git worktrees — onto warm provider sessions to maximize prompt-cache reuse while keeping per-thread transcripts, directories, diffs, and checkpoints isolated. Ineligible turns and non-supporting providers fail closed to dedicated sessions via `SharedBackendEligibilityPolicy` ([eligibility.ts](../../apps/server/src/provider/sharedBackend/eligibility.ts)). See [shared-backend.md](../architecture/shared-backend.md).
+An app-wide Solla Code Chat Mode (`"shared-backend"`) that multiplexes eligible chats — ordinary project chats across concurrent Git worktrees — onto warm provider sessions to maximize prompt-cache reuse while keeping per-thread transcripts, directories, diffs, and checkpoints isolated. Ineligible turns and non-supporting providers fail closed to dedicated sessions via `SharedBackendEligibilityPolicy` ([eligibility.ts](../../apps/server/src/provider/sharedBackend/eligibility.ts)). See [shared-backend.md](../architecture/shared-backend.md).
 
 #### Shared Backend Pool
 

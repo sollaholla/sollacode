@@ -17,6 +17,7 @@ import {
   ApprovalRequestId,
   ClaudeSettings,
   EnvironmentId,
+  SharedBackendPoolId,
   MessageId,
   ProviderDriverKind,
   ProviderItemId,
@@ -73,8 +74,12 @@ import {
 } from "./ClaudeTokenOptimizerProxy.ts";
 import { ProjectCheckStore, ProjectCheckStoreLive } from "../projectCheckHook.ts";
 import * as SessionAgentContext from "../sessionAgentContext.ts";
+import type { ProviderInstance } from "../ProviderDriver.ts";
+import { makeAdapterSharedBackendHostFactory } from "../sharedBackend/AdapterSharedBackendHost.ts";
 import {
   clearSharedBackendHostProfile,
+  deliverSharedBackendHostEvent,
+  isSharedBackendHostThreadId,
   setSharedBackendHostProfile,
 } from "../sharedBackend/hostThreads.ts";
 import { SOLLA_MCP_AGENT_CONTEXT } from "../sideChatContext.ts";
@@ -720,6 +725,111 @@ describe("ClaudeAdapterLive", () => {
           SessionAgentContext.clearSessionAgentContext(threadId);
         }),
       ),
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("runs a Shared Backend pool dispatch on the real Claude adapter", () => {
+    const mcpServer = new McpServer({ name: "Solla Code test", version: "0.0.0-test" });
+    let mcpProxyInput: { readonly endpoint: string } | undefined;
+    const harness = makeHarness({
+      createMcpProxy: async (input) => {
+        mcpProxyInput = input;
+        return {
+          serverConfig: { type: "sdk", name: "Solla Code", instance: mcpServer },
+          close: async () => undefined,
+        };
+      },
+    });
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const driverKind = ProviderDriverKind.make("claudeAgent");
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      // ProviderService hands host-thread events to the pool's host.
+      yield* Stream.runForEach(adapter.streamEvents, deliverSharedBackendHostEvent).pipe(
+        Effect.forkChild,
+      );
+      const host = yield* makeAdapterSharedBackendHostFactory({
+        instanceId,
+        driverKind,
+        resolveInstance: Effect.succeed({
+          instanceId,
+          driverKind,
+          enabled: true,
+          adapter,
+        } as unknown as ProviderInstance),
+      }).start({
+        poolId: SharedBackendPoolId.make("pool-claude-real"),
+        instanceId,
+        anchorCwd: "/Users/me/acme",
+        allowedRoots: ["/Users/me/acme"],
+        modelSelection: { instanceId, model: "claude-sonnet-4-6" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        mcpServer: { name: "t3-code", url: "http://127.0.0.1:3773/mcp", authorizationHeader: "x" },
+        mcpCredential: {
+          environmentId: EnvironmentId.make("environment-pool"),
+          threadId: ThreadId.make("shared-backend-pool:pool-claude-real"),
+          providerSessionId: "pool-session",
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer pool-token",
+          capabilities: new Set(["shared-backend-mux"]),
+        },
+        systemPromptAppend: "POOL RULES for the shared Claude session.",
+        disableSubagents: true,
+      });
+
+      // The real adapter attached the pool's mux endpoint and the pool profile.
+      const options = harness.getLastCreateQueryInput()?.options;
+      assert.equal(mcpProxyInput?.endpoint, "http://127.0.0.1:3773/mcp");
+      assert.equal(options?.mcpServers?.["t3-code"]?.type, "sdk");
+      assert.equal(options?.cwd, "/Users/me/acme");
+      assert.deepEqual(options?.disallowedTools, ["Task", "Agent"]);
+      const append =
+        typeof options?.systemPrompt === "object" && "append" in options.systemPrompt
+          ? String(options.systemPrompt.append)
+          : "";
+      assert.include(append, "POOL RULES for the shared Claude session.");
+
+      const promptIterator = harness.getLastCreateQueryInput()?.prompt[Symbol.asyncIterator]();
+      assert.isDefined(promptIterator);
+      if (promptIterator === undefined) return;
+      const dispatch = yield* host.sendPrompt("Serve the admitted threads.").pipe(Effect.forkChild);
+      const delivered = yield* Effect.promise(() => promptIterator.next());
+      assert.equal(delivered.done, false);
+      if (!delivered.done) {
+        assert.include(promptMessageText(delivered.value) ?? "", "Serve the admitted threads.");
+      }
+      harness.query.emit({
+        type: "assistant",
+        session_id: "sdk-session-pool",
+        uuid: "assistant-pool-1",
+        parent_tool_use_id: null,
+        message: {
+          id: "assistant-message-pool-1",
+          content: [{ type: "text", text: "Every admitted thread is complete." }],
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: "sdk-session-pool",
+        uuid: "result-pool-1",
+      } as unknown as SDKMessage);
+
+      // The dispatch ends on the adapter's own turn.completed.
+      const result = yield* Fiber.join(dispatch);
+      assert.equal(result.stopReason, "end_turn");
+      assert.include(result.assistantText, "Every admitted thread is complete.");
+
+      yield* host.close;
+      const sessions = yield* adapter.listSessions();
+      assert.isFalse(sessions.some((session) => isSharedBackendHostThreadId(session.threadId)));
+    }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );
