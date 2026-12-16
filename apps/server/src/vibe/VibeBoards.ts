@@ -82,6 +82,9 @@ import {
   type VibeError,
   type VibeDeployFailureCategory,
   type VibeItem,
+  type VibeItemQuestion,
+  VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH,
+  VIBE_ITEM_QUESTIONS_MAX,
   type VibeItemAcceptInput,
   type VibeItemAttestInput,
   type VibeItemAttestResult,
@@ -108,6 +111,7 @@ import {
   type VibeReleaseHistoryInput,
   type VibeReleaseHistoryPage,
   type VibeReleaseMemberOutcome,
+  type VibeReleaseVersionSkip,
   type VibeReviewerEditRef,
   type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
@@ -249,6 +253,10 @@ import * as Stream from "effect/Stream";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { isChatReplySupersedeableUserInputRequestId } from "../agentMode/openUserInputRequests.ts";
+import { agentModeAnswersFrom } from "../agentMode/agentModeSettings.ts";
+import { AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS } from "../agentMode/autoAnswerSchedule.ts";
+import { agentModeAnswersForRequest } from "@t3tools/shared/agentMode";
+import { vibeQuestionDecision, vibeQuestionPrompts, vibeQuestionRole } from "./questionPolicy.ts";
 import { runnerGateFor } from "./verification/VibeVerification.ts";
 import {
   isOwnerQuestionReview,
@@ -359,6 +367,8 @@ import {
 import {
   resolveMonotonicVibeReleaseVersion,
   summarizePriorVibeReleaseVersions,
+  VIBE_FIRST_RELEASE_VERSION,
+  type VibeLandedChanges,
 } from "./vibeReleaseVersion.ts";
 
 const isVibeInvalidRequestError = Schema.is(VibeInvalidRequestError);
@@ -652,6 +662,8 @@ export interface VibeBoardsShape {
     readonly item: VibeItemRecord;
     readonly kind: VibeNoteKind;
     readonly text: string;
+    /** A stable id for a note written once, such as an automatic answer's record; repeats are ignored. */
+    readonly noteId?: VibeNoteId;
   }) => Effect.Effect<void, VibeError>;
 
   readonly snapshot: (projectId: ProjectId) => Effect.Effect<VibeBoardSnapshot, VibeError>;
@@ -692,22 +704,32 @@ export interface VibeBoardsShape {
   readonly inspectReviewerEdit: (
     input: VibeReviewerEditRef,
   ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
+  /**
+   * Settles `item`'s membership in its open releases. A landed member gives a
+   * release without a version the next one in its scope, unless `changes` says
+   * the landing touched no build files: then the release records that skip.
+   * Unknown changes are versioned. Runs under the caller's lock and transaction,
+   * so two landings never read the same latest version.
+   */
   readonly recordReleaseMember: (
     item: VibeItemRecord,
     outcome: VibeReleaseMemberOutcome,
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
+    changes?: VibeLandedChanges,
   ) => Effect.Effect<
     {
       readonly autoDeployQueued: boolean;
       readonly releaseVersion: VibeItemRecord["releaseVersion"];
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
     },
     ProjectionRepositoryError
   >;
   /**
    * Records `item` as Done at `commit` on `targetBranch`: the Done record, its
    * deploy holds cleared and its release member outcome (`cancelled` for an
-   * empty merge). Runs inside the caller's transaction.
+   * empty merge). `changes` classifies what the landing changed (default
+   * `unknown`). Runs inside the caller's transaction.
    */
   readonly recordLandedItem: (
     item: VibeItemRecord,
@@ -715,11 +737,16 @@ export interface VibeBoardsShape {
       readonly targetBranch: string;
       readonly commit: string;
       readonly noChanges?: boolean;
+      readonly changes?: VibeLandedChanges;
     },
     now: string,
     legacyScope?: VibeReleaseDeployScopeOptions,
   ) => Effect.Effect<
-    { readonly done: VibeItemRecord; readonly autoDeployQueued: boolean },
+    {
+      readonly done: VibeItemRecord;
+      readonly autoDeployQueued: boolean;
+      readonly releaseVersionSkip: VibeReleaseVersionSkip | null;
+    },
     ProjectionRepositoryError
   >;
   /**
@@ -1266,6 +1293,9 @@ export function toVibeReleaseHistoryEntry(
     projectId: record.projectId,
     baseBranch: record.baseBranch,
     releaseVersion: record.releaseVersion ?? null,
+    ...(record.releaseVersion == null && record.releaseVersionSkip
+      ? { releaseVersionSkip: record.releaseVersionSkip }
+      : {}),
     status: record.status,
     autoApproved: record.autoApproved,
     itemIds: record.itemIds,
@@ -3077,7 +3107,7 @@ export const make = Effect.gen(function* () {
     );
 
   const writeNote = (
-    { item, kind, text }: Parameters<VibeBoardsShape["addNote"]>[0],
+    { item, kind, text, noteId }: Parameters<VibeBoardsShape["addNote"]>[0],
     options?: { readonly detailOnly: boolean },
   ) =>
     Effect.gen(function* () {
@@ -3085,7 +3115,7 @@ export const make = Effect.gen(function* () {
       if (body.length === 0) return;
       yield* store.insertNote(
         {
-          noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+          noteId: noteId ?? VibeNoteId.make(NodeCrypto.randomUUID()),
           itemId: item.itemId,
           kind,
           text: body,
@@ -3098,6 +3128,10 @@ export const make = Effect.gen(function* () {
 
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
+
+  /** Notes a change that is already saved; a lost note is logged and never fails that change. */
+  const addNoteAfterSave = (input: Parameters<VibeBoardsShape["addNote"]>[0]) =>
+    addNote(input).pipe(Effect.ignoreCause({ log: true }));
 
   const addLeaseSystemNote = (item: VibeItemRecord, text: string) =>
     writeNote({ item, kind: "system", text });
@@ -3236,7 +3270,7 @@ export const make = Effect.gen(function* () {
       if (yield* hasUnsettledHeldLeaseProcess(itemId)) {
         yield* store.processes.sweep;
       }
-    });
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const revokeResourceLease: VibeBoardsShape["revokeResourceLease"] = ({ projectId, leaseId }) =>
     Effect.gen(function* () {
@@ -3797,6 +3831,134 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /**
+   * The question cards open in each active item's Builder, Advisor and
+   * Reviewer chats, for the board's Question tag and inline answers. Only
+   * chats the projection flags as waiting are read, through the same bounded
+   * open-request query the scheduler uses, and each card says whether Agent
+   * mode will answer it ({@link vibeQuestionDecision}) or it waits for the owner.
+   */
+  const resolveOpenQuestions = Effect.fn("VibeBoards.resolveOpenQuestions")(function* (
+    items: ReadonlyArray<VibeItemRecord>,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) {
+    const byItem = new Map<VibeItemId, ReadonlyArray<VibeItemQuestion>>();
+    const active = items.filter(
+      (item) =>
+        item.status === "working" ||
+        item.status === "reviewing" ||
+        // A legacy parked question, until the scheduler moves it back to its lane.
+        (item.status === "needs-you" && item.attention?.kind === "owner-question"),
+    );
+    if (active.length === 0) return byItem;
+    const answering = Option.isSome(retentionSettings)
+      ? yield* agentModeAnswersFrom(retentionSettings.value)
+      : false;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const reviewerThreads = new Map<string, ThreadId>(
+      reviews.map((review) => [review.reviewId, review.reviewerThreadId]),
+    );
+    for (const item of active) {
+      const threadIds = new Set<ThreadId>();
+      for (const threadId of [
+        item.advisorThreadId,
+        item.workerThreadId,
+        item.activeReviewId === null ? null : reviewerThreads.get(item.activeReviewId),
+      ]) {
+        if (threadId) threadIds.add(threadId);
+      }
+      const questions: Array<VibeItemQuestion> = [];
+      for (const threadId of threadIds) {
+        const role = vibeQuestionRole(threadId);
+        if (role === null || questions.length >= VIBE_ITEM_QUESTIONS_MAX) continue;
+        const shell = yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        if (Option.isNone(shell) || !shell.value.hasPendingUserInput) continue;
+        const open = yield* store
+          .listOpenUserInputRequests(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (open === null) continue;
+        if (open.length === 0) {
+          // The chat is flagged as waiting but its card is unreadable. The
+          // scheduler still holds the item for it, so say so rather than hide it.
+          questions.push({
+            threadId,
+            requestId: `unreadable:${threadId}`.slice(0, VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH),
+            role,
+            askedAt: shell.value.updatedAt,
+            questions: [],
+            answerInChat: true,
+            waitingOn: "owner",
+            ownerReason: "unsupported",
+          });
+          continue;
+        }
+        for (const request of open) {
+          if (questions.length >= VIBE_ITEM_QUESTIONS_MAX) break;
+          if (request.requestId.length > VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH) continue;
+          const { prompts, truncated } = vibeQuestionPrompts(request.payload);
+          const decision = vibeQuestionDecision(request.payload);
+          // The countdown's own rule: an old card may have none (replayed
+          // history), so it reads as waiting on the owner rather than promising
+          // an answer that never comes. The panel shows a live countdown anyway.
+          const auto =
+            answering &&
+            decision.kind === "answer" &&
+            shell.value.interactionMode === "agent" &&
+            nowMs - Date.parse(request.createdAt) <= AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS;
+          questions.push({
+            threadId,
+            requestId: request.requestId,
+            role,
+            askedAt: request.createdAt,
+            questions: prompts,
+            // Sign-in and contact cards have their own forms in the chat.
+            ...(truncated ||
+            prompts.length === 0 ||
+            agentModeAnswersForRequest(request.payload) === null
+              ? { answerInChat: true }
+              : {}),
+            waitingOn: auto ? "auto-answer" : "owner",
+            ...(auto
+              ? {}
+              : { ownerReason: decision.kind === "owner" ? decision.reason : "auto-answer-off" }),
+          });
+        }
+      }
+      if (questions.length > 0) byItem.set(item.itemId, questions);
+    }
+    return byItem;
+  });
+
+  /** The Reviewer or Advisor chat of an in-lane item that waits on a question card. */
+  const askingRoleThread = Effect.fn("VibeBoards.askingRoleThread")(function* (
+    item: VibeItemRecord,
+  ) {
+    const candidates: Array<{
+      readonly threadId: ThreadId;
+      readonly role: "reviewer" | "advisor";
+    }> = [];
+    if (item.status === "reviewing" && item.activeReviewId !== null) {
+      const review = yield* store
+        .getReview(VibeReviewId.make(item.activeReviewId))
+        .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+      if (Option.isSome(review) && review.value.status === "running") {
+        candidates.push({ threadId: review.value.reviewerThreadId, role: "reviewer" });
+      }
+    }
+    if (item.status === "working" && item.advisorThreadId !== null) {
+      candidates.push({ threadId: item.advisorThreadId, role: "advisor" });
+    }
+    for (const candidate of candidates) {
+      const shell = yield* projections
+        .getThreadShellById(candidate.threadId)
+        .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+      if (Option.isSome(shell) && shell.value.hasPendingUserInput) return candidate;
+    }
+    return null;
+  });
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
       const storedBoard = yield* ensureBoard(projectId);
@@ -3975,6 +4137,7 @@ export const make = Effect.gen(function* () {
       }
       const steering = yield* resolveBoardSteering(storedBoard);
       const reviewerThreadExistsById = yield* resolveExistingReviewerThreads(reviews, doneItemIds);
+      const openQuestionsById = yield* resolveOpenQuestions(items, reviews);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -3984,13 +4147,16 @@ export const make = Effect.gen(function* () {
             item.status === "waiting-resource" ? (itemWaits.get(item.itemId) ?? null) : null;
           const mergeWait =
             item.status === "waiting-merge" ? (mergeWaitsByItem.get(item.itemId) ?? null) : null;
+          const openQuestions = openQuestionsById.get(item.itemId);
+          const withQuestions = (dto: VibeItem): VibeItem =>
+            openQuestions ? { ...dto, openQuestions } : dto;
           return Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
             ? itemRepositoryRoot(item, context.value).pipe(
                 Effect.map((repositoryRoot) =>
-                  toVibeItem({ ...item, repositoryRoot }, wait, mergeWait),
+                  withQuestions(toVibeItem({ ...item, repositoryRoot }, wait, mergeWait)),
                 ),
               )
-            : Effect.succeed(toVibeItem(item, wait, mergeWait));
+            : Effect.succeed(withQuestions(toVibeItem(item, wait, mergeWait)));
         }),
         ...(stall ? { schedulerStall: stall } : {}),
         pendingInterrupts,
@@ -4248,7 +4414,9 @@ export const make = Effect.gen(function* () {
     overview.pipe(Effect.map((value) => ({ kind: "snapshot" as const, overview: value }))),
   );
 
-  const finishChange = (projectId: ProjectId) => Effect.andThen(changed(projectId), wake);
+  /** Tells streams and the scheduler about a saved change; it never fails the action that made it. */
+  const finishChange = (projectId: ProjectId) =>
+    Effect.andThen(changed(projectId), wake).pipe(Effect.ignoreCause({ log: true }));
 
   const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
     withLock(
@@ -5651,7 +5819,7 @@ export const make = Effect.gen(function* () {
         repositoryRoot: item.repositoryRoot,
         worktreePath: reviewPath,
       });
-    }).pipe(Effect.ignore);
+    }).pipe(Effect.ignoreCause({ log: true }));
 
   const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
@@ -6159,6 +6327,7 @@ export const make = Effect.gen(function* () {
           : { itemId: done.itemId, status: "landed", commit: landing.commit },
         now,
         legacyScope,
+        landing.changes,
       );
       return {
         done:
@@ -6166,6 +6335,7 @@ export const make = Effect.gen(function* () {
             ? done
             : { ...done, releaseVersion: recorded.releaseVersion },
         autoDeployQueued: recorded.autoDeployQueued,
+        releaseVersionSkip: recorded.releaseVersionSkip,
       };
     });
 
@@ -6174,6 +6344,7 @@ export const make = Effect.gen(function* () {
     outcome,
     now,
     legacyScope,
+    changes = "unknown",
   ) =>
     Effect.gen(function* () {
       const releases = (yield* store.listShippingReleases(item.projectId)).filter(
@@ -6182,20 +6353,28 @@ export const make = Effect.gen(function* () {
           !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
       );
       if (releases.length === 0) {
-        return { autoDeployQueued: false, releaseVersion: item.releaseVersion };
+        return {
+          autoDeployQueued: false,
+          releaseVersion: item.releaseVersion,
+          releaseVersionSkip: null,
+        };
       }
       const items = new Map(
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
       );
-      const needsMonotonicCheck =
+      // An explicit or Release Agent version always lands; otherwise only a
+      // landing that may change the build takes the next version.
+      const skipVersion = item.releaseVersion === null && changes === "non-build";
+      const needsVersion =
         outcome.status === "landed" &&
-        item.releaseVersion !== null &&
+        !skipVersion &&
         releases.some((release) => release.releaseVersion === null);
-      const existingVersionRows = needsMonotonicCheck
+      const existingVersionRows = needsVersion
         ? [...(yield* store.listReleaseVersions(item.projectId))]
         : [];
       let autoDeployQueued = false;
       let resolvedItemVersion = item.releaseVersion;
+      let resolvedVersionSkip: VibeReleaseVersionSkip | null = null;
       // Older servers could leave several open approvals across a restart.
       // The newest batch owns this member. Settle only its redundant memberships
       // so other items in a partially landed batch can still ship.
@@ -6246,11 +6425,17 @@ export const make = Effect.gen(function* () {
           autoDeployQueued = true;
         }
         let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
+        let nextVersionSkip = release.releaseVersionSkip ?? null;
         if (nextReleaseVersion !== null) {
+          nextVersionSkip = null;
           if (member.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
             resolvedItemVersion = nextReleaseVersion;
           }
-        } else if (member.status === "landed" && item.releaseVersion !== null) {
+        } else if (member.status === "landed" && skipVersion) {
+          // A later build-affecting member of the same batch still versions it.
+          nextVersionSkip = "no-build-changes";
+          resolvedVersionSkip = nextVersionSkip;
+        } else if (member.status === "landed") {
           const scope = legacyScope ?? {
             fallbackWorkspaceRoot: release.workspaceRoot,
             fallbackBranch: release.baseBranch,
@@ -6267,7 +6452,10 @@ export const make = Effect.gen(function* () {
             candidate: item.releaseVersion,
             priorVersions,
           });
-          nextReleaseVersion = resolved.version as VibeReleaseRecord["releaseVersion"];
+          // With no candidate and nothing earlier in scope, start the sequence.
+          nextReleaseVersion = (resolved.version ??
+            VIBE_FIRST_RELEASE_VERSION) as VibeReleaseRecord["releaseVersion"];
+          nextVersionSkip = null;
           resolvedItemVersion = nextReleaseVersion;
           if (nextReleaseVersion !== null) {
             existingVersionRows.unshift({
@@ -6291,6 +6479,7 @@ export const make = Effect.gen(function* () {
           memberOutcomes,
           landedCommits,
           releaseVersion: nextReleaseVersion,
+          releaseVersionSkip: nextVersionSkip,
           status,
           shippedAt: status === "shipped" ? now : null,
           deployStatus: nextDeployStatus,
@@ -6313,7 +6502,11 @@ export const make = Effect.gen(function* () {
           releaseVersion: resolvedItemVersion,
         });
       }
-      return { autoDeployQueued, releaseVersion: resolvedItemVersion };
+      return {
+        autoDeployQueued,
+        releaseVersion: resolvedItemVersion,
+        releaseVersionSkip: resolvedItemVersion === null ? resolvedVersionSkip : null,
+      };
     });
 
   const requireReviewerEdit = (item: VibeItemRecord, pauseId: string) => {
@@ -7035,7 +7228,7 @@ export const make = Effect.gen(function* () {
       yield* store
         .saveItem(blocked)
         .pipe(Effect.mapError(storeFailure("recording the landed-merge check")));
-      yield* addNote({ item, kind: "system", text: `Needs you: ${message}` });
+      yield* addNoteAfterSave({ item, kind: "system", text: `Needs you: ${message}` });
       return blocked;
     }
     const commit = checked.success;
@@ -7044,7 +7237,7 @@ export const make = Effect.gen(function* () {
     const { done } = yield* store
       .withTransaction(recordLandedItem(item, { targetBranch, commit }, now, legacyScope))
       .pipe(Effect.mapError(storeFailure("recording the landed merge")));
-    yield* addNote({
+    yield* addNoteAfterSave({
       item,
       kind: "system",
       text: `Checked ${targetBranch}: this item already landed at ${commit.slice(0, 10)} before its merge stopped. Recorded it as merged${done.releaseVersion ? ` (${done.releaseVersion})` : ""} without another release audit or merge.`,
@@ -7053,6 +7246,7 @@ export const make = Effect.gen(function* () {
   });
 
   // Retry under a lock the caller already holds; `retryItem` adds the follow-up work.
+  // Notes written after a save use `addNoteAfterSave`, so they cannot fail the saved retry.
   const retryItemLocked = (
     itemId: VibeItemId,
     placement: "front" | "end",
@@ -7118,7 +7312,7 @@ export const make = Effect.gen(function* () {
             .withTransaction(resumeReviewerStart(store, item, now, true))
             .pipe(Effect.mapError(storeFailure("retrying reviewer startup")));
           if (resumed) {
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: resumed,
               kind: "system",
               text: "Resuming the same review round.",
@@ -7209,7 +7403,7 @@ export const make = Effect.gen(function* () {
               }),
             )
             .pipe(Effect.mapError(storeFailure("retrying the item")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item,
             kind: "system",
             text:
@@ -7243,7 +7437,7 @@ export const make = Effect.gen(function* () {
           yield* store
             .saveItem(resumed)
             .pipe(Effect.mapError(storeFailure("resuming the builder")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: resumed,
             kind: "system",
             text: "Kept the existing builder prompt and its delivery status.",
@@ -7371,7 +7565,7 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("retrying the item")));
-        yield* addNote({
+        yield* addNoteAfterSave({
           item,
           kind: "system",
           text:
@@ -7384,10 +7578,11 @@ export const make = Effect.gen(function* () {
     );
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement, options) =>
     withLock(retryItemLocked(itemId, placement, options)).pipe(
-      // A retry that found the merge already landed finishes the item here. Both
-      // steps are best-effort (`reconcileMergeWaits` ignores its failures), so a
-      // landed retry never reports an error after it was recorded. The scheduler
-      // settles its chats and retires its worktree on the next sweep.
+      // The retry is saved by now, so every step below is best-effort: each one
+      // logs its own failures and defects, and none turns the saved retry into
+      // an error reply. A retry that found the merge already landed finishes the
+      // item here; the scheduler settles its chats and retires its worktree on
+      // the next sweep.
       Effect.tap((item) =>
         item.status === "done"
           ? reconcileMergeWaits(item.projectId).pipe(Effect.andThen(wake))
@@ -7627,7 +7822,7 @@ export const make = Effect.gen(function* () {
           if (resumed.status === "done" || !vibeItemHoldVetoed(resumed)) return resumed;
           const reinstated = reinstateHold(resumed, yield* nowIso);
           yield* store.saveItem(reinstated).pipe(Effect.mapError(storeFailure("lifting the veto")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: reinstated,
             kind: "system",
             text: `${actor} lifted the veto to escalate this ${kind === "merge-resolution" ? "merge" : "recovery"}; the hold is in force again.`,
@@ -7640,7 +7835,7 @@ export const make = Effect.gen(function* () {
           prelude,
         );
         const startedKind = holdKindOf(started) ?? "deploy-recovery";
-        yield* addNote({
+        yield* addNoteAfterSave({
           item: started,
           kind: "system",
           text: holdDecisionNote("escalate", actor, startedKind),
@@ -7681,7 +7876,7 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveItem(next)
               .pipe(Effect.mapError(storeFailure(`recording the ${input.decision}`)));
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: next,
               kind: "system",
               text: holdDecisionNote(input.decision, actor, kind),
@@ -7721,7 +7916,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.mapError(storeFailure("cancelling the hold")));
           const heldBoard = item.mergePriority || vibeItemHoldVetoed(item);
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: next,
             kind: "system",
             text: heldBoard
@@ -7792,13 +7987,19 @@ export const make = Effect.gen(function* () {
           });
         }
         const now = yield* nowIso;
+        // A Reviewer or Advisor waiting on a question takes the steer as its
+        // answer, even during the first Advisor consult, so steering never
+        // abandons a review that only waits on you.
+        const askingRole =
+          item.attention?.kind === "owner-question" ? null : yield* askingRoleThread(item);
         const shouldQueueOnItem =
-          item.status === "queued" ||
-          item.status === "waiting-merge" ||
-          item.status === "waiting-resource" ||
-          item.workerThreadId === null ||
-          (item.status === "working" && item.promptMessageId === null) ||
-          item.attention?.kind === "chat-deleted";
+          askingRole === null &&
+          (item.status === "queued" ||
+            item.status === "waiting-merge" ||
+            item.status === "waiting-resource" ||
+            item.workerThreadId === null ||
+            (item.status === "working" && item.promptMessageId === null) ||
+            item.attention?.kind === "chat-deleted");
 
         if (shouldQueueOnItem) {
           const existingAttachments = item.attachments ?? [];
@@ -7879,6 +8080,9 @@ export const make = Effect.gen(function* () {
         } else if (isOwnerQuestion && item.advisorThreadId !== null) {
           targetThreadId = item.advisorThreadId;
           roleLabel = "advisor";
+        } else if (askingRole !== null) {
+          targetThreadId = askingRole.threadId;
+          roleLabel = askingRole.role;
         }
         if (targetThreadId === null) {
           return yield* new VibeInvalidRequestError({

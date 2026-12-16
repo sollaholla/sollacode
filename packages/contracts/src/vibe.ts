@@ -321,7 +321,10 @@ export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
 /**
  * Running Vibe work tracked for pre-install drain: a background task the
  * provider reported, or a process left running in a worker's job after its
- * parent exited.
+ * parent exited. `leftover` marks a detached process whose chat is no longer
+ * the item's current Builder, Advisor or running Reviewer (a finished review
+ * round, a replaced chat): it is listed for display as possibly orphaned and
+ * never holds a pre-install wait. The key is absent otherwise, never `false`.
  */
 export const VibeRestartImpactEntry = Schema.Struct({
   threadId: ThreadId,
@@ -333,6 +336,7 @@ export const VibeRestartImpactEntry = Schema.Struct({
   label: Schema.String.check(Schema.isMaxLength(120)),
   pid: Schema.optionalKey(Schema.Int),
   startedAt: Schema.NullOr(IsoDateTime),
+  leftover: Schema.optionalKey(Schema.Literal(true)),
 });
 export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
 
@@ -342,6 +346,8 @@ export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
  * `cleared` (nothing left running), `bound` (the wait ran out) or
  * `unavailable` (running work could not be read, so it started at once).
  * `entries` is what was still running while waiting or when the deploy started.
+ * Leftover entries are listed there too but never hold the wait, so a
+ * `cleared` drain can still list possibly orphaned processes.
  */
 export const VibeDeployDrain = Schema.Struct({
   state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),
@@ -443,7 +449,10 @@ export const VibeAttentionKind = Schema.Literals([
   "review-cap",
   /** The review passed and only `[owner]` acceptance criteria wait for the owner's attestation. */
   "owner-attestation",
-  /** A Vibe worker, reviewer, or advisor asked a question that needs the owner's answer. */
+  /**
+   * Legacy: a role's question once parked the item here. Questions now keep the
+   * item in its lane (`VibeItem.openQuestions`); older rows are moved back.
+   */
   "owner-question",
   /** A Vibe scheduler step exceeded its execution timeout. */
   "scheduler-timeout",
@@ -649,6 +658,86 @@ export const VibeMergeResolution = Schema.Struct({
 });
 export type VibeMergeResolution = typeof VibeMergeResolution.Type;
 
+export const VIBE_ITEM_QUESTIONS_MAX = 4;
+// Worst case about 50 KB per card: 4 questions of 4 KB with 8 options each.
+export const VIBE_ITEM_QUESTION_PROMPTS_MAX = 4;
+export const VIBE_ITEM_QUESTION_OPTIONS_MAX = 8;
+export const VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH = 4_000;
+export const VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH = 200;
+export const VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH = 300;
+export const VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH = 500;
+export const VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH = 512;
+
+/** The Vibe role whose chat asked a question. */
+export const VibeQuestionRole = Schema.Literals(["builder", "reviewer", "advisor"]);
+export type VibeQuestionRole = typeof VibeQuestionRole.Type;
+
+/**
+ * Why a role's question waits for the owner instead of being answered
+ * automatically. `auto-answer-off`: the Agent-mode answers setting is off.
+ * `outside-brief`: the role did not mark it as settled by the brief.
+ * The rest are the safety boundary's categories.
+ */
+export const VibeQuestionOwnerReason = Schema.Literals([
+  "auto-answer-off",
+  "no-recommendation",
+  "outside-brief",
+  "write-scope",
+  "destructive",
+  "external-action",
+  "secrets",
+  "owner-decision",
+  "unsupported",
+]);
+export type VibeQuestionOwnerReason = typeof VibeQuestionOwnerReason.Type;
+
+/** One question in a role's open question card, shaped like `UserInputQuestion`. */
+export const VibeItemQuestionPrompt = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  header: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_HEADER_MAX_LENGTH)),
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_QUESTION_TEXT_MAX_LENGTH)),
+  /** Empty when the card offers none, or a label was too long to answer by. */
+  options: Schema.Array(
+    Schema.Struct({
+      label: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_LABEL_MAX_LENGTH),
+      ),
+      description: Schema.String.check(
+        Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTION_DESCRIPTION_MAX_LENGTH),
+      ),
+    }),
+  ).check(Schema.isMaxLength(VIBE_ITEM_QUESTION_OPTIONS_MAX)),
+  multiSelect: Schema.Boolean,
+});
+export type VibeItemQuestionPrompt = typeof VibeItemQuestionPrompt.Type;
+
+/**
+ * A question card still open in one of the item's role chats. The item stays
+ * in its lane while it waits. Answering it resolves `requestId` in `threadId`
+ * through `thread.user-input.respond`, the same path the chat uses.
+ */
+export const VibeItemQuestion = Schema.Struct({
+  threadId: ThreadId,
+  requestId: TrimmedNonEmptyString.check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_REQUEST_ID_MAX_LENGTH),
+  ),
+  role: VibeQuestionRole,
+  askedAt: IsoDateTime,
+  questions: Schema.Array(VibeItemQuestionPrompt).check(
+    Schema.isMaxLength(VIBE_ITEM_QUESTION_PROMPTS_MAX),
+  ),
+  /**
+   * True when the board cannot answer this card whole (a sign-in or contact
+   * card, or more questions than `questions` carries): answer it in the chat.
+   */
+  answerInChat: Schema.optionalKey(Schema.Boolean),
+  /** `auto-answer`: Agent mode answers it after its countdown. `owner`: it waits for you. */
+  waitingOn: Schema.Literals(["auto-answer", "owner"]),
+  /** Set when `waitingOn` is `owner`. */
+  ownerReason: Schema.optionalKey(VibeQuestionOwnerReason),
+});
+export type VibeItemQuestion = typeof VibeItemQuestion.Type;
+
 export const VibeItem = Schema.Struct({
   keepWorktree: Schema.optionalKey(Schema.Boolean),
   repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -676,6 +765,13 @@ export const VibeItem = Schema.Struct({
   resourceWait: Schema.optionalKey(Schema.NullOr(VibeItemResourceWait)),
   /** Live wait/ready status while `status === "waiting-merge"`. */
   mergeWait: Schema.optionalKey(Schema.NullOr(VibeItemMergeWait)),
+  /**
+   * Question cards open in the item's Builder, Reviewer or Advisor chat, oldest
+   * first. Derived when the board is read; omitted when there are none.
+   */
+  openQuestions: Schema.optionalKey(
+    Schema.Array(VibeItemQuestion).check(Schema.isMaxLength(VIBE_ITEM_QUESTIONS_MAX)),
+  ),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
   /** Set once the user approves the item for release (or auto-release approves it). */
@@ -913,6 +1009,10 @@ export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VIBE_DEPLOY_ABANDON_NOTE_MAX_LENGTH = 500;
 
+/** Why a shipped release deliberately carries no version label. */
+export const VibeReleaseVersionSkip = Schema.Literal("no-build-changes");
+export type VibeReleaseVersionSkip = typeof VibeReleaseVersionSkip.Type;
+
 export const VibeReleaseHistoryEntry = Schema.Struct({
   deployedCommit: Schema.optionalKey(Schema.NullOr(VibeDeployedCommit)),
   deployNotBefore: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
@@ -937,6 +1037,11 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Set when Vibe landed the release without a version on purpose. Absent on
+   * releases recorded before Vibe versioned every landing.
+   */
+  releaseVersionSkip: Schema.optionalKey(Schema.NullOr(VibeReleaseVersionSkip)),
   status: VibeReleaseStatus,
   autoApproved: Schema.Boolean,
   itemIds: Schema.Array(VibeItemId),

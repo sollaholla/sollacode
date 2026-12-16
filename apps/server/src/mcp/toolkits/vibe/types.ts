@@ -608,7 +608,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   autoReleaseReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For update_board: true (default) to run the Release Agent final audit before landing merges (zero-drift auto-approved fast-forwards that match the exact passed review commit on the same branch land directly without an extra Release Agent pass or inferred version label), or false to always merge directly.",
+      "For update_board: true (default) to run the Release Agent final audit before landing merges (zero-drift auto-approved fast-forwards that match the exact passed review commit on the same branch land directly without an extra Release Agent pass), or false to always merge directly. Every landing that changes build files gets the next version label in its branch; docs-only landings record that they skipped one.",
   }),
   releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
     description:
