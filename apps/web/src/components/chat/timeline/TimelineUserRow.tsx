@@ -10,7 +10,7 @@ import {
   isMessagesBridgeText,
   senderHueStyle,
 } from "../SenderThreadAvatar";
-import { isVibeBuilderPickup } from "@t3tools/shared/vibe";
+import { isVibeBuilderPickup, parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import { type MessageId } from "@t3tools/contracts";
 import {
   describeInterruptedTasks,
@@ -76,6 +76,7 @@ import {
   TimelineRowCtx,
   type TimelineRow,
 } from "./timelineContexts";
+import { VibeChatInactiveIndicator } from "./VibeChatInactiveIndicator";
 import {
   AnsweredQuestionQuote,
   CollapsibleUserMessageBody,
@@ -890,6 +891,18 @@ function UnsentMessageIndicator({
   className?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
+  // Sending again would be refused the same way until the board changes.
+  const vibeRefusal = parseVibeChatInactiveDetail(detail);
+  if (vibeRefusal) {
+    return (
+      <VibeChatInactiveIndicator
+        remedy={vibeRefusal.remedy}
+        message={vibeRefusal.message}
+        threadRef={ctx.threadRef}
+        className={className}
+      />
+    );
+  }
   // The board owns this delivery and checks for late receipts before retrying.
   if (isVibeBuilderPickup(messageId)) {
     return (

@@ -45,7 +45,7 @@ import {
   VIBE_NOTE_MAX_LENGTH,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
-import { describeRestartImpactEntry, writeRestartImpactFile } from "./restartImpact.ts";
+import { describeRestartImpactEntry, holdsDrain, writeRestartImpactFile } from "./restartImpact.ts";
 import { pendingApprovalsFromActivities } from "../mcp/toolkits/consult/controlActions.ts";
 import {
   attestedCiAvailableFor,
@@ -7812,7 +7812,10 @@ export const make = Effect.gen(function* () {
   const restartImpactNow = (nowMs: number) =>
     liveBackgroundTaskThreads.pipe(Effect.flatMap((live) => store.restartImpact(nowMs, live)));
 
-  /** Tells each chat in `entries` that a deploy is pending or starting. Best effort, never retried. */
+  /**
+   * Tells each chat with work in `entries` that a deploy is pending or
+   * starting. A leftover process's chat is never told. Best effort, never retried.
+   */
   const notifyRestartPending = Effect.fn("VibeScheduler.notifyRestartPending")(function* (
     threadIds: ReadonlyArray<ThreadId>,
     entries: ReadonlyArray<VibeRestartImpactEntry>,
@@ -7821,7 +7824,7 @@ export const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     for (const threadId of threadIds) {
-      const own = entries.filter((entry) => entry.threadId === threadId);
+      const own = entries.filter((entry) => entry.threadId === threadId && holdsDrain(entry));
       const role = own[0]?.role;
       if (!role) continue;
       const running = own.map((entry) => describeRestartImpactEntry(entry, nowMs));
@@ -7873,7 +7876,7 @@ export const make = Effect.gen(function* () {
     decision: VibeDeployDrain,
     now: string,
   ) {
-    if (decision.entries.length === 0) return decision;
+    if (!decision.entries.some(holdsDrain)) return decision;
     const other = Option.getOrNull(yield* store.otherWaitingDeployDrain(release.projectId, now));
     if (!other) return decision;
     const shown: VibeDeployDrain = {
@@ -7899,8 +7902,10 @@ export const make = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const now = new Date(nowMs).toISOString();
     const entries = yield* restartImpactNow(nowMs);
+    // Leftover processes are recorded for History but never hold or open a wait.
+    const holding = entries.filter(holdsDrain);
     const open =
-      minutes > 0 && entries.length > 0
+      minutes > 0 && holding.length > 0
         ? yield* store.openDeployDrain(release.projectId, now)
         : Option.getOrNull(yield* store.getDeployDrain(release.projectId));
     const startedAt = open?.startedAt ?? now;
@@ -7914,11 +7919,11 @@ export const make = Effect.gen(function* () {
     }
     const untilMs = Date.parse(startedAt) + minutes * 60_000;
     const until = new Date(Number.isFinite(untilMs) ? untilMs : nowMs).toISOString();
-    if (entries.length === 0 || !(nowMs < untilMs)) {
+    if (holding.length === 0 || !(nowMs < untilMs)) {
       return yield* waitForOtherDrain(
         release,
         {
-          state: entries.length === 0 ? "cleared" : "bound",
+          state: holding.length === 0 ? "cleared" : "bound",
           minutes,
           startedAt,
           until,
@@ -7930,7 +7935,7 @@ export const make = Effect.gen(function* () {
     }
     // Chats with work listed now; a chat already told is not told again.
     // The list holds at most 64 entries, so no listed chat is ever dropped.
-    const running = [...new Set(entries.map((entry) => entry.threadId))];
+    const running = [...new Set(holding.map((entry) => entry.threadId))];
     const notified = new Set<string>(notifiedThreadIds);
     const pending = running.filter((threadId) => !notified.has(threadId));
     const drain: VibeDeployDrain = {
@@ -7966,11 +7971,11 @@ export const make = Effect.gen(function* () {
         yield* Effect.logInfo("vibe.deploy.drain-waiting", {
           releaseId: release.releaseId,
           until,
-          waitingOn: entries.length,
+          waitingOn: holding.length,
         });
       }
     }
-    yield* notifyRestartPending(pending, entries, context.title, until);
+    yield* notifyRestartPending(pending, holding, context.title, until);
     return null;
   });
 
@@ -8009,7 +8014,7 @@ export const make = Effect.gen(function* () {
   /**
    * After a deploy started at the drain bound: notes on each affected item
    * name what was still running, and each chat is notified that the deploy is
-   * starting.
+   * starting. Leftover processes get neither.
    */
   const markDrainInterrupted = Effect.fn("VibeScheduler.markDrainInterrupted")(function* (
     release: VibeReleaseRecord,
@@ -8018,10 +8023,11 @@ export const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const label = displayDeployRef(release.releaseVersion?.slice(0, 160) ?? null) ?? "a release";
-    for (const itemId of new Set(drain.entries.map((entry) => entry.itemId))) {
+    const holding = drain.entries.filter(holdsDrain);
+    for (const itemId of new Set(holding.map((entry) => entry.itemId))) {
       const item = Option.getOrNull(yield* store.getItem(itemId));
       if (!item) continue;
-      const lines = drain.entries
+      const lines = holding
         .filter((entry) => entry.itemId === itemId)
         .map((entry) => describeRestartImpactEntry(entry, nowMs));
       yield* note(
@@ -8033,8 +8039,8 @@ export const make = Effect.gen(function* () {
       );
     }
     yield* notifyRestartPending(
-      [...new Set(drain.entries.map((entry) => entry.threadId))],
-      drain.entries,
+      [...new Set(holding.map((entry) => entry.threadId))],
+      holding,
       projectTitle,
       null,
     );
@@ -8052,7 +8058,7 @@ export const make = Effect.gen(function* () {
       case "off":
         return "off; started without waiting.";
       case "cleared":
-        return `on (${drain.minutes} min); nothing left running, starting now.`;
+        return `on (${drain.minutes} min); no running Vibe work left to wait for, starting now.`;
       case "bound":
         return `on (${drain.minutes} min); waited ${waited} min, the bound ran out with the work below still running.`;
       case "unavailable":

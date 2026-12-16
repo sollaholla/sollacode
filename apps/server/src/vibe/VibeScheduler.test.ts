@@ -17466,6 +17466,158 @@ describe("VibeScheduler pre-install drain", () => {
     ),
   );
 
+  /**
+   * A daemon left running in the job of a review round that has passed, on
+   * another project's item. Its chat is live, so a notice would reach it.
+   */
+  const startLeftoverDaemon = Effect.fn("startLeftoverDaemonFixture")(function* (world: World) {
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const itemId = VibeItemId.make("elsewhere-review");
+    const reviewerThreadId = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${itemId}:r1`);
+    yield* sql`
+      INSERT INTO vibe_items (item_id, project_id, title, description, status, position,
+        review_round_limit, worker_thread_id, active_review_id, created_at, updated_at)
+      VALUES (${itemId}, ${elsewhere}, 'Graded checklist', '', 'reviewing', 2, 6,
+        ${`${VIBE_WORKER_THREAD_ID_PREFIX}${itemId}:a`}, 'elsewhere-r1', ${now}, ${now})
+    `;
+    yield* sql`
+      INSERT INTO vibe_reviews (review_id, item_id, round, reviewer_thread_id, status,
+        target_grade, grades_json, prompt_message_id, created_at)
+      VALUES ('elsewhere-r1', ${itemId}, 1, ${reviewerThreadId}, 'passed', 'A', '[]',
+        'prompt-elsewhere-r1', ${now})
+    `;
+    yield* sql`
+      INSERT INTO vibe_process_sessions (token, epoch, thread_id, item_id, worktree, started, snapshot)
+      VALUES (${"f".repeat(32)}, 'e', ${reviewerThreadId}, ${itemId}, '/w', 1,
+        '[{"pid":4242,"started":"1","executable":"/usr/bin/gradle","group":4242,"detached":true}]')
+    `;
+    world.shells.set(
+      reviewerThreadId,
+      makeShell({
+        type: "thread.create",
+        commandId: CommandId.make(`fixture:${reviewerThreadId}`),
+        threadId: reviewerThreadId,
+        projectId: elsewhere,
+        title: "Graded checklist review",
+        modelSelection: model,
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+      }),
+    );
+    yield* sql`
+      INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at,
+        runtime_mode, interaction_mode, is_side_chat)
+      VALUES (${reviewerThreadId}, ${elsewhere}, 'Graded checklist review', ${now}, ${now},
+        'full-access', 'agent', 0)
+    `;
+    return {
+      itemId,
+      threadId: reviewerThreadId,
+      turns: () => turnStarts(world).filter((command) => command.threadId === reviewerThreadId),
+    };
+  });
+
+  it.effect(
+    "lists a leftover daemon from a finished review without holding the deploy or telling its chat",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard(
+            yield* decodeBoardUpdate({ projectId, preInstallDrainMinutes: 30 }),
+          );
+          const task = yield* startBackgroundTask(world, "Unity release build");
+          const leftover = yield* startLeftoverDaemon(world);
+          const releaseId = yield* queueDeploy("v1.0.0");
+
+          yield* scheduler.drain;
+          assert.lengthOf(deployThreads(world), 0, "the running task holds the deploy");
+          assert.lengthOf(notices(world, task.threadId), 1);
+          assert.lengthOf(leftover.turns(), 0, "a leftover's chat is never told");
+          const waiting = Option.getOrThrow(yield* store.getRelease(releaseId)).deployDrain;
+          assert.strictEqual(waiting?.state, "waiting");
+          assert.deepStrictEqual(waiting?.notifiedThreadIds, [task.threadId]);
+          assert.deepStrictEqual(
+            waiting?.entries.map((entry) => [entry.threadId, entry.leftover ?? false]),
+            [
+              [task.threadId, false],
+              [leftover.threadId, true],
+            ],
+          );
+
+          // Only the leftover remains: it is recorded but does not hold the deploy.
+          yield* task.finish;
+          yield* scheduler.drain;
+          assert.lengthOf(deployThreads(world), 1);
+          const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+          assert.strictEqual(release.deployDrain?.state, "cleared");
+          assert.deepStrictEqual(
+            release.deployDrain?.entries.map((entry) => [entry.label, entry.leftover]),
+            [["gradle (4242)", true]],
+          );
+          const shown = (yield* boards.releaseHistory({ projectId })).releases.find(
+            (entry) => entry.releaseId === releaseId,
+          );
+          assert.strictEqual(shown?.deployDrain?.entries[0]?.leftover, true);
+          const prompt = lastTurnStartTo(world, release.deployThreadId!).message.text;
+          assert.include(prompt, "possibly orphaned detached process gradle (4242)");
+          assert.include(prompt, "no running Vibe work left to wait for");
+          assert.lengthOf(leftover.turns(), 0);
+          assert.isTrue(Option.isNone(yield* store.getDeployDrain(projectId)));
+        }),
+      ),
+  );
+
+  it.effect("notes and tells only the running work when the wait runs out", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, preInstallDrainMinutes: 20 });
+        const task = yield* startBackgroundTask(world, "Unity release build");
+        const leftover = yield* startLeftoverDaemon(world);
+        const releaseId = yield* queueDeploy("v1.0.0");
+        yield* scheduler.drain;
+        yield* TestClock.adjust(20 * MINUTE);
+        yield* scheduler.drain;
+        assert.lengthOf(deployThreads(world), 1);
+        const release = Option.getOrThrow(yield* store.getRelease(releaseId));
+        assert.strictEqual(release.deployDrain?.state, "bound");
+        assert.deepStrictEqual(
+          release.deployDrain?.entries.map((entry) => [entry.threadId, entry.leftover ?? false]),
+          [
+            [task.threadId, false],
+            [leftover.threadId, true],
+          ],
+        );
+        assert.isTrue(
+          (yield* store.listItemNotes(task.itemId, 20)).some((entry) =>
+            entry.text.includes("20-minute pre-install drain ran out"),
+          ),
+        );
+        assert.isFalse(
+          (yield* store.listItemNotes(leftover.itemId, 20)).some((entry) =>
+            entry.text.includes("pre-install drain"),
+          ),
+          "a leftover's item gets no note",
+        );
+        assert.lengthOf(leftover.turns(), 0, "a leftover's chat is never told");
+        // The deploy prompt still names the leftover, marked as such.
+        assert.include(
+          lastTurnStartTo(world, release.deployThreadId!).message.text,
+          "possibly orphaned detached process gradle (4242)",
+        );
+      }),
+    ),
+  );
+
   it.effect("installs at the bound across a restart, records the task and notes its item", () =>
     deployRecoveryFixture((world) =>
       Effect.gen(function* () {

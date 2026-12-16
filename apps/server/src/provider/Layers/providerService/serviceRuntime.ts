@@ -40,6 +40,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
@@ -57,6 +58,7 @@ import { ProjectionSnapshotQuery } from "../../../orchestration/Services/Project
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
+import { VibeInactiveOwnerError } from "../../../vibe/processRegistry.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as AnalyticsService from "../../../telemetry/AnalyticsService.ts";
 import {
@@ -941,6 +943,19 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     },
   );
 
+  const isVibeInactiveOwnerError = Schema.is(VibeInactiveOwnerError);
+  // A chat the board has no work for gets its reason and remedy. Any other
+  // ownership failure keeps a fixed message; its detail goes to the server log.
+  const vibeOwnershipFailure =
+    (operation: string, issue: string) =>
+    (error: unknown): Effect.Effect<never, ProviderValidationError> =>
+      isVibeInactiveOwnerError(error)
+        ? Effect.fail(toValidationError(operation, error.detail))
+        : Effect.logWarning("Vibe process ownership check failed", {
+            operation,
+            detail: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+          }).pipe(Effect.andThen(Effect.fail(toValidationError(operation, issue))));
+
   const MAX_SHARED_BACKEND_HISTORY_MESSAGES = 24;
   const MAX_SHARED_BACKEND_HISTORY_MESSAGE_CHARS = 8_000;
 
@@ -1024,8 +1039,8 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
             : Effect.succeed(false),
         )
         .pipe(
-          Effect.mapError(() =>
-            toValidationError(
+          Effect.catch(
+            vibeOwnershipFailure(
               "ProviderService.startSession",
               "Cannot verify Vibe process ownership.",
             ),
@@ -1038,8 +1053,8 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       vibeStore?.processes
         ?.recovery(thread, turn)
         .pipe(
-          Effect.mapError(() =>
-            toValidationError("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
+          Effect.catch(
+            vibeOwnershipFailure("ProviderService.sendTurn", "Cannot verify Vibe job recovery."),
           ),
         ) ?? Effect.succeed(undefined),
     validateDeployAdmission,

@@ -31,12 +31,16 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as NodePath from "node:path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
+import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import {
   decodeSnapshot,
+  describeInactiveVibeChat,
+  type InactiveVibeChatState,
   makeProcessRegistry,
   spawnTurnProcess,
   VIBE_PROCESS_INSPECT_TIMEOUT_MS,
   VIBE_PROCESS_STOP_TIMEOUT_MS,
+  VibeInactiveOwnerError,
 } from "./processRegistry.ts";
 import * as Option from "effect/Option";
 import { windowsJobCommand } from "./windowsJobs.ts";
@@ -781,6 +785,159 @@ it.layer(NodeSqliteClient.layerMemory())("process recovery", (it) => {
       for (const note of notes) {
         assert.include(note.text, "Deploy session interrupted");
         assert.include(note.text, "No surviving processes");
+      }
+    }),
+  );
+  it.effect(
+    "refuses a Reviewer whose stopped round ended with the item's Retry, then starts its next round",
+    () =>
+      Effect.gen(function* () {
+        const { sql, first, start, live } = yield* fixture;
+        const reviewer = "vibe-review:a";
+        const cwd = NodePath.resolve("fixture");
+        yield* sql`DELETE FROM vibe_reviews`;
+        yield* sql`UPDATE vibe_items SET status='reviewing',active_review_id='r5' WHERE item_id='a'`;
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+          VALUES('r5','a',5,${reviewer},'running','A','[]','prompt','now')`;
+        // The provider process dies mid-turn. While the round still runs, the
+        // retried turn registers a fresh session.
+        const died = yield* start(reviewer, job.pid);
+        live.delete(died);
+        yield* first.start(reviewer, cwd);
+        yield* first.finishLaunch(reviewer);
+        const retried = currentSession(reviewer);
+        assert.isDefined(retried);
+        assert.notEqual(retried, died);
+        // A stop in the Reviewer chat invalidates the round, as the scheduler does.
+        yield* sql`UPDATE vibe_reviews SET status='invalid' WHERE review_id='r5'`;
+        yield* sql`UPDATE vibe_items SET status='needs-you',attention_kind='stopped',active_review_id=NULL
+          WHERE item_id='a'`;
+        const registered = (yield* sql`SELECT token FROM vibe_process_sessions`).length;
+
+        for (const refusal of [
+          first.start(reviewer, cwd),
+          first.start(reviewer, cwd, Effect.succeed(true)),
+          first.recovery(reviewer, { cwd }).pipe(Effect.asVoid),
+        ]) {
+          const error = yield* Effect.flip(refusal);
+          assert.instanceOf(error, VibeInactiveOwnerError);
+          assert.deepEqual(parseVibeChatInactiveDetail(error.message), {
+            remedy: "retry",
+            message:
+              "This Vibe item needs you before this chat can continue. Its review round is no longer running. Retry the item to continue.",
+          });
+        }
+        assert.equal((yield* sql`SELECT token FROM vibe_process_sessions`).length, registered);
+        assert.equal(currentSession(reviewer), retried);
+
+        // Retry sends the item back to work; its next round reuses this chat.
+        yield* sql`INSERT INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+          VALUES('r6','a',6,${reviewer},'running','A','[]','prompt','now')`;
+        yield* sql`UPDATE vibe_items SET status='reviewing',attention_kind=NULL,active_review_id='r6'
+          WHERE item_id='a'`;
+        yield* first.start(reviewer, cwd);
+        yield* first.finishLaunch(reviewer);
+        const next = currentSession(reviewer);
+        assert.isDefined(next);
+        assert.notEqual(next, retried);
+        forgetProcessSession(reviewer, next);
+      }),
+  );
+  it.effect("keeps the plain ownership refusal when the item state cannot be read", () =>
+    Effect.gen(function* () {
+      const { sql } = yield* fixture;
+      yield* sql`UPDATE vibe_items SET status='done' WHERE item_id='a'`;
+      let explanationReads = 0;
+      // Fail only the explanation read; the ownership lookup itself succeeds.
+      const failing = new Proxy(sql, {
+        apply: (target, self, args: unknown[]) => {
+          const strings = args[0];
+          if (Array.isArray(strings) && strings.join("?").includes("LEFT JOIN vibe_reviews r")) {
+            explanationReads++;
+            return Effect.fail(new FixtureFailure({ reason: "database locked" }));
+          }
+          return Reflect.apply(target, self, args);
+        },
+      });
+      const error = yield* Effect.flip(
+        makeProcessRegistry(failing, "first").start("vibe-review:a", NodePath.resolve("fixture")),
+      );
+      assert.equal(explanationReads, 1);
+      assert.equal(error._tag, "VibeProcessError");
+      assert.equal(error.message, "Inactive Vibe owner");
+    }),
+  );
+  it.effect("explains every inactive Vibe chat with one remedy", () =>
+    Effect.sync(() => {
+      const item = (status: string, extra: Partial<InactiveVibeChatState> = {}) => ({
+        status,
+        workerThreadId: "vibe-item:a:2",
+        advisorThreadId: null,
+        reviewStatus: null,
+        ...extra,
+      });
+      const cases: ReadonlyArray<
+        readonly [string, InactiveVibeChatState | undefined, string, string]
+      > = [
+        ["vibe-deploy:release", undefined, "ended", "The deploy it ran is no longer running."],
+        ["vibe-review:a", undefined, "ended", "Its item is no longer on the board."],
+        ["vibe-item:a:1", item("working"), "ended", "The item continues in a newer Builder chat."],
+        ["vibe-review:a", item("done"), "ended", "The item is finished."],
+        ["vibe-item:a:2", item("needs-you"), "retry", "Retry the item to continue."],
+        ["vibe-advisor:a", item("needs-you"), "retry", "Retry the item to continue."],
+        [
+          "vibe-review:a",
+          item("needs-you"),
+          "retry",
+          "Its review round is no longer running. Retry the item to continue.",
+        ],
+        [
+          "vibe-review:a",
+          item("reviewing", { reviewStatus: "running" }),
+          "ended",
+          "The current review runs in another chat.",
+        ],
+        [
+          "vibe-review:a",
+          item("reviewing", { reviewStatus: "paused" }),
+          "wait",
+          "The current review round is not running. The board sends its next prompt here.",
+        ],
+        [
+          "vibe-review:a",
+          item("working"),
+          "wait",
+          "The item is back with its Builder. The next review round starts here after it hands in.",
+        ],
+        [
+          "vibe-item:a:2",
+          item("queued"),
+          "wait",
+          "The item is queued behind other board work. It starts when the board picks it up.",
+        ],
+        [
+          "vibe-advisor:a",
+          item("working"),
+          "wait",
+          "The board has not asked this Advisor for anything yet.",
+        ],
+        [
+          "vibe-review:a",
+          item("merging"),
+          "wait",
+          "The item is merging. The board sends this chat its next prompt when it needs it.",
+        ],
+      ];
+      for (const [thread, state, remedy, explanation] of cases) {
+        assert.deepEqual(
+          parseVibeChatInactiveDetail(describeInactiveVibeChat(thread, state)),
+          {
+            remedy,
+            message: describeInactiveVibeChat(thread, state),
+          },
+          thread + " " + state?.status,
+        );
+        assert.isTrue(describeInactiveVibeChat(thread, state).endsWith(" " + explanation));
       }
     }),
   );

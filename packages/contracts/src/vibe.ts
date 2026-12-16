@@ -321,7 +321,10 @@ export const VIBE_MAX_RESTART_IMPACT_ENTRIES = 64;
 /**
  * Running Vibe work tracked for pre-install drain: a background task the
  * provider reported, or a process left running in a worker's job after its
- * parent exited.
+ * parent exited. `leftover` marks a detached process whose chat is no longer
+ * the item's current Builder, Advisor or running Reviewer (a finished review
+ * round, a replaced chat): it is listed for display as possibly orphaned and
+ * never holds a pre-install wait. The key is absent otherwise, never `false`.
  */
 export const VibeRestartImpactEntry = Schema.Struct({
   threadId: ThreadId,
@@ -333,6 +336,7 @@ export const VibeRestartImpactEntry = Schema.Struct({
   label: Schema.String.check(Schema.isMaxLength(120)),
   pid: Schema.optionalKey(Schema.Int),
   startedAt: Schema.NullOr(IsoDateTime),
+  leftover: Schema.optionalKey(Schema.Literal(true)),
 });
 export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
 
@@ -342,6 +346,8 @@ export type VibeRestartImpactEntry = typeof VibeRestartImpactEntry.Type;
  * `cleared` (nothing left running), `bound` (the wait ran out) or
  * `unavailable` (running work could not be read, so it started at once).
  * `entries` is what was still running while waiting or when the deploy started.
+ * Leftover entries are listed there too but never hold the wait, so a
+ * `cleared` drain can still list possibly orphaned processes.
  */
 export const VibeDeployDrain = Schema.Struct({
   state: Schema.Literals(["off", "waiting", "cleared", "bound", "unavailable"]),

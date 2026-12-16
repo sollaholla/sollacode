@@ -14,6 +14,7 @@ import {
   VIBE_MAX_TAGS_PER_ITEM,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_TAG_MAX_LENGTH,
+  VibeItemId,
   isVibeAdvisorThreadId,
   isVibeDeployThreadId,
   isVibeIntakeThreadId,
@@ -32,7 +33,6 @@ import {
   type VibeHoldDecision,
   type VibeHostResourceName,
   type VibeItem,
-  type VibeItemId,
   type VibeItemMergeWait,
   type VibeItemResourceWait,
   type VibeItemStatus,
@@ -43,6 +43,7 @@ import {
   type VibeTag,
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
+import { Option, Schema } from "effect";
 
 /**
  * Use only canonical IDs and schema labels in public review notes. Clients cannot
@@ -71,6 +72,62 @@ export function vibeCheckLabel(
         ? "Inspection"
         : "Unspecified (legacy)";
   return `${id} · ${kind} · ${check.source} · ${check.status}`;
+}
+
+/**
+ * What a person can do after a Vibe workflow chat refuses a turn because the
+ * board has no work for it: `retry` the item, `wait` for the board's next
+ * prompt, or nothing because the chat's work has `ended`.
+ */
+export type VibeChatInactiveRemedy = "retry" | "wait" | "ended";
+
+// The leading sentence is the stable marker. Server retry supervision and the
+// chat's Not sent row both read the remedy from it, so never reword one
+// without updating both readers' tests.
+const VIBE_CHAT_INACTIVE_LEADS = {
+  retry: "This Vibe item needs you before this chat can continue.",
+  wait: "This Vibe chat has nothing to do right now.",
+  ended: "This Vibe chat's work has ended.",
+} as const satisfies Record<VibeChatInactiveRemedy, string>;
+
+const VIBE_CHAT_INACTIVE_MAX_CHARS = 2000;
+
+/** Builds the refusal for a turn a Vibe workflow chat cannot start. */
+export function formatVibeChatInactiveDetail(
+  remedy: VibeChatInactiveRemedy,
+  explanation: string,
+): string {
+  return `${VIBE_CHAT_INACTIVE_LEADS[remedy]} ${explanation}`;
+}
+
+/**
+ * Reads a refusal built by `formatVibeChatInactiveDetail`, even when a
+ * provider wrapper prefixed it. `message` starts at the marker so the chat can
+ * drop the wrapper's internal operation name.
+ */
+export function parseVibeChatInactiveDetail(
+  text: string,
+): { readonly remedy: VibeChatInactiveRemedy; readonly message: string } | null {
+  if (text.length > VIBE_CHAT_INACTIVE_MAX_CHARS) return null;
+  for (const remedy of ["retry", "wait", "ended"] as const) {
+    const index = text.indexOf(VIBE_CHAT_INACTIVE_LEADS[remedy]);
+    if (index >= 0) return { remedy, message: text.slice(index).trim() };
+  }
+  return null;
+}
+
+const decodeVibeItemId = Schema.decodeUnknownOption(VibeItemId);
+
+/** The board item a Builder, Reviewer or Advisor chat works on. */
+export function vibeItemIdForThread(threadId: string): VibeItemId | null {
+  if (
+    !isVibeWorkerThreadId(threadId) &&
+    !isVibeReviewThreadId(threadId) &&
+    !isVibeAdvisorThreadId(threadId)
+  ) {
+    return null;
+  }
+  return Option.getOrNull(decodeVibeItemId(threadId.split(":")[1]));
 }
 
 /** Only the board can retry numbered builder prompts and restart pickups. */

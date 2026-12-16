@@ -99,6 +99,7 @@ describe("threadPause", () => {
       "Maximum recursion limit reached while resolving imports",
       "Process crashed at line 429 with pid 402",
       "Provider validation failed: Cannot verify Vibe process ownership.",
+      "Provider validation failed: This Vibe item needs you before this chat can continue. Retry the item to continue.",
       "Claude runtime stream failed.",
       "Codex transport exited unexpectedly (credits balance: $15.00)",
       "Cursor could not hit your local MCP server",

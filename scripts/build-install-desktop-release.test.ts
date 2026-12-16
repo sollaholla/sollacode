@@ -77,17 +77,64 @@ describe("build-install-desktop-release", () => {
               pid: 41,
               startedAt: "2026-12-14T02:40:00Z",
             },
-            { role: "Reviewer", itemTitle: "Docs", kind: "background-task", label: "Run tests" },
+            // Only the boolean on a process row marks a leftover; these count as running.
+            {
+              role: "Reviewer",
+              itemTitle: "Docs",
+              kind: "background-task",
+              label: "Run tests",
+              leftover: true,
+            },
             null,
+            {
+              role: "Advisor",
+              itemTitle: "Docs",
+              kind: "process",
+              label: "adb (22)",
+              leftover: "true",
+            },
+            {
+              role: "Reviewer",
+              itemTitle: "Old round",
+              kind: "process",
+              label: "gradle (20)",
+              pid: 20,
+              startedAt: null,
+              leftover: true,
+            },
           ],
         }),
         now,
       ),
     ).toBe(
       [
-        "Vibe restart impact (checked 2026-12-14T03:00:00Z): this restart ends 2 running Vibe job(s):",
+        "Vibe restart impact (checked 2026-12-14T03:00:00Z): this restart ends 3 running Vibe job(s), plus 1 possibly orphaned detached process(es):",
         '- Builder chat of "Release build": detached process Unity (41), since 2026-12-14T02:40:00Z',
         '- Reviewer chat of "Docs": background task Run tests',
+        '- Advisor chat of "Docs": detached process adb (22)',
+        '- Reviewer chat of "Old round": possibly orphaned detached process gradle (20)',
+      ].join("\n"),
+    );
+    expect(
+      formatRestartImpactReport(
+        JSON.stringify({
+          checkedAt: "2026-12-14T03:00:00Z",
+          entries: [
+            {
+              role: "Reviewer",
+              itemTitle: "Old round",
+              kind: "process",
+              label: "gradle (20)",
+              leftover: true,
+            },
+          ],
+        }),
+        now,
+      ),
+    ).toBe(
+      [
+        "Vibe restart impact (checked 2026-12-14T03:00:00Z): no running Vibe jobs, only 1 possibly orphaned detached process(es):",
+        '- Reviewer chat of "Old round": possibly orphaned detached process gradle (20)',
       ].join("\n"),
     );
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "restart-impact-"));

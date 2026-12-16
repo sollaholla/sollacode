@@ -9,6 +9,7 @@ import {
   isProviderAuthenticationFailure,
   isTerminalProviderRefusal,
 } from "@t3tools/shared/agentMode";
+import { parseVibeChatInactiveDetail } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -51,6 +52,15 @@ import type {
 } from "./reactorContext.ts";
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+/**
+ * Vibe ownership refusals only change when the board does, so retrying them
+ * every 15 seconds just repeats the same failure.
+ */
+export const isNonRetryableVibeOwnershipFailure = (reason: string) =>
+  reason.includes("Cannot verify Vibe process ownership") ||
+  reason.includes("Cannot verify Vibe job recovery") ||
+  parseVibeChatInactiveDetail(reason) !== null;
 
 export function makeRecoverySupervision(
   ctx: ProviderCommandReactorContext,
@@ -315,10 +325,6 @@ export function makeRecoverySupervision(
       );
     return undefined;
   });
-
-  const isNonRetryableVibeOwnershipFailure = (reason: string) =>
-    reason.includes("Cannot verify Vibe process ownership") ||
-    reason.includes("Cannot verify Vibe job recovery");
 
   const retryFailureWork = (
     reason: string,

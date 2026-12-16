@@ -1390,10 +1390,16 @@ const restartImpactText = (value: unknown, max: number) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
+/** Only the server's boolean `true` on a process row marks it possibly orphaned. */
+const isLeftoverRestartImpactEntry = (entry: Record<string, unknown>) =>
+  entry.kind === "process" && entry.leftover === true;
+
 /**
  * Formats the restart-impact file the running server keeps in its state
  * directory: the Vibe background tasks and detached worker processes this
- * restart ends. Display only. Unreadable input reads as unavailable.
+ * restart ends. Leftover processes, whose chat has moved on, are listed as
+ * possibly orphaned but not counted as running jobs. Display only.
+ * Unreadable input reads as unavailable.
  */
 export function formatRestartImpactReport(raw: string | null, nowMs = Date.now()): string {
   if (raw === null) return "Vibe restart impact: unavailable (no list from the running server).";
@@ -1416,12 +1422,25 @@ export function formatRestartImpactReport(raw: string | null, nowMs = Date.now()
   );
   if (entries.length === 0)
     return `Vibe restart impact (checked ${checked}): no Vibe background tasks or detached worker processes running.`;
+  const leftovers = entries.filter(isLeftoverRestartImpactEntry).length;
+  const running = entries.length - leftovers;
+  const orphaned = `${String(leftovers)} possibly orphaned detached process(es)`;
+  const headline =
+    leftovers === 0
+      ? `this restart ends ${String(running)} running Vibe job(s)`
+      : running === 0
+        ? `no running Vibe jobs, only ${orphaned}`
+        : `this restart ends ${String(running)} running Vibe job(s), plus ${orphaned}`;
   return [
-    `Vibe restart impact (checked ${checked}): this restart ends ${String(entries.length)} running Vibe job(s):`,
+    `Vibe restart impact (checked ${checked}): ${headline}:`,
     ...entries.slice(0, 64).map((entry) => {
       const since = restartImpactText(entry.startedAt, 40);
       return `- ${restartImpactText(entry.role, 16)} chat of "${restartImpactText(entry.itemTitle, 160)}": ${
-        entry.kind === "process" ? "detached process" : "background task"
+        entry.kind !== "process"
+          ? "background task"
+          : isLeftoverRestartImpactEntry(entry)
+            ? "possibly orphaned detached process"
+            : "detached process"
       } ${restartImpactText(entry.label, 120)}${since ? `, since ${since}` : ""}`;
     }),
   ].join("\n");

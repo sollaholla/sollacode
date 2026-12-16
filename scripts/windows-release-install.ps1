@@ -642,6 +642,12 @@ function Format-VibeText($Value, [int]$Max) {
   if ($text.Length -gt $Max) { $text = $text.Substring(0, $Max - 1) + '...' }
   $text
 }
+function Test-VibeLeftover($Entry) {
+  # A leftover's chat has moved on, so its process is possibly orphaned rather
+  # than running work. -eq $true would also match "true" and 1; only a JSON
+  # boolean on a process row counts.
+  $Entry.kind -eq 'process' -and $Entry.leftover -is [bool] -and $Entry.leftover
+}
 function Write-VibeRestartImpact([string]$Path) {
   try {
     $file = Get-Item -LiteralPath $Path -ErrorAction Stop
@@ -656,9 +662,17 @@ function Write-VibeRestartImpact([string]$Path) {
       return "Vibe restart impact: unavailable (the list from $checked is out of date)."
     }
     if ($entries.Count -eq 0) { return "Vibe restart impact (checked $checked): no Vibe background tasks or detached worker processes running." }
-    $lines = @("Vibe restart impact (checked $checked): this restart ends $($entries.Count) running Vibe job(s):")
+    $leftovers = @($entries | Where-Object { Test-VibeLeftover $_ }).Count
+    $running = $entries.Count - $leftovers
+    $orphaned = "$leftovers possibly orphaned detached process(es)"
+    $headline = if ($leftovers -eq 0) { "this restart ends $running running Vibe job(s)" }
+      elseif ($running -eq 0) { "no running Vibe jobs, only $orphaned" }
+      else { "this restart ends $running running Vibe job(s), plus $orphaned" }
+    $lines = @("Vibe restart impact (checked $checked): " + $headline + ':')
     foreach ($entry in ($entries | Select-Object -First 64)) {
-      $kind = if ($entry.kind -eq 'process') { 'detached process' } else { 'background task' }
+      $kind = if ($entry.kind -ne 'process') { 'background task' }
+        elseif (Test-VibeLeftover $entry) { 'possibly orphaned detached process' }
+        else { 'detached process' }
       $since = if ($entry.startedAt) { ', since ' + (Format-VibeText $entry.startedAt 40) } else { '' }
       $lines += ('- {0} chat of "{1}": {2} {3}{4}' -f (Format-VibeText $entry.role 16), (Format-VibeText $entry.itemTitle 160), $kind, (Format-VibeText $entry.label 120), $since)
     }
