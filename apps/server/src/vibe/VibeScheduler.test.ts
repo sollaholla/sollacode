@@ -12150,6 +12150,154 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "reclaims shipped checkouts Git no longer lists: clean ones automatically, gone ones by clearing the record, and local work only by confirmed discard",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-unregistered-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      NodeFS.writeFileSync(NodePath.join(repo, ".gitignore"), "node_modules/\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+      const bucket = NodePath.join(worktreesDir, NodePath.basename(repo));
+      NodeFS.mkdirSync(bucket, { recursive: true });
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+
+        // A Done item whose checkout shipped: one commit fast-forwarded onto main.
+        const shipped = (slug: string) =>
+          Effect.gen(function* () {
+            const branch = `vibe/${slug}`;
+            const path = NodePath.join(bucket, `vibe-${slug}`);
+            git(repo, "worktree", "add", "-b", branch, path, "main");
+            NodeFS.writeFileSync(NodePath.join(path, `${slug}.txt`), `${slug}\n`);
+            git(path, "add", "--all");
+            git(path, "commit", "--message", slug);
+            git(repo, "merge", "--ff-only", branch);
+            NodeFS.mkdirSync(NodePath.join(path, "node_modules"), { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(path, "node_modules", "cache.js"), "1\n");
+            const created = yield* boards.createItem({
+              projectId,
+              title: `Shipped ${slug}`,
+              description: "Done",
+            });
+            yield* store.saveItem({
+              ...Option.getOrThrow(yield* store.getItem(created.itemId)),
+              status: "done",
+              workspaceKind: "worktree",
+              baseBranch: "main",
+              repositoryRoot: repo,
+              completedAt: "2026-06-01T12:00:00.000Z",
+              mergedCommit: git(repo, "rev-parse", "main"),
+              worktreePath: path,
+              branch,
+            });
+            return { itemId: created.itemId, branch, path };
+          });
+        // Git forgets a checkout when its admin entry is pruned with its .git file gone.
+        const forget = (path: string) => {
+          NodeFS.rmSync(NodePath.join(path, ".git"));
+          git(repo, "worktree", "prune");
+        };
+
+        const clean = yield* shipped("clean-leftover");
+        forget(clean.path);
+        const dirty = yield* shipped("local-work");
+        forget(dirty.path);
+        NodeFS.writeFileSync(NodePath.join(dirty.path, "notes.txt"), "unsaved notes\n");
+        const gone = yield* shipped("already-gone");
+        NodeFS.rmSync(gone.path, { recursive: true, force: true });
+
+        const inventory = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        const rowFor = (path: string) =>
+          inventory.keptDetails?.find((row) => row.worktreePath === path);
+        assert.strictEqual(rowFor(clean.path)?.removableCleanly, true);
+        assert.strictEqual(rowFor(clean.path)?.reason, null);
+        const dirtyRow = rowFor(dirty.path);
+        assert.strictEqual(dirtyRow?.itemId, dirty.itemId);
+        assert.strictEqual(dirtyRow?.reason, "uncommitted-changes");
+        assert.strictEqual(dirtyRow?.discardable, true);
+        assert.include(dirtyRow?.dirtyFiles ?? [], "notes.txt");
+        assert.include(dirtyRow?.detail ?? "", "differs from the shipped commit");
+        assert.isUndefined(rowFor(gone.path));
+        assert.isFalse((inventory.keptDetails ?? []).some((row) => row.reason === "unregistered"));
+
+        // The background sweep reclaims what is provably disposable on its own.
+        yield* boards.retireDoneWorktrees();
+        assert.isFalse(NodeFS.existsSync(clean.path));
+        assert.strictEqual(git(repo, "branch", "--list", clean.branch), "");
+        assert.strictEqual((yield* getItem(clean.itemId)).worktreePath, null);
+        assert.strictEqual((yield* getItem(gone.itemId)).worktreePath, null);
+        assert.strictEqual(git(repo, "branch", "--list", gone.branch), "");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(dirty.path, "notes.txt"), "utf8"),
+          "unsaved notes\n",
+        );
+        assert.strictEqual((yield* getItem(dirty.itemId)).worktreePath, dirty.path);
+
+        const discarded = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [dirty.itemId],
+          discardTokens: [dirtyRow!.discardToken!],
+        });
+        assert.strictEqual(discarded.removedWorktrees, 1, discarded.notes.join(" | "));
+        assert.isFalse(NodeFS.existsSync(dirty.path));
+        assert.strictEqual(git(repo, "branch", "--list", dirty.branch), "");
+        assert.strictEqual((yield* getItem(dirty.itemId)).worktreePath, null);
+        assert.deepStrictEqual(discarded.keptDetails, []);
+
+        // The whole repository folder under the managed worktrees root was
+        // deleted: the root itself is present, so the checkout is gone too.
+        const bucketGone = yield* shipped("bucket-gone");
+        NodeFS.rmSync(bucket, { recursive: true, force: true });
+        git(repo, "worktree", "prune");
+        const afterBucket = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.deepStrictEqual(afterBucket.keptDetails, []);
+        yield* boards.retireDoneWorktrees();
+        assert.strictEqual((yield* getItem(bucketGone.itemId)).worktreePath, null);
+        assert.strictEqual(git(repo, "branch", "--list", bucketGone.branch), "");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
 });
 
 describe("Vibe review acceptance cutoff across merge conflicts and deploy errors", () => {
