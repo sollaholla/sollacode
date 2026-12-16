@@ -184,11 +184,12 @@ export const ensureServerDirectories = Effect.fn(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  // Relative (or empty) base dirs stat against the cwd, which is exactly where
-  // they would scaffold. A stat failure (normally ENOENT) means no marker.
-  const gitMarker = yield* fs.stat(path.join(baseDir, ".git")).pipe(Effect.option);
+  // Resolve so a relative or empty base dir is checked (and reported) as the
+  // cwd it would scaffold into. A stat failure (normally ENOENT) means no marker.
+  const resolvedBaseDir = path.resolve(baseDir);
+  const gitMarker = yield* fs.stat(path.join(resolvedBaseDir, ".git")).pipe(Effect.option);
   if (Option.isSome(gitMarker)) {
-    return yield* new ServerBaseDirIsRepositoryError({ baseDir });
+    return yield* new ServerBaseDirIsRepositoryError({ baseDir: resolvedBaseDir });
   }
 
   yield* Effect.all(

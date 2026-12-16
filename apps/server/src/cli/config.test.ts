@@ -1,12 +1,15 @@
 import * as NodeOS from "node:os";
 
 import { assert, expect, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import {
@@ -15,7 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { deriveServerPaths, ServerBaseDirIsRepositoryError } from "../config.ts";
+import { deriveServerPaths, layerTest, ServerBaseDirIsRepositoryError } from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import { resolveServerConfig } from "./config.ts";
 
@@ -690,6 +693,24 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const resolved = yield* resolveWithBaseDir(home);
       assert.strictEqual(resolved.baseDir, home);
       assert.isTrue(yield* fs.exists(resolved.stateDir));
+      yield* assertNoSkeleton(checkout);
+    }),
+  );
+
+  // The 2026-12-14 incident: a test layer whose base dir was the cwd (the repo
+  // root) scaffolded the skeleton there.
+  it.effect("layerTest dies instead of scaffolding a checkout root", () =>
+    Effect.gen(function* () {
+      const checkout = yield* makeCheckout("directory");
+      const exit = yield* Effect.exit(Layer.build(layerTest(checkout, checkout)));
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        const defect = Cause.findDefect(exit.cause);
+        assert.isTrue(Result.isSuccess(defect));
+        if (Result.isSuccess(defect)) {
+          assert.instanceOf(defect.success, ServerBaseDirIsRepositoryError);
+        }
+      }
       yield* assertNoSkeleton(checkout);
     }),
   );
