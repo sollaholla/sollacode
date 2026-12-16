@@ -61,3 +61,25 @@ export function parseKeepReleasesOption(rawValue: string | undefined): number | 
   }
   return parsed;
 }
+
+/**
+ * Prefix of the scratch folder `scripts/windows-ssh-release.ts` creates directly under `release/`
+ * with `mkdtemp`. The release removes it when it finishes; post-install housekeeping sweeps the
+ * ones a killed release left behind.
+ */
+export const WINDOWS_RELEASE_SCRATCH_PREFIX = ".windows-release-";
+
+/** File inside a release scratch folder naming the process that owns it. */
+export const RELEASE_SCRATCH_OWNER_FILE = "owner.json";
+
+/** A scratch folder whose owner is still running is kept for at most this long. */
+export const RELEASE_SCRATCH_MAX_LIVE_MS = 7 * 24 * 60 * 60 * 1_000;
+
+/** Folder under `release/` where deploy and build runs write their logs. */
+export const RELEASE_LOGS_DIR_NAME = "logs";
+
+/** Deploy/build logs kept regardless of age. */
+export const RELEASE_LOG_KEEP_COUNT = 20;
+
+/** Deploy/build logs older than this are removed even within the newest `RELEASE_LOG_KEEP_COUNT`. */
+export const RELEASE_LOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
