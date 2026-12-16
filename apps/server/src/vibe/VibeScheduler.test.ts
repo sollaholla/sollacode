@@ -5240,6 +5240,73 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   it.effect(
+    "refuses to delete a stopped, requeued deploy-recovery blocker until its deploy hold clears",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          const failed = yield* launchTestDeploy("v8.0.0");
+          yield* boards.submitDeployResult({
+            threadId: failed.threadId,
+            status: "failed",
+            failureCategory: "rollout",
+            summary: "Rollout failed.",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const recovery = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === failed.releaseId,
+          );
+          assert.ok(recovery?.worktreePath);
+
+          // Stop it the way the detail panel does: back to the queue with auto-dequeue off.
+          yield* boards.moveItem({
+            itemId: recovery.itemId,
+            beforeItemId: null,
+            pauseAutoDequeue: true,
+          });
+          const queued = yield* getItem(recovery.itemId);
+          assert.strictEqual(queued.status, "queued");
+          assert.isTrue(queued.mergePriority);
+          assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+
+          const refused = yield* boards.deleteItem(recovery.itemId).pipe(Effect.flip);
+          assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+          assert.strictEqual(refused.message, "Resolve the deploy hold before deleting this item.");
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "queued");
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
+            { releaseId: failed.releaseId, itemId: recovery.itemId },
+          ]);
+          assert.strictEqual((yield* store.activationBlocker(projectId))?.itemId, recovery.itemId);
+
+          // A later successful deploy of the release clears the hold.
+          yield* boards.deployRelease({ releaseId: failed.releaseId });
+          yield* scheduler.drain;
+          const retry = Option.getOrUndefined(yield* store.getRelease(failed.releaseId));
+          assert.ok(retry?.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: retry.deployThreadId,
+            status: "succeeded",
+            summary: "Redeployed cleanly.",
+          });
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+
+          yield* boards.deleteItem(recovery.itemId);
+          assert.isTrue(Option.isNone(yield* store.getItem(recovery.itemId)));
+          const after = yield* boards.snapshot(projectId);
+          assert.notInclude(
+            after.items.map((item) => item.itemId),
+            recovery.itemId,
+          );
+          assert.isNull(yield* store.activationBlocker(projectId));
+          assert.isFalse(after.board.autoDequeue);
+        }),
+      ),
+  );
+
+  it.effect(
     "reconciles a successful Retry Deploy after recovery-only escalation without resurrecting stale holds or clearing another release's hold",
     () =>
       deployRecoveryFixture((world) =>

@@ -630,6 +630,8 @@ export function makeProcessRegistry(sql: SqlClient, epoch: string, host = proces
         WHERE item_id=${itemId}
           AND worker_thread_id=${thread}
           AND status='queued'
+          -- A vetoed deploy-recovery hold stays parked until the owner escalates or reinstates it.
+          AND (CASE WHEN json_valid(deploy_recovery_json) THEN json_extract(deploy_recovery_json, '$.holdVetoedAt') END) IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM vibe_pending_interrupts p WHERE p.project_id = vibe_items.project_id
           )
