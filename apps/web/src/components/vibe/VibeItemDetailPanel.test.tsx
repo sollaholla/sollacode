@@ -4127,14 +4127,14 @@ describe("VibeItemDetailPanel footer Delete", () => {
   // queue under manual dequeue, with merge priority and a failed second review.
   function makeRequeuedBlocker(overrides: Partial<VibeItem> = {}): VibeItem {
     return makeItem({
-      title: "Resolve failed deploy for v1.0.17",
+      title: "Resolve failed deploy for v3.2.1",
       status: "queued",
       mergePriority: true,
       priority: "blocker",
       reviewRound: 2,
       submittedSummary: null,
       deployRecovery: {
-        releaseId: "release-v1.0.17" as never,
+        releaseId: "release-v3.2.1" as never,
         targetBranch: "main",
         deployThreadId: null,
         failedAt: "2026-12-10T10:10:00.000Z",
@@ -4310,9 +4310,29 @@ describe("VibeItemDetailPanel footer Delete", () => {
     }
   });
 
-  it("brings the shared error banner into view when another panel action fails", async () => {
-    const scrollIntoView = vi.fn();
-    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(scrollIntoView);
+  it("still clears the selection when the board drops the card before the delete answers", async () => {
+    let resolveDelete: (value: unknown) => void = () => {};
+    fixture.deleteItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({ item: makeRequeuedBlocker(), onClose });
+    const footer = footerOf(container);
+    await click(findButton(footer, "Delete item"));
+    await click(findButton(footer, "Delete"));
+    await unmount();
+    await act(async () => {
+      resolveDelete({ _tag: "Success" });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls back to the shared error banner when another panel action fails", async () => {
+    const scrollTo = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(scrollTo);
     fixture.requeueItem.mockResolvedValueOnce({
       _tag: "Failure",
       cause: Cause.fail(new Error("This item changed. Refresh and try again.")),
@@ -4332,8 +4352,8 @@ describe("VibeItemDetailPanel footer Delete", () => {
       const content = container.querySelector('[role="region"][aria-label="Item content"]');
       const banner = content?.querySelector('[role="alert"]');
       expect(banner?.textContent).toContain("This item changed. Refresh and try again.");
-      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
-      expect(scrollIntoView.mock.contexts.at(-1)).toBe(banner);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0 });
+      expect(scrollTo.mock.contexts.at(-1)).toBe(content);
     } finally {
       await unmount();
     }

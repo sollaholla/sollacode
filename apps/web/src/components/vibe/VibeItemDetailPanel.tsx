@@ -966,7 +966,7 @@ export function VibeItemDetailPanel({
   const restoreDeleteFocusRef = useRef(false);
   const deleteHistoryButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const errorBannerRef = useRef<HTMLDivElement>(null);
+  const contentRegionRef = useRef<HTMLDivElement>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -1808,7 +1808,12 @@ export function VibeItemDetailPanel({
     setDeleteError(null);
     const result = await deleteItem({ environmentId, input: { itemId: targetItemId } });
     deletingRef.current = false;
-    if (!mountedRef.current) return;
+    // The board snapshot can drop the deleted card, and unmount this panel,
+    // before the command answers; the selection must still be cleared.
+    if (!mountedRef.current) {
+      if (result._tag !== "Failure") onClose();
+      return;
+    }
     setDeleting(false);
     setSaving(false);
     if (activeItemIdRef.current !== targetItemId) return;
@@ -1834,10 +1839,10 @@ export function VibeItemDetailPanel({
     if (active === null || active === document.body) deleteConfirmButtonRef.current?.focus();
   }, [deleting, deleteError]);
 
-  // Panel actions report into the banner at the top of the scrolling content;
-  // bring it into view so an action lower down never fails out of sight.
+  // Panel actions report into the banner that opens the scrolling content;
+  // scroll back to it so an action lower down never fails out of sight.
   useEffect(() => {
-    if (error) errorBannerRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (error) contentRegionRef.current?.scrollTo?.({ top: 0 });
   }, [error]);
 
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
@@ -1984,6 +1989,7 @@ export function VibeItemDetailPanel({
         </div>
 
         <div
+          ref={contentRegionRef}
           role="region"
           aria-label="Item content"
           tabIndex={0}
@@ -1991,7 +1997,6 @@ export function VibeItemDetailPanel({
         >
           {error ? (
             <div
-              ref={errorBannerRef}
               role="alert"
               className="rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
@@ -3517,7 +3522,7 @@ export function VibeItemDetailPanel({
                       expandLabel="Show full error"
                       className="leading-snug"
                     />
-                    {holdsDeploy && item.deployRecovery ? (
+                    {holdsDeploy && item.worktreePath && item.deployRecovery ? (
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
                         <span className="leading-snug text-muted-foreground">
                           The hold clears once a later deploy succeeds or this recovery finishes.
