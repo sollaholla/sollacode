@@ -16,9 +16,11 @@ import {
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  VIBE_MERGE_RESOLUTION_MAX_FILES,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  type VibeMergeResolution,
   VibeDeployedCommit,
   VibeReleaseId,
   VibeReviewId,
@@ -53,6 +55,7 @@ import {
   ownerCriteriaStatus,
   releaseBlockers,
   reviewBlockers,
+  reviewProofBoundToCommit,
   reviewRevision,
 } from "./reviewEvidence.ts";
 import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerification.ts";
@@ -173,6 +176,7 @@ import {
   cleanUpVibeItemDetailed,
   checkoutFromFingerprint,
   checkoutFingerprint,
+  classifyVibeMergeResolution,
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
@@ -196,6 +200,7 @@ import {
   prepareVibeReviewWorktree,
   pathExistsOnDisk,
   removeVibeReviewWorktree,
+  type VibeMergeResolutionCheckout,
   restoreMissingVibeWorktree,
   vibeBranchName,
   vibeReviewWorktreePath,
@@ -221,7 +226,7 @@ import {
   vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
   vibeReviewerPrompt,
-  vibeWorkerMergeConflictPrompt,
+  vibeWorkerMergeResolutionPrompt,
   vibeWorkerResumePrompt,
   vibeWorkerRevisionPrompt,
   vibeWorkerStartPrompt,
@@ -2040,6 +2045,32 @@ export const make = Effect.gen(function* () {
     ...((board.hostResources?.length ?? 0) > 0 ? { hostResources: board.hostResources! } : {}),
   });
 
+  /**
+   * The Builder brief for an item finishing its merge. Every Builder prompt for
+   * an item with a `mergeResolution` comes from here, rebuilt from persisted
+   * state so a requeue, retry or failed resolution review never restarts the
+   * item as a build round.
+   */
+  const mergeResolutionPrompt = (
+    item: VibeItemRecord,
+    resolution: VibeMergeResolution,
+    board: VibeBoard,
+    context: VibeProjectContext,
+    options: {
+      readonly freshChat: boolean;
+      readonly note?: string | null;
+      readonly openFindings?: ReadonlyArray<VibeDisciplineGrade>;
+    },
+  ): string =>
+    vibeWorkerMergeResolutionPrompt({
+      item: itemBrief(item, board, context),
+      resolution: {
+        ...resolution,
+        targetBranch: resolution.targetBranch || mergeTargetLabel(item),
+      },
+      ...options,
+    });
+
   const defaultWorkerPrompt = (
     item: VibeItemRecord,
     board: VibeBoard,
@@ -2047,6 +2078,13 @@ export const make = Effect.gen(function* () {
     openFindings: ReadonlyArray<VibeDisciplineGrade>,
     isFreshThread = false,
   ): string => {
+    if (item.mergeResolution) {
+      return mergeResolutionPrompt(item, item.mergeResolution, board, context, {
+        freshChat: isFreshThread || item.promptSeq === 0,
+        note: item.resumeNote,
+        openFindings,
+      });
+    }
     const brief = itemBrief(item, board, context);
     if (
       (item.promptSeq === 0 || isFreshThread) &&
@@ -2865,10 +2903,166 @@ export const make = Effect.gen(function* () {
       );
     });
 
+  /**
+   * Classifies a merge-resolution checkout against the passed review commit the
+   * resolution builds on, for the same repository and target the merge step
+   * uses. `null` when the item is not a worktree merge resolution, the
+   * resolution needs a full review, its latest review is not that passed
+   * review, or the target cannot be resolved.
+   */
+  const classifyResolutionCheckout = Effect.fn("VibeScheduler.classifyResolutionCheckout")(
+    function* (
+      item: VibeItemRecord,
+      board: VibeBoard,
+      context: VibeProjectContext,
+      latest: VibeReviewRecord | null,
+    ) {
+      const reviewedCommit = item.mergeResolution?.reviewedCommit ?? null;
+      if (reviewedCommit === null || item.workspaceKind !== "worktree" || !item.worktreePath) {
+        return null;
+      }
+      if (latest?.status !== "passed" || latest.reviewedCommit !== reviewedCommit) return null;
+      const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+      if (!repositoryRoot) return null;
+      const sameRepo = sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot);
+      const targetBranch =
+        item.releaseTargetBranch ??
+        vibeItemTargetBranch(item, sameRepo ? board.targetBranch : null) ??
+        (context.detection.kind === "worktree" && sameRepo ? context.detection.baseBranch : null);
+      if (!targetBranch) return null;
+      const checkout = yield* classifyVibeMergeResolution(boards.git, {
+        root: repositoryRoot,
+        worktree: item.worktreePath,
+        targetBranch,
+        reviewedCommit,
+      }).pipe(
+        Effect.orElseSucceed(
+          (): VibeMergeResolutionCheckout => ({ kind: "edited", reason: "Git could not read it" }),
+        ),
+      );
+      return { checkout, targetBranch, review: latest };
+    },
+  );
+
+  /**
+   * True when a passed review still speaks for a merge resolution built on it.
+   * Owner attestations, runner receipts and attested CI prove only the reviewed
+   * commit, and required runner commands must pass at the commit that lands, so
+   * any of them means the resolution needs its own review round.
+   */
+  const reviewProofCarriesOver = (item: VibeItemRecord, review: VibeReviewRecord) =>
+    Effect.gen(function* () {
+      if (reviewProofBoundToCommit(item, review)) return false;
+      const runner = yield* boundedRunnerGate({
+        repositoryRoot: item.repositoryRoot,
+        worktreePath: item.worktreePath,
+        commit: review.reviewedCommit,
+      });
+      return runner.provenReceipts.size === 0 && runner.blockers.length === 0;
+    });
+
+  /**
+   * Sends a handed-in merge resolution straight to the Release Agent when its
+   * checkout is the passed review plus only merges of the target, whose hand
+   * edits stay inside each merge's conflicted files: a full review round would
+   * re-prove the whole item for a change it never made. The Release Agent
+   * audits the resolved hunks before anything lands. Boards that merge without
+   * a Release Agent, and any other change, get a normal review round.
+   */
+  const skipResolutionReview = Effect.fn("VibeScheduler.skipResolutionReview")(function* (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) {
+    if (!item.mergeResolution || board.autoReleaseReview === false) return false;
+    // Only an item whose release is already approved or held open lands without a
+    // new review; anything else goes through review and the normal release path.
+    if (item.releaseApprovedAt == null && !item.mergePriority) return false;
+    const latest = Option.getOrNull(
+      yield* store.latestReview(item.itemId).pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    const classified = yield* classifyResolutionCheckout(item, board, context, latest);
+    if (classified === null) return false;
+    const { checkout, targetBranch, review } = classified;
+    if (checkout.kind !== "resolution-only") {
+      yield* note(item, `Full review: ${checkout.reason}.`);
+      return false;
+    }
+    // The Release Agent asked for changes. Skipping straight back to merging an
+    // unchanged commit could land it by fast-forward without that audit seeing it.
+    if (
+      item.mergeResolution.source === "release-kickback" &&
+      checkout.head === review.reviewedCommit
+    ) {
+      yield* note(item, "Full review: nothing changed since the Release Agent sent it back.");
+      return false;
+    }
+    if (!(yield* reviewProofCarriesOver(item, review))) {
+      yield* note(
+        item,
+        "Full review: the passed review's proof is bound to its commit (owner attestation, runner or attested CI).",
+      );
+      return false;
+    }
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (
+              current === null ||
+              !sameBuilderAttempt(current, item) ||
+              current.submittedAt === null
+            ) {
+              return null;
+            }
+            const now = yield* nowIso;
+            const next: VibeItemRecord = {
+              ...current,
+              status: "merging",
+              attention: null,
+              activeReviewId: null,
+              reviewAcknowledgment: null,
+              releaseApprovedAt: current.releaseApprovedAt ?? now,
+              releaseTargetBranch: targetBranch,
+              releaseThreadId: null,
+              releaseDecision: null,
+              releasePromptMessageId: null,
+              releasePromptDispatchedAt: null,
+              releasePromptAttempts: 0,
+              releaseWorkspaceFingerprint: null,
+              releaseAudit: null,
+              releaseNudgedAt: null,
+              releaseConflictFiles: [],
+              updatedAt: now,
+            };
+            yield* boards.resumeItemReleases(item.projectId, item.itemId);
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.orElseSucceed(() => null));
+    if (saved === null) return false;
+    yield* boards.changed(item.projectId);
+    yield* boards.wake;
+    const files = checkout.resolvedFiles;
+    yield* note(
+      saved,
+      `Skipped the full re-review: since review round ${review.round} passed at ${review.reviewedCommit?.slice(0, 10) ?? "its commit"}, the only changes are merges of ${targetBranch}${
+        files.length > 0
+          ? ` with conflicts resolved in ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`
+          : ""
+      }. The Release Agent audits the resolution before it lands.`,
+    );
+    return true;
+  });
+
   const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
-      if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit) {
+      // A merge resolution may skip its round; the check under the lock below still caps it.
+      if (item.reviewRoundLimit > 0 && round > item.reviewRoundLimit && !item.mergeResolution) {
         yield* needsYou(item, "review-cap", roundLimitMessage(item.reviewRoundLimit), {
           builderAttempt: true,
         });
@@ -2928,6 +3122,7 @@ export const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => null),
         );
         reviewedCommit = head as VibeReviewRecord["reviewedCommit"];
+        if (yield* skipResolutionReview(item, board, context)) return;
       }
       const hasGitHead =
         context.detection.kind === "worktree" ||
@@ -3902,6 +4097,7 @@ export const make = Effect.gen(function* () {
           (item.promptSeq === 0 || shell.value.latestTurn === null) &&
           (item.resumeNote === null || isPureQueuedSteeringNote(item.resumeNote)) &&
           item.promptText === null &&
+          item.mergeResolution == null &&
           resolveItemAdvisorModel(item, board) !== null
         ) {
           const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "start");
@@ -4418,6 +4614,7 @@ export const make = Effect.gen(function* () {
             ...latest,
             status: "done",
             mergePriority: false,
+            mergeResolution: null,
             reviewAcknowledgment: null,
             activeReviewId: null,
             promptText: null,
@@ -4490,6 +4687,18 @@ export const make = Effect.gen(function* () {
             releaseAudit: null,
             releaseNudgedAt: null,
             releaseConflictFiles: [],
+            // A later failure of this merge builds on the commit that just passed.
+            ...(latest.mergeResolution
+              ? {
+                  mergeResolution: {
+                    ...latest.mergeResolution,
+                    reviewedCommit:
+                      (isWorktree && committedSha !== null
+                        ? committedSha
+                        : review.reviewedCommit) ?? null,
+                  },
+                }
+              : {}),
             updatedAt: now,
           }),
           prepared,
@@ -4641,6 +4850,7 @@ export const make = Effect.gen(function* () {
       if (
         gradeStalled &&
         !item.reviewAcknowledgment &&
+        item.mergeResolution == null &&
         resolveItemAdvisorModel(item, board) !== null
       ) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
@@ -4668,20 +4878,25 @@ export const make = Effect.gen(function* () {
         }
         return;
       }
-      const prompt = vibeWorkerRevisionPrompt({
-        item: itemBrief(item, board, context),
-        grades: review.grades,
-        summary: review.summary,
-        ...(gradeStalled && previousLowest !== null && latestLowest !== null
-          ? {
-              stalled: {
-                round: review.round,
-                previousGrade: previousLowest,
-                latestGrade: latestLowest,
-              },
-            }
-          : {}),
-      });
+      const prompt = item.mergeResolution
+        ? mergeResolutionPrompt(item, item.mergeResolution, board, context, {
+            freshChat: false,
+            openFindings: review.grades,
+          })
+        : vibeWorkerRevisionPrompt({
+            item: itemBrief(item, board, context),
+            grades: review.grades,
+            summary: review.summary,
+            ...(gradeStalled && previousLowest !== null && latestLowest !== null
+              ? {
+                  stalled: {
+                    round: review.round,
+                    previousGrade: previousLowest,
+                    latestGrade: latestLowest,
+                  },
+                }
+              : {}),
+          });
       const saved = yield* finalizeFailedReview((latest, now) => ({
         ...latest,
         status: "working",
@@ -5593,6 +5808,7 @@ export const make = Effect.gen(function* () {
                 ...latest,
                 status: "done",
                 mergePriority: false,
+                mergeResolution: null,
                 releaseAudit: null,
                 promptText: null,
                 resumeNote: null,
@@ -5628,7 +5844,21 @@ export const make = Effect.gen(function* () {
       // Release preparation can merge the target into the worktree. Compare the
       // original tree at admission, then use the release audit's own fingerprint.
       const atAdmission = !item.releaseThreadId && !item.releaseAudit && !item.releaseDecision;
-      if (atAdmission || item.releaseDecision === "approved") {
+      // A merge that moved the target but stopped before it was recorded (a
+      // timed-out or failed step, a restart) is finished below, before any
+      // release check, audit or second merge. Only admission and an approved
+      // landing can follow such a stop. Nothing merges until Git answers: a
+      // failed check fails the step like any other merge step.
+      const alreadyLanded =
+        atAdmission || item.releaseDecision === "approved"
+          ? yield* boards.findAlreadyLandedCommit({
+              item,
+              repositoryRoot,
+              worktreePath,
+              targetBranch,
+            })
+          : null;
+      if (alreadyLanded === null && (atAdmission || item.releaseDecision === "approved")) {
         const latest = Option.getOrNull(
           yield* store
             .latestReview(item.itemId)
@@ -5692,9 +5922,23 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
+            // A merge resolution that skipped its re-review is admitted only on
+            // a live re-check and only for the Release Agent's audit.
+            const resolutionCovers = Effect.gen(function* () {
+              if (board.autoReleaseReview === false) return false;
+              if (!latest) return false;
+              const classified = yield* classifyResolutionCheckout(item, board, context, latest);
+              return (
+                classified?.checkout.kind === "resolution-only" &&
+                (yield* reviewProofCarriesOver(item, latest))
+              );
+            });
             if (!latest?.workspaceFingerprint) {
               blockers.push("The passing review recorded no checkout to compare with");
-            } else if (!(yield* checkoutCovers(latest.workspaceFingerprint))) {
+            } else if (
+              !(yield* checkoutCovers(latest.workspaceFingerprint)) &&
+              !(yield* resolutionCovers)
+            ) {
               yield* needsYou(
                 item,
                 "merge-blocked",
@@ -5751,39 +5995,14 @@ export const make = Effect.gen(function* () {
                     latest.acceptedReleaseId === item.acceptedReleaseId &&
                     latest.releaseApprovedAt === item.releaseApprovedAt;
                   if (latest.status !== "merging" && !landedAfterStop) return null;
-                  const now = yield* nowIso;
-                  const done: VibeItemRecord = {
-                    ...latest,
-                    status: "done",
-                    attention: null,
-                    baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
-                    mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
-                    mergePriority: false,
-                    releaseAudit: null,
-                    reviewAcknowledgment: null,
-                    promptText: null,
-                    resumeNote: null,
-                    releaseConflictFiles: [],
-                    completedAt: now,
-                    updatedAt: now,
-                  };
-                  yield* store.saveItem(done);
-                  yield* store.deleteDeployHoldsForItem(done.itemId);
-                  const recorded = yield* boards.recordReleaseMember(
-                    done,
-                    noChanges
-                      ? { itemId: item.itemId, status: "cancelled" }
-                      : { itemId: item.itemId, status: "landed", commit },
-                    now,
+                  const recorded = yield* boards.recordLandedItem(
+                    latest,
+                    { targetBranch, commit, noChanges },
+                    yield* nowIso,
                     legacyScope,
                   );
-                  const finalDone =
-                    recorded.releaseVersion !== done.releaseVersion
-                      ? { ...done, releaseVersion: recorded.releaseVersion }
-                      : done;
                   return {
-                    done: finalDone,
-                    autoDeployQueued: recorded.autoDeployQueued,
+                    ...recorded,
                     landedAfterStop: landedAfterStop
                       ? isVibeMergeCancelled(latest)
                         ? ("cancel" as const)
@@ -5820,44 +6039,67 @@ export const make = Effect.gen(function* () {
           }
         });
 
+      if (alreadyLanded !== null) {
+        yield* note(
+          item,
+          `${targetBranch} already has this item at ${alreadyLanded.slice(0, 10)}: its merge landed before it stopped. Recording it as merged without another release audit or merge.`,
+        );
+        return yield* finalizeLanded(alreadyLanded);
+      }
+
       const routeMergeConflictToBuilder = Effect.fn("VibeScheduler.routeMergeConflictToBuilder")(
         function* (targetItem: VibeItemRecord, files: ReadonlyArray<string>, noteText: string) {
-          const prompt = vibeWorkerMergeConflictPrompt({
-            item: {
-              ...itemBrief(targetItem, board, context),
-              workspace: {
-                ...itemBrief(targetItem, board, context).workspace,
-                baseBranch: targetBranch,
-              },
-            },
-            files,
-          });
-          yield* patchItem(targetItem, (latest, now) =>
-            latest.status === "merging"
-              ? {
-                  ...latest,
-                  status: "working",
-                  activeReviewId: null,
-                  reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
-                  // The Builder's conflict fix is a new checkout the owner has not accepted.
-                  ownerAcceptedFingerprint: null,
-                  releaseDecision: null,
-                  releaseThreadId: null,
-                  releasePromptMessageId: null,
-                  releasePromptDispatchedAt: null,
-                  releasePromptAttempts: 0,
-                  releaseWorkspaceFingerprint: null,
-                  releaseNudgedAt: null,
-                  releaseConflictFiles: [],
-                  promptText: prompt,
-                  promptMessageId: null,
-                  promptDispatchedAt: null,
-                  promptAttempts: 0,
-                  submittedAt: null,
-                  updatedAt: now,
-                }
-              : null,
+          const passed = Option.getOrNull(
+            yield* store
+              .latestReview(targetItem.itemId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
           );
+          yield* patchItem(targetItem, (latest, now) => {
+            if (latest.status !== "merging") return null;
+            const mergeResolution: VibeMergeResolution = {
+              source: "merge-conflict",
+              targetBranch,
+              conflictFiles: files.slice(0, VIBE_MERGE_RESOLUTION_MAX_FILES),
+              reviewedCommit: passed?.status === "passed" ? (passed.reviewedCommit ?? null) : null,
+              detail: null,
+              since: now,
+              // A conflict mid-merge keeps an owner's earlier veto of this item's hold.
+              ...(latest.mergeResolution?.holdVetoedAt
+                ? { holdVetoedAt: latest.mergeResolution.holdVetoedAt }
+                : {}),
+            };
+            const prompt = mergeResolutionPrompt(latest, mergeResolution, board, context, {
+              freshChat: latest.workerThreadId === null,
+            });
+            return {
+              ...latest,
+              status: "working",
+              activeReviewId: null,
+              mergeResolution,
+              // The resolution gets one review round even at the round limit.
+              reviewRoundLimit:
+                latest.reviewRoundLimit > 0
+                  ? Math.max(latest.reviewRoundLimit, latest.reviewRound + 1)
+                  : latest.reviewRoundLimit,
+              reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
+              // The Builder's conflict fix is a new checkout the owner has not accepted.
+              ownerAcceptedFingerprint: null,
+              releaseDecision: null,
+              releaseThreadId: null,
+              releasePromptMessageId: null,
+              releasePromptDispatchedAt: null,
+              releasePromptAttempts: 0,
+              releaseWorkspaceFingerprint: null,
+              releaseNudgedAt: null,
+              releaseConflictFiles: [],
+              promptText: prompt,
+              promptMessageId: null,
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              submittedAt: null,
+              updatedAt: now,
+            };
+          });
           yield* note(targetItem, noteText);
         },
       );
@@ -6372,15 +6614,29 @@ export const make = Effect.gen(function* () {
         const itemReviews = yield* store
           .listItemReviews(item.itemId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-        const priorReviews = itemReviews
+        const gradedReviews = itemReviews
           .filter((entry) => entry.status !== "invalid")
-          .toSorted((left, right) => left.round - right.round)
-          .map((entry) => ({
-            round: entry.round,
-            status: entry.status,
-            summary: entry.summary,
-            grades: entry.grades,
-          }));
+          .toSorted((left, right) => left.round - right.round);
+        // Hand-resolved conflict hunks that skipped their re-review reach this audit unreviewed.
+        const resolved =
+          conflictFiles.length === 0
+            ? yield* classifyResolutionCheckout(item, board, context, gradedReviews.at(-1) ?? null)
+            : null;
+        const unreviewedResolution =
+          resolved?.checkout.kind === "resolution-only" &&
+          resolved.checkout.resolvedFiles.length > 0 &&
+          resolved.review.reviewedCommit
+            ? {
+                reviewedCommit: resolved.review.reviewedCommit,
+                resolvedFiles: resolved.checkout.resolvedFiles,
+              }
+            : null;
+        const priorReviews = gradedReviews.map((entry) => ({
+          round: entry.round,
+          status: entry.status,
+          summary: entry.summary,
+          grades: entry.grades,
+        }));
 
         const createFreshReleaseChat = () =>
           Effect.gen(function* () {
@@ -6519,6 +6775,7 @@ export const make = Effect.gen(function* () {
           suggestedNextVersion: versionContext.suggestedNextVersion,
           fast: board.fastRelease === true,
           ownerSteering: releaseOwnerSteering,
+          unreviewedResolution,
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>
@@ -7070,14 +7327,24 @@ export const make = Effect.gen(function* () {
             const occupied = reservedByProject.get(board.projectId) ?? 0;
             if (occupied >= capacity) continue;
             const gate = yield* boards.activationGate(board.projectId);
-            if (gate.pendingInterrupts || (gate.blockerId !== null && !gate.blockerQueued)) {
+            // A blocker waiting on a host resource still holds the board, but its
+            // own granted lease must be able to resume it.
+            const blockerAwaitsResource = gate.blockerStatus === "waiting-resource";
+            if (
+              gate.pendingInterrupts ||
+              (gate.blockerId !== null && !gate.blockerQueued && !blockerAwaitsResource)
+            ) {
               continue;
             }
             // Items whose host resource lease was granted take the next free slot ahead of queued items.
             const grantedWaiters =
               gate.blockerId === null
                 ? yield* store.listGrantedResourceWaiters(board.projectId)
-                : [];
+                : blockerAwaitsResource
+                  ? (yield* store.listGrantedResourceWaiters(board.projectId)).filter(
+                      (waiter) => waiter.itemId === gate.blockerId,
+                    )
+                  : [];
             let claimedGrantedWaiter = false;
             let windingDownGrantedWaiters = 0;
             for (const grantedWaiter of grantedWaiters) {
@@ -7129,7 +7396,7 @@ export const make = Effect.gen(function* () {
               claimedGrantedWaiter = true;
               break;
             }
-            if (claimedGrantedWaiter) continue;
+            if (claimedGrantedWaiter || blockerAwaitsResource) continue;
             // Items whose merge dependency landed (or was cleared/removed) take the next free slot ahead of queued items.
             const readyMergeWaiters =
               gate.blockerId === null ? yield* store.listReadyMergeWaiters(board.projectId) : [];
@@ -8612,7 +8879,7 @@ export const make = Effect.gen(function* () {
           yield* needsYou(
             item,
             "merge-blocked",
-            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. If it had already landed, the item finishes as merged on its own. Retry merge, or delete the item.`,
+            `Merging into ${mergeTargetLabel(item)} did not finish within ${minutes} minutes and was stopped. Retry checks ${mergeTargetLabel(item)} first and records the merge if it already landed; otherwise it merges again.`,
           ).pipe(
             Effect.timeoutOption(Duration.millis(VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS)),
             Effect.ignoreCause({ log: true }),

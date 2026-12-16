@@ -65,6 +65,8 @@ import { Group } from "./ui/group";
 import { handleRovingTabListKeyDown } from "./ui/rovingTablist";
 import {
   COMPACT_PROJECT_TRIGGER,
+  HEADER_ACTION_LABEL,
+  HEADER_ACTION_LABEL_SEPARATOR,
   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
   ToolbarControl,
   ToolbarControlSeparator,
@@ -501,11 +503,7 @@ export default function ProjectScriptsControl({
             >
               <ScriptIcon icon={primaryScript.icon} />
               <span
-                className={
-                  compact
-                    ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
-                    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-                }
+                className={compact ? "sr-only 2xl:not-sr-only 2xl:ml-0.5" : HEADER_ACTION_LABEL}
               >
                 {primaryScript.name}
               </span>
@@ -513,7 +511,7 @@ export default function ProjectScriptsControl({
             <TooltipPopup side="bottom">Run {primaryScript.name}</TooltipPopup>
           </Tooltip>
           <ToolbarControlSeparator
-            className={compact ? "hidden 2xl:block" : "hidden @3xl/header-actions:block"}
+            className={compact ? "hidden 2xl:block" : HEADER_ACTION_LABEL_SEPARATOR}
           />
           <Menu
             highlightItemOnHover={false}
@@ -591,11 +589,7 @@ export default function ProjectScriptsControl({
             >
               <ZapIcon className="size-3.5" />
               <span
-                className={
-                  compact
-                    ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
-                    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-                }
+                className={compact ? "sr-only 2xl:not-sr-only 2xl:ml-0.5" : HEADER_ACTION_LABEL}
               >
                 Actions
               </span>

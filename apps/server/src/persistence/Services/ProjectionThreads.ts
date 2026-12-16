@@ -56,6 +56,7 @@ export const ProjectionThread = Schema.Struct({
   pendingWorkKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pendingWorkState: Schema.optionalKey(Schema.NullOr(Schema.String)),
   pendingWorkSince: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  pendingWorkWaitingFor: Schema.optionalKey(Schema.NullOr(Schema.String)),
   // Derived from task activities; read-only here like the pending-work
   // columns, written only by refreshProjectionThreadBackgroundTasks.
   backgroundTaskCount: Schema.optionalKey(NonNegativeInt),

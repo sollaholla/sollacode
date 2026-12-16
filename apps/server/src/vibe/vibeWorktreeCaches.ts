@@ -219,6 +219,47 @@ export async function findSensitiveFilesInDirectory(
   });
 }
 
+/**
+ * Walks a whole leftover checkout for sensitive names (`.env`, keys,
+ * credentials) at any depth, skipping `.git` at the root and known
+ * reproducible directories and never following links. Unlike the bounded
+ * scans above, an unfinished walk is reported instead of silently passing, so
+ * a caller deciding a folder is disposable can fail closed. Returns null when
+ * the folder has more than `maxEntries` entries or more than `maxMatches`
+ * matches. Throws on unreadable directories.
+ */
+export async function findAllSensitiveFilesInFolder(
+  folder: string,
+  limits: { readonly maxEntries: number; readonly maxMatches: number },
+): Promise<ReadonlyArray<string> | null> {
+  const root = await NodeFSP.realpath(folder);
+  const matches: Array<string> = [];
+  const pending: Array<string> = [""];
+  let entries = 0;
+  while (pending.length > 0) {
+    const relDir = pending.pop()!;
+    const dir = await NodeFSP.opendir(relDir ? NodePath.join(root, relDir) : root);
+    for await (const entry of dir) {
+      entries += 1;
+      // Leaving the loop closes the directory handle.
+      if (entries > limits.maxEntries) return null;
+      if (relDir === "" && entry.name === ".git") continue;
+      if (entry.isSymbolicLink()) continue;
+      const relChild = `${relDir}${entry.name}${entry.isDirectory() ? "/" : ""}`;
+      const sensitive = entry.isDirectory()
+        ? sensitiveDirectory.test(relChild)
+        : sensitivePath.test(relChild);
+      if (sensitive) {
+        matches.push(relChild);
+        if (matches.length > limits.maxMatches) return null;
+      } else if (entry.isDirectory() && !reproducibleDirectory.test(relChild)) {
+        pending.push(relChild);
+      }
+    }
+  }
+  return matches;
+}
+
 // lsof exits 1 without diagnostics when none of the named files are open.
 // Only enforced on POSIX hosts where lsof exists; Windows has no lsof binary.
 function allClosed(paths: string[]) {

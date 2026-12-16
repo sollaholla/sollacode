@@ -1511,7 +1511,7 @@ it.effect(
       const projectId = ProjectId.make("project-acme");
       const blockerId = VibeItemId.make("item-holder-1");
       const otherId = VibeItemId.make("item-other-2");
-      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and must land first; move it to the queue to release the hold.`;
+      const blockerMessage = `${"Fix auth race"} (${blockerId}) is a priority merge and holds this board until it lands. Wait for it to finish, or move it back to Queue first to Cancel blocker or Veto hold; it keeps the hold there.`;
 
       const layer = Layer.mergeAll(
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
@@ -1544,8 +1544,10 @@ it.effect(
               blockerId,
               blockerTitle: "Fix auth race",
               blockerQueued: false,
+              blockerStatus: "working",
               blockerIsDeployRecovery: false,
               blockerIsCapacityHold: false,
+              blockerActive: true,
               pendingInterrupts: false,
             }),
           startItem: () => Effect.fail(new VibeInvalidRequestError({ detail: blockerMessage })),
@@ -1574,7 +1576,9 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.include(accepted.detail, "release/stable");
       assert.include(accepted.detail, `Fix auth race (${blockerId})`);
-      assert.include(accepted.detail, "move it to the queue to release the hold");
+      assert.include(accepted.detail, "once priority merge Fix auth race");
+      assert.include(accepted.detail, "move it back to Queue first to Cancel blocker or Veto hold");
+      assert.notInclude(accepted.detail, "move it to the queue to release the hold");
     }),
 );
 

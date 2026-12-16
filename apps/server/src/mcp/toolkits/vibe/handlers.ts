@@ -850,9 +850,13 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       return {
         action: input.action,
         detail:
-          input.stashTargetChanges === true
-            ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
-            : `Scheduled "${item.title}" to retry.`,
+          item.status === "done"
+            ? `"${item.title}" had already landed${item.mergedCommit ? ` at ${item.mergedCommit.slice(0, 10)}` : ""}; recorded it as merged without merging again.`
+            : item.status === "needs-you"
+              ? `"${item.title}" still needs you: ${item.attention?.message ?? "the retry could not start."}`
+              : input.stashTargetChanges === true
+                ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
+                : `Scheduled "${item.title}" to retry.`,
         item,
       };
     }
@@ -888,7 +892,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         return yield* new VibeToolError({
           threadId,
           detail:
-            "decide_hold needs holdDecision ('escalate', 'cancel', 'veto' or 'reinstate') and expectedFailedAt (deployRecovery.failedAt from get_item_detail).",
+            "decide_hold needs holdDecision ('escalate', 'cancel', 'veto' or 'reinstate') and expectedFailedAt (deployRecovery.failedAt, or mergeResolution.since for a merge-priority item, from get_item_detail).",
         });
       }
       const result = yield* boards
@@ -937,6 +941,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
                           title: gate.blockerTitle,
                           isDeployRecovery: gate.blockerIsDeployRecovery,
                           isCapacityHold: gate.blockerIsCapacityHold,
+                          isActive: gate.blockerActive === true,
                         }
                       : null,
                     releaseTargetBranch ?? item.baseBranch ?? "base branch",

@@ -125,15 +125,24 @@ export function shouldShowDeliveryIndicator(input: {
   );
 }
 
+/**
+ * `waitingForCapacity` is the server saying the message is held because the
+ * provider already runs as many turns as the scheduler admits at once
+ * (`pendingWork.waitingFor`). Without it a held message read "Queued" for as
+ * long as the provider stayed full, with nothing to say why.
+ */
 export function messageDeliveryLabel(
   state: MessageDeliveryState,
   providerName = "provider CLI",
+  waitingForCapacity = false,
 ): string {
   switch (state) {
     case "pending":
       return "Sending…";
     case "sent":
-      return `Queued for ${providerName}`;
+      return waitingForCapacity
+        ? `Waiting for a free ${providerName} slot`
+        : `Queued for ${providerName}`;
     case "read":
       return `Received by ${providerName}`;
   }

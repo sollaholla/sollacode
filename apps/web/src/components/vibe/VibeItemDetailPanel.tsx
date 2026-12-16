@@ -802,6 +802,21 @@ function MobileDetailFocusTrap({ panelRef }: { panelRef: RefObject<HTMLElement |
   return null;
 }
 
+/** Why a reviewed item went back to finish its merge, for its Merge resolution section. */
+function mergeResolutionHeadline(
+  resolution: Pick<NonNullable<VibeItem["mergeResolution"]>, "source" | "targetBranch">,
+): string {
+  const target = resolution.targetBranch ? ` into ${resolution.targetBranch}` : "";
+  switch (resolution.source) {
+    case "release-kickback":
+      return `Sent back by the Release Agent to finish its merge${target}.`;
+    case "merge-conflict":
+      return `Merging${target} conflicted.`;
+    case "merge-failed":
+      return `The merge${target} failed.`;
+  }
+}
+
 export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
@@ -2446,6 +2461,13 @@ export function VibeItemDetailPanel({
                   >
                     Move to end of queue
                   </Button>
+                  {item.attention.kind === "merge-blocked" &&
+                  isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
+                    <p className="basis-full text-xs leading-relaxed text-muted-foreground">
+                      The Builder cannot change the target checkout, so moving this to the queue
+                      will not clear its local changes. Stash local changes &amp; retry does.
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -2694,6 +2716,44 @@ export function VibeItemDetailPanel({
                   </Button>
                 </div>
               ) : null}
+            </section>
+          ) : null}
+
+          {item.mergeResolution && !item.deployRecovery && item.status !== "done" ? (
+            <section
+              aria-label="Merge resolution"
+              data-testid={`vibe-merge-resolution-${item.itemId}`}
+              className="space-y-2 rounded-xl border border-border/75 p-3"
+            >
+              <p className="flex items-start gap-1.5 text-xs leading-relaxed">
+                <GitMergeIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0">
+                  <span className="font-medium">
+                    {mergeResolutionHeadline(item.mergeResolution)}
+                  </span>{" "}
+                  {item.mergePriority ? "It holds the board until it lands. " : ""}
+                  Retry and requeue resume only the merge; they do not start the item again.
+                </span>
+              </p>
+              {item.mergeResolution.conflictFiles.length > 0 ? (
+                <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                  Conflicts: {item.mergeResolution.conflictFiles.slice(0, 5).join(", ")}
+                  {item.mergeResolution.conflictFiles.length > 5
+                    ? ` and ${item.mergeResolution.conflictFiles.length - 5} more`
+                    : ""}
+                </p>
+              ) : null}
+              <VibeHoldDecisionControls
+                environmentId={environmentId}
+                item={item}
+                variant="panel"
+                slotsFull={slotsFull === true}
+                swappableActiveItems={swappableActiveItems ?? []}
+                buttonClassName={detailActionNeutralClass}
+              />
             </section>
           ) : null}
 

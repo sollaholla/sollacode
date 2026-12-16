@@ -1,4 +1,5 @@
 import { ProviderInstanceId, ThreadId, type TurnId } from "@t3tools/contracts";
+import { VM_AGENT_TASK_MESSAGE_ID_PREFIX } from "@t3tools/shared/automaticMessages";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
 import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
 import * as Effect from "effect/Effect";
@@ -17,7 +18,6 @@ import type {
 import {
   activeTurnMessageIdFromSourceTurnId,
   isSyntheticAgentLoopUserMessage,
-  isUserScheduledPromptMessageId,
 } from "../../agentModeContinuation.ts";
 import type {
   ThreadWorkExecutionOutcome,
@@ -116,21 +116,45 @@ export const emptyAdmissionState = (): AdmissionState => ({
 // They still obey the normal global and per-provider concurrency caps.
 export const recoveryKind = (kind: ThreadWorkKind): boolean => kind === "authentication-resume";
 
-// Explicit sends and immediate post-turn follow-ups (user-card nudges and
-// browser-tab cleanup) must not wait for unrelated, potentially hours-long
-// turns. They still own a per-thread lease and count toward capacity, so
-// automatic background work cannot expand while the provider is already busy.
+// Explicit sends, Vibe board prompts, and immediate post-turn follow-ups
+// (user-card nudges and browser-tab cleanup) must not wait for unrelated,
+// potentially hours-long turns. They still own a per-thread lease and count
+// toward capacity, so automatic background work cannot expand while the
+// provider is already busy.
+//
+// Vibe prompts (`vibe:`) have their own bound: Builder, Reviewer, Advisor and
+// Release chats only run while their item holds one of its board's Max
+// concurrent agents slots, and deploy, intake, tag and steer chats are one-off
+// board work. Capping them here as well held every new Vibe chat on a bare
+// "Queued" whenever six long Vibe turns ran on one provider, however much
+// usage it had left (2026-12-16: waits of 2–6 minutes per chat, and a typed
+// message queued behind one of them waited 16 minutes). Scheduled VM-agent
+// task runs (`vm-task:`) fire unattended on timers and keep the cap.
 export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   if (obligation.kind !== "active-turn-recovery") return false;
   const messageId = activeTurnMessageIdFromSourceTurnId(obligation.sourceTurnId);
   return (
     messageId !== null &&
-    !isUserScheduledPromptMessageId(messageId) &&
+    !messageId.startsWith(VM_AGENT_TASK_MESSAGE_ID_PREFIX) &&
     (isResponseRequestNudgeMessageId(messageId) ||
       isBrowserTabCleanupMessageId(messageId) ||
       !isSyntheticAgentLoopUserMessage({ role: "user", id: messageId }))
   );
 };
+
+/**
+ * Whether the provider or global concurrency cap, and only that, keeps this
+ * obligation from being admitted. Explicit deliveries are never capped.
+ */
+export const exceedsCapacity = (
+  state: AdmissionState,
+  obligation: ThreadWorkObligation,
+  caps: { readonly maxGlobal: number; readonly maxPerProvider: number },
+): boolean =>
+  !isUserDelivery(obligation) &&
+  (state.activeGlobal >= caps.maxGlobal ||
+    (state.activeByProvider.get(String(obligation.providerInstanceId)) ?? 0) >=
+      caps.maxPerProvider);
 
 export const runtimePhase = (kind: ThreadWorkKind) =>
   kind === "provider-retry" ? ("provider-retrying" as const) : ("provider-running" as const);
@@ -213,8 +237,7 @@ export function makeAdmissionController(deps: {
       const activeRecoveryForProvider = current.activeRecoveryByProvider.get(providerKey) ?? 0;
       const recovery = recoveryKind(obligation.kind);
       if (
-        (!isUserDelivery(obligation) &&
-          (current.activeGlobal >= maxGlobal || activeForProvider >= maxPerProvider)) ||
+        exceedsCapacity(current, obligation, { maxGlobal, maxPerProvider }) ||
         (recovery && activeRecoveryForProvider >= maxRecoveryPerProvider) ||
         current.activeThreads.has(obligation.threadId)
       ) {

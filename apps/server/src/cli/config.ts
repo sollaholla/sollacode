@@ -285,7 +285,7 @@ export const resolveServerConfig = (
     const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
       baseDirIsExplicit: Option.isSome(explicitBaseDir),
     });
-    yield* ServerConfig.ensureServerDirectories(derivedPaths);
+    yield* ServerConfig.ensureServerDirectories(baseDir, derivedPaths);
     const persistedObservabilitySettings = yield* loadPersistedObservabilitySettings(
       derivedPaths.settingsPath,
     );

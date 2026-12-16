@@ -3,6 +3,7 @@ import {
   ProjectId,
   type ModelSelection,
   type OrchestrationThreadPendingWork,
+  PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY,
   type ScopedProjectRef,
   type ScopedThreadRef,
   type ThreadId,
@@ -327,7 +328,9 @@ export function describePendingTurnStart(input: {
     return null;
   }
   if (input.pendingWork.state === "pending") {
-    return `Queued for ${input.providerName}`;
+    return input.pendingWork.waitingFor === PENDING_WORK_WAITING_FOR_PROVIDER_CAPACITY
+      ? `Waiting for a free ${input.providerName} slot`
+      : `Queued for ${input.providerName}`;
   }
   if (input.pendingWork.state === "sleeping") {
     return `Waiting to retry ${input.providerName}`;

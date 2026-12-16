@@ -76,6 +76,8 @@ export interface TimelineRowSharedState {
   deliveryProviderName: string;
   /** Whether the selected provider emits explicit consumption receipts. */
   deliveryReceiptsExpected: boolean;
+  /** The server holds the newest queued send until its provider has a free slot. */
+  deliveryWaitingForCapacity: boolean;
   /** The newest user message when its delivery failed for good. */
   unsentMessage: UnsentMessage | null;
   /** Unsent messages whose Send again request is in flight. */

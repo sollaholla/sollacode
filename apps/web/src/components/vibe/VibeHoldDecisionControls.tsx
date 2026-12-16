@@ -6,7 +6,12 @@ import type {
   VibeItemHoldDecisionResult,
   VibeItemId,
 } from "@t3tools/contracts";
-import { vibeHoldDecisionRefusal, vibeItemHoldVetoed } from "@t3tools/shared/vibe";
+import {
+  vibeHoldDecisionRefusal,
+  vibeHoldStaleToken,
+  vibeItemHoldVetoed,
+  vibeItemHoldVetoedAt,
+} from "@t3tools/shared/vibe";
 import { ArrowUpToLineIcon, BanIcon, ShieldOffIcon, UndoIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
@@ -33,7 +38,7 @@ export interface VibeHoldSwapOption {
 
 export interface VibeHoldDecisionControlsProps {
   readonly environmentId: EnvironmentId;
-  /** The deploy-recovery item whose board hold the owner is deciding on. */
+  /** The deploy-recovery or merge-priority item whose board hold the owner is deciding on. */
   readonly item: VibeItem;
   /** Agent slots are full, so Escalate must pause one of `swappableActiveItems`. */
   readonly slotsFull: boolean;
@@ -76,6 +81,41 @@ function decisionConsequence(
 ): ReadonlyArray<string> {
   const title = `“${item.title}”`;
   const capacityHold = item.deployRecovery?.capacityHold === true;
+  if (!item.deployRecovery && !item.mergePriority && !vetoed) {
+    return [
+      `${title} stops finishing only its merge and goes back to a normal build round at the end of the queue.`,
+      "Its worktree, chat and review history are kept; the Release Agent's verdict and its release approval are dropped.",
+    ];
+  }
+  if (!item.deployRecovery) {
+    switch (decision) {
+      case "escalate":
+        return [
+          `Resumes ${title}'s merge now, ahead of everything else on the board.`,
+          ...(item.status === "needs-you" && item.attention?.kind === "merge-blocked"
+            ? ["It retries the merge directly."]
+            : item.status === "needs-you"
+              ? ["Its Builder only finishes the merge; it does not start the item again."]
+              : []),
+          ...(vetoed ? ["This lifts your veto: the hold is back in force until it lands."] : []),
+        ];
+      case "cancel":
+        return [
+          `${title} stops being a priority merge and no longer holds the board. It becomes an ordinary item at the end of the queue.`,
+          "Its worktree, chat and review history are kept, but the Release Agent's verdict is dropped, so it goes through a normal build round. Delete the item afterwards if you do not want it to run.",
+        ];
+      case "veto":
+        return [
+          `Other items can start, accept and ship while ${title} stays on the board, marked Hold vetoed.`,
+          "Nothing starts it automatically until you escalate or reinstate it. A newer Release Agent send-back brings the hold back.",
+        ];
+      case "reinstate":
+        return [
+          `${title} holds the board again: new work waits until it lands.`,
+          "Items already running carry on.",
+        ];
+    }
+  }
   switch (decision) {
     case "escalate":
       return [
@@ -111,9 +151,9 @@ function decisionConsequence(
 }
 
 /**
- * Escalate, Cancel blocker, Veto hold and Reinstate for a deploy-recovery item
- * that holds (or held) the board. Each asks for confirmation that states the
- * consequence, and submits at most once.
+ * Escalate, Cancel blocker, Veto hold and Reinstate for a deploy-recovery or
+ * merge-priority item that holds (or held) the board. Each asks for
+ * confirmation that states the consequence, and submits at most once.
  */
 export function VibeHoldDecisionControls({
   environmentId,
@@ -132,21 +172,31 @@ export function VibeHoldDecisionControls({
   const swapLabelId = useId();
 
   const recovery = item.deployRecovery;
-  if (!recovery) return null;
+  const staleToken = vibeHoldStaleToken(item);
+  if (staleToken === null) return null;
   const vetoed = vibeItemHoldVetoed(item);
-  const refusal = vibeHoldDecisionRefusal(item, "veto");
-  // Items that never held the board get no hold controls at all.
-  if (!item.mergePriority && !vetoed) return null;
-  if (refusal !== null && variant === "banner") return null;
+  const vetoedAt = vibeItemHoldVetoedAt(item);
+  // A merge resolution that never held the board only offers its way back to a
+  // normal build round; a deploy recovery that never held it offers nothing.
+  const resolutionOnly = !recovery && !item.mergePriority && !vetoed;
+  if (!item.mergePriority && !vetoed && !resolutionOnly) return null;
+  const refusal = vibeHoldDecisionRefusal(item, resolutionOnly ? "cancel" : "veto");
+  // The banner only shows board holds; a resolution's way out appears once it is queued or stopped.
+  if (variant === "banner" && (refusal !== null || resolutionOnly)) return null;
+  if (resolutionOnly && refusal !== null) return null;
   const canEscalate = refusal === null && vibeHoldDecisionRefusal(item, "escalate") === null;
   const decisions: ReadonlyArray<VibeHoldDecision> =
     refusal !== null
       ? []
-      : [
-          ...(canEscalate ? (["escalate"] as const) : []),
-          ...(vetoed ? (["reinstate"] as const) : (["veto"] as const)),
-          "cancel",
-        ];
+      : resolutionOnly
+        ? ["cancel"]
+        : [
+            ...(canEscalate ? (["escalate"] as const) : []),
+            ...(vetoed ? (["reinstate"] as const) : (["veto"] as const)),
+            "cancel",
+          ];
+  const label = (decision: VibeHoldDecision) =>
+    resolutionOnly && decision === "cancel" ? "Back to a build round" : DECISION_LABEL[decision];
   const needsSwap = confirming === "escalate" && slotsFull;
   const swapUnavailable = needsSwap && swappableActiveItems.length === 0;
 
@@ -173,7 +223,7 @@ export function VibeHoldDecisionControls({
         input: {
           itemId: item.itemId,
           decision,
-          expectedFailedAt: recovery.failedAt,
+          expectedFailedAt: staleToken,
           ...(needsSwap && replaceItemId !== null ? { replaceItemId } : {}),
         },
       });
@@ -182,7 +232,7 @@ export function VibeHoldDecisionControls({
         setError(
           failure instanceof Error && failure.message.trim().length > 0
             ? failure.message
-            : `Could not ${DECISION_LABEL[decision].toLowerCase()}. Try again.`,
+            : `Could not ${label(decision).toLowerCase()}. Try again.`,
         );
         return;
       }
@@ -190,7 +240,12 @@ export function VibeHoldDecisionControls({
       setConfirming(null);
       toastManager.add({
         type: "success",
-        title: DECISION_TOAST[decision],
+        title:
+          decision === "escalate" && !recovery
+            ? "Merge escalated"
+            : resolutionOnly
+              ? "Back to a build round"
+              : DECISION_TOAST[decision],
         description: value.detail,
       });
     } finally {
@@ -220,7 +275,7 @@ export function VibeHoldDecisionControls({
         onClick={() => open(decision)}
       >
         <Icon className="size-3" aria-hidden="true" />
-        {DECISION_LABEL[decision]}
+        {label(decision)}
       </Button>
     );
   });
@@ -238,11 +293,15 @@ export function VibeHoldDecisionControls({
             <DialogHeader>
               <DialogTitle className="pr-8 text-base">
                 {confirming === "escalate"
-                  ? "Escalate this recovery?"
+                  ? recovery
+                    ? "Escalate this recovery?"
+                    : "Escalate this merge?"
                   : confirming === "cancel"
-                    ? recovery.capacityHold
+                    ? recovery?.capacityHold
                       ? "Remove this capacity hold?"
-                      : "Cancel this blocker?"
+                      : resolutionOnly
+                        ? "Return to a build round?"
+                        : "Cancel this blocker?"
                     : confirming === "veto"
                       ? "Veto this hold?"
                       : "Reinstate this hold?"}
@@ -309,7 +368,7 @@ export function VibeHoldDecisionControls({
                 data-testid="vibe-hold-confirm"
                 onClick={() => void submit()}
               >
-                {submitting ? DECISION_PENDING_LABEL[confirming] : DECISION_LABEL[confirming]}
+                {submitting ? DECISION_PENDING_LABEL[confirming] : label(confirming)}
               </Button>
             </DialogFooter>
           </>
@@ -329,7 +388,7 @@ export function VibeHoldDecisionControls({
 
   return (
     <div className="flex flex-col gap-2" data-testid={`vibe-hold-controls-${item.itemId}`}>
-      {vetoed && recovery.holdVetoedAt ? (
+      {vetoed && vetoedAt ? (
         <p
           role="status"
           className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground"
@@ -341,10 +400,8 @@ export function VibeHoldDecisionControls({
           <span className="min-w-0">
             <span className="font-medium text-foreground">Hold vetoed by owner</span>
             {" · "}
-            <time dateTime={recovery.holdVetoedAt}>
-              {vetoTimeFormat.format(new Date(recovery.holdVetoedAt))}
-            </time>
-            . Other work continues; nothing starts this item until you escalate or reinstate it.
+            <time dateTime={vetoedAt}>{vetoTimeFormat.format(new Date(vetoedAt))}</time>. Other work
+            continues; nothing starts this item until you escalate or reinstate it.
           </span>
         </p>
       ) : null}
@@ -353,7 +410,7 @@ export function VibeHoldDecisionControls({
       ) : (
         <div
           role="group"
-          aria-label="Board hold decisions"
+          aria-label={resolutionOnly ? "Merge resolution decisions" : "Board hold decisions"}
           className={cn("flex flex-wrap items-center gap-1.5")}
         >
           {buttons}

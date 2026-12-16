@@ -19,6 +19,7 @@ import { Group } from "~/components/ui/group";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import {
   COMPACT_PROJECT_TRIGGER,
+  HEADER_ACTION_LABEL,
   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
   ToolbarControl,
   ToolbarControlSeparator,
@@ -723,7 +724,7 @@ export default function GitActionsControl({
     : TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL;
   const quickActionLabelClassName = compact
     ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
-    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5";
+    : HEADER_ACTION_LABEL;
 
   return (
     <>
@@ -743,7 +744,7 @@ export default function GitActionsControl({
                   widest thing in this row, and at mobile widths keeping it
                   visible pushed the button under the absolutely-positioned panel
                   toggle. `sr-only` keeps it announced. */}
-              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+              <span className={HEADER_ACTION_LABEL}>
                 {initAction.isPending ? "Initializing..." : "Initialize Git"}
               </span>
             </span>

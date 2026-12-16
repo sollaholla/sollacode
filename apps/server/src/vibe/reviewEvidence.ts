@@ -156,6 +156,26 @@ export function reviewCriteria(item: Brief) {
   }));
 }
 
+/**
+ * True when a passed review's proof only holds for its exact commit: `[owner]`
+ * criteria, owner attestations, runner receipts or attested CI. A merge
+ * resolution built on such a review gets a full review round instead of
+ * skipping it, so that proof is produced again for the commit that lands.
+ */
+export function reviewProofBoundToCommit(
+  item: Brief,
+  review: Pick<VibeReview, "evidence">,
+): boolean {
+  if (reviewCriteria(item).some((criterion) => criterion.required === "owner")) return true;
+  const evidence = review.evidence;
+  if (!evidence) return false;
+  return (
+    (evidence.ownerAttestations?.length ?? 0) > 0 ||
+    (evidence.attestations?.length ?? 0) > 0 ||
+    evidence.checks.some((check) => check.source === "runner" || check.source === "attested-ci")
+  );
+}
+
 export function reviewRevision(item: Brief, review: Round) {
   return NodeCrypto.createHash("sha256")
     .update(

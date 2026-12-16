@@ -13,7 +13,10 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ThreadWorkObligationRepositoryLive } from "../../persistence/Layers/ThreadWorkObligations.ts";
-import { ThreadWorkObligationRepository } from "../../persistence/Services/ThreadWorkObligations.ts";
+import {
+  ThreadWorkObligationRepository,
+  WAITING_FOR_PROVIDER_CAPACITY_REASON,
+} from "../../persistence/Services/ThreadWorkObligations.ts";
 import { RuntimeLeaseRegistryLive } from "../../provider/Layers/RuntimeLeaseRegistry.ts";
 import { RuntimeLeaseRegistry } from "../../provider/Services/RuntimeLeaseRegistry.ts";
 import { activeTurnWorkSourceId } from "../agentModeContinuation.ts";
@@ -1155,6 +1158,104 @@ userDeliveryLayer("ThreadWorkScheduler user delivery", (it) => {
           yield* Deferred.await(nudgeStarted);
           yield* Deferred.await(cleanupStarted);
           yield* Deferred.succeed(releaseBackground, undefined);
+        }),
+      ),
+  );
+
+  it.effect(
+    "starts Vibe board prompts at provider capacity and marks a capped delivery as waiting for it",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repository = yield* ThreadWorkObligationRepository;
+          const scheduler = yield* ThreadWorkScheduler;
+          const backgroundStarted = yield* Deferred.make<void>();
+          const releaseBackground = yield* Deferred.make<void>();
+          const vibeStarted = yield* Deferred.make<void>();
+          const scheduledStarted = yield* Deferred.make<void>();
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const provider = ProviderInstanceId.make("codex");
+          const insert = (
+            id: string,
+            threadId: ThreadId,
+            kind: "agent-continuation" | "active-turn-recovery",
+            sourceTurnId: TurnId,
+          ) =>
+            repository.insert({
+              obligationId: id,
+              threadId,
+              sourceTurnId,
+              kind,
+              state: "pending",
+              providerInstanceId: provider,
+              attempt: 0,
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+          const readRow = (id: string) =>
+            repository.getById(id).pipe(Effect.map(Option.getOrThrow));
+
+          yield* scheduler.registerHandler("agent-continuation", () =>
+            Deferred.succeed(backgroundStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseBackground)),
+              Effect.as({ state: "completed" as const }),
+            ),
+          );
+          yield* scheduler.registerHandler("active-turn-recovery", (work) =>
+            Deferred.succeed(
+              work.obligationId === "vibe-review" ? vibeStarted : scheduledStarted,
+              undefined,
+            ).pipe(Effect.as({ state: "completed" as const })),
+          );
+
+          // A long turn holds the provider's only slot (maxPerProvider: 1),
+          // as six long Vibe turns held Codex's six on 2026-12-16.
+          yield* insert(
+            "capacity-holder",
+            ThreadId.make("capacity-holder-thread"),
+            "agent-continuation",
+            TurnId.make("capacity-holder-turn"),
+          );
+          yield* scheduler.start();
+          yield* Deferred.await(backgroundStarted);
+
+          yield* insert(
+            "vibe-review",
+            ThreadId.make("vibe-review:item-1"),
+            "active-turn-recovery",
+            activeTurnWorkSourceId(MessageId.make("vibe:review:round-1")),
+          );
+          yield* insert(
+            "capped-scheduled-task",
+            ThreadId.make("capped-agent-thread"),
+            "active-turn-recovery",
+            activeTurnWorkSourceId(MessageId.make("vm-task:nightly")),
+          );
+          yield* scheduler.wake();
+
+          // The board's own prompt starts with the provider full...
+          yield* Deferred.await(vibeStarted);
+          // ...while the capped scheduled run waits and says what for.
+          yield* waitUntil(
+            readRow("capped-scheduled-task").pipe(
+              Effect.map((row) => row.blockedReason === WAITING_FOR_PROVIDER_CAPACITY_REASON),
+            ),
+            "the capped delivery to be marked as waiting for provider capacity",
+          );
+          assert.strictEqual((yield* readRow("capped-scheduled-task")).state, "pending");
+
+          // Once the slot frees, the claim admits it and drops the note.
+          yield* Deferred.succeed(releaseBackground, undefined);
+          yield* Deferred.await(scheduledStarted);
+          yield* waitUntil(
+            readRow("capped-scheduled-task").pipe(Effect.map((row) => row.state === "completed")),
+            "the capped delivery to complete",
+          );
+          assert.isNull((yield* readRow("capped-scheduled-task")).blockedReason);
         }),
       ),
   );
