@@ -6932,7 +6932,9 @@ export const make = Effect.gen(function* () {
         // A "Retest before release" pause, or a checkout commit that failed and
         // resets the review, means the review no longer covers the checkout, so
         // the next hand-in needs a full review. A merge priority stopped on a
-        // failed checkout commit still keeps its hold.
+        // failed checkout commit still keeps its hold. A requeue only starts a
+        // merge resolution for an ordinary reviewed item: a deploy recovery keeps
+        // its own recovery flow unless the Release Agent already sent it back.
         const retestPause = isVibeReleaseRetestPause(item.attention);
         const needsFullReview = retestPause || wasCommitBlocked;
         const stopMessage = item.attention.message;
@@ -6948,11 +6950,13 @@ export const make = Effect.gen(function* () {
           ? needsFullReview
             ? { ...item.mergeResolution, reviewedCommit: null }
             : item.mergeResolution
-          : wasCommitBlocked && item.mergePriority
-            ? failedMerge(null)
-            : item.attention.kind === "merge-blocked" && !needsFullReview
-              ? failedMerge(yield* passedReviewCommit(item.itemId))
-              : null;
+          : item.deployRecovery
+            ? null
+            : wasCommitBlocked && item.mergePriority
+              ? failedMerge(null)
+              : item.attention.kind === "merge-blocked" && !needsFullReview
+                ? failedMerge(yield* passedReviewCommit(item.itemId))
+                : null;
         const resolvingMerge = mergeResolution !== null;
         const wasReleaseBlocked =
           item.attention.kind === "release-commit-blocked" ||

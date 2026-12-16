@@ -15984,6 +15984,51 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
     },
   );
 
+  it.effect(
+    "requeueing a commit-blocked deploy recovery keeps its recovery brief instead of a merge resolution",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world, "Fix staging deploy");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* store.saveItem({
+          ...item,
+          status: "needs-you",
+          mergePriority: true,
+          deployRecovery: {
+            releaseId: VibeReleaseId.make("failed-rel-1"),
+            targetBranch: "main",
+            deployThreadId: null,
+            failedAt: now,
+            manual: false,
+          },
+          attention: {
+            kind: "review-commit-blocked",
+            message: "Could not commit the reviewed checkout.",
+            at: now,
+          },
+        });
+
+        const requeued = yield* boards.retryItem(item.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.isNull(requeued.mergeResolution ?? null);
+        assert.ok(requeued.deployRecovery);
+
+        const turnsBefore = turnStarts(world).length;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+        const resumed = turnStarts(world).slice(turnsBefore);
+        assert.lengthOf(resumed, 1);
+        assert.notMatch(resumed[0]!.message.text, /^MERGE RESOLUTION/u);
+        assert.include(resumed[0]!.message.text, "back up from where it stopped");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
   it.effect("a hand-in that edits outside the conflicts gets a full review round", () => {
     const world = newWorld();
     const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-edit-"));
