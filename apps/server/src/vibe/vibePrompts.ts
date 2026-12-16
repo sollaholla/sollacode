@@ -123,7 +123,7 @@ const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
         `You work in your own git worktree at ${workspace.directory}, on branch \`${workspace.branch}\`, made from \`${workspace.baseBranch}\`.`,
-        "Other agents work on other items in their own worktrees at the same time. Keep all edits, generated output and commits in your assigned worktree on your branch. Never switch branches, rebase, merge into the base/target branch, push, modify the main checkout or access peer worktrees. Solla's Release workflow handles merging after review.",
+        "Other agents work on other items in their own worktrees at the same time. Keep all edits, generated output and commits in your assigned worktree on your branch; only scratch may also go to a folder you create in the OS temp dir. Never switch branches, rebase, merge into the base/target branch, push, modify the main checkout or access peer worktrees. Solla's Release workflow handles merging after review.",
       ]
     : [
         `You work directly in the project folder at ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,

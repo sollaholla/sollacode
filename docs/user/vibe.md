@@ -57,7 +57,7 @@ Scratch and temp files never need your permission:
 - **Advisors** use the OS temp dir only. The checkout belongs to the Builder, and anything they left in it would be committed with the Builder's work.
 - **Release agents** use `.solla-cache/` or the OS temp dir. Changing any other file in the checkout pauses the item for you.
 
-What still needs you: an action request (`request_action_approval`) from a Builder, Reviewer or Advisor always waits for you on the board, even though those chats run in Full access and Agent mode. Release and Deploy chats carry out the board's own workflow and are not asked again. Agents still never write to Solla's live userdata, never stop processes by matching names, never push or merge outside the Vibe flow, and Reviewer, Advisor and Release chats can only inspect the board.
+What still needs you: an action request (`request_action_approval`) from a Builder, Reviewer or Advisor always waits for you on the board, even though those chats run in Full access and Agent mode. Release and Deploy chats carry out the board's own workflow and are not asked again. The other rails stay in place: Vibe refuses a project or worktree inside Solla's live userdata, never commits `.solla-cache/`, refuses to hand in untracked archives outside it, and lets Reviewer, Advisor and Release chats only inspect the board. Builders are told never to push, rebase or merge outside the Vibe flow.
 
 ## When an agent asks you
 

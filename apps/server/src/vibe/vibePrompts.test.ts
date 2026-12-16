@@ -992,6 +992,16 @@ describe("scratch files and owner questions", () => {
     vibeWorkerStartPrompt(item),
     vibeWorkerRevisionPrompt({ item, grades, summary: null }),
     vibeWorkerResumePrompt({ item, note: null, openFindings: [] }),
+    vibeWorkerMergeResolutionPrompt({
+      item,
+      resolution: {
+        source: "merge-conflict",
+        targetBranch: "main",
+        conflictFiles: [],
+        detail: null,
+      },
+      freshChat: true,
+    }),
   ]);
   const advisorPrompts = [
     vibeAdvisorStartPrompt(sampleItem),
@@ -1017,6 +1027,14 @@ describe("scratch files and owner questions", () => {
     expect(vibeWorkerStartPrompt(sampleItem)).toContain(
       `screenshots outside \`${VIBE_SCRATCH_DIR}\` before calling`,
     );
+    for (const prompt of [
+      vibeWorkerStartPrompt(sampleItem),
+      vibeWorkerResumePrompt({ item: sampleItem, note: null, openFindings: [] }),
+    ]) {
+      expect(prompt).toContain(
+        "commits in your assigned worktree on your branch; only scratch may also go to a folder you create in the OS temp dir.",
+      );
+    }
   });
 
   it("asks only when truly blocked, never for scratch or the project's own checks", () => {
