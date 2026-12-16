@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { GIT_TIMED_OUT_DETAIL_PREFIX } from "../vcs/gitDriver/failureDetail.ts";
 import { WORKTREE_ADD_TIMEOUT_MS } from "../vcs/gitDriver/parsers.ts";
 import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
 import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
@@ -22,7 +23,7 @@ const minutes = (ms: number) => Math.round(ms / 60_000);
 /** Just the reason: the operation and repository path in `message` are noise on a Vibe card. */
 function createWorktreeFailureDetail(error: unknown): string {
   if (isGitCommandError(error)) {
-    return /^Git command timed out\b/u.test(error.detail)
+    return error.detail.startsWith(GIT_TIMED_OUT_DETAIL_PREFIX)
       ? `Checking out the item's files took longer than ${minutes(WORKTREE_ADD_TIMEOUT_MS)} minutes, so Git was stopped. Retry clears the partial checkout first.`
       : error.detail;
   }

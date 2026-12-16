@@ -13,6 +13,9 @@ import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedactio
  * a plain-language reason plus the step that fixes it.
  */
 
+/** How a git command that ran out of time starts its failure detail. */
+export const GIT_TIMED_OUT_DETAIL_PREFIX = "Git command timed out";
+
 /** Marks where git's own words start in a failure detail. */
 export const GIT_SAID_PREFIX = "Git said: ";
 
@@ -252,7 +255,7 @@ export function describeWorktreeAddFailure(
     return `The disk ran out of space while Git was writing the files to ${folder}. Free up space on that drive, or choose a Backup worktrees folder on a bigger drive in Settings → Storage, then Retry.`;
   }
   if (/File ?name too long/iu.test(text)) {
-    return `Some file paths inside ${folder} are longer than Windows allows by default (260 characters). Turn on long paths for Git with \`git config --global core.longpaths true\`, then Retry.`;
+    return `Some file paths inside ${folder} are longer than Windows allows by default (260 characters). Allow long paths for Git in this repository with \`git config core.longpaths true\` (Solla turns it on itself only when it isn't set at all), then Retry.`;
   }
   if (
     /smudge filter lfs failed|external filter '?git-lfs|git-lfs filter-process|Error downloading object/iu.test(

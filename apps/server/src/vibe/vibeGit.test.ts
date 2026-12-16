@@ -1648,7 +1648,18 @@ describe("cleanUpVibeItem", () => {
 
         // Partial locked worktree from a failed/timed-out setup is unlocked and removed cleanly.
         const lockedStub = NodePath.join(repoBucket, "vibe-locked-stub");
-        git(repo, "worktree", "add", "--lock", "-b", "vibe/locked-stub", lockedStub, "main");
+        git(
+          repo,
+          "worktree",
+          "add",
+          "--lock",
+          "--reason",
+          "initializing",
+          "-b",
+          "vibe/locked-stub",
+          lockedStub,
+          "main",
+        );
         yield* cleanUpPartialVibeWorktree(runner, {
           root: repo,
           branch: "vibe/locked-stub",

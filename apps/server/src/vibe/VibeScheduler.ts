@@ -2462,9 +2462,15 @@ export const make = Effect.gen(function* () {
                     boards.git,
                     partialCleanupInput(worktreePath),
                   );
-                  return cleared.cleared
-                    ? null
-                    : { kind: "failed" as const, detail: cleared.detail };
+                  if (cleared.cleared) return null;
+                  yield* Effect.logWarning("vibe.worktree.create_failed", {
+                    itemId: item.itemId,
+                    branch,
+                    worktreePath,
+                    detail: cleared.detail,
+                    stage: "clearing an earlier attempt",
+                  });
+                  return { kind: "failed" as const, detail: cleared.detail };
                 }),
               );
               if (outcome !== null) return outcome;

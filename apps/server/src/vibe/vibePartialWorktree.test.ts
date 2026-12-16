@@ -145,6 +145,37 @@ describe("retrying a Vibe worktree after a partial attempt", () => {
     ),
   );
 
+  it.effect("removes a clean finished checkout of the branch, but never one holding work", () =>
+    withProductionRunner(() =>
+      Effect.gen(function* () {
+        // A restart between creating the worktree and saving it: clean, unlocked.
+        git(repo, "worktree", "add", "-b", branch, target, "main");
+        expect(yield* cleanUp()).toEqual({ cleared: true });
+        expect(NodeFS.existsSync(target)).toBe(false);
+
+        // A kept checkout a later run could share a name with: it has changes.
+        git(repo, "worktree", "add", "-b", branch, target, "main");
+        write(target, "app.txt", "unsaved work\n");
+        const result = yield* cleanUp();
+        expect(result).toEqual({
+          cleared: false,
+          // Git reports the resolved path (`/private/var` on macOS).
+          detail: `The item's branch ${branch} is still checked out at ${NodeFS.realpathSync(target)} with changes or a lock, so Vibe left it. Commit or discard what's there, or remove that worktree (\`git worktree remove\`), then Retry.`,
+        });
+        expect(NodeFS.readFileSync(NodePath.join(target, "app.txt"), "utf8")).toBe(
+          "unsaved work\n",
+        );
+        expect(git(repo, "branch", "--list", branch)).not.toBe("");
+
+        // Someone's own lock is respected too.
+        git(target, "checkout", "--", "app.txt");
+        git(repo, "worktree", "lock", "--reason", "keep for the demo", target);
+        expect((yield* cleanUp()).cleared).toBe(false);
+        expect(NodeFS.existsSync(NodePath.join(target, "app.txt"))).toBe(true);
+      }),
+    ),
+  );
+
   it.effect("clears a leftover whose .git points into this repository's admin area", () =>
     withProductionRunner(() =>
       Effect.gen(function* () {
@@ -262,7 +293,18 @@ describe("retrying a Vibe worktree after a partial attempt", () => {
     () =>
       withProductionRunner(() =>
         Effect.gen(function* () {
-          git(repo, "worktree", "add", "--lock", "-b", branch, target, "main");
+          git(
+            repo,
+            "worktree",
+            "add",
+            "--lock",
+            "--reason",
+            "initializing",
+            "-b",
+            branch,
+            target,
+            "main",
+          );
           write(target, "Assets/Materials/Grass.mat", "partial\n");
           NodeFS.chmodSync(NodePath.join(target, "Assets", "Materials"), 0o555);
 

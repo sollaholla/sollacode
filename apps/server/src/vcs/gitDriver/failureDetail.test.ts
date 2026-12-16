@@ -9,6 +9,7 @@ import {
   sanitizeGitOutput,
   splitGitFailureDetail,
 } from "./failureDetail.ts";
+import { shouldEnableGitLongPaths } from "./parsers.ts";
 
 const WINDOWS_HOME = String.raw`C:\Users\Me`;
 const WINDOWS_WORKTREE = String.raw`C:\Users\Me\.solla-code\worktrees\Acme\vibe-fix-login-timeout-1a2b3c4d`;
@@ -191,7 +192,7 @@ describe("describeWorktreeAddFailure", () => {
       "error: unable to create file Assets/A.cs: Filename too long\nfatal: Could not reset index file to revision 'HEAD'.\n",
     );
     expect(reason).toContain("longer than Windows allows by default (260 characters)");
-    expect(reason).toContain("git config --global core.longpaths true");
+    expect(reason).toContain("`git config core.longpaths true`");
     expect(reason).not.toContain(WINDOWS_HOME);
   });
 
@@ -240,5 +241,20 @@ describe("describeWorktreeAddFailure", () => {
 
   it("returns null for a message it doesn't recognise", () => {
     expect(describe_("fatal: something new and strange")).toBeNull();
+  });
+});
+
+describe("shouldEnableGitLongPaths", () => {
+  it("turns long paths on only on Windows and only when nobody chose", () => {
+    const unset = { exitCode: 1, stdout: "" };
+    expect(shouldEnableGitLongPaths("win32", unset)).toBe(true);
+    expect(shouldEnableGitLongPaths("darwin", unset)).toBe(false);
+    expect(shouldEnableGitLongPaths("linux", unset)).toBe(false);
+    // An explicit choice, even false, stands.
+    expect(shouldEnableGitLongPaths("win32", { exitCode: 0, stdout: "false\n" })).toBe(false);
+    expect(shouldEnableGitLongPaths("win32", { exitCode: 0, stdout: "true\n" })).toBe(false);
+    // A config git couldn't read, or a probe that never ran, is left alone.
+    expect(shouldEnableGitLongPaths("win32", { exitCode: 128, stdout: "" })).toBe(false);
+    expect(shouldEnableGitLongPaths("win32", { exitCode: null, stdout: "" })).toBe(false);
   });
 });

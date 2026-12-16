@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -22,6 +23,7 @@ import {
   deriveLocalBranchNameFromRemoteRef,
   gitCommandContext,
   parseTrackingBranchByUpstreamRef,
+  shouldEnableGitLongPaths,
   splitNullSeparatedGitStdoutPaths,
 } from "./parsers.ts";
 import type { GitStatusAndRemotes } from "./statusAndRemotes.ts";
@@ -95,6 +97,31 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
     const args = newRefName
       ? ["worktree", "add", "-b", newRefName, "--", worktreePath, refName]
       : ["worktree", "add", "--", worktreePath, refName];
+
+    const platform = yield* HostProcessPlatform;
+    if (platform === "win32") {
+      const probe = yield* executeGit(
+        "GitVcsDriver.createWorktree.readLongPaths",
+        input.cwd,
+        ["config", "--get", "core.longpaths"],
+        { allowNonZeroExit: true },
+      ).pipe(Effect.orElseSucceed(() => ({ exitCode: null, stdout: "" })));
+      if (shouldEnableGitLongPaths(platform, probe)) {
+        // Repository-local, so every later git command in the worktree sees it too.
+        yield* runGit("GitVcsDriver.createWorktree.enableLongPaths", input.cwd, [
+          "config",
+          "--local",
+          "core.longpaths",
+          "true",
+        ]).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("could not turn on core.longpaths before adding a worktree", {
+              cause,
+            }),
+          ),
+        );
+      }
+    }
 
     // `LC_ALL=C` keeps git's refusals in English so they classify on localised installs.
     yield* executeGitWithStableDiagnostics("GitVcsDriver.createWorktree", input.cwd, args, {

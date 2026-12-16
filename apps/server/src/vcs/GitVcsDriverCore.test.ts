@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { GitCommandError } from "@t3tools/contracts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { ServerConfig } from "../config.ts";
 import { makeGitVcsDriverCore, splitNullSeparatedGitStdoutPaths } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -1940,6 +1941,60 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         yield* driver.removeWorktree({ cwd, path: worktreePath });
         const fileSystem = yield* FileSystem.FileSystem;
         assert.equal(yield* fileSystem.exists(worktreePath), false);
+      }),
+    );
+
+    it.effect("turns on long paths for the repository on Windows only when unset", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const worktrees = yield* makeTmpDir("git-worktrees-");
+        const longPaths = (cwd: string) =>
+          driver
+            .execute({
+              operation: "GitVcsDriver.test.longPaths",
+              cwd,
+              args: ["config", "--local", "--get", "core.longpaths"],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.map((result) => result.stdout.trim()));
+
+        const unset = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(unset);
+        yield* driver
+          .createWorktree({
+            cwd: unset,
+            path: pathService.join(worktrees, "unset"),
+            refName: initialBranch,
+            newRefName: "feature/unset",
+          })
+          .pipe(Effect.provideService(HostProcessPlatform, "win32"));
+        assert.equal(yield* longPaths(unset), "true");
+
+        const chosen = yield* makeTmpDir();
+        yield* initRepoWithCommit(chosen);
+        yield* git(chosen, ["config", "core.longpaths", "false"]);
+        yield* driver
+          .createWorktree({
+            cwd: chosen,
+            path: pathService.join(worktrees, "chosen"),
+            refName: initialBranch,
+            newRefName: "feature/chosen",
+          })
+          .pipe(Effect.provideService(HostProcessPlatform, "win32"));
+        assert.equal(yield* longPaths(chosen), "false");
+
+        const elsewhere = yield* makeTmpDir();
+        yield* initRepoWithCommit(elsewhere);
+        yield* driver
+          .createWorktree({
+            cwd: elsewhere,
+            path: pathService.join(worktrees, "elsewhere"),
+            refName: initialBranch,
+            newRefName: "feature/elsewhere",
+          })
+          .pipe(Effect.provideService(HostProcessPlatform, "darwin"));
+        assert.equal(yield* longPaths(elsewhere), "");
       }),
     );
 

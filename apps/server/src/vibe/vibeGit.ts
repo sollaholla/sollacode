@@ -4622,22 +4622,21 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
   });
 });
 
-/** Each registered worktree's path and checked-out ref, from `git worktree list --porcelain -z`. */
+/** Each registration from `git worktree list --porcelain -z` with its checked-out ref. */
 function parseWorktreeBranches(
   stdout: string,
-): ReadonlyArray<{ readonly path: string; readonly ref: string | null }> {
-  const entries: Array<{ path: string; ref: string | null }> = [];
-  for (const block of stdout.split("\0\0")) {
-    const fields = block.split("\0");
-    const first = fields[0];
-    if (!first?.startsWith("worktree ")) continue;
-    const branchField = fields.find((field) => field.startsWith("branch "));
-    entries.push({
-      path: first.slice("worktree ".length),
-      ref: branchField ? branchField.slice("branch ".length) : null,
+): ReadonlyArray<WorktreeRegistration & { readonly ref: string | null }> {
+  const registrations = parseWorktreeRegistrations(stdout);
+  return stdout
+    .split("\0\0")
+    .filter((block) => block.startsWith("worktree "))
+    .map((block, index) => {
+      const branchField = block.split("\0").find((field) => field.startsWith("branch "));
+      return {
+        ...registrations[index]!,
+        ref: branchField ? branchField.slice("branch ".length) : null,
+      };
     });
-  }
-  return entries;
 }
 
 /**
@@ -4721,19 +4720,38 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
   const registrations = listed.exitCode === 0 ? parseWorktreeBranches(listed.stdout) : null;
   const targetRef = `refs/heads/${input.branch}`;
-  const registered = registrations?.find((entry) => entry.ref === targetRef)?.path ?? null;
-  if (registered !== null) {
-    yield* git
-      .run(input.root, ["worktree", "unlock", "--", registered])
-      .pipe(Effect.ignoreCause({ log: false }));
-    yield* git
-      .run(input.root, ["worktree", "remove", "--force", "--force", "--", registered])
-      .pipe(Effect.ignoreCause({ log: false }));
-    yield* removeFolder(registered);
+  const homeDir = NodeOS.homedir();
+  let blocked: string | null = null;
+  const own = registrations?.find((entry) => entry.ref === targetRef) ?? null;
+  const registered = own?.path ?? null;
+  if (own !== null) {
+    // Git locks a checkout `initializing` while `worktree add` writes it, so
+    // that lock (or a folder already gone) marks an add that never finished:
+    // nothing in it is anyone's work.
+    const interrupted =
+      own.lockReason === "initializing" || own.prunable || !(yield* pathExistsOnDisk(own.path));
+    if (interrupted) {
+      yield* git
+        .run(input.root, ["worktree", "unlock", "--", own.path])
+        .pipe(Effect.ignoreCause({ log: false }));
+      yield* git
+        .run(input.root, ["worktree", "remove", "--force", "--force", "--", own.path])
+        .pipe(Effect.ignoreCause({ log: false }));
+      yield* removeFolder(own.path);
+    } else {
+      // A finished checkout of this branch may hold work (a rerun can reuse a
+      // kept one's name): only git's plain remove, which refuses a locked
+      // checkout or one with changes or untracked files.
+      const removed = yield* git
+        .run(input.root, ["worktree", "remove", "--", own.path])
+        .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+      if (removed.exitCode !== 0) {
+        blocked = `The item's branch ${input.branch} is still checked out at ${redactHomePath(own.path, homeDir)} with changes or a lock, so Vibe left it. Commit or discard what's there, or remove that worktree (\`git worktree remove\`), then Retry.`;
+      }
+    }
   }
 
-  let blocked: string | null = null;
-  const folder = input.worktreePath ?? null;
+  const folder = blocked === null ? (input.worktreePath ?? null) : null;
   const samePath = (left: string, right: string) =>
     Effect.all([pathKeys(left), pathKeys(right)]).pipe(
       Effect.map(([leftKeys, rightKeys]) => [...leftKeys].some((key) => rightKeys.has(key))),
@@ -4753,7 +4771,7 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     }
     // Git still tracking another branch there: leave it, and let git's refusal explain.
     if (!registeredToOther) {
-      const shown = redactHomePath(folder, NodeOS.homedir());
+      const shown = redactHomePath(folder, homeDir);
       const ours =
         (registered !== null && (yield* samePath(registered, folder))) ||
         (yield* isLeftoverOfRepository(input.root, folder));

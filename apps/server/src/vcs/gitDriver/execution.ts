@@ -21,6 +21,7 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../../observability/Metrics.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import {
+  GIT_TIMED_OUT_DETAIL_PREFIX,
   formatGitFailureDetail,
   gitOutputOmittedMarker,
   gitStderrExcerpt,
@@ -534,7 +535,7 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
               Effect.fail(
                 new GitCommandError({
                   ...gitCommandContext(commandInput),
-                  detail: `Git command timed out after ${formatTimeout(timeoutMs)} and was stopped.`,
+                  detail: `${GIT_TIMED_OUT_DETAIL_PREFIX} after ${formatTimeout(timeoutMs)} and was stopped.`,
                 }),
               ),
             onSome: Effect.succeed,
