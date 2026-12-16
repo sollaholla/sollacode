@@ -7661,6 +7661,7 @@ export function VibeBoardPage({
           roleModelConfig={itemRoleModelConfig}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
+          holdsDeploy={deployHoldItemIds.has(selectedItem.itemId)}
           onOpenDeployHistory={(resolveTarget) => {
             const recovery = selectedItem.deployRecovery;
             if (!recovery) return;

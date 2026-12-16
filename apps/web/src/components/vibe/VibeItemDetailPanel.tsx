@@ -128,6 +128,7 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
+import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
@@ -807,6 +808,7 @@ export function VibeItemDetailPanel({
   mobileLayoutOverride,
   onOpenRelease,
   onOpenDeployHistory,
+  holdsDeploy = false,
   fallbackFocus,
   returnFocus,
   onClose,
@@ -842,6 +844,8 @@ export function VibeItemDetailPanel({
     | ((resolveTarget: () => HTMLButtonElement | null) => void)
     | undefined;
   readonly onOpenRelease?: ((resolveTarget: () => HTMLButtonElement | null) => void) | undefined;
+  /** This item holds a failed deploy, which the server requires resolving before deletion. */
+  readonly holdsDeploy?: boolean | undefined;
   readonly fallbackFocus?: RefObject<HTMLElement | null>;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
@@ -953,7 +957,16 @@ export function VibeItemDetailPanel({
   const mountedRef = useRef(true);
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // Delete is confirmed in the footer, far below the shared error banner, so its
+  // progress and rejection stay beside the footer action.
+  const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteConfirmButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreDeleteFocusRef = useRef(false);
+  const deleteHistoryButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -1005,6 +1018,7 @@ export function VibeItemDetailPanel({
     setEditingSchedule(false);
     setScheduleDraft(vibeScheduleToDraft(item.schedule, Date.now()));
     setConfirmDelete(false);
+    setDeleteError(null);
     setError(null);
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
     lastScreenshotScrollLoadCountRef.current = null;
@@ -1785,21 +1799,46 @@ export function VibeItemDetailPanel({
   }
 
   async function handleDelete() {
+    // A ref, not state: a double click lands before React re-renders the disabled button.
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    const targetItemId = item.itemId;
+    setDeleting(true);
     setSaving(true);
-    setError(null);
-    const result = await deleteItem({ environmentId, input: { itemId: item.itemId } });
+    setDeleteError(null);
+    const result = await deleteItem({ environmentId, input: { itemId: targetItemId } });
+    deletingRef.current = false;
+    if (!mountedRef.current) return;
+    setDeleting(false);
     setSaving(false);
+    if (activeItemIdRef.current !== targetItemId) return;
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
-      setError(
+      restoreDeleteFocusRef.current = true;
+      setDeleteError(
         failure instanceof Error && failure.message.trim().length > 0
           ? failure.message
-          : "Could not delete this item.",
+          : "Could not delete this item. Check your connection and try again.",
       );
       return;
     }
     onClose();
   }
+
+  // Disabling the pressed Delete button while pending drops keyboard focus to
+  // the body; hand it back once the rejection renders beside it.
+  useEffect(() => {
+    if (deleting || !restoreDeleteFocusRef.current) return;
+    restoreDeleteFocusRef.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body) deleteConfirmButtonRef.current?.focus();
+  }, [deleting, deleteError]);
+
+  // Panel actions report into the banner at the top of the scrolling content;
+  // bring it into view so an action lower down never fails out of sight.
+  useEffect(() => {
+    if (error) errorBannerRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
 
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
 
@@ -1952,6 +1991,7 @@ export function VibeItemDetailPanel({
         >
           {error ? (
             <div
+              ref={errorBannerRef}
               role="alert"
               className="rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
@@ -3462,40 +3502,88 @@ export function VibeItemDetailPanel({
 
         {isMobile ? <MobileDetailFocusTrap panelRef={panelRef} /> : null}
         {canDelete ? (
-          <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
+          <div className="flex shrink-0 flex-col gap-2 border-t border-border/80 px-4 py-3">
             {confirmDelete ? (
-              <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium text-destructive">
-                  {item.keepWorktree ? "Delete item and keep its worktree?" : "Delete this item?"}
-                </span>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={saving || decisionBusy || savingRetention}
-                    onClick={() => setConfirmDelete(false)}
+              <>
+                {deleteError ? (
+                  <div
+                    role="alert"
+                    data-testid="vibe-detail-delete-error"
+                    className="flex flex-col gap-1.5 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
                   >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="destructive"
-                    disabled={saving || decisionBusy || savingRetention}
-                    onClick={() => void handleDelete()}
-                  >
-                    Delete
-                  </Button>
+                    <VibeCollapsibleText
+                      text={deleteError}
+                      clampLines={2}
+                      expandLabel="Show full error"
+                      className="leading-snug"
+                    />
+                    {holdsDeploy && item.deployRecovery ? (
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                        <span className="leading-snug text-muted-foreground">
+                          The hold clears once a later deploy succeeds or this recovery finishes.
+                        </span>
+                        {onOpenDeployHistory ? (
+                          <Button
+                            ref={deleteHistoryButtonRef}
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              onOpenDeployHistory(() => deleteHistoryButtonRef.current)
+                            }
+                          >
+                            {item.deployRecovery.capacityHold
+                              ? "View unresolved releases"
+                              : "Open Release History"}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-destructive">
+                    {deleting
+                      ? "Deleting this item…"
+                      : item.keepWorktree
+                        ? "Delete item and keep its worktree?"
+                        : "Delete this item?"}
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={saving || decisionBusy || savingRetention}
+                      onClick={() => {
+                        setConfirmDelete(false);
+                        setDeleteError(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      ref={deleteConfirmButtonRef}
+                      type="button"
+                      size="xs"
+                      variant="destructive"
+                      aria-busy={deleting || undefined}
+                      disabled={saving || decisionBusy || savingRetention}
+                      onClick={() => void handleDelete()}
+                    >
+                      {deleting ? <Spinner aria-hidden="true" className="size-3" /> : null}
+                      {deleting ? "Deleting…" : "Delete"}
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              </>
             ) : (
               <Button
                 type="button"
                 size="xs"
                 variant="ghost"
                 disabled={saving || decisionBusy || savingRetention}
-                className="text-muted-foreground hover:text-destructive"
+                className="self-start text-muted-foreground hover:text-destructive"
                 onClick={() => setConfirmDelete(true)}
               >
                 <Trash2Icon className="size-3.5" />
