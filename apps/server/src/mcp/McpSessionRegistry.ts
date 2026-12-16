@@ -1,4 +1,4 @@
-import { isVibeReviewThreadId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -21,28 +21,6 @@ import * as McpProviderSession from "./McpProviderSession.ts";
 export const DEFAULT_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
   "artifacts",
   "collaboration",
-  "history",
-  "preview",
-  "terminals",
-];
-
-/** The maximum scope of a reviewer credential, including grading. */
-export const VIBE_REVIEWER_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
-  "artifacts",
-  "history",
-  "vibe",
-];
-
-export const VIBE_ADVISOR_RELEASE_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> =
-  ["artifacts", "history", "preview"];
-
-/**
- * A Vibe Deploy Agent's chat: it executes configured deploy steps in the project
- * workspace (including terminals and browser preview checks), without cross-chat
- * collaboration, desktop app-update, or board-management reach.
- */
-export const VIBE_DEPLOY_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
-  "artifacts",
   "history",
   "preview",
   "terminals",
@@ -167,13 +145,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         threadId: ThreadId.make(request.threadId),
         providerSessionId,
         providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
-        capabilities: new Set(
-          isVibeReviewThreadId(request.threadId)
-            ? [...(request.capabilities ?? DEFAULT_MCP_CAPABILITIES)].filter((capability) =>
-                VIBE_REVIEWER_MCP_CAPABILITIES.includes(capability),
-              )
-            : (request.capabilities ?? DEFAULT_MCP_CAPABILITIES),
-        ),
+        capabilities: new Set(request.capabilities ?? DEFAULT_MCP_CAPABILITIES),
         issuedAt,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {

@@ -1,18 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
-import { REVIEWER_POLICY, reviewerTools } from "./reviewerPolicy.ts";
+import * as reviewerPolicy from "./reviewerPolicy.ts";
 
 describe("reviewerPolicy", () => {
-  it("keeps the scoped Solla MCP tool allowlist and disposable-worktree policy", () => {
-    expect(reviewerTools).toEqual([
-      "thread_history_query",
-      "thread_artifact",
-      "vibe_ci_receipts",
-      "vibe_report_progress",
-      "vibe_submit_review",
-      "vibe_verification",
-    ]);
-    expect(REVIEWER_POLICY).toContain("disposable review worktree");
-    expect(REVIEWER_POLICY).toContain("Never control the desktop");
-    expect(REVIEWER_POLICY).toContain("Never claim unrun tests passed");
+  it("keeps the disposable-worktree and read-only workflow guardrails without a 6-tool allowlist", () => {
+    expect("reviewerTools" in reviewerPolicy).toBe(false);
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("disposable review worktree");
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("Never control the desktop");
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain(
+      "Only list and get are permitted for thread_artifact",
+    );
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("vibe_board is read-only inspection only");
+    expect(reviewerPolicy.REVIEWER_POLICY).toContain("Never claim unrun tests passed");
   });
 });
