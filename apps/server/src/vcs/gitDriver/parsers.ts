@@ -6,10 +6,11 @@ import { parseRemoteRefWithRemoteNames } from "../../git/remoteRefs.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
-// `git worktree add` checks out the full tree, so on large repositories it can
-// take well beyond the default 30s (e.g. a 375k-file repo takes ~40s on an idle
-// machine). Give it generous headroom while still bounding a genuinely hung git.
-export const WORKTREE_ADD_TIMEOUT_MS = 600_000;
+// `git worktree add` checks out the full tree. A 375k-file repo takes ~40s on
+// an idle machine, and a large game or media repository (tens of GiB, Git LFS)
+// takes minutes, so this matches the review worktree's limit while still
+// bounding a genuinely hung git.
+export const WORKTREE_ADD_TIMEOUT_MS = 15 * 60_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 export const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
 export const PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES = 49_000;
@@ -76,6 +77,11 @@ export interface ExecuteGitOptions {
   timeoutMs?: number | null | undefined;
   allowNonZeroExit?: boolean | undefined;
   fallbackErrorDetail?: string | undefined;
+  /**
+   * Plain-language reason for a non-zero exit, from git's raw stderr. Replaces
+   * `fallbackErrorDetail` when it returns one; git's own words follow either way.
+   */
+  describeFailure?: ((stderr: string) => string | null) | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   maxOutputBytes?: number | undefined;
   appendTruncationMarker?: boolean | undefined;

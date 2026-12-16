@@ -8,6 +8,7 @@ import {
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  GitCommandError,
   isVibeDeployThreadId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -89,7 +90,17 @@ import {
   type VibeReleaseRecord,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
-import { resolveVibeDeployCommit, vibeReviewWorktreePath } from "./vibeGit.ts";
+import {
+  expectedVibeWorktreePath,
+  resolveVibeDeployCommit,
+  vibeBranchName,
+  vibeReviewWorktreePath,
+} from "./vibeGit.ts";
+import {
+  describeWorktreeAddFailure,
+  formatGitFailureDetail,
+  gitStderrExcerpt,
+} from "../vcs/gitDriver/failureDetail.ts";
 import { VIBE_FAST_BUILDER_NOTE } from "./vibePrompts.ts";
 import {
   makeInitialReleaseRecord,
@@ -262,7 +273,7 @@ const gitLayer = (
         return result as never;
       }),
     createWorktree: (input) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const path =
           input.path ??
           NodePath.join(
@@ -280,7 +291,23 @@ const gitLayer = (
           path,
           String(input.refName),
         ]);
-        if (result.exitCode !== 0) throw new Error(result.stderr);
+        if (result.exitCode !== 0) {
+          // Shaped like the real driver's failure, so the scheduler's wording is tested.
+          return yield* new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git",
+            cwd: input.cwd,
+            exitCode: result.exitCode,
+            detail: formatGitFailureDetail(
+              describeWorktreeAddFailure(result.stderr, {
+                cwd: input.cwd,
+                worktreePath: path,
+                branch: String(input.newRefName),
+              }) ?? "git worktree add failed",
+              gitStderrExcerpt(result.stderr),
+            ),
+          });
+        }
         return { worktree: { path } } as never;
       }),
   });
@@ -20699,4 +20726,113 @@ describe("release gate after the release-prep merge", () => {
       ),
     );
   }
+});
+
+describe("Vibe worktree setup after a partial attempt", () => {
+  const setUpRepository = (prefix: string) => {
+    const scratch = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
+    const repo = NodePath.join(scratch, "Acme");
+    const stateDir = NodePath.join(scratch, "state");
+    const worktreesDir = NodePath.join(stateDir, "worktrees");
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(worktreesDir, { recursive: true });
+    const git = (cwd: string, ...args: Array<string>) => {
+      const result = runGit(cwd, args);
+      if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    git(repo, "init", "--initial-branch=main");
+    git(repo, "config", "user.name", "Test Author");
+    git(repo, "config", "user.email", "work@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "initial");
+    const serverConfig = Layer.succeed(ServerConfig, {
+      attachmentsDir: NodePath.join(stateDir, "attachments"),
+      worktreesDir,
+      stateDir,
+      baseDir: stateDir,
+    } as never);
+    return { scratch, repo, worktreesDir, git, serverConfig };
+  };
+
+  it.effect("clears a leftover checkout at the item's path before creating its worktree", () => {
+    const world = newWorld();
+    const { scratch, repo, worktreesDir, git, serverConfig } = setUpRepository("vibe-leftover-");
+    world.workspaceRoot = repo;
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Fix the login timeout",
+        description: "[inspection] Inspect the login form.",
+      });
+      const branch = vibeBranchName(created.title, created.itemId);
+      const expected = expectedVibeWorktreePath({ root: repo, worktreesDir, branch });
+      // What an interrupted first attempt left: files, no `.git`, no registration, no branch.
+      NodeFS.mkdirSync(NodePath.join(expected, "Assets"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(expected, "Assets", "partial.mat"), "partial\n");
+
+      yield* scheduler.drain;
+      const item = yield* getItem(created.itemId);
+      assert.strictEqual(item.attention, null);
+      assert.strictEqual(item.workspaceKind, "worktree");
+      assert.strictEqual(item.worktreePath, expected);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(expected, "Assets", "partial.mat")));
+      assert.strictEqual(git(expected, "branch", "--show-current"), branch);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+      Effect.provide(
+        makeLayer(world, { realGit: true, worktreesDir }).pipe(Layer.provideMerge(serverConfig)),
+      ),
+    );
+  });
+
+  it.effect("leads with the plain reason and keeps git's words fenced in the notes", () => {
+    const world = newWorld();
+    const { scratch, repo, worktreesDir, git, serverConfig } = setUpRepository("vibe-refused-");
+    world.workspaceRoot = repo;
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Fix the login timeout",
+        description: "[inspection] Inspect the login form.",
+      });
+      const branch = vibeBranchName(created.title, created.itemId);
+      // A branch that already holds work is never deleted, so git refuses to reuse its name.
+      git(repo, "branch", branch, "main");
+      git(repo, "checkout", "-q", branch);
+      git(repo, "commit", "--allow-empty", "-m", "someone's work");
+      git(repo, "checkout", "-q", "main");
+
+      yield* scheduler.drain;
+      const item = yield* getItem(created.itemId);
+      const reason = `Could not create the item's git worktree: The branch ${branch} already exists, left by an earlier attempt or made by hand. If it holds nothing you need, delete it with \`git branch -D ${branch}\`, then Retry.`;
+      assert.strictEqual(item.status, "needs-you");
+      assert.deepInclude(item.attention, {
+        kind: "setup-failed",
+        message: `${reason}\nGit said: fatal: a branch named '${branch}' already exists`,
+      });
+      const notes = (yield* boards.itemDetail(created.itemId)).notes.filter((note) =>
+        note.text.startsWith("Needs you:"),
+      );
+      assert.deepStrictEqual(
+        notes.map((note) => note.text),
+        [
+          `Needs you: ${reason}\n\nGit said:\n\n\`\`\`text\nfatal: a branch named '${branch}' already exists\n\`\`\``,
+        ],
+      );
+      // The branch with work survives the failed attempt's cleanup.
+      assert.notStrictEqual(git(repo, "branch", "--list", branch), "");
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+      Effect.provide(
+        makeLayer(world, { realGit: true, worktreesDir }).pipe(Layer.provideMerge(serverConfig)),
+      ),
+    );
+  });
 });

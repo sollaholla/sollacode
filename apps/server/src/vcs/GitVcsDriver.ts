@@ -33,6 +33,7 @@ import {
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import { gitOwnershipRefusal } from "./gitDriver/failureDetail.ts";
 
 export interface ExecuteGitInput {
   readonly operation: string;
@@ -374,21 +375,7 @@ function parseGitRemoteVerboseOutput(
   return remotes;
 }
 
-/**
- * Git refuses a repository owned by another account ("dubious ownership"),
- * which on Windows is any folder an elevated process created. It is still a
- * repository, so say why git won't use it and how to allow it rather than
- * reporting no repository at all.
- */
-export function gitOwnershipRefusal(stderr: string, cwd: string): string | null {
-  if (!/dubious ownership/iu.test(stderr)) return null;
-  const owner = /is owned by:\s*\n\s*(\S[^\n(]*?)\s*(?:\(|\n)/u.exec(stderr)?.[1]?.trim();
-  const path = cwd.replaceAll("\\", "/");
-  return [
-    `Git won't use this folder because it is owned by ${owner ? owner.replaceAll("/", "\\") : "another account"}, not the account Solla Code runs as.`,
-    `To allow it, run: git config --global --add safe.directory ${path}`,
-  ].join(" ");
-}
+export { gitOwnershipRefusal };
 
 const gitCommand = (
   process: VcsProcess.VcsProcess["Service"],

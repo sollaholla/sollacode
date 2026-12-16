@@ -514,7 +514,7 @@ it.effect("fails a ref snapshot when for-each-ref exits unsuccessfully", () =>
       assert.deepInclude(error, {
         _tag: "GitCommandError",
         operation: "GitVcsDriver.listRefs.snapshotRefs",
-        detail: "Git ref snapshot enumeration failed.",
+        detail: "Git ref snapshot enumeration failed.\nGit said: fatal: not a git repository",
         exitCode: 128,
       });
       assert.equal(yield* Ref.get(snapshotAttempts), 1);
@@ -783,6 +783,51 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         assert.notInclude(error.message, secret);
         assert.notProperty(error, "args");
         assert.notProperty(error, "stderr");
+      }),
+    );
+
+    it.effect("keeps git's redacted reason when a fetch fails", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const secret = "hunter2-remote-password";
+        // Nothing listens on the discard port, so the fetch fails fast and offline.
+        yield* git(cwd, ["remote", "add", "origin", `http://me:${secret}@127.0.0.1:9/acme.git`]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const error = yield* driver.fetchRemote({ cwd, remoteName: "origin" }).pipe(Effect.flip);
+
+        assert.equal(error._tag, "GitCommandError");
+        assert.match(error.detail, /^git fetch origin failed\nGit said: fatal: /u);
+        assert.notInclude(error.detail, secret);
+        assert.notInclude(error.detail, "127.0.0.1");
+        assert.notInclude(error.message, secret);
+      }),
+    );
+
+    it.effect("keeps the start and end of very long stderr instead of failing", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        // One `error: pathspec … did not match` line per path, ~200 KB in all.
+        const missing = Array.from({ length: 3_000 }, (_, index) => `missing/${index}.cs`);
+
+        const result = yield* driver.execute({
+          operation: "GitVcsDriver.test.longStderr",
+          cwd,
+          args: ["ls-files", "--error-unmatch", "--", ...missing],
+          allowNonZeroExit: true,
+          maxOutputBytes: 50_000,
+          timeoutMs: 30_000,
+        });
+
+        assert.notEqual(result.exitCode, 0);
+        assert.equal(result.stderrTruncated, true);
+        assert.isAtMost(result.stderr.length, 51_000);
+        assert.match(result.stderr, /^error: pathspec 'missing\/0\.cs' did not match/u);
+        assert.match(result.stderr, /\n\[… \d+ characters of Git output omitted …\]\n/u);
+        assert.include(result.stderr, "missing/2999.cs");
       }),
     );
 
@@ -1895,6 +1940,36 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
         yield* driver.removeWorktree({ cwd, path: worktreePath });
         const fileSystem = yield* FileSystem.FileSystem;
         assert.equal(yield* fileSystem.exists(worktreePath), false);
+      }),
+    );
+
+    it.effect("says why git refused to create a worktree, in plain words then git's own", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "leftover");
+        // What an interrupted checkout leaves: files, but no `.git` and no registration.
+        yield* writeTextFile(worktreePath, "Assets/partial.bin", "partial\n");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const error = yield* driver
+          .createWorktree({
+            cwd,
+            path: worktreePath,
+            refName: initialBranch,
+            newRefName: "feature/leftover",
+          })
+          .pipe(Effect.flip);
+
+        assert.equal(error._tag, "GitCommandError");
+        const [reason, gitSaid] = error.detail.split("\nGit said: ");
+        assert.equal(
+          reason,
+          `A folder already exists at ${worktreePath}. Move or delete it, then Retry.`,
+        );
+        assert.match(gitSaid ?? "", /^fatal: '.+leftover' already exists$/u);
+        assert.isAbove(error.stderrLength ?? 0, 0);
       }),
     );
   });

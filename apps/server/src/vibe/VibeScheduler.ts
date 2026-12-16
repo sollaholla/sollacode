@@ -198,6 +198,11 @@ import {
   vibeReviewWorktreePath,
   workspaceFingerprint,
 } from "./vibeGit.ts";
+import {
+  formatGitFailureDetail,
+  markdownCodeBlock,
+  splitGitFailureDetail,
+} from "../vcs/gitDriver/failureDetail.ts";
 import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
   isPureQueuedSteeringNote,
@@ -1258,6 +1263,8 @@ export const make = Effect.gen(function* () {
       readonly invalidateReviews?: boolean;
       readonly builderAttempt?: boolean;
       readonly reviewId?: VibeReviewId;
+      /** Markdown for the item's notes when `message` (plain text) would render badly there. */
+      readonly noteText?: string;
     },
   ) =>
     Effect.gen(function* () {
@@ -1278,7 +1285,7 @@ export const make = Effect.gen(function* () {
             }
           : null,
       );
-      if (saved) yield* note(saved, `Needs you: ${message}`);
+      if (saved) yield* note(saved, `Needs you: ${options?.noteText ?? message}`);
     });
 
   const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
@@ -2413,7 +2420,60 @@ export const make = Effect.gen(function* () {
                   .digest("hex")
               : current.itemId;
           const branch = vibeBranchName(current.title, workspaceKey);
+          const claimStillHeld = store.getItem(item.itemId).pipe(
+            Effect.mapError(storeFailure("checking the worktree claim")),
+            Effect.map(
+              (latest) =>
+                Option.isSome(latest) &&
+                latest.value.status === "working" &&
+                latest.value.workspaceKind === null &&
+                latest.value.updatedAt === item.updatedAt,
+            ),
+          );
+          const partialCleanupInput = (worktreePath: string | null) => ({
+            root: context.workspaceRoot,
+            branch,
+            baseBranch: effectiveBaseBranch,
+            worktreePath,
+          });
+          // Clears what an earlier attempt left at this item's path on each
+          // managed volume (a restart or a killed git skips the after-failure
+          // cleanup), before free space is measured: a partial checkout can be
+          // most of what a low disk is missing. The claim proves no builder
+          // has worked there yet.
+          const clearEarlierAttempts = Effect.gen(function* () {
+            if (Option.isNone(serverConfig)) return null;
+            const backupWorktreesDir = yield* configuredBackupWorktreesDir;
+            const worktreesDirs = [
+              serverConfig.value.worktreesDir,
+              ...(backupWorktreesDir ? [backupWorktreesDir] : []),
+            ];
+            for (const worktreesDir of worktreesDirs) {
+              const worktreePath = expectedVibeWorktreePath({
+                root: context.workspaceRoot,
+                worktreesDir,
+                branch,
+              });
+              const outcome = yield* boards.withInFlightWorktree(
+                { worktreePath, branch },
+                Effect.gen(function* () {
+                  if (!(yield* claimStillHeld)) return { kind: "deleted" as const };
+                  const cleared = yield* cleanUpPartialVibeWorktree(
+                    boards.git,
+                    partialCleanupInput(worktreePath),
+                  );
+                  return cleared.cleared
+                    ? null
+                    : { kind: "failed" as const, detail: cleared.detail };
+                }),
+              );
+              if (outcome !== null) return outcome;
+            }
+            return null;
+          });
           const attemptWorktreeSetup = Effect.gen(function* () {
+            const earlier = yield* clearEarlierAttempts;
+            if (earlier !== null) return earlier;
             const startCommit = storagePolicy(item.projectId)
               ? yield* localBranchHead(boards.git, context.workspaceRoot, effectiveBaseBranch).pipe(
                   Effect.orElseSucceed(() => null),
@@ -2437,16 +2497,7 @@ export const make = Effect.gen(function* () {
             return yield* boards.withInFlightWorktree(
               { worktreePath: expectedWorktreePath, branch },
               Effect.gen(function* () {
-                const latestItem = yield* store
-                  .getItem(item.itemId)
-                  .pipe(Effect.mapError(storeFailure("checking the worktree claim")));
-                if (
-                  Option.isNone(latestItem) ||
-                  latestItem.value.status !== "working" ||
-                  latestItem.value.workspaceKind !== null ||
-                  latestItem.value.updatedAt !== item.updatedAt
-                )
-                  return { kind: "deleted" as const };
+                if (!(yield* claimStillHeld)) return { kind: "deleted" as const };
                 if (destination.overflowed && expectedWorktreePath) {
                   yield* Effect.tryPromise(() =>
                     NodeFSP.mkdir(NodePath.dirname(expectedWorktreePath), { recursive: true }),
@@ -2463,19 +2514,21 @@ export const make = Effect.gen(function* () {
                     baseBranch: effectiveBaseBranch,
                     ...(startCommit ? { startCommit } : {}),
                     branch,
-                    ...(destination.overflowed && expectedWorktreePath
-                      ? { path: expectedWorktreePath }
-                      : {}),
+                    // One definition of Vibe's worktree path, whichever volume it is on.
+                    ...(expectedWorktreePath ? { path: expectedWorktreePath } : {}),
                   })
                   .pipe(Effect.result);
                 if (created._tag === "Failure") {
-                  yield* cleanUpPartialVibeWorktree(boards.git, {
-                    root: context.workspaceRoot,
+                  const leftover = yield* cleanUpPartialVibeWorktree(
+                    boards.git,
+                    partialCleanupInput(expectedWorktreePath),
+                  );
+                  yield* Effect.logWarning("vibe.worktree.create_failed", {
+                    itemId: item.itemId,
                     branch,
-                    baseBranch: effectiveBaseBranch,
-                    ...(destination.overflowed && expectedWorktreePath
-                      ? { worktreePath: expectedWorktreePath }
-                      : {}),
+                    worktreePath: expectedWorktreePath,
+                    detail: created.failure.detail,
+                    leftover: leftover.cleared ? null : leftover.detail,
                   });
                   return { kind: "failed" as const, detail: created.failure.detail };
                 }
@@ -2516,10 +2569,17 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (setupResult.kind === "failed") {
+            // The reason leads: the card and banner show two lines. Git's own
+            // words follow, fenced in the notes so paths can't turn into Markdown.
+            const { summary, gitSaid } = splitGitFailureDetail(setupResult.detail);
+            const reason = `Could not create the item's git worktree: ${summary}`;
             yield* needsYou(
               current,
               "setup-failed",
-              `Could not create the item's git worktree: ${setupResult.detail}`,
+              formatGitFailureDetail(reason, gitSaid),
+              gitSaid === null
+                ? undefined
+                : { noteText: `${reason}\n\nGit said:\n\n${markdownCodeBlock(gitSaid)}` },
             );
             return;
           }

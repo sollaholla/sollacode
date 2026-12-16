@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -12,6 +14,7 @@ import {
 } from "../../pathSecurity.ts";
 import type * as GitVcsDriver from "../GitVcsDriver.ts";
 import type { GitCommandExecutor } from "./execution.ts";
+import { describeWorktreeAddFailure } from "./failureDetail.ts";
 import {
   STATUS_UPSTREAM_REFRESH_ENV,
   WORKTREE_ADD_TIMEOUT_MS,
@@ -33,7 +36,7 @@ export interface RefsAndWorktreesDeps {
 
 export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
   const { fileSystem, path, worktreesDir, executor, statusAndRemotes } = deps;
-  const { executeGit, runGit, runGitStdout } = executor;
+  const { executeGit, executeGitWithStableDiagnostics, runGit, runGitStdout } = executor;
   const { branchExists, listRemoteNames, resolveAvailableBranchName, resolvePrimaryRemoteName } =
     statusAndRemotes;
 
@@ -93,8 +96,16 @@ export function makeRefsAndWorktrees(deps: RefsAndWorktreesDeps) {
       ? ["worktree", "add", "-b", newRefName, "--", worktreePath, refName]
       : ["worktree", "add", "--", worktreePath, refName];
 
-    yield* executeGit("GitVcsDriver.createWorktree", input.cwd, args, {
+    // `LC_ALL=C` keeps git's refusals in English so they classify on localised installs.
+    yield* executeGitWithStableDiagnostics("GitVcsDriver.createWorktree", input.cwd, args, {
       fallbackErrorDetail: "git worktree add failed",
+      describeFailure: (stderr) =>
+        describeWorktreeAddFailure(stderr, {
+          cwd: input.cwd,
+          worktreePath,
+          branch: targetBranch,
+          homeDir: NodeOS.homedir(),
+        }),
       timeoutMs: WORKTREE_ADD_TIMEOUT_MS,
     });
 

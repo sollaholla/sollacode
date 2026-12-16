@@ -32,6 +32,11 @@ import {
 } from "./vibeWorktreeCaches.ts";
 import { linkReadOnlyNodeModulesAsync } from "./verification/runner.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
+import {
+  redactGitOutputLine,
+  redactHomePath,
+  sanitizeGitOutput,
+} from "../vcs/gitDriver/failureDetail.ts";
 
 /**
  * Git work for Vibe items: one worktree and branch per item, and landing a
@@ -219,14 +224,19 @@ const DETAIL_MAX_CHARS = 360;
 const MAX_LAND_FAST_FORWARD_ATTEMPTS = 3;
 
 const firstLine = (text: string) => text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
+/** One line of git's own words for a note: escapes stripped, secrets and the home folder redacted. */
 const brief = (result: GitRunResult) => {
-  const raw = result.stderr.trim() || result.stdout.trim();
+  const raw = sanitizeGitOutput(result.stderr.trim() || result.stdout.trim());
   const lines = raw
-    .split(/\r?\n/u)
+    .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   const meaningful = lines.filter((line) => !/^hint:/iu.test(line));
-  const text = (meaningful.length > 0 ? meaningful : lines).join(" ").replace(/\s+/gu, " ");
+  const homeDir = NodeOS.homedir();
+  const text = (meaningful.length > 0 ? meaningful : lines)
+    .map((line) => redactGitOutputLine(line, homeDir))
+    .join(" ")
+    .replace(/\s+/gu, " ");
   return text.length > DETAIL_MAX_CHARS ? `${text.slice(0, DETAIL_MAX_CHARS - 1)}…` : text;
 };
 
@@ -4612,10 +4622,69 @@ export const cleanUpOrphanedVibeWorktree = Effect.fn("cleanUpOrphanedVibeWorktre
   });
 });
 
+/** Each registered worktree's path and checked-out ref, from `git worktree list --porcelain -z`. */
+function parseWorktreeBranches(
+  stdout: string,
+): ReadonlyArray<{ readonly path: string; readonly ref: string | null }> {
+  const entries: Array<{ path: string; ref: string | null }> = [];
+  for (const block of stdout.split("\0\0")) {
+    const fields = block.split("\0");
+    const first = fields[0];
+    if (!first?.startsWith("worktree ")) continue;
+    const branchField = fields.find((field) => field.startsWith("branch "));
+    entries.push({
+      path: first.slice("worktree ".length),
+      ref: branchField ? branchField.slice("branch ".length) : null,
+    });
+  }
+  return entries;
+}
+
 /**
- * Cleans up a half-created or locked worktree stub left behind when
- * `createWorktree` fails or times out, and deletes its branch only if no
- * commits exist ahead of `baseBranch`.
+ * Whether an unregistered folder can only be what an earlier attempt at this
+ * worktree left: no `.git` at all (git or a cleanup removed it mid-way), or a
+ * `.git` file pointing into this repository at an admin folder that is gone.
+ * A live admin folder means git still tracks it; a `.git` directory is a
+ * separate repository; anything else is unknown. All of those are kept.
+ */
+const isLeftoverOfRepository = (root: string, folder: string) =>
+  Effect.gen(function* () {
+    const self = yield* Effect.tryPromise(() => NodeFSP.lstat(folder)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (self === null || !self.isDirectory()) return false;
+    const dotGit = yield* Effect.tryPromise(() =>
+      NodeFSP.lstat(NodePath.join(folder, ".git")),
+    ).pipe(
+      Effect.map((stat) => (stat.isFile() ? ("file" as const) : ("other" as const))),
+      Effect.catch((cause) =>
+        Effect.succeed(isMissingPathError(cause) ? ("missing" as const) : ("other" as const)),
+      ),
+    );
+    if (dotGit === "missing") return true;
+    if (dotGit === "other") return false;
+    const rootKeys = yield* resolveGitCommonDirKeysOnDisk(root);
+    const { ownership } = yield* classifyCandidateRepoOwnership(rootKeys, folder);
+    return ownership === "this-repo-pruned";
+  });
+
+export type PartialVibeWorktreeCleanup =
+  | { readonly cleared: true }
+  | { readonly cleared: false; readonly detail: string };
+
+/**
+ * Clears what an earlier or failed `createWorktree` for this item left, so the
+ * next attempt starts clean: its own registration (even locked), an
+ * unregistered leftover folder at `worktreePath`, and the branch when it holds
+ * no commits beyond `baseBranch`. Run it before an attempt as well as after a
+ * failure: a restart, an install or a killed git skips the after-failure pass.
+ *
+ * Callers must own the item's claim: nothing of the builder's can live there
+ * yet. `worktreePath` must be the derived managed path for `branch`; a folder
+ * registered to anything else, or holding its own repository, is never
+ * touched. Never prunes other registrations (one on an unplugged drive is
+ * still real). Reports a leftover it couldn't delete instead of leaving the
+ * next `git worktree add` to fail on it.
  */
 export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree")(function* (
   git: VibeGitRunner,
@@ -4625,40 +4694,80 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
     readonly baseBranch: string;
     readonly worktreePath?: string | null;
   },
-): Effect.fn.Return<void, never> {
-  if (!input.branch.startsWith("vibe/")) return;
+): Effect.fn.Return<PartialVibeWorktreeCleanup, never> {
+  if (!input.branch.startsWith("vibe/")) return { cleared: true };
+  const platform = yield* HostProcessPlatform;
+  // Git lists resolved paths (macOS `/private/var`, Windows forward slashes),
+  // so compare both the spelled and the resolved form.
+  const pathKeys = (target: string) =>
+    Effect.tryPromise(() => NodeFSP.realpath(target)).pipe(
+      Effect.orElseSucceed(() => target),
+      Effect.map(
+        (real) =>
+          new Set([
+            normalizeWorktreePathKey(target, platform),
+            normalizeWorktreePathKey(real, platform),
+          ]),
+      ),
+    );
+  const removeFolder = (folder: string) =>
+    Effect.tryPromise(() =>
+      // Retries ride out antivirus or an editor briefly holding a file on Windows.
+      NodeFSP.rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }),
+    ).pipe(Effect.ignoreCause({ log: false }));
+
   const listed = yield* git
-    .run(input.root, ["worktree", "list", "--porcelain"])
+    .run(input.root, ["worktree", "list", "--porcelain", "-z"])
     .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
+  const registrations = listed.exitCode === 0 ? parseWorktreeBranches(listed.stdout) : null;
   const targetRef = `refs/heads/${input.branch}`;
-  let partialPath: string | null = null;
-  if (listed.exitCode === 0) {
-    let currentWorktree: string | null = null;
-    for (const rawLine of listed.stdout.split(/\r?\n/u)) {
-      const line = rawLine.trim();
-      if (line.startsWith("worktree ")) {
-        currentWorktree = line.slice("worktree ".length).trim();
-      } else if (line === `branch ${targetRef}` && currentWorktree) {
-        partialPath = currentWorktree;
+  const registered = registrations?.find((entry) => entry.ref === targetRef)?.path ?? null;
+  if (registered !== null) {
+    yield* git
+      .run(input.root, ["worktree", "unlock", "--", registered])
+      .pipe(Effect.ignoreCause({ log: false }));
+    yield* git
+      .run(input.root, ["worktree", "remove", "--force", "--force", "--", registered])
+      .pipe(Effect.ignoreCause({ log: false }));
+    yield* removeFolder(registered);
+  }
+
+  let blocked: string | null = null;
+  const folder = input.worktreePath ?? null;
+  const samePath = (left: string, right: string) =>
+    Effect.all([pathKeys(left), pathKeys(right)]).pipe(
+      Effect.map(([leftKeys, rightKeys]) => [...leftKeys].some((key) => rightKeys.has(key))),
+    );
+  if (
+    folder !== null &&
+    registrations !== null &&
+    NodePath.basename(folder) === vibeWorktreeDirNameForBranch(input.branch) &&
+    (yield* pathExistsOnDisk(folder))
+  ) {
+    let registeredToOther = false;
+    for (const entry of registrations) {
+      if (entry.ref !== targetRef && (yield* samePath(entry.path, folder))) {
+        registeredToOther = true;
         break;
-      } else if (line.length === 0) {
-        currentWorktree = null;
+      }
+    }
+    // Git still tracking another branch there: leave it, and let git's refusal explain.
+    if (!registeredToOther) {
+      const shown = redactHomePath(folder, NodeOS.homedir());
+      const ours =
+        (registered !== null && (yield* samePath(registered, folder))) ||
+        (yield* isLeftoverOfRepository(input.root, folder));
+      if (ours) {
+        yield* removeFolder(folder);
+        if (yield* pathExistsOnDisk(folder)) {
+          blocked = `A folder left by an earlier attempt is still at ${shown} and Vibe couldn't delete it. Close any program using files in it (Unity, an editor, antivirus), or delete the folder yourself, then Retry.`;
+        }
+      } else {
+        blocked = `A folder Vibe didn't make is in the way at ${shown}, so Vibe left it alone. Move or delete it, then Retry.`;
       }
     }
   }
-  const targetCleanupPath = partialPath ?? input.worktreePath ?? null;
-  if (targetCleanupPath !== null) {
-    yield* git
-      .run(input.root, ["worktree", "unlock", "--", targetCleanupPath])
-      .pipe(Effect.ignoreCause({ log: false }));
-    yield* git
-      .run(input.root, ["worktree", "remove", "--force", "--force", "--", targetCleanupPath])
-      .pipe(Effect.ignoreCause({ log: false }));
-    yield* Effect.tryPromise(() =>
-      NodeFSP.rm(targetCleanupPath, { recursive: true, force: true }),
-    ).pipe(Effect.ignoreCause({ log: false }));
-  }
-  yield* git.run(input.root, ["worktree", "prune"]).pipe(Effect.ignoreCause({ log: false }));
+
   const ahead = yield* git
     .run(input.root, ["rev-list", "--count", `${input.baseBranch}..${input.branch}`])
     .pipe(Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "" })));
@@ -4667,6 +4776,7 @@ export const cleanUpPartialVibeWorktree = Effect.fn("cleanUpPartialVibeWorktree"
       .run(input.root, ["branch", "-D", "--", input.branch])
       .pipe(Effect.ignoreCause({ log: false }));
   }
+  return blocked === null ? { cleared: true } : { cleared: false, detail: blocked };
 });
 
 /** Where an item's chat works: inside its worktree, at the project's place in the repository. */
