@@ -171,6 +171,7 @@ export function ReleaseHistoryRow({
   onCancelAutoDeploy,
   onAcknowledgeDeployFailure,
   onOpenThread,
+  onOpenDrainSetting,
   onViewDetails,
 }: {
   readonly entry: VibeReleaseHistoryEntry;
@@ -194,6 +195,8 @@ export function ReleaseHistoryRow({
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onCancelAutoDeploy?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  /** Opens the pre-install wait setting; offered on deploys that started without one. */
+  readonly onOpenDrainSetting?: (() => void) | undefined;
   readonly onViewDetails?: (() => void) | undefined;
 }) {
   const timestamp = entry.shippedAt ?? entry.createdAt;
@@ -500,6 +503,7 @@ export function ReleaseHistoryRow({
         entry={entry}
         showAlert={unacknowledgedFailure}
         onOpenThread={onOpenThread}
+        onOpenDrainSetting={onOpenDrainSetting}
         hideApprovalDetails={
           entry.deployApprovalRequired === true &&
           entry.deployStatus == null &&
@@ -606,11 +610,13 @@ function DeployDetails({
   showAlert = false,
   hideApprovalDetails = false,
   onOpenThread,
+  onOpenDrainSetting,
 }: {
   readonly entry: DeployDetailsEntry;
   readonly showAlert?: boolean;
   readonly hideApprovalDetails?: boolean;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenDrainSetting?: (() => void) | undefined;
 }) {
   if (hideApprovalDetails) return null;
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
@@ -671,7 +677,11 @@ function DeployDetails({
         </div>
       ) : null}
       {entry.deployDrain ? (
-        <DeployDrainDetails drain={entry.deployDrain} onOpenThread={onOpenThread} />
+        <DeployDrainDetails
+          drain={entry.deployDrain}
+          onOpenThread={onOpenThread}
+          onOpenDrainSetting={onOpenDrainSetting}
+        />
       ) : null}
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
@@ -696,6 +706,10 @@ function DeployDetails({
 
 const DRAIN_ENTRIES_SHOWN = 8;
 
+/**
+ * The drain note's opening sentences, or null when it would say nothing the
+ * owner can act on. A waiting headline has no full stop: its deadline follows.
+ */
 const drainHeadline = (drain: VibeDeployDrain) => {
   const count = drain.entries.length;
   const jobs = `${count} running Vibe ${count === 1 ? "job" : "jobs"}`;
@@ -703,17 +717,29 @@ const drainHeadline = (drain: VibeDeployDrain) => {
     case "waiting":
       return `Waiting for ${jobs} before deploying (up to ${drain.minutes} min)`;
     case "cleared":
-      return "Started after running Vibe work finished";
+      // Every waiting pass records the chats it told, and a deploy that found
+      // nothing running never waited, so there is nothing to report.
+      return drain.notifiedThreadIds.length > 0
+        ? "Started after running Vibe work finished."
+        : null;
     case "bound":
-      return `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running`;
+      return `Started after the ${drain.minutes}-min wait ran out with ${count} Vibe ${count === 1 ? "job" : "jobs"} still running.`;
     case "off":
-      return count > 0
-        ? `${count === 1 ? "1 Vibe job was" : `${count} Vibe jobs were`} running when this deploy started`
-        : "No Vibe work was running when this deploy started";
+      // The deploy starts without pausing the listed work. Whether a job
+      // survives depends on what this project's deploy does.
+      return count === 0
+        ? null
+        : count === 1
+          ? "Started while 1 Vibe job was running. It may have been interrupted: check its chat."
+          : `Started while ${count} Vibe jobs were running. They may have been interrupted: check their chats.`;
     case "unavailable":
-      return "Started without waiting: running Vibe work could not be read";
+      return "Started without waiting: running Vibe work could not be read.";
   }
 };
+
+/** Names a detached process plainly; the server label is a bare PID for unusual executables. */
+const drainProcessLabel = (item: VibeDeployDrain["entries"][number]) =>
+  item.pid !== undefined && item.label === String(item.pid) ? `PID ${item.label}` : item.label;
 
 /** Stable keys for drain rows. One chat can run two tasks with the same description. */
 function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number]>) {
@@ -730,10 +756,14 @@ function drainEntryKeys(entries: ReadonlyArray<VibeDeployDrain["entries"][number
 function DeployDrainDetails({
   drain,
   onOpenThread,
+  onOpenDrainSetting,
 }: {
   readonly drain: VibeDeployDrain;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onOpenDrainSetting?: (() => void) | undefined;
 }) {
+  const headline = drainHeadline(drain);
+  if (headline === null) return null;
   const shown = drain.entries.slice(0, DRAIN_ENTRIES_SHOWN);
   const hidden = drain.entries.length - shown.length;
   // Only a wait that ran out is a warning; the owner chose not to wait otherwise.
@@ -748,14 +778,30 @@ function DeployDrainDetails({
       )}
     >
       <p>
-        {drainHeadline(drain)}
-        {drain.state === "waiting" && drain.until ? (
+        {headline}
+        {drain.state === "waiting" ? (
           <>
-            {", until "}
-            <time dateTime={drain.until}>{formatShortTimestamp(drain.until)}</time>
+            {drain.until ? (
+              <>
+                {", until "}
+                <time dateTime={drain.until}>{formatShortTimestamp(drain.until)}</time>
+              </>
+            ) : null}
+            .
           </>
         ) : null}
-        .
+        {drain.state === "off" && onOpenDrainSetting ? (
+          <>
+            {" "}
+            <button
+              type="button"
+              onClick={onOpenDrainSetting}
+              className="relative font-medium text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+            >
+              Set a pre-install wait
+            </button>
+          </>
+        ) : null}
       </p>
       {shown.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-0.5" aria-label="Running Vibe work">
@@ -779,8 +825,17 @@ function DeployDrainDetails({
               )}
               <span>
                 {" · "}
-                {item.kind === "process" ? "detached process" : "background task"}{" "}
-                <RedactedInlineText text={item.label} />
+                {item.kind === "process" ? (
+                  <>
+                    {"background process still running from this job: "}
+                    <RedactedInlineText text={drainProcessLabel(item)} />
+                  </>
+                ) : (
+                  <>
+                    {"background task "}
+                    <RedactedInlineText text={item.label} />
+                  </>
+                )}
                 {item.startedAt ? (
                   <>
                     {" · since "}

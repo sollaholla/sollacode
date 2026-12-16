@@ -963,6 +963,9 @@ export function VibeReleaseDialog({
   const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
 
   const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
+  // A History note's "Set a pre-install wait" link asks for the wait field once.
+  const [drainFocusRequest, setDrainFocusRequest] = useState(0);
+  const drainFocusPendingRef = useRef(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
   const [busy, setBusy] = useState(false);
   const [checkingRepository, setCheckingRepository] = useState(false);
@@ -1165,6 +1168,22 @@ export function VibeReleaseDialog({
       ? scopedPreview?.preInstallDrainMinutes
       : (preInstallDrainMinutes ?? scopedPreview?.preInstallDrainMinutes)) ??
     0;
+  // Passive, so it runs after a clicked History row's unmount cleanup has
+  // moved focus to the tab button.
+  useEffect(() => {
+    if (!drainFocusPendingRef.current || tab !== "deploy") return;
+    drainFocusPendingRef.current = false;
+    const input = document.getElementById(drainInputId);
+    if (!(input instanceof HTMLInputElement) || input.disabled) return;
+    if (typeof input.scrollIntoView === "function") input.scrollIntoView({ block: "center" });
+    input.focus({ preventScroll: true });
+  }, [drainFocusRequest, tab, drainInputId]);
+  const openDrainSetting = () => {
+    drainFocusPendingRef.current = true;
+    setTab("deploy");
+    setMobileDeploySettingsExpanded(true);
+    setDrainFocusRequest((count) => count + 1);
+  };
   const savedWorkflowFiles =
     scopedSnapshot?.board.deployWorkflowFiles ??
     (usePreviewSettings
@@ -1932,6 +1951,14 @@ export function VibeReleaseDialog({
           supportsHistoryPaging ? handleAcknowledgeDeployFailure : undefined
         }
         onOpenThread={openThreadFromRelease}
+        onOpenDrainSetting={
+          // The setting is live and per directory; the note is a record.
+          drainMinutes === 0 &&
+          deployRoot &&
+          (!entry.workspaceRoot || sameVibeWorkspacePath(entry.workspaceRoot, deployRoot))
+            ? openDrainSetting
+            : undefined
+        }
       />
     );
   };
