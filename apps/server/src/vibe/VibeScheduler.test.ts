@@ -8778,6 +8778,40 @@ describe("VibeBoards", () => {
     );
   });
 
+  it.effect("keeps a saved retry when its note cannot be written", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const sql = yield* SqlClient.SqlClient;
+      const { itemId } = yield* boards.createItem({ projectId, title: "Retry", description: "" });
+      yield* needsYou(itemId, {
+        attention: { kind: "stopped", message: "Stopped.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      const countNotes = sql<{ readonly n: number }>`
+        SELECT COUNT(*) AS n FROM vibe_item_notes WHERE item_id = ${itemId}
+      `.pipe(Effect.map(([row]) => row?.n ?? 0));
+      const notesBefore = yield* countNotes;
+      yield* sql`CREATE TRIGGER reject_note BEFORE INSERT ON vibe_item_notes
+        BEGIN SELECT RAISE(ABORT, 'note write failed'); END`;
+      const retried = yield* boards.retryItem(itemId, "front");
+      assert.strictEqual(yield* countNotes, notesBefore);
+      const saved = yield* getItem(itemId);
+      assert.strictEqual(saved.status, "queued");
+      assert.isNull(saved.attention);
+      assert.strictEqual(retried.status, saved.status);
+      assert.strictEqual(retried.updatedAt, saved.updatedAt);
+
+      // The same retry writes its note once notes can be saved, so the refused
+      // write above really ran after the save.
+      yield* sql`DROP TRIGGER reject_note`;
+      yield* needsYou(itemId, {
+        attention: { kind: "stopped", message: "Stopped.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      yield* boards.retryItem(itemId, "front");
+      assert.strictEqual(yield* countNotes, notesBefore + 1);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
   it.effect("retries a blocked merge without going back to the queue", () => {
     const world = newWorld();
     return Effect.gen(function* () {

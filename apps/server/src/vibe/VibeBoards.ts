@@ -7635,7 +7635,7 @@ export const make = Effect.gen(function* () {
           if (resumed.status === "done" || !vibeItemHoldVetoed(resumed)) return resumed;
           const reinstated = reinstateHold(resumed, yield* nowIso);
           yield* store.saveItem(reinstated).pipe(Effect.mapError(storeFailure("lifting the veto")));
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: reinstated,
             kind: "system",
             text: `${actor} lifted the veto to escalate this ${kind === "merge-resolution" ? "merge" : "recovery"}; the hold is in force again.`,
@@ -7648,7 +7648,7 @@ export const make = Effect.gen(function* () {
           prelude,
         );
         const startedKind = holdKindOf(started) ?? "deploy-recovery";
-        yield* addNote({
+        yield* addNoteAfterSave({
           item: started,
           kind: "system",
           text: holdDecisionNote("escalate", actor, startedKind),
@@ -7689,7 +7689,7 @@ export const make = Effect.gen(function* () {
             yield* store
               .saveItem(next)
               .pipe(Effect.mapError(storeFailure(`recording the ${input.decision}`)));
-            yield* addNote({
+            yield* addNoteAfterSave({
               item: next,
               kind: "system",
               text: holdDecisionNote(input.decision, actor, kind),
@@ -7729,7 +7729,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.mapError(storeFailure("cancelling the hold")));
           const heldBoard = item.mergePriority || vibeItemHoldVetoed(item);
-          yield* addNote({
+          yield* addNoteAfterSave({
             item: next,
             kind: "system",
             text: heldBoard
