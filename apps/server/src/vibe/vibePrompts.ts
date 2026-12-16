@@ -4,6 +4,7 @@ import {
   OWNER_WAIVER_POLICY,
   PREEXISTING_FAILURE_POLICY,
 } from "./scopePolicy.ts";
+import { VIBE_IN_BRIEF_MARKER } from "./questionPolicy.ts";
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import {
   isVibeWorkerThreadId,
@@ -64,7 +65,7 @@ const TOOLS_FOR_WORKER = [
   "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
   'If you need another active or queued Vibe item on this same board to merge first (for example prerequisite changes, shared schema/API updates, or overlapping edits), do NOT ask the user to coordinate or unblock it: inspect sibling item IDs with `vibe_board` (`action: "get_board"`) and call `vibe_merge_wait` with `action: "wait"`, `itemId: "<target item id>"`, and a short `reason`. If `wait` returns `status: "waiting"`, end your turn immediately with AGENT_STOP on its own line so Solla frees your board concurrency slot and resumes this chat automatically once that item merges (or wakes you if it is deleted or cancelled). If `wait` returns `status: "already_merged"`, pull/merge the target branch into your worktree branch and continue immediately. Use `action: "status"` or `action: "clear"` if you need to inspect or clear your wait.',
   STANDARD_SUBMIT_LINE,
-  "If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling `vibe_submit_work`. Only the owner answers it: after two minutes the board lists the item under Needs you with your question, and their answer resumes this chat.",
+  `If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling \`vibe_submit_work\`. The item stays in its lane with a Question tag and the owner can answer from the board; their answer resumes this chat. Mark the option you recommend with "(Recommended)" in its label. Add "${VIBE_IN_BRIEF_MARKER}" to a question only when the brief and acceptance criteria already settle it: Agent mode may then pick your recommendation for the owner, unless the question names a location, data, a credential, an external action or an owner decision. Leave the marker off for any product or scope choice the brief leaves open.`,
 ];
 
 const FAST_SUBMIT_LINE =

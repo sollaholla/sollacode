@@ -20,6 +20,7 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeItemId,
+  VibeNoteId,
   type VibeMergeResolution,
   VibeDeployedCommit,
   VibeReleaseId,
@@ -109,11 +110,10 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { isResponseApprovalRequestId } from "@t3tools/shared/responseApprovalPrompt";
 import { isUserQuestionRequestId } from "@t3tools/shared/userQuestionPrompt";
-import { isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
+import { agentModeAnswersFrom, isVibeOwnerQuestionThread } from "../agentMode/agentModeSettings.ts";
 import {
   isChatReplySupersedeableUserInputRequestId,
   loadOpenUserInputRequestsForThread,
-  userInputRequestText,
   type OpenUserInputRequest,
 } from "../agentMode/openUserInputRequests.ts";
 import { isAgentAutoResumeMessageId } from "../orchestration/agentModeContinuation.ts";
@@ -124,6 +124,7 @@ import { isAsyncQuestionRequestId } from "../provider/asyncQuestions.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { makeWorktreePressureCheck } from "./worktreePressure.ts";
 import { reopenOwnerQuestionReview } from "./ownerQuestionReview.ts";
+import { vibeQuestionRole } from "./questionPolicy.ts";
 import { recoverDurableJobs } from "./durableJobs.ts";
 import {
   storagePolicy,
@@ -347,16 +348,6 @@ const VIBE_RESTART_IMPACT_WRITE_TIMEOUT_MS = 15_000;
 const VIBE_STEP_TIMEOUT_NOTE_TIMEOUT_MS = 10_000;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
-/**
- * How long a Vibe Builder, Reviewer or Advisor question card may wait before
- * the board says the item needs the owner. Measured from the card itself, so
- * a restart does not reset it.
- */
-export const VIBE_OWNER_QUESTION_BOUND_MS = 2 * 60_000;
-/** Chats whose open card has no readable row, remembered to time the bound. */
-const VIBE_OWNER_QUESTION_FIRST_SEEN_MAX = 256;
-/** The longest question excerpt the board shows with the item. */
-const VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH = 600;
 /** Retry only a dispatch with no provider turn or durable delivery owner. */
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
@@ -422,33 +413,12 @@ type MissedStart = {
   readonly cancelledAt: string | null;
 };
 
-type OwnerQuestion = {
-  /** Null when the projection says a card is open but its row was not found. */
-  readonly requestId: string | null;
-  readonly text: string | null;
-};
-
-/** What the board shows on an item whose chat is waiting on the owner. */
-export const vibeOwnerQuestionMessage = (threadId: string, question: OwnerQuestion) => {
-  const role = isVibeReviewThreadId(threadId)
-    ? "Reviewer"
-    : isVibeAdvisorThreadId(threadId)
-      ? "Advisor"
-      : "Builder";
-  const text = question.text?.replace(/\s+/gu, " ").trim();
-  return text
-    ? `The ${role} asked: "${clip(text, VIBE_OWNER_QUESTION_TEXT_MAX_LENGTH)}" Answer it in the ${role} chat.`
-    : `The ${role} is waiting for your answer in its chat.`;
-};
-
 type ChatObservation =
   | { readonly kind: "missing-thread" }
   | MissedStart
   | {
       readonly kind: "busy";
       readonly authenticationRequired?: boolean;
-      /** A question card past {@link VIBE_OWNER_QUESTION_BOUND_MS}, still waiting on the owner. */
-      readonly ownerQuestion?: OwnerQuestion;
     }
   | {
       readonly kind: "settled";
@@ -1279,12 +1249,7 @@ export const make = Effect.gen(function* () {
           if (next === null) return null;
           if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
             const gate = yield* boards.activationGate(item.projectId);
-            const resumingAnsweredOwnerQuestion =
-              current.value.attention?.kind === "owner-question" && next.status === "working";
-            if (
-              gate.pendingInterrupts ||
-              (!resumingAnsweredOwnerQuestion && !vibeCanActivate(gate, item.itemId))
-            ) {
+            if (gate.pendingInterrupts || !vibeCanActivate(gate, item.itemId)) {
               return null;
             }
           }
@@ -1720,49 +1685,6 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Parks a review whose Reviewer waits on the owner: the review pauses and
-   * the item moves to Needs you, freeing its slot, until the question closes.
-   */
-  const pauseReviewForQuestion = Effect.fn("VibeScheduler.pauseReviewForQuestion")(function* (
-    item: VibeItemRecord,
-    review: VibeReviewRecord,
-    question: OwnerQuestion,
-  ) {
-    const message = vibeOwnerQuestionMessage(review.reviewerThreadId, question);
-    const saved = yield* boards
-      .withLock(
-        store.withTransaction(
-          Effect.gen(function* () {
-            const current = Option.getOrNull(yield* store.getItem(item.itemId));
-            const latest = Option.getOrNull(yield* store.getReview(review.reviewId));
-            if (
-              current?.status !== "reviewing" ||
-              current.activeReviewId !== review.reviewId ||
-              latest?.status !== "running" ||
-              latest.grades.length
-            )
-              return null;
-            const now = yield* nowIso;
-            yield* store.saveReview({ ...latest, status: "paused" });
-            const next: VibeItemRecord = {
-              ...current,
-              status: "needs-you",
-              attention: { kind: "owner-question", message, at: now },
-              updatedAt: now,
-            };
-            yield* store.saveItem(next);
-            return next;
-          }),
-        ),
-      )
-      .pipe(Effect.mapError(storeFailure("pausing the review for a question")));
-    if (saved) {
-      yield* note(saved, `Needs you: ${message}`);
-      yield* boards.changed(item.projectId);
-    }
-  });
-
-  /**
    * Returns true when every open `user-input.requested` card on `threadId` is
    * an ordinary question already superseded by a subsequent human reply in chat
    * (or inline Vibe steer). Cleans up stale/durable open cards so
@@ -1815,40 +1737,13 @@ export const make = Effect.gen(function* () {
       return true;
     });
 
-  /** When the projection lost the card's row, its age counts from first sight. */
-  const ownerQuestionFirstSeen = new Map<string, number>();
-  /**
-   * The oldest question card open in a Vibe chat, once it has waited past
-   * {@link VIBE_OWNER_QUESTION_BOUND_MS}; null while it is younger; or
-   * `"answered"` when a direct human chat reply / steer already superseded it.
-   */
-  const openOwnerQuestion = (threadId: ThreadId, now: number, chat: OrchestrationThreadShell) =>
-    Effect.gen(function* (): Effect.fn.Return<OwnerQuestion | "answered" | null> {
+  /** Whether a direct human chat reply or steer already superseded every open card. */
+  const ownerQuestionAnsweredInChat = (threadId: ThreadId, chat: OrchestrationThreadShell) =>
+    Effect.gen(function* () {
       const open = yield* store
         .listOpenUserInputRequests(threadId)
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OpenUserInputRequest>));
-      if (open.length > 0 && (yield* resolveAnsweredOwnerQuestions(threadId, open, chat))) {
-        ownerQuestionFirstSeen.delete(threadId);
-        return "answered" as const;
-      }
-      const oldest = open[0];
-      let since = oldest ? Date.parse(oldest.createdAt) : Number.NaN;
-      if (Number.isFinite(since)) {
-        ownerQuestionFirstSeen.delete(threadId);
-      } else {
-        since = ownerQuestionFirstSeen.get(threadId) ?? now;
-        ownerQuestionFirstSeen.set(threadId, since);
-        // Chats deleted mid-question are never observed again; keep the newest.
-        for (const stale of ownerQuestionFirstSeen.keys()) {
-          if (ownerQuestionFirstSeen.size <= VIBE_OWNER_QUESTION_FIRST_SEEN_MAX) break;
-          ownerQuestionFirstSeen.delete(stale);
-        }
-      }
-      if (now - since < VIBE_OWNER_QUESTION_BOUND_MS) return null;
-      return {
-        requestId: oldest?.requestId ?? null,
-        text: oldest ? userInputRequestText(oldest.payload) : null,
-      };
+      return open.length > 0 && (yield* resolveAnsweredOwnerQuestions(threadId, open, chat));
     });
 
   const observeChat = (input: {
@@ -1864,17 +1759,16 @@ export const make = Effect.gen(function* () {
       const chat = shell.success.value;
       // A card waiting on the owner holds the chat whatever its prompt is doing:
       // the prompt may be the turn that asked, or queued behind it unstarted.
-      let ownerQuestionAnsweredInChat = false;
+      // The item stays in its lane meanwhile, never stalled or retried: the
+      // board shows the card as a Question tag (Agent mode may answer it).
+      let answeredInChat = false;
       if (chat.hasPendingUserInput && isVibeOwnerQuestionThread(input.threadId)) {
-        const question = yield* openOwnerQuestion(input.threadId, now, chat);
-        if (question === "answered") {
-          ownerQuestionAnsweredInChat = true;
-        } else {
+        answeredInChat = yield* ownerQuestionAnsweredInChat(input.threadId, chat);
+        if (!answeredInChat) {
           settleSeen.delete(input.threadId);
-          return question === null ? { kind: "busy" } : { kind: "busy", ownerQuestion: question };
+          return { kind: "busy" };
         }
       }
-      ownerQuestionFirstSeen.delete(input.threadId);
       const receipt = yield* store
         .getPromptTurn({ threadId: input.threadId, messageId: input.messageId })
         .pipe(Effect.result);
@@ -1929,7 +1823,7 @@ export const make = Effect.gen(function* () {
         (turn.turnId !== null && latest.requestedAt < turn.requestedAt) ||
         (chat.pendingWork ?? null) !== null ||
         shellHasLiveBackgroundTasks(chat, now) ||
-        (chat.hasPendingUserInput && !ownerQuestionAnsweredInChat) ||
+        (chat.hasPendingUserInput && !answeredInChat) ||
         chat.hasPendingApprovals ||
         (yield* providerHasLiveBackgroundTasks(input.threadId));
       if (waiting) {
@@ -3550,13 +3444,6 @@ export const make = Effect.gen(function* () {
       });
       switch (observed.kind) {
         case "busy":
-          if (observed.ownerQuestion) {
-            yield* needsYou(
-              item,
-              "owner-question",
-              vibeOwnerQuestionMessage(advisorThreadId, observed.ownerQuestion),
-            );
-          }
           return;
         case "missing-thread": {
           const advisorState = yield* getThreadState(advisorThreadId);
@@ -4144,13 +4031,6 @@ export const make = Effect.gen(function* () {
               item,
               "dispatch-failed",
               "Sign in to the selected provider account. The existing builder prompt is waiting for authentication.",
-              { builderAttempt: true },
-            );
-          } else if (observed.ownerQuestion) {
-            yield* needsYou(
-              item,
-              "owner-question",
-              vibeOwnerQuestionMessage(item.workerThreadId, observed.ownerQuestion),
               { builderAttempt: true },
             );
           }
@@ -5500,8 +5380,6 @@ export const make = Effect.gen(function* () {
               null,
               "The reviewer is waiting for authentication. Sign in to the selected provider account.",
             );
-          else if (observed.ownerQuestion)
-            yield* pauseReviewForQuestion(item, review, observed.ownerQuestion);
           return;
         case "missing-thread": {
           const reviewerState = yield* getThreadState(review.reviewerThreadId);
@@ -7523,6 +7401,74 @@ export const make = Effect.gen(function* () {
     !vibeItemHasBlockedCheckoutCommit(item);
 
   /**
+   * Moves an item that a role's question parked under Needs you (before
+   * questions stayed in their lane) back to work: its parked review reopens,
+   * or it returns to working with its prompt and dispatch time intact, so a
+   * hand-in made before the question still counts. A review that cannot
+   * reopen becomes an ordinary unsubmitted review the owner can retry, so no
+   * row is left in Needs you as an unanswerable question. It skips the
+   * activation gate on purpose: the asking chat is still live, so a board can
+   * run over its limit once, right after upgrading, until those turns end.
+   */
+  const returnOwnerQuestionToLane = Effect.fn("VibeScheduler.returnOwnerQuestionToLane")(function* (
+    item: VibeItemRecord,
+  ) {
+    const moved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (current?.status !== "needs-you" || current.attention?.kind !== "owner-question")
+              return null;
+            const now = yield* nowIso;
+            if (current.activeReviewId === null) {
+              const next: VibeItemRecord = {
+                ...current,
+                status: "working",
+                attention: null,
+                updatedAt: now,
+              };
+              yield* store.saveItem(next);
+              return { item: next, threads: [current.workerThreadId, current.advisorThreadId] };
+            }
+            const review = Option.getOrNull(
+              yield* store.getReview(VibeReviewId.make(current.activeReviewId)),
+            );
+            const reopened =
+              review === null
+                ? null
+                : yield* reopenOwnerQuestionReview(store, current, review, now);
+            if (reopened !== null) {
+              return { item: reopened.item, threads: [reopened.review.reviewerThreadId] };
+            }
+            const next: VibeItemRecord = {
+              ...current,
+              attention: {
+                kind: "review-not-submitted",
+                message:
+                  "The Reviewer's question from an earlier version could not be resumed. Retry to start a fresh review.",
+                at: now,
+              },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return { item: next, threads: [] };
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("moving a question back to its lane")));
+    if (moved === null) return;
+    for (const threadId of moved.threads) if (threadId) settleSeen.delete(threadId);
+    yield* boards.changed(item.projectId);
+    yield* note(
+      moved.item,
+      moved.item.status === "needs-you"
+        ? "Needs you: the Reviewer's earlier question could not be resumed."
+        : "Back in its lane. An open question shows as a Question tag on the board.",
+    );
+  });
+
+  /**
    * Automatically clears "Needs you" when the user manually resumes an item's
    * chat or switches the board's model/account for a usage-limited/errored item.
    */
@@ -7545,18 +7491,23 @@ export const make = Effect.gen(function* () {
           .decideReviewerEdit({ itemId: item.itemId, pauseId: pause.id, decision: "cancel" })
           .pipe(Effect.ignoreCause({ log: true }));
       }
+      // Legacy rows: a role's question used to park its item here. The asking
+      // chat is still live, so it goes straight back to its lane whatever the
+      // gate says; an open question shows there as the Question tag.
+      for (const item of items) {
+        if (item.attention?.kind === "owner-question") yield* returnOwnerQuestionToLane(item);
+      }
       const gate = yield* boards.activationGate(board.projectId);
       if (gate.pendingInterrupts) continue;
       const waiting = items.filter(
         (item) =>
           canReconcileNeedsYou(item) &&
-          (!item.deployRecovery?.manual || item.attention?.kind === "owner-question") &&
+          item.attention?.kind !== "owner-question" &&
+          !item.deployRecovery?.manual &&
           // A vetoed hold is parked until the owner escalates or reinstates it.
           !vibeItemHoldVetoed(item) &&
-          // Answered owner questions already have a live Builder session running, and
-          // ordinary low-disk cards can return to the queue behind an exclusive blocker.
+          // Ordinary low-disk cards can return to the queue behind an exclusive blocker.
           (vibeCanActivate(gate, item.itemId) ||
-            item.attention?.kind === "owner-question" ||
             (item.attention?.kind === "low-disk" && !item.mergePriority && !item.deployRecovery)),
       );
       if (waiting.length === 0) continue;
@@ -7653,83 +7604,6 @@ export const make = Effect.gen(function* () {
         }
         if (item.workerThreadId === null) continue;
         const builderDispatch = item.attention?.kind === "dispatch-failed";
-        const ownerQuestion = item.attention?.kind === "owner-question";
-        const ownerQuestionIsClosed = (
-          askingThreadId: ThreadId,
-          askingShell: Option.Option<OrchestrationThreadShell>,
-        ) =>
-          Effect.gen(function* () {
-            if (Option.isNone(askingShell) || !askingShell.value.hasPendingUserInput) {
-              return true;
-            }
-            const open = yield* store
-              .listOpenUserInputRequests(askingThreadId)
-              .pipe(Effect.orElseSucceed(() => null));
-            if (open === null) return false;
-            if (open.length === 0) return true;
-            return yield* resolveAnsweredOwnerQuestions(askingThreadId, open, askingShell.value);
-          });
-
-        if (ownerQuestion && item.activeReviewId !== null) {
-          const reviewId = VibeReviewId.make(item.activeReviewId);
-          const parked = yield* store.getReview(reviewId).pipe(Effect.result);
-          if (parked._tag === "Failure" || Option.isNone(parked.success)) continue;
-          const reviewerThreadId = parked.success.value.reviewerThreadId;
-          const asking = yield* projections
-            .getThreadShellById(reviewerThreadId)
-            .pipe(Effect.result);
-          if (asking._tag === "Failure") continue;
-          if (!(yield* ownerQuestionIsClosed(reviewerThreadId, asking.success))) continue;
-          const reopened = yield* boards
-            .withLock(
-              store.withTransaction(
-                Effect.gen(function* () {
-                  const current = Option.getOrNull(yield* store.getItem(item.itemId));
-                  const review = Option.getOrNull(yield* store.getReview(reviewId));
-                  if (current === null || review === null) return null;
-                  if (current.attention?.at !== item.attention?.at) return null;
-                  return yield* reopenOwnerQuestionReview(store, current, review, yield* nowIso);
-                }),
-              ),
-            )
-            .pipe(Effect.mapError(storeFailure("reopening the review")));
-          if (reopened !== null) {
-            settleSeen.delete(reviewerThreadId);
-            yield* boards.changed(item.projectId);
-            yield* note(reopened.item, "The question is closed. The review continues.");
-          }
-          continue;
-        }
-        if (ownerQuestion) {
-          // The chat that asked: the Advisor while it consults, else the Builder.
-          const askingThreadId = item.advisorThreadId ?? item.workerThreadId;
-          const asking = yield* projections.getThreadShellById(askingThreadId).pipe(Effect.result);
-          // A failed read proves nothing; wait for the next poll.
-          if (asking._tag === "Failure") continue;
-          // Answered (via card, direct chat reply, or Steer), settled without
-          // an answer (stale after a restart), or the chat is gone: back to
-          // work either way, where the normal checks take over.
-          if (yield* ownerQuestionIsClosed(askingThreadId, asking.success)) {
-            const saved = yield* patchItem(item, (latest, now) =>
-              canReconcileNeedsYou(latest) &&
-              latest.attention?.kind === "owner-question" &&
-              latest.attention.at === item.attention?.at &&
-              latest.workerThreadId === item.workerThreadId &&
-              latest.advisorThreadId === item.advisorThreadId &&
-              latest.promptMessageId === item.promptMessageId
-                ? // The prompt's dispatch time stays: a hand-in made before the
-                  // question must still count once the turn settles.
-                  { ...latest, status: "working", attention: null, updatedAt: now }
-                : null,
-            );
-            if (saved !== null) {
-              settleSeen.delete(item.workerThreadId);
-              settleSeen.delete(askingThreadId);
-              yield* note(saved, "The question is closed. Back to work.");
-            }
-          }
-          continue;
-        }
         const shell = yield* getShell(item.workerThreadId);
         if (Option.isNone(shell)) continue;
 
@@ -9176,6 +9050,113 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  const ROLE_NAMES = { builder: "Builder", reviewer: "Reviewer", advisor: "Advisor" } as const;
+  /** One automatic answer's note id, stable so a repeated event cannot record it twice. */
+  const autoAnswerNoteId = (threadId: string, requestId: string) =>
+    VibeNoteId.make(
+      `auto-answer:${NodeCrypto.createHash("sha256")
+        .update(`${threadId}\n${requestId}`)
+        .digest("hex")
+        .slice(0, 40)}`,
+    );
+
+  /**
+   * Whether each role chat last showed a waiting card, so turn and session
+   * events push its board only when that changed. Bounded; an unknown chat
+   * just pushes once.
+   */
+  const questionShownByThread = new Map<string, boolean>();
+  const QUESTION_SHOWN_MAX = 512;
+  /** Chat events after which a card may have closed without a resolve activity. */
+  const QUESTION_STATE_EVENTS: ReadonlySet<OrchestrationEvent["type"]> = new Set([
+    "thread.session-set",
+    "thread.turn-start-requested",
+    "thread.turn-diff-completed",
+    "thread.user-input-response-requested",
+    "thread.archived",
+    "thread.deleted",
+  ]);
+
+  /**
+   * Keeps an item's Question tag in step with its role chats: a card opened,
+   * closed, or answered by Agent mode pushes the item's board, and so does a
+   * card that closed with no answer (a newer turn superseded it, or its chat
+   * stopped). An automatic answer is also recorded on the item (question,
+   * answer, "answered automatically") so the owner can check it and Steer.
+   */
+  const onRoleQuestionEvent = (event: OrchestrationEvent) =>
+    Effect.gen(function* () {
+      const threadId: unknown = (event.payload as { readonly threadId?: unknown }).threadId;
+      if (typeof threadId !== "string") return;
+      const role = vibeQuestionRole(threadId);
+      const rawItemId = role === null ? "" : itemIdOfVibeThread(threadId);
+      if (role === null || !rawItemId) return;
+      const activity = event.type === "thread.activity-appended" ? event.payload.activity : null;
+      const questionActivity =
+        activity?.kind === "user-input.requested" ||
+        activity?.kind === "user-input.resolved" ||
+        activity?.kind === "user-input.auto-answered";
+      if (!questionActivity) {
+        if (!QUESTION_STATE_EVENTS.has(event.type)) return;
+        const shell = yield* projections
+          .getThreadShellById(ThreadId.make(threadId))
+          .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+        const shown = Option.isSome(shell) && shell.value.hasPendingUserInput;
+        if (questionShownByThread.get(threadId) === shown) return;
+        questionShownByThread.delete(threadId);
+        questionShownByThread.set(threadId, shown);
+        for (const stale of questionShownByThread.keys()) {
+          if (questionShownByThread.size <= QUESTION_SHOWN_MAX) break;
+          questionShownByThread.delete(stale);
+        }
+      }
+      const item = Option.getOrNull(yield* store.getItem(VibeItemId.make(rawItemId)));
+      if (item === null) return;
+      if (activity?.kind === "user-input.auto-answered") {
+        const payload = activity.payload as {
+          readonly requestId?: unknown;
+          readonly detail?: unknown;
+          readonly question?: unknown;
+        } | null;
+        const requestId = typeof payload?.requestId === "string" ? payload.requestId : "";
+        const answer = typeof payload?.detail === "string" ? payload.detail.trim() : "";
+        const question = typeof payload?.question === "string" ? payload.question.trim() : "";
+        if (requestId && answer) {
+          const name = ROLE_NAMES[role];
+          yield* boards.addNote({
+            item,
+            kind: "system",
+            noteId: autoAnswerNoteId(threadId, requestId),
+            text: [
+              `Answered automatically for you. The ${name} asked: ${question ? `"${clip(question, 1_500)}"` : "a question"}`,
+              `Answer: ${clip(answer, 1_500)}`,
+              `Steer the ${name} if this was wrong.`,
+            ].join("\n"),
+          });
+        }
+      }
+      yield* boards.changed(item.projectId);
+    }).pipe(Effect.ignoreCause({ log: true }));
+
+  /** The Question tag says whether Agent mode will answer, so boards follow the switch. */
+  const followAgentModeAnswers = Option.isSome(serverSettings)
+    ? Effect.gen(function* () {
+        // Seeded first: the change stream does not replay the current value.
+        let answering = yield* agentModeAnswersFrom(serverSettings.value);
+        yield* serverSettings.value.streamChanges.pipe(
+          Stream.runForEach((settings) =>
+            Effect.gen(function* () {
+              const was = answering;
+              answering = settings.agentModeAnswers;
+              if (was === answering) return;
+              const all = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
+              for (const board of all) yield* boards.changed(board.projectId);
+            }),
+          ),
+        );
+      }).pipe(Effect.ignoreCause({ log: true }))
+    : Effect.void;
+
   const start: VibeSchedulerShape["start"] = () =>
     Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
@@ -9242,11 +9223,14 @@ export const make = Effect.gen(function* () {
       yield* Effect.forkScoped(
         Stream.suspend(() => rawEngine.streamDomainEvents).pipe(
           Stream.runForEach((event) =>
-            shouldWakeVibeSchedulerForEvent(event) ? boards.wake : Effect.void,
+            onRoleQuestionEvent(event).pipe(
+              Effect.andThen(shouldWakeVibeSchedulerForEvent(event) ? boards.wake : Effect.void),
+            ),
           ),
           Effect.catchCause(() => Effect.void),
         ),
       );
+      yield* Effect.forkScoped(followAgentModeAnswers);
       yield* Effect.forkScoped(
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );

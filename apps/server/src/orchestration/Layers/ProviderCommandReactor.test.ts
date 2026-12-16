@@ -17831,7 +17831,12 @@ describe("ProviderCommandReactor", () => {
       thread?.activities.find((activity) => activity.kind === "user-input.auto-answered"),
     ).toMatchObject({
       summary: "Answered by Agent mode",
-      payload: { requestId: "user-input-request-no-session", detail: "60 per month" },
+      payload: {
+        requestId: "user-input-request-no-session",
+        detail: "60 per month",
+        // The record carries the question it answered (Vibe notes both on the item).
+        question: "What monthly budget should I assume?",
+      },
     });
     expect(
       thread?.activities.some(
@@ -17916,6 +17921,74 @@ describe("ProviderCommandReactor", () => {
     ).toBe(false);
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
     expect(harness.stopSession).not.toHaveBeenCalled();
+  });
+
+  it("records no automatic answer when the owner's answer landed first", async () => {
+    // The double-answer race between the board (or chat) and Agent mode's
+    // countdown: whichever lands second is ignored and leaves no record.
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-requested-race"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-requested-race"),
+        tone: "info",
+        kind: "user-input.requested",
+        summary: "Agent asked a question",
+        payload: {
+          requestId: "user-input-request-race",
+          questions: [
+            {
+              id: "helper",
+              header: "Helper",
+              question: "Use the existing fixture builder?",
+              options: [{ label: "Yes (Recommended)", description: "Reuse it" }],
+            },
+          ],
+        },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-resolved-race"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-resolved-race"),
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input resolved",
+        payload: { requestId: "user-input-request-race", answers: { helper: "No" } },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("server:agent-mode-answer:user-input-request-race"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("user-input-request-race"),
+      answers: { helper: "Yes (Recommended)" },
+      createdAt: now,
+    });
+    await harness.drain();
+
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === ThreadId.make("thread-1"));
+    expect(
+      thread?.activities.some((activity) => activity.kind === "user-input.auto-answered"),
+    ).toBe(false);
+    expect(
+      thread?.messages.some(
+        (message) => message.id === "user-input-response:user-input-request-race",
+      ),
+    ).toBe(false);
+    expect(harness.respondToUserInput).not.toHaveBeenCalled();
   });
 
   effectIt.effect("treats a late duplicate approval response as a quiet no-op", () =>

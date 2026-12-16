@@ -1,9 +1,9 @@
 /**
- * A review whose Reviewer asked the owner a question is parked: the review is
- * `paused` and the item waits under Needs you (`owner-question`), freeing its
- * slot. The scheduler reopens it once the question closes. The Reviewer can
- * act a moment before that poll, so its tools treat a parked review as open,
- * and a submission reopens it first.
+ * Legacy: before questions stayed in their lane, a review whose Reviewer asked
+ * the owner a question was parked: the review `paused` and the item waited
+ * under Needs you (`owner-question`). The scheduler now reopens such rows on
+ * its next pass. Until then the Reviewer can still act, so its tools treat a
+ * parked review as open, and a submission reopens it first.
  */
 import * as Effect from "effect/Effect";
 

@@ -203,8 +203,9 @@ it; switching the chat out of Agent mode or turning off **Settings › Agent mod
 cancels it and the question just waits. The server keeps the countdown, so it works with the chat
 closed; after a restart, open questions get a fresh 30 seconds. A question that will be answered
 this way still notifies you, since the countdown is your chance to answer, but never calls you; see [Messages between chats](./cross-thread-messages.md#approvals). Sign-in requests
-still wait for you, and so do questions and action requests from a Vibe Builder, Reviewer or
-Advisor, unless the chat runs in Full access (see
+still wait for you, and so do action requests from a Vibe Builder, Reviewer or Advisor, unless the
+chat runs in Full access. Their questions are answered this way only inside Vibe's safety boundary;
+the rest wait for you on the board (see
 [Vibe: When an agent asks you](./vibe.md#when-an-agent-asks-you)). Other interaction modes keep the explicit approval step. Sending the request pauses the agent until you answer; a second
 identical request reuses the same card instead of stacking another. Once you approve a proposal,
 the agent asking for the same proposal again during the same work goes ahead without another card;

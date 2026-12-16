@@ -24,17 +24,15 @@ import * as Stream from "effect/Stream";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { agentModeAnswersEnabled, isVibeOwnerQuestionThread } from "./agentModeSettings.ts";
-import { AGENT_MODE_ANSWER_DELAY_MS, makeAutoAnswerSchedule } from "./autoAnswerSchedule.ts";
+import { vibeQuestionDecision, vibeQuestionRole } from "../vibe/questionPolicy.ts";
+import { agentModeAnswersEnabled } from "./agentModeSettings.ts";
+import {
+  AGENT_MODE_ANSWER_DELAY_MS,
+  AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS,
+  makeAutoAnswerSchedule,
+} from "./autoAnswerSchedule.ts";
 import { loadOpenUserInputRequests, type OpenUserInputRequest } from "./openUserInputRequests.ts";
 
-/**
- * A question this much older than its event's arrival is replayed history,
- * not one just raised: it is remembered as open (so switching modes still
- * counts it down) but no countdown starts from the live stream. Questions
- * genuinely open at startup are found by the startup scan instead.
- */
-const LIVE_REQUEST_MAX_AGE_MS = 10 * 60_000;
 const MAX_OPEN_REQUESTS = 512;
 
 export interface AgentModeAnswer {
@@ -44,12 +42,29 @@ export interface AgentModeAnswer {
   readonly createdAt: string;
 }
 
+/**
+ * What Agent mode answers to a question in this chat, or null when only the
+ * person can. A Vibe Builder, Reviewer or Advisor question is answered only
+ * inside the Vibe safety boundary ({@link vibeQuestionDecision}); everything
+ * else waits for the owner on the board.
+ */
+export function agentModeAnswerForThreadRequest(
+  threadId: string,
+  payload: unknown,
+): Pick<AgentModeAnswer, "requestId" | "answers"> | null {
+  if (vibeQuestionRole(threadId) === null) return agentModeAnswersForRequest(payload);
+  const decision = vibeQuestionDecision(payload);
+  return decision.kind === "answer"
+    ? { requestId: decision.requestId, answers: decision.answers }
+    : null;
+}
+
 /** The question in an event that Agent mode can answer for the person, if any. */
 export function agentModeAnswerForEvent(event: OrchestrationEvent): AgentModeAnswer | null {
   if (event.type !== "thread.activity-appended") return null;
   const { threadId, activity } = event.payload;
   if (activity.kind !== "user-input.requested") return null;
-  const answer = agentModeAnswersForRequest(activity.payload);
+  const answer = agentModeAnswerForThreadRequest(threadId, activity.payload);
   return answer === null ? null : { threadId, ...answer, createdAt: activity.createdAt };
 }
 
@@ -63,7 +78,6 @@ export const agentModeAnswersEvent = Effect.fn("AgentMode.answersEvent")(functio
 ) {
   const answer = agentModeAnswerForEvent(event);
   if (answer === null) return false;
-  if (isVibeOwnerQuestionThread(answer.threadId)) return false;
   if (!(yield* agentModeAnswersEnabled)) return false;
   const projections = yield* ProjectionSnapshotQuery;
   const thread = yield* projections
@@ -167,19 +181,13 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
       });
 
       const isAgentModeChat = (threadId: ThreadId) =>
-        isVibeOwnerQuestionThread(threadId)
-          ? Effect.succeed(false)
-          : projections.getThreadShellById(threadId).pipe(
-              Effect.map(
-                (thread) => Option.isSome(thread) && thread.value.interactionMode === "agent",
-              ),
-              Effect.orElseSucceed(() => false),
-            );
+        projections.getThreadShellById(threadId).pipe(
+          Effect.map((thread) => Option.isSome(thread) && thread.value.interactionMode === "agent"),
+          Effect.orElseSucceed(() => false),
+        );
 
       const respond = (answer: AgentModeAnswer) =>
         Effect.gen(function* () {
-          // Every path ends here, so no route answers a Vibe owner question.
-          if (isVibeOwnerQuestionThread(answer.threadId)) return;
           const createdAt = DateTime.formatIso(yield* DateTime.now);
           yield* engine.dispatch({
             type: "thread.user-input.respond",
@@ -203,7 +211,6 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
       /** Starts a countdown from now, or answers an approval card at once. */
       const start = (answer: AgentModeAnswer) =>
         Effect.gen(function* () {
-          if (isVibeOwnerQuestionThread(answer.threadId)) return;
           if (answersAtOnce(answer)) return yield* respond(answer);
           if (schedule.has(answer.requestId)) return;
           schedule.schedule(answer, (yield* Clock.currentTimeMillis) + AGENT_MODE_ANSWER_DELAY_MS);
@@ -274,7 +281,7 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
               if (answer === null) return;
               open.remember(answer);
               const now = yield* Clock.currentTimeMillis;
-              if (now - Date.parse(answer.createdAt) > LIVE_REQUEST_MAX_AGE_MS) return;
+              if (now - Date.parse(answer.createdAt) > AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS) return;
               if (!(yield* agentModeAnswersEnabled)) return;
               if (yield* isAgentModeChat(answer.threadId)) yield* start(answer);
             },
@@ -321,7 +328,7 @@ export const makeAgentModeAutoAnswersLayer = <E, R>(
         ),
       );
       for (const request of waiting) {
-        const answer = agentModeAnswersForRequest(request.payload);
+        const answer = agentModeAnswerForThreadRequest(request.threadId, request.payload);
         if (answer === null) continue;
         open.remember({
           threadId: request.threadId as ThreadId,

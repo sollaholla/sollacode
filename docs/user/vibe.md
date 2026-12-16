@@ -48,9 +48,25 @@ This guides the agent’s decisions. It grants no access and leaves approval pro
 
 ## When an agent asks you
 
-Builder, Reviewer and Advisor chats run in Agent mode, but **Agent mode answers for you** never answers their questions or approves their action requests. (A chat in Full access still approves its own action requests, as it does everywhere.) Those decisions are yours (accept, pause, grant access), so the card waits for you. A Builder waiting on you does not hand in: no review round starts while its question is open.
+When a Builder, Reviewer or Advisor asks you something, the item stays in its lane (**In progress** or **In review**). It keeps its slot, never moves to **Needs you**, and is never treated as stalled or retried while it waits. Only the turn that asked waits on the card. A Builder waiting on you does not hand in: no review round starts while its question is open.
 
-If a Builder's, Reviewer's or Advisor's question is still open after two minutes, the item moves to **Needs you** with the question shown on the card, and its slot goes to the next queued item. Answer the question via its card, by replying directly in that chat, or with **Steer** on the card, and the item goes back to where it left off: a Builder or Advisor keeps working, and a review continues in the same round. A hand-in made before the question still counts. If the question closes without an answer (after a restart, say), the item also goes back, and the usual checks pick up from there. While the item waits there is no setting to keep its slot.
+### Answered automatically
+
+With **Agent mode answers for you** on (Settings › General › Threads), Agent mode can answer a role's question the way it answers any Agent-mode chat: after its 30-second countdown it picks the option the agent marked **(Recommended)**. Agent mode can't read the brief itself, so for Vibe roles it answers only when all of these hold:
+
+- the role marked every question **(In brief)**, saying the brief and acceptance criteria already settle it. A product or scope choice the brief leaves open is never guessed;
+- every question has a recommended option;
+- nothing in the card, including its options, names a place or a sensitive change. That means a folder, directory, cache, scratch area, drive, path, machine, server or any absolute path, or something "instead of" the checkout. It also means deleting, clearing, replacing, resetting or overwriting, live userdata, databases or production, and pushing, publishing, deploying, merging, spending, sending messages, or accounts. Keys, vaults, tokens, secrets, passwords or sign-ins count too (sign-ins keep their own cards), and so do your own decisions: `[owner]` or other acceptance criteria, scope, waivers, deferring, approving, or reversing something you decided.
+
+A marked card that names any of these still waits for you: the marker is only the agent's own claim. Action-approval cards from Vibe roles are never approved for you either. Every automatic answer is written to the item's activity as "Answered automatically" with the question and the answer, and shows in the role's chat like any answer. If it was wrong, **Steer** the role. Turn the setting off and every question waits for you on the board.
+
+### The Question tag
+
+A question that waits for you shows a **Question** tag on the item's card. The board header shows a **Questions** count; select it to see only items with an open question, and again to show everything (on the phone layout it is in the board menu). A question Agent mode is about to answer shows a muted tag.
+
+Open the item to read the question in full: who asked, each question, its choices and why it waits for you. Pick a choice or type your own answer and choose **Answer**. This answers the same card in the role's chat, so answering in either place clears both, and an answer that lands second is ignored. Pointing at or typing in the card holds Agent mode's countdown. Sign-in cards, and cards too large for the board, are answered in the chat. Replying directly in the chat, or with **Steer**, also counts as the answer. Steer goes to the Reviewer or Advisor that asked, so it never abandons a review. If the question closes another way (cancelled, or its turn ends), the tag goes away.
+
+Items that an earlier version parked under **Needs you** with a question move back to their lane on their own, with the tag if the question is still open.
 
 ## Quick Start, Stop & Reordering
 

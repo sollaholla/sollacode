@@ -2914,9 +2914,10 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
               },
             )
         ).pipe(Effect.mapError(mapStoreError("VibeStore.deleteItems"))),
+      // A note written twice under one stable id (an automatic answer's record) is kept once.
       insertNote: (note: VibeNote, options) =>
         sql`
-        INSERT INTO vibe_item_notes (note_id, item_id, kind, text, created_at,detail_only)
+        INSERT OR IGNORE INTO vibe_item_notes (note_id, item_id, kind, text, created_at,detail_only)
         VALUES (${note.noteId}, ${note.itemId}, ${note.kind}, ${note.text}, ${note.createdAt},${options?.detailOnly ? 1 : 0})
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertNote"))),
       pruneNotes: (itemId, keep) =>

@@ -148,6 +148,7 @@ import {
   VibeItemSteerTrigger,
   type VibeItemSteerOutcome,
 } from "./VibeItemSteerControl";
+import { VibeItemQuestionsSection } from "./VibeItemQuestions";
 import { VibeOwnerAttestation } from "./VibeOwnerAttestation";
 import { VibeScheduleEditor } from "./VibeScheduleEditor";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -2200,6 +2201,7 @@ export function VibeItemDetailPanel({
               ? "Stopping the release turn before freeing the slot."
               : decisionStatus}
           </p>
+          <VibeItemQuestionsSection environmentId={environmentId} item={item} />
           {item.attention ? (
             <div
               className={cn(

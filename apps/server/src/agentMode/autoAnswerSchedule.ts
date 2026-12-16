@@ -15,6 +15,13 @@ import * as DateTime from "effect/DateTime";
 
 /** How long Agent mode waits before answering a question for the person. */
 export const AGENT_MODE_ANSWER_DELAY_MS = 30_000;
+/**
+ * A question this much older than its event's arrival is replayed history,
+ * not one just raised: it is remembered as open (so switching modes still
+ * counts it down) but no countdown starts from the live stream. Questions
+ * genuinely open at startup are found by the startup scan instead.
+ */
+export const AGENT_MODE_LIVE_REQUEST_MAX_AGE_MS = 10 * 60_000;
 /** A hold lapses this long after its last heartbeat (clients repeat every 3 s). */
 export const HOLD_TTL_MS = 8_000;
 /** The least time left when a held countdown resumes. */
