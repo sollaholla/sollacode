@@ -358,6 +358,8 @@ background concurrency limits. Sends within the same thread remain serialized.
 Automatic continuations, scheduled agent tasks, and recovery work keep their limits;
 provider-side rate limits and connection failures can still delay a response.
 
+When **Shared Backend** Chat Mode is enabled in **Settings → Chat Mode**, the model selector displays the provider's shared model and compact pool status (`Shared · active/max` or `Dedicated` for non-supporting providers), pool-scoped model or effort changes confirm before updating all chats on that provider, and threads waiting for a concurrency slot show their live queue position (`Queued #N of M on Shared Backend`) with a responsive Stop/Cancel action. See [Shared Backend Chat Mode](./shared-backend-mode.md).
+
 Claude API timeout diagnostics are failures, not completed assistant replies. Temporary upstream
 failures remain under automatic retry supervision, including failures that occur before streaming
 begins or after work is already underway. Recovery retains the original user message as its source;

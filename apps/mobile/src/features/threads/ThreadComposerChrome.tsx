@@ -16,11 +16,14 @@ import {
   ComposerToolbarRow,
   ComposerToolbarScroller,
   ComposerToolbarTrigger,
+  type ComposerToolbarBadge,
 } from "../../components/ComposerToolbarTrigger";
 import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { cn } from "../../lib/cn";
 import type { DraftComposerImageAttachment } from "../../lib/composerImages";
 import type { RemoteClientConnectionState } from "../../lib/connection";
+import type { SharedBackendQueueBannerState } from "./sharedBackendComposer";
 
 /**
  * The pill / card container — renders as LiquidGlassView on supported
@@ -170,6 +173,57 @@ export const ComposerConnectionStatusPill = memo(function ComposerConnectionStat
   );
 });
 
+export const SHARED_BACKEND_QUEUE_BANNER_HEIGHT = 40;
+
+export const SharedBackendQueueBanner = memo(function SharedBackendQueueBanner(props: {
+  readonly banner: SharedBackendQueueBannerState;
+  readonly onCancel: () => void;
+}) {
+  const isWarning = props.banner.tone === "warning";
+
+  return (
+    <Animated.View
+      className="mb-2 items-center"
+      entering={FadeInDown.duration(160)}
+      exiting={FadeOutDown.duration(120)}
+    >
+      <View
+        accessibilityLiveRegion="polite"
+        className={cn(
+          "max-w-full flex-row items-center gap-2 rounded-full border py-1 pl-3 pr-1.5 shadow-sm",
+          isWarning
+            ? "border-amber-500/35 bg-amber-500/12 dark:bg-amber-500/18"
+            : "border-border bg-card",
+        )}
+      >
+        <View
+          className={cn("h-2 w-2 shrink-0 rounded-full", isWarning ? "bg-amber-500" : "bg-primary")}
+        />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 shrink text-xs font-t3-semibold",
+            isWarning ? "text-amber-900 dark:text-amber-200" : "text-foreground",
+          )}
+        >
+          {props.banner.label}
+        </Text>
+        {props.banner.showCancel ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Cancel, ${props.banner.label}`}
+            hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+            onPress={props.onCancel}
+            className="rounded-full border border-border bg-card px-2.5 py-1 active:opacity-70"
+          >
+            <Text className="text-xs font-t3-semibold text-foreground">Cancel</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </Animated.View>
+  );
+});
+
 export function ThreadComposerCollapsedAttachments(props: {
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly onPressImage: (uri: string) => void;
@@ -260,6 +314,7 @@ export function ThreadComposerExpandedToolbar(props: {
   readonly onModelMenuAction: (event: string) => void;
   readonly currentModelProviderDriver: ComponentProps<typeof ProviderIcon>["provider"];
   readonly currentModelLabel: string;
+  readonly modelPillBadge?: ComposerToolbarBadge | null;
   readonly optionsMenuActions: MenuAction[];
   readonly onOptionsMenuAction: (event: string) => void;
   readonly configurationLabel: string;
@@ -308,7 +363,12 @@ export function ThreadComposerExpandedToolbar(props: {
             onPressAction={({ nativeEvent }) => props.onModelMenuAction(nativeEvent.event)}
           >
             <ComposerToolbarTrigger
-              accessibilityLabel="Model"
+              accessibilityLabel={
+                props.modelPillBadge
+                  ? `${props.currentModelLabel}, ${props.modelPillBadge.text}`
+                  : "Model"
+              }
+              badge={props.modelPillBadge}
               iconNode={<ProviderIcon provider={props.currentModelProviderDriver} size={16} />}
               label={props.currentModelLabel}
             />

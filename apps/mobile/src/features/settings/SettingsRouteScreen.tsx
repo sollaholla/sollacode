@@ -19,7 +19,7 @@ import { WorkspaceSidebarToolbar } from "../layout/workspace-sidebar-toolbar";
 import { useThemeColor } from "../../lib/useThemeColor";
 import { getUpdateSettingsRowPresentation } from "../updates/appUpdateModel";
 import { useAppUpdate } from "../updates/AppUpdateProvider";
-import { settingsBlockMatches } from "./settingsBlockMatches";
+import { CHAT_MODE_SETTINGS_SEARCH_TERMS, settingsBlockMatches } from "./settingsBlockMatches";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { useThreadListV2Enabled } from "../threads/use-thread-list-v2-enabled";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -30,6 +30,7 @@ import { grantMobileAccountsAccess, promptMobileAccountsConfirmation } from "./a
 import { AgentModeAutoShipRow } from "./AgentModeAutoShipRow";
 import { PasskeyApprovalRow, RemoteElevationApprovalRow } from "./HostApprovalSettingsRows";
 import { IdleCompactionRow } from "./IdleCompactionRow";
+import { SharedBackendSettingsSection } from "./SharedBackendSettingsSection";
 import { SollaSkillsRow } from "./SollaSkillsRow";
 import {
   AskProjectChatsToCleanUp,
@@ -128,6 +129,19 @@ function LocalSettingsRouteScreen() {
         <SettingsSection title="Agents">
           <SettingsRow icon="person.2" label="Agents" fullScreenTarget="Agents" />
         </SettingsSection>
+      ),
+    },
+    {
+      id: "chat-mode",
+      category: "AI",
+      terms: CHAT_MODE_SETTINGS_SEARCH_TERMS,
+      content: (
+        <SharedBackendSettingsSection
+          configs={configs}
+          labelFor={(environmentId) =>
+            savedConnectionsById[environmentId]?.environmentLabel ?? "Connected computer"
+          }
+        />
       ),
     },
     {

@@ -1,6 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import {
+  coerceSelectionForChatMode,
+  selectModelWithHighEffort,
+} from "@t3tools/client-runtime/state/model-selection";
+import {
+  isProviderSharedBackendSupported,
+  isSharedBackendChatMode,
+  selectInstanceSharedBackendSummary,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   applyThreadAssignments,
   assignableProvider,
@@ -36,6 +44,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { defaultBulkResumeStore } from "../../state/composer/bulkResumeState";
 import { useServerConfigs, useThreadShells } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
+import { sharedBackendEnvironment } from "../../state/sharedBackend";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
@@ -184,6 +193,11 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
     [assignable, selected],
   );
   const providers = useMemo(() => config?.providers ?? [], [config?.providers]);
+  const settings = config?.settings;
+  const sharedBackendMode = isSharedBackendChatMode(settings);
+  const sharedBackendSnapshot = useAtomValue(
+    sharedBackendEnvironment.statusValueAtom(activeEnvironmentId),
+  );
   const enabled = useMemo(() => providers.filter(assignableProvider), [providers]);
   const drivers = useMemo(
     () => [...new Set(enabled.map((provider) => provider.driver))],
@@ -340,21 +354,35 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
     byDriver: boolean,
   ) {
     void save(targets, (row) => {
-      if (byDriver && source(row)?.driver === id) return row.modelSelection;
+      if (byDriver && source(row)?.driver === id) {
+        const current = source(row);
+        return current
+          ? assignProvider(row.modelSelection, current, { settings, providers })
+          : row.modelSelection;
+      }
       const target = targetProvider(row, id, byDriver);
-      return target ? assignProvider(row.modelSelection, target) : row.modelSelection;
+      return target
+        ? assignProvider(row.modelSelection, target, { settings, providers })
+        : row.modelSelection;
     });
   }
 
   const bulkPlan = useMemo(
-    () => buildBulkThreadAssignments(selectedRows, providers, available, bulk),
-    [available, bulk, providers, selectedRows],
+    () => buildBulkThreadAssignments(selectedRows, providers, available, bulk, { settings }),
+    [available, bulk, providers, selectedRows, settings],
+  );
+  const driverSupportsSharedBackend = useCallback(
+    (driver: string) =>
+      enabled.some(
+        (provider) => provider.driver === driver && isProviderSharedBackendSupported(provider),
+      ),
+    [enabled],
   );
   const bulkFields: ReadonlyArray<{
     field: BulkAssignmentField;
     label: string;
     keep: string;
-    options: ReadonlyArray<{ id: string; label: string; driver?: string }>;
+    options: ReadonlyArray<{ id: string; label: string; subtitle?: string; driver?: string }>;
   }> = [
     {
       field: "provider",
@@ -363,6 +391,13 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
       options: bulkPlan.providers.map((driver) => ({
         id: driver,
         label: providerName(driver),
+        ...(sharedBackendMode
+          ? {
+              subtitle: driverSupportsSharedBackend(driver)
+                ? "Shared Backend"
+                : "Dedicated session",
+            }
+          : {}),
         driver,
       })),
     },
@@ -376,6 +411,13 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
           account,
           providers.filter((entry) => entry.driver === account.driver),
         )}`,
+        ...(sharedBackendMode
+          ? {
+              subtitle: isProviderSharedBackendSupported(account)
+                ? "Shared Backend"
+                : "Dedicated session",
+            }
+          : {}),
         driver: account.driver,
       })),
     },
@@ -396,7 +438,9 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
           <ControlPill icon="xmark" accessibilityLabel="Close chat assignments" onPress={onClose} />
         </View>
         <Text className="my-2 text-xs text-foreground-muted">
-          Assignments apply to the next turn in each chat.
+          {sharedBackendMode
+            ? "Shared Backend is active. Supporting providers route chats to their shared model (edit in Settings → Chat Mode); other providers use dedicated sessions."
+            : "Assignments apply to the next turn in each chat."}
         </Text>
         {configs.size > 1 ? (
           <MenuField
@@ -447,6 +491,9 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                     actions={[{ id: "", label: keep }, ...options].map((option) => ({
                       id: option.id,
                       title: option.label,
+                      ...("subtitle" in option && option.subtitle
+                        ? { subtitle: option.subtitle }
+                        : {}),
                       state: option.id === value ? "on" : "off",
                     }))}
                     onSelect={(id) => setBulk((draft) => changeBulkAssignment(draft, field, id))}
@@ -510,8 +557,16 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
           }
           ItemSeparatorComponent={<View className="h-px bg-border" />}
           renderItem={({ item: row }) => {
-            const modelSelection = row.modelSelection;
             const provider = source(row);
+            const providerUsesSharedBackend =
+              sharedBackendMode && isProviderSharedBackendSupported(provider);
+            const modelSelection = providerUsesSharedBackend
+              ? coerceSelectionForChatMode(row.modelSelection, { settings, providers })
+              : row.modelSelection;
+            const sharedSummary =
+              sharedBackendMode && provider
+                ? selectInstanceSharedBackendSummary(sharedBackendSnapshot, settings, provider)
+                : null;
             const rowAccounts = providers.filter((account) => account.driver === provider?.driver);
             const models = provider ? available(row, provider).models : [];
             const effort = effortForSelection(modelSelection, provider);
@@ -558,10 +613,25 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                     >
                       {notificationDisplayText(row.title)}
                     </Text>
-                    <Text className="text-xs text-foreground-muted">
-                      {STATUS[resolveThreadListV2Status(row)]} ·{" "}
-                      {expandedTitle === row.id ? "▴" : "▾"}
-                    </Text>
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      <Text className="text-xs text-foreground-muted">
+                        {STATUS[resolveThreadListV2Status(row)]} ·{" "}
+                        {expandedTitle === row.id ? "▴" : "▾"}
+                      </Text>
+                      {sharedSummary ? (
+                        <View
+                          className={`rounded-full px-1.5 py-0.5 ${sharedSummary.supported ? "bg-primary/15" : "bg-subtle-strong"}`}
+                        >
+                          <Text
+                            className={`text-[10px] font-t3-semibold ${sharedSummary.supported ? "text-primary" : "text-foreground-muted"}`}
+                          >
+                            {sharedSummary.supported
+                              ? `Shared · ${sharedSummary.badgeText}`
+                              : "Dedicated"}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </Pressable>
                 </View>
                 <View className="flex-row flex-wrap gap-2 pl-2">
@@ -575,6 +645,13 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                       .map((id) => ({
                         id,
                         title: providerName(id),
+                        ...(sharedBackendMode
+                          ? {
+                              subtitle: driverSupportsSharedBackend(id)
+                                ? "Shared Backend"
+                                : "Dedicated session",
+                            }
+                          : {}),
                         state: provider?.driver === id ? "on" : "off",
                       }))}
                     onSelect={(id) => changeProvider([row], id, true)}
@@ -588,17 +665,29 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                       .map((account) => ({
                         id: account.instanceId,
                         title: accountName(account, rowAccounts),
+                        ...(sharedBackendMode
+                          ? {
+                              subtitle: isProviderSharedBackendSupported(account)
+                                ? "Shared Backend"
+                                : "Dedicated session",
+                            }
+                          : {}),
                         state: account.instanceId === provider?.instanceId ? "on" : "off",
                       }))}
                     onSelect={(id) => changeProvider([row], id, false)}
                   />
                   <MenuField
-                    label="Model"
+                    label={providerUsesSharedBackend ? "Shared model" : "Model"}
                     value={
                       models.find((model) => model.slug === modelSelection.model)?.name ??
                       modelSelection.model
                     }
-                    disabled={saving || !provider || !assignableProvider(provider)}
+                    disabled={
+                      saving ||
+                      !provider ||
+                      !assignableProvider(provider) ||
+                      providerUsesSharedBackend
+                    }
                     actions={models.map((model) => ({
                       id: model.slug,
                       title: model.name,
@@ -612,22 +701,25 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                             modelSelection,
                             { instanceId: modelSelection.instanceId, model: model.slug },
                             model.capabilities,
+                            sharedBackendMode ? { settings, providers } : undefined,
                           ),
                         );
                     }}
                   />
                   {effort ? (
                     <MenuField
-                      label="Effort"
+                      label={providerUsesSharedBackend ? "Shared effort" : "Effort"}
                       value={effortLabel}
-                      disabled={saving}
+                      disabled={saving || providerUsesSharedBackend}
                       actions={effort.options.map((option) => ({
                         id: option.id,
                         title: option.label,
                         state: option.label === effortLabel ? "on" : "off",
                       }))}
                       onSelect={(id) =>
-                        void save([row], () => assignEffort(modelSelection, provider, id))
+                        void save([row], () =>
+                          assignEffort(modelSelection, provider, id, { settings, providers }),
+                        )
                       }
                     />
                   ) : null}

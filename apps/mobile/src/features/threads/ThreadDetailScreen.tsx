@@ -1,6 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused } from "@react-navigation/native";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import type { LegendListRef } from "@legendapp/list/react-native";
+import { selectThreadSharedBackendState } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -11,8 +13,11 @@ import { recordMobileBackgroundInteraction } from "../../connection/background-a
 import { retainMobileBackgroundScope } from "../../connection/background-activity-scopes";
 import { CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { sharedBackendEnvironment } from "../../state/sharedBackend";
 import { SwitchUsageLockedThreadsModal } from "./SwitchUsageLockedThreadsModal";
 import { COMPOSER_COLLAPSED_CHROME, COMPOSER_EXPANDED_CHROME } from "./ThreadComposer";
+import { SHARED_BACKEND_QUEUE_BANNER_HEIGHT } from "./ThreadComposerChrome";
+import { resolveSharedBackendQueueBanner } from "./sharedBackendComposer";
 import { ThreadFeed } from "./ThreadFeed";
 import { ThreadDetailComposerDock } from "./detail/ThreadDetailComposerDock";
 import {
@@ -45,10 +50,23 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
   const selectedThreadKeyRef = useRef(selectedThreadKey);
   const [composerExpanded, setComposerExpanded] = useState(false);
 
+  const sharedBackendSnapshot = useAtomValue(
+    sharedBackendEnvironment.statusValueAtom(props.environmentId),
+  );
+  const threadSharedBackendState = useMemo(
+    () => selectThreadSharedBackendState(sharedBackendSnapshot, props.selectedThread.id),
+    [props.selectedThread.id, sharedBackendSnapshot],
+  );
+  const sharedBackendQueueBannerHeight =
+    resolveSharedBackendQueueBanner(threadSharedBackendState) !== null
+      ? SHARED_BACKEND_QUEUE_BANNER_HEIGHT
+      : 0;
   const composerBottomInset = composerExpanded ? 0 : Math.max(insets.bottom, 12);
   const contentPresentationKind = props.contentPresentation.kind;
   const threadSyncPhase = deriveThreadSyncPhase(props.threadSyncStatus, contentPresentationKind);
-  const composerChrome = composerExpanded ? COMPOSER_EXPANDED_CHROME : COMPOSER_COLLAPSED_CHROME;
+  const composerChrome =
+    (composerExpanded ? COMPOSER_EXPANDED_CHROME : COMPOSER_COLLAPSED_CHROME) +
+    sharedBackendQueueBannerHeight;
   const estimatedOverlayHeight = composerChrome + composerBottomInset;
   // The overlay's measured height includes the home-indicator inset (the
   // composer pads it), but contentInsetAdjustmentBehavior="automatic" makes
@@ -232,6 +250,8 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
           composerEditorRef={composerEditorRef}
           composerBottomInset={composerBottomInset}
           visibleThreadSyncPhase={visibleThreadSyncPhase}
+          sharedBackendSnapshot={sharedBackendSnapshot}
+          threadSharedBackendState={threadSharedBackendState}
           shipItSubmitting={shipItSubmitting}
           onComposerLayout={onComposerLayout}
           onSendMessage={handleSendMessage}

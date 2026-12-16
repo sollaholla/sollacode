@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { useHeaderHeight } from "@react-navigation/elements";
+import { selectThreadSharedBackendState } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { ThreadOutboxRecovery } from "./ThreadOutboxRecovery";
 import { scriptsForThread } from "@t3tools/shared/projectScripts";
 import { buildQuotedPrompt, truncateReplyQuote } from "@t3tools/shared/composerQuote";
@@ -18,6 +20,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useWorkspaceState } from "../../state/workspace";
 import { useEnvironmentQuery } from "../../state/query";
 import { dismissGitActionResult, useGitActionProgress } from "../../state/use-vcs-action-state";
+import { sharedBackendEnvironment } from "../../state/sharedBackend";
 import { vcsEnvironment } from "../../state/vcs";
 
 import { EmptyState } from "../../components/EmptyState";
@@ -481,24 +484,34 @@ function ThreadRouteContent(
   const handleOpenConnectionEditor = useCallback(() => {
     void navigation.navigate("Connections");
   }, [navigation]);
+  const selectedThreadSharedBackendSnapshot = useAtomValue(
+    sharedBackendEnvironment.statusValueAtom(selectedThread?.environmentId ?? null),
+  );
+  const selectedThreadSharedBackendState = useMemo(
+    () =>
+      selectedThread
+        ? selectThreadSharedBackendState(selectedThreadSharedBackendSnapshot, selectedThread.id)
+        : null,
+    [selectedThread, selectedThreadSharedBackendSnapshot],
+  );
   const handleStopThread = useCallback(() => {
-    if (
-      !selectedThread ||
-      (selectedThread.session?.status !== "running" &&
-        selectedThread.session?.status !== "starting")
-    ) {
+    const canStopViaSession =
+      selectedThread?.session?.status === "running" ||
+      selectedThread?.session?.status === "starting";
+    const canStopViaSharedBackend = selectedThreadSharedBackendState !== null;
+    if (!selectedThread || (!canStopViaSession && !canStopViaSharedBackend)) {
       return;
     }
     return interruptThreadTurn({
       environmentId: selectedThread.environmentId,
       input: {
         threadId: selectedThread.id,
-        ...(selectedThread.session.activeTurnId
+        ...(selectedThread.session?.activeTurnId
           ? { turnId: selectedThread.session.activeTurnId }
           : {}),
       },
     });
-  }, [interruptThreadTurn, selectedThread]);
+  }, [interruptThreadTurn, selectedThread, selectedThreadSharedBackendState]);
 
   const handleOpenTerminal = useCallback(
     (nextTerminalId?: string | null) => {
