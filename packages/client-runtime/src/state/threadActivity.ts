@@ -45,6 +45,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
 } from "./sharedBackendSelectors.ts";
 import {
@@ -499,8 +500,10 @@ export function findUsageLockedSwitchTargets(input: {
   const threadsByEnvAndId = new Map<string, EnvironmentThreadShell>(
     input.threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread]),
   );
+  // Keyed by environment and whether the chat can join a Shared Backend pool:
+  // side chats, agents and other dedicated-only chats keep the chosen model.
   const resolvedByEnv = new Map<
-    EnvironmentId,
+    string,
     {
       readonly config: ServerConfig;
       readonly provider: ServerProvider | undefined;
@@ -508,14 +511,24 @@ export function findUsageLockedSwitchTargets(input: {
     } | null
   >();
 
-  const resolveForEnv = (envId: EnvironmentId) => {
-    const cached = resolvedByEnv.get(envId);
+  const resolveForEnv = (envId: EnvironmentId, pools: boolean) => {
+    const cacheKey = `${envId}:${pools}`;
+    const cached = resolvedByEnv.get(cacheKey);
     if (cached !== undefined) return cached;
-    const config = input.configsByEnvironment.get(envId);
-    if (!config || config.environment.capabilities.pausedThreadBulkResume !== true) {
-      resolvedByEnv.set(envId, null);
+    const environmentConfig = input.configsByEnvironment.get(envId);
+    if (
+      !environmentConfig ||
+      environmentConfig.environment.capabilities.pausedThreadBulkResume !== true
+    ) {
+      resolvedByEnv.set(cacheKey, null);
       return null;
     }
+    const config: ServerConfig = pools
+      ? environmentConfig
+      : {
+          ...environmentConfig,
+          settings: { ...environmentConfig.settings, chatMode: "standard" },
+        };
     if (envId === input.sourceEnvironmentId) {
       const provider = config.providers.find(
         (entry) => entry.instanceId === input.targetSelection.instanceId,
@@ -535,7 +548,7 @@ export function findUsageLockedSwitchTargets(input: {
         provider,
         selection,
       };
-      resolvedByEnv.set(envId, resolved);
+      resolvedByEnv.set(cacheKey, resolved);
       return resolved;
     }
     const remote = resolveRemoteTargetForEnvironment({
@@ -544,7 +557,7 @@ export function findUsageLockedSwitchTargets(input: {
       targetDriver,
     });
     const resolved = remote === null ? null : { config, ...remote };
-    resolvedByEnv.set(envId, resolved);
+    resolvedByEnv.set(cacheKey, resolved);
     return resolved;
   };
 
@@ -571,7 +584,7 @@ export function findUsageLockedSwitchTargets(input: {
       continue;
     }
 
-    const resolved = resolveForEnv(thread.environmentId);
+    const resolved = resolveForEnv(thread.environmentId, isSharedBackendPoolThread(thread));
     if (!resolved) continue;
 
     const threadInstanceId = switchSourceInstanceId(thread);

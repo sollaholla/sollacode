@@ -28,6 +28,7 @@ import { areModelSelectionsEqual, selectModelWithHighEffort } from "./modelSelec
 import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
   type SharedBackendSettingsLike,
 } from "./sharedBackendSelectors.ts";
@@ -308,6 +309,9 @@ function effectiveEffortValue(
 /** Compute dependent choices and a complete update for each compatible chat. */
 export function buildBulkThreadAssignments<
   Row extends {
+    id?: string;
+    projectId?: string | null;
+    isSideChat?: boolean;
     modelSelection: ModelSelection;
     session?: AssignmentSession | null;
     pendingWork?: unknown;
@@ -332,6 +336,15 @@ export function buildBulkThreadAssignments<
 
   for (const row of rows) {
     const current = row.modelSelection;
+    // Side chats, agents and other dedicated-only chats keep their own model.
+    const rowSharedBackendMode =
+      sharedBackendMode &&
+      (row.id === undefined ||
+        isSharedBackendPoolThread({
+          id: row.id,
+          projectId: row.projectId,
+          isSideChat: row.isSideChat,
+        }));
     const eligible = ready
       .map((provider) => allowed(row, provider))
       .filter((provider) => provider.models.length > 0);
@@ -352,7 +365,7 @@ export function buildBulkThreadAssignments<
 
     let next: ModelSelection | undefined;
     for (const target of targets) {
-      if (sharedBackendMode && isProviderSharedBackendSupported(target)) {
+      if (rowSharedBackendMode && isProviderSharedBackendSupported(target)) {
         const sharedSelection = resolveSharedBackendModelSelection(
           options?.settings,
           providers,

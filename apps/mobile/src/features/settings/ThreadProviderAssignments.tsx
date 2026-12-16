@@ -7,7 +7,9 @@ import {
 import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   selectInstanceSharedBackendSummary,
+  sharedBackendSettingsForThread,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
   applyThreadAssignments,
@@ -354,15 +356,16 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
     byDriver: boolean,
   ) {
     void save(targets, (row) => {
+      const rowSettings = sharedBackendSettingsForThread(settings, row);
       if (byDriver && source(row)?.driver === id) {
         const current = source(row);
         return current
-          ? assignProvider(row.modelSelection, current, { settings, providers })
+          ? assignProvider(row.modelSelection, current, { settings: rowSettings, providers })
           : row.modelSelection;
       }
       const target = targetProvider(row, id, byDriver);
       return target
-        ? assignProvider(row.modelSelection, target, { settings, providers })
+        ? assignProvider(row.modelSelection, target, { settings: rowSettings, providers })
         : row.modelSelection;
     });
   }
@@ -439,7 +442,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
         </View>
         <Text className="my-2 text-xs text-foreground-muted">
           {sharedBackendMode
-            ? "Shared Backend is active. Supporting providers route chats to their shared model (edit in Settings → Chat Mode); other providers use dedicated sessions."
+            ? "Shared Backend is active. Main chats on supporting providers use their shared model (edit in Settings → Chat Mode). Side chats, agents, Vibe chats and other providers keep dedicated sessions."
             : "Assignments apply to the next turn in each chat."}
         </Text>
         {configs.size > 1 ? (
@@ -558,13 +561,15 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
           ItemSeparatorComponent={<View className="h-px bg-border" />}
           renderItem={({ item: row }) => {
             const provider = source(row);
+            // Side chats, agents and other dedicated-only chats keep their own model.
+            const rowSharedBackendMode = sharedBackendMode && isSharedBackendPoolThread(row);
             const providerUsesSharedBackend =
-              sharedBackendMode && isProviderSharedBackendSupported(provider);
+              rowSharedBackendMode && isProviderSharedBackendSupported(provider);
             const modelSelection = providerUsesSharedBackend
               ? coerceSelectionForChatMode(row.modelSelection, { settings, providers })
               : row.modelSelection;
             const sharedSummary =
-              sharedBackendMode && provider
+              rowSharedBackendMode && provider
                 ? selectInstanceSharedBackendSummary(sharedBackendSnapshot, settings, provider)
                 : null;
             const rowAccounts = providers.filter((account) => account.driver === provider?.driver);
@@ -645,7 +650,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                       .map((id) => ({
                         id,
                         title: providerName(id),
-                        ...(sharedBackendMode
+                        ...(rowSharedBackendMode
                           ? {
                               subtitle: driverSupportsSharedBackend(id)
                                 ? "Shared Backend"
@@ -665,7 +670,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                       .map((account) => ({
                         id: account.instanceId,
                         title: accountName(account, rowAccounts),
-                        ...(sharedBackendMode
+                        ...(rowSharedBackendMode
                           ? {
                               subtitle: isProviderSharedBackendSupported(account)
                                 ? "Shared Backend"
@@ -701,7 +706,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
                             modelSelection,
                             { instanceId: modelSelection.instanceId, model: model.slug },
                             model.capabilities,
-                            sharedBackendMode ? { settings, providers } : undefined,
+                            rowSharedBackendMode ? { settings, providers } : undefined,
                           ),
                         );
                     }}

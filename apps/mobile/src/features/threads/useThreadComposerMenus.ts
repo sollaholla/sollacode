@@ -8,6 +8,7 @@ import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
   resolveSharedBackendModelSelection,
+  sharedBackendSettingsForThread,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type {
@@ -63,7 +64,7 @@ export function useThreadComposerMenus(input: {
     onUpdateInteractionMode,
     onUpdateModelSelection,
     onUpdateRuntimeMode,
-    policySettings,
+    policySettings: environmentPolicySettings,
     policyThreads,
     selectedThread,
     serverConfig,
@@ -74,6 +75,12 @@ export function useThreadComposerMenus(input: {
     sharedBackendEnvironment.setSharedBackendInstanceModel,
   );
   const providers = serverConfig?.providers ?? EMPTY_PROVIDERS;
+  // Side chats, agents and other dedicated-only chats read Standard mode, so
+  // they keep their own model instead of the pool's.
+  const policySettings = useMemo(
+    () => sharedBackendSettingsForThread(environmentPolicySettings, selectedThread),
+    [environmentPolicySettings, selectedThread],
+  );
   const sharedBackendMode = isSharedBackendChatMode(policySettings);
 
   const currentModelSelection = useMemo(

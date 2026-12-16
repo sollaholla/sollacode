@@ -11,7 +11,9 @@ import type {
 import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
+  sharedBackendSettingsForThread,
   selectInstanceSharedBackendSummary,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
@@ -180,7 +182,14 @@ export function useComposerModelAndContext(
 
   const modelPolicy = useThreadModelPolicy(environmentId, isServerThread ? activeThreadId : null);
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
-  const isSharedBackendMode = isSharedBackendChatMode(settings);
+  const environmentSharedBackendMode = isSharedBackendChatMode(settings);
+  // Side chats, agents and other dedicated-only chats keep their own model.
+  const threadPools = !activeThread || isSharedBackendPoolThread(activeThread);
+  const isSharedBackendMode = environmentSharedBackendMode && threadPools;
+  const modelSettings = useMemo(
+    () => sharedBackendSettingsForThread(settings, activeThread),
+    [settings, activeThread],
+  );
   const sharedBackendSnapshot = useSharedBackendSnapshot(environmentId, isSharedBackendMode);
   const sharedBackendCommands = useSharedBackendCommands(environmentId);
   const onAutoCompactionThresholdChange = useCallback(
@@ -374,7 +383,7 @@ export function useComposerModelAndContext(
       selectedInstanceId,
       threadModelSelection: activeThreadModelSelection,
       projectModelSelection: activeProjectDefaultModelSelection,
-      settings,
+      settings: modelSettings,
     });
   const selectedProviderStatus = useMemo(
     () => selectedProviderEntry?.snapshot ?? null,
@@ -477,7 +486,9 @@ export function useComposerModelAndContext(
     ? activeSharedBackendSummary.supported
       ? `Shared Backend · ${activeSharedBackendSummary.badgeText}`
       : "Shared Backend · Dedicated session"
-    : null;
+    : environmentSharedBackendMode && !threadPools
+      ? "Shared Backend · Dedicated session"
+      : null;
 
   const composerPromptInjectionState = useMemo(
     () => getComposerPromptInjectionState(prompt),

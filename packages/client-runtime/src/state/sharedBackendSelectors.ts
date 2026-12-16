@@ -1,5 +1,11 @@
 import {
+  AGENTS_PROJECT_ID,
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
+  isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
+  isVibeReleaseThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
   MAX_SHARED_BACKEND_CONCURRENCY,
   MIN_SHARED_BACKEND_CONCURRENCY,
   ThreadId,
@@ -21,6 +27,8 @@ import {
   getProviderOptionDescriptors,
 } from "@t3tools/shared/model";
 import { modelAccessPolicyAllows } from "@t3tools/shared/modelAccessPolicy";
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { isAgentBuilderThreadId } from "@t3tools/shared/vmAgents";
 
 export type SharedBackendSettingsLike = Pick<ServerSettings, "chatMode" | "sharedBackend">;
 export type SharedBackendChatModeSettingsLike = Pick<ServerSettings, "chatMode">;
@@ -135,6 +143,57 @@ export function isSharedBackendChatMode(
   settings: SharedBackendChatModeSettingsLike | null | undefined,
 ): boolean {
   return settings?.chatMode === "shared-backend";
+}
+
+/** The thread fields that decide whether a chat can join a Shared Backend pool. */
+export interface SharedBackendThreadKindLike {
+  readonly id: string;
+  readonly projectId?: string | null | undefined;
+  readonly isSideChat?: boolean | undefined;
+}
+
+/**
+ * Whether a chat of this kind runs through a Shared Backend pool when its
+ * provider supports one. Mirrors the server's default eligibility policy
+ * (`classifySharedBackendSurface` and `DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY`):
+ * only main project chats pool. Side chats, delegated workers, Vibe chats, the
+ * Orchestrator, Agent Builder and custom agents keep dedicated sessions, so they
+ * keep their own model and effort.
+ */
+export function isSharedBackendPoolThread(thread: SharedBackendThreadKindLike): boolean {
+  const id = thread.id;
+  return !(
+    thread.isSideChat === true ||
+    thread.projectId === AGENTS_PROJECT_ID ||
+    id.startsWith("delegation-worker:") ||
+    isOrchestratorThreadId(id) ||
+    isAgentBuilderThreadId(id) ||
+    isVibeWorkerThreadId(id) ||
+    isVibeReviewThreadId(id) ||
+    isVibeAdvisorThreadId(id) ||
+    isVibeReleaseThreadId(id) ||
+    isVibeDeployThreadId(id)
+  );
+}
+
+/**
+ * Settings as one chat sees them. A chat that never pools reads Standard mode,
+ * so model pickers and assignment helpers leave its own model alone instead of
+ * forcing the pool's. Returns the same object when nothing changes, so callers
+ * can memoize on it.
+ */
+export function sharedBackendSettingsForThread<
+  S extends SharedBackendChatModeSettingsLike | null | undefined,
+>(settings: S, thread: SharedBackendThreadKindLike | null | undefined): S {
+  if (
+    !settings ||
+    !thread ||
+    !isSharedBackendChatMode(settings) ||
+    isSharedBackendPoolThread(thread)
+  ) {
+    return settings;
+  }
+  return { ...settings, chatMode: "standard" };
 }
 
 /** Returns `true` only when a provider instance advertises Shared Backend runtime support. */

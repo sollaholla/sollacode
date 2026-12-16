@@ -78,6 +78,11 @@ export interface SharedBackendEligibilityPolicy {
   readonly isolateByProject: boolean;
 }
 
+/**
+ * Clients mirror the chat-kind half of this policy in
+ * `isSharedBackendPoolThread` (packages/client-runtime sharedBackendSelectors)
+ * so dedicated chats keep their own model in pickers. Change both together.
+ */
 export const DEFAULT_SHARED_BACKEND_ELIGIBILITY_POLICY: SharedBackendEligibilityPolicy = {
   allowMainChats: true,
   allowSideChats: false,

@@ -1,10 +1,18 @@
 import {
+  AGENT_BUILDER_THREAD_PREFIX,
+  AGENTS_PROJECT_ID,
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_SHARED_BACKEND_CONCURRENCY,
   ProviderDriverKind,
   ProviderInstanceId,
   SharedBackendPoolId,
+  ORCHESTRATOR_THREAD_ID,
   ThreadId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelAccessPolicy,
   type ModelCapabilities,
   type ServerProvider,
@@ -19,10 +27,12 @@ import {
   describeSharedBackendUnsupportedReason,
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendConcurrency,
   resolveSharedBackendModelSelection,
   selectInstanceSharedBackendSummary,
   selectThreadSharedBackendState,
+  sharedBackendSettingsForThread,
 } from "./sharedBackendSelectors.ts";
 
 const agyInstance = ProviderInstanceId.make("antigravity");
@@ -585,5 +595,40 @@ describe("sharedBackendSelectors", () => {
     // Null/undefined inputs degrade to no conflicts.
     expect(findSharedBackendPolicyConflicts(null, sharedSelection)).toEqual([]);
     expect(findSharedBackendPolicyConflicts(policiesByThread, null)).toEqual([]);
+  });
+
+  it("pools only main project chats, matching the server's default eligibility", () => {
+    expect(isSharedBackendPoolThread({ id: "thread-1", projectId: "project-acme" })).toBe(true);
+    const dedicated = [
+      { id: "thread-2", projectId: "project-acme", isSideChat: true },
+      { id: "thread-3", projectId: AGENTS_PROJECT_ID },
+      { id: "delegation-worker:abc" },
+      { id: ORCHESTRATOR_THREAD_ID },
+      { id: `${AGENT_BUILDER_THREAD_PREFIX}abc` },
+      { id: `${VIBE_WORKER_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_REVIEW_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_ADVISOR_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_RELEASE_THREAD_ID_PREFIX}abc` },
+      { id: `${VIBE_DEPLOY_THREAD_ID_PREFIX}abc` },
+    ];
+    for (const thread of dedicated) {
+      expect(isSharedBackendPoolThread(thread), thread.id).toBe(false);
+    }
+  });
+
+  it("shows dedicated chats Standard mode so they keep their own model", () => {
+    const settings = { ...DEFAULT_SERVER_SETTINGS, chatMode: "shared-backend" as const };
+    const mainChat = { id: "thread-1", projectId: "project-acme" };
+    const sideChat = { ...mainChat, id: "thread-2", isSideChat: true };
+
+    expect(sharedBackendSettingsForThread(settings, mainChat)).toBe(settings);
+    expect(sharedBackendSettingsForThread(settings, null)).toBe(settings);
+    const sideSettings = sharedBackendSettingsForThread(settings, sideChat);
+    expect(isSharedBackendChatMode(sideSettings)).toBe(false);
+    expect(sideSettings.sharedBackend).toBe(settings.sharedBackend);
+    // Standard environments are left alone.
+    expect(sharedBackendSettingsForThread(DEFAULT_SERVER_SETTINGS, sideChat)).toBe(
+      DEFAULT_SERVER_SETTINGS,
+    );
   });
 });

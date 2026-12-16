@@ -6,6 +6,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import {
   isProviderSharedBackendSupported,
   isSharedBackendChatMode,
+  isSharedBackendPoolThread,
   resolveSharedBackendModelSelection,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
@@ -341,9 +342,10 @@ export function ThreadProviderAssignments() {
   function assignmentLabels(row: EnvironmentThreadShell) {
     const rawSelection = row.modelSelection;
     const current = providerById.get(rawSelection.instanceId);
-    const sharedLocked = Boolean(
-      isSharedBackendMode && current && isProviderSharedBackendSupported(current),
-    );
+    // Side chats, agents and other dedicated-only chats keep their own model.
+    const rowPools = isSharedBackendMode && isSharedBackendPoolThread(row);
+    const assignmentOptions = rowPools ? sharedAssignmentOptions : undefined;
+    const sharedLocked = Boolean(rowPools && current && isProviderSharedBackendSupported(current));
     const selection =
       sharedLocked && current
         ? (resolveSharedBackendModelSelection(config?.settings, providers, current.instanceId) ??
@@ -363,6 +365,7 @@ export function ThreadProviderAssignments() {
     return {
       current,
       sharedLocked,
+      assignmentOptions,
       accounts,
       effort,
       effortValue,
@@ -597,9 +600,9 @@ export function ThreadProviderAssignments() {
         >
           <LayersIcon className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
           <p className="leading-relaxed">
-            <strong>Shared Backend mode is active.</strong> Supporting providers use one shared pool
-            model and effort configured in Models settings. Changing a chat’s provider routes it to
-            that provider’s shared model.
+            <strong>Shared Backend mode is active.</strong> Main chats on supporting providers use
+            one shared pool model and effort configured in Models settings. Side chats, agents, Vibe
+            chats and the Orchestrator keep dedicated sessions and their own model.
           </p>
         </div>
       ) : null}
@@ -770,8 +773,16 @@ export function ThreadProviderAssignments() {
           <TableBody>
             {visible.map((row) => {
               const selection = row.modelSelection;
-              const { current, sharedLocked, accounts, effort, effortValue, status, labels } =
-                assignmentLabels(row);
+              const {
+                current,
+                sharedLocked,
+                assignmentOptions,
+                accounts,
+                effort,
+                effortValue,
+                status,
+                labels,
+              } = assignmentLabels(row);
               const available = readyProviders
                 .map((provider) => availableTo(row, provider))
                 .filter((provider) => provider.models.length > 0);
@@ -811,8 +822,7 @@ export function ThreadProviderAssignments() {
                       disabled={saving}
                       onValueChange={(value) => {
                         const target = available.find((provider) => provider.driver === value);
-                        if (target)
-                          saveRow(assignProvider(selection, target, sharedAssignmentOptions));
+                        if (target) saveRow(assignProvider(selection, target, assignmentOptions));
                       }}
                     >
                       {[
@@ -838,8 +848,7 @@ export function ThreadProviderAssignments() {
                           const target = available.find(
                             (provider) => provider.instanceId === value,
                           );
-                          if (target)
-                            saveRow(assignProvider(selection, target, sharedAssignmentOptions));
+                          if (target) saveRow(assignProvider(selection, target, assignmentOptions));
                         }}
                       >
                         {accounts
@@ -953,7 +962,7 @@ export function ThreadProviderAssignments() {
                         value={effortValue}
                         disabled={saving}
                         onValueChange={(value) =>
-                          saveRow(assignEffort(selection, current, value, sharedAssignmentOptions))
+                          saveRow(assignEffort(selection, current, value, assignmentOptions))
                         }
                       >
                         {effort.options.map((option) => (
