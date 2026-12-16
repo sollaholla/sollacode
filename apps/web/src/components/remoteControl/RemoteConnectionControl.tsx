@@ -14,7 +14,7 @@ import { cn } from "~/lib/utils";
 import { useEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { ToolbarControl } from "../ui/toolbar-control";
+import { HEADER_ACTION_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { RemoteControlViewerDialog } from "./RemoteControlViewerDialog";
@@ -138,7 +138,7 @@ export function RemoteConnectionControl(props: {
             <ToolbarControl
               // Square like the panel toggle beside it until the wide desktop label shows.
               className={cn(
-                "@max-4xl/header-actions:w-7 @max-4xl/header-actions:px-0 max-sm:w-9",
+                "@max-5xl/header-actions:w-7 @max-5xl/header-actions:px-0 max-sm:w-9",
                 props.className,
               )}
               aria-label={label}
@@ -152,7 +152,7 @@ export function RemoteConnectionControl(props: {
           ) : (
             <MonitorSmartphoneIcon className="size-3.5 text-foreground opacity-100" />
           )}
-          <span className="sr-only @4xl/header-actions:not-sr-only @4xl/header-actions:ml-0.5">
+          <span className={HEADER_ACTION_LABEL}>
             {isConnecting ? `Connecting to ${environment.label}` : label}
           </span>
         </TooltipTrigger>

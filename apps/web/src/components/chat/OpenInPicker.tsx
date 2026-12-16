@@ -4,7 +4,12 @@ import { isOpenFavoriteEditorShortcut, shortcutLabelForCommand } from "../../key
 import { usePreferredEditor } from "../../editorPreferences";
 import { ChevronDownIcon, FolderClosedIcon } from "lucide-react";
 import { Group } from "../ui/group";
-import { ToolbarControl, ToolbarControlSeparator } from "../ui/toolbar-control";
+import {
+  HEADER_ACTION_LABEL,
+  HEADER_ACTION_LABEL_SEPARATOR,
+  ToolbarControl,
+  ToolbarControlSeparator,
+} from "../ui/toolbar-control";
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
 import {
   AntigravityIcon,
@@ -313,18 +318,10 @@ export const OpenInPicker = memo(function OpenInPicker({
               className={cn("size-3.5", getOpenInIconClass(primaryOption.kind))}
             />
           )}
-          <span
-            className={
-              compact
-                ? "sr-only"
-                : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-            }
-          >
-            Open
-          </span>
+          <span className={compact ? "sr-only" : HEADER_ACTION_LABEL}>Open</span>
         </ToolbarControl>
         <ToolbarControlSeparator
-          {...(!compact ? { className: "hidden @3xl/header-actions:block" } : {})}
+          {...(!compact ? { className: HEADER_ACTION_LABEL_SEPARATOR } : {})}
         />
         <Menu>
           <MenuTrigger render={<ToolbarControl aria-label="Choose editor" size="icon-xs" />}>

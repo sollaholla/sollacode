@@ -41,7 +41,11 @@ import {
   RemoteConnectionControl,
   type RemoteConnectionHeaderActionHandle,
 } from "../remoteControl/RemoteConnectionControl";
-import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
+import {
+  HEADER_ACTION_LABEL,
+  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+  ToolbarControl,
+} from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
 import {
   openActiveChatLocalSearch,
@@ -306,10 +310,7 @@ export const ChatHeader = memo(function ChatHeader({
                 )}
                 {/* Names the surface the button switches to, like every sibling
                     control's label: shown once the header is wide enough. */}
-                <span
-                  aria-hidden
-                  className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
-                >
+                <span aria-hidden className={HEADER_ACTION_LABEL}>
                   {mainSurface === "terminal" ? "Chat" : "Terminal"}
                 </span>
               </TooltipTrigger>
@@ -420,7 +421,7 @@ export const ChatHeader = memo(function ChatHeader({
             stays readable. */}
         <HostVitalsChip
           environmentId={activeThreadEnvironmentId}
-          className="hidden @5xl/header-actions:inline-flex"
+          className="hidden @6xl/header-actions:inline-flex"
         />
       </div>
     </div>
