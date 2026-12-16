@@ -1,16 +1,22 @@
 import {
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_STEER_MESSAGE_MAX_LENGTH,
+  type EnvironmentId,
+  type UploadChatImageAttachment,
   type VibeItem,
   type VibeItemSteerDelivery,
 } from "@t3tools/contracts";
 import { isKnownVibeItemStatus } from "@t3tools/shared/vibe";
-import { CheckIcon, SendHorizontalIcon } from "lucide-react";
+import { CheckIcon, PaperclipIcon, SendHorizontalIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useId,
   useRef,
   useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type MouseEvent,
@@ -25,12 +31,20 @@ import {
   VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
   VIBE_DETAIL_ACTION_CONTROL_CLASS,
 } from "./vibeCardControls";
+import {
+  useVibeSteerAttachments,
+  VibeSteerAttachmentStrip,
+  type VibeSteerDraftAttachment,
+} from "./vibeSteerAttachments";
 
 export type VibeItemSteerOutcome =
   | { readonly ok: true; readonly delivery: VibeItemSteerDelivery }
   | { readonly ok: false; readonly error: string };
 
-export type VibeItemSteerHandler = (message: string) => Promise<VibeItemSteerOutcome>;
+export type VibeItemSteerHandler = (
+  message: string,
+  attachments?: ReadonlyArray<UploadChatImageAttachment>,
+) => Promise<VibeItemSteerOutcome>;
 
 const CONFIRMATION_TIMEOUT_MS = 3_500;
 
@@ -63,6 +77,10 @@ export interface VibeItemSteerController {
   readonly willQueue: boolean;
   readonly open: boolean;
   readonly draft: string;
+  readonly attachments: ReadonlyArray<VibeSteerDraftAttachment>;
+  readonly maxAttachments: number;
+  readonly isDragOver: boolean;
+  readonly statusAnnouncement: string;
   readonly sending: boolean;
   readonly error: string | null;
   readonly confirmation: VibeItemSteerDelivery | null;
@@ -71,7 +89,15 @@ export interface VibeItemSteerController {
   readonly errorId: string;
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly textareaRef: RefObject<HTMLTextAreaElement | null>;
+  readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly setDraft: (next: string) => void;
+  readonly removeAttachment: (id: string) => void;
+  readonly openFilePicker: () => void;
+  readonly handleFileInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  readonly handlePaste: (event: ClipboardEvent<HTMLElement>) => void;
+  readonly handleDragOver: (event: DragEvent<HTMLElement>) => void;
+  readonly handleDragLeave: (event: DragEvent<HTMLElement>) => void;
+  readonly handleDrop: (event: DragEvent<HTMLElement>) => void;
   readonly toggle: () => void;
   readonly close: (options?: { readonly restoreFocus?: boolean }) => void;
   readonly submit: () => Promise<void>;
@@ -79,18 +105,27 @@ export interface VibeItemSteerController {
 
 /**
  * Shared inline steering state machine for Vibe ticket cards and item details.
- * Keeps draft text on error, prevents duplicate submits, and clears transient
- * confirmation banners on unmount or item changes.
+ * Keeps draft text and pending attachments on error, prevents duplicate submits,
+ * revokes object URLs on reset/submit/unmount, and clears transient confirmation
+ * banners on unmount or item changes.
  */
 export function useVibeItemSteer({
   item,
+  environmentId,
   onSteer,
 }: {
   readonly item: VibeItem;
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly onSteer?: VibeItemSteerHandler | undefined;
 }): VibeItemSteerController {
   const eligible = Boolean(onSteer) && canSteerVibeItem(item);
   const willQueue = vibeItemSteerWillQueue(item);
+  const maxAttachments = willQueue
+    ? Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - (item.attachments?.length ?? 0))
+    : VIBE_MAX_ITEM_ATTACHMENTS;
+  const limitMessage = willQueue
+    ? `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`
+    : `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per steer.`;
   const baseId = useId();
   const composerId = `${baseId}-composer`;
   const hintId = `${baseId}-hint`;
@@ -112,6 +147,19 @@ export function useVibeItemSteer({
   draftRef.current = draft;
   const onSteerRef = useRef(onSteer);
   onSteerRef.current = onSteer;
+
+  const clearError = useCallback(() => {
+    setError((current) => (current ? null : current));
+  }, []);
+
+  const attachmentState = useVibeSteerAttachments({
+    maxAttachments,
+    disabled: sending,
+    environmentId,
+    limitMessage,
+    onError: setError,
+    onClearError: clearError,
+  });
 
   const clearConfirmTimer = useCallback(() => {
     if (confirmTimerRef.current !== null) {
@@ -135,10 +183,11 @@ export function useVibeItemSteer({
     sendingRef.current = false;
     setOpen(false);
     setDraftState("");
+    attachmentState.clearAttachments();
     setSending(false);
     setError(null);
     setConfirmation(null);
-  }, [clearConfirmTimer, item.itemId]);
+  }, [attachmentState.clearAttachments, clearConfirmTimer, item.itemId]);
 
   // Close the composer automatically if the item transitions to an unsteerable status.
   useEffect(() => {
@@ -182,7 +231,8 @@ export function useVibeItemSteer({
     const handler = onSteerRef.current;
     if (!eligible || !handler || sendingRef.current) return;
     const trimmed = draftRef.current.trim();
-    if (trimmed.length === 0) return;
+    const pendingUploads = attachmentState.attachmentsRef.current.map((entry) => entry.upload);
+    if (trimmed.length === 0 && pendingUploads.length === 0) return;
 
     const submittedItemId = activeItemIdRef.current;
     sendingRef.current = true;
@@ -193,7 +243,8 @@ export function useVibeItemSteer({
 
     let outcome: VibeItemSteerOutcome;
     try {
-      outcome = await handler(trimmed);
+      outcome =
+        pendingUploads.length > 0 ? await handler(trimmed, pendingUploads) : await handler(trimmed);
     } catch (caught) {
       outcome = {
         ok: false,
@@ -223,6 +274,7 @@ export function useVibeItemSteer({
     flushSync(() => {
       setSending(false);
       setDraftState("");
+      attachmentState.clearAttachments();
       setError(null);
       setOpen(false);
       setConfirmation(outcome.delivery);
@@ -234,13 +286,22 @@ export function useVibeItemSteer({
         setConfirmation(null);
       }
     }, CONFIRMATION_TIMEOUT_MS);
-  }, [clearConfirmTimer, eligible]);
+  }, [
+    attachmentState.attachmentsRef,
+    attachmentState.clearAttachments,
+    clearConfirmTimer,
+    eligible,
+  ]);
 
   return {
     eligible,
     willQueue,
     open,
     draft,
+    attachments: attachmentState.attachments,
+    maxAttachments,
+    isDragOver: attachmentState.isDragOver,
+    statusAnnouncement: attachmentState.statusAnnouncement,
     sending,
     error,
     confirmation,
@@ -249,7 +310,15 @@ export function useVibeItemSteer({
     errorId,
     triggerRef,
     textareaRef,
+    fileInputRef: attachmentState.fileInputRef,
     setDraft,
+    removeAttachment: attachmentState.removeAttachment,
+    openFilePicker: attachmentState.openFilePicker,
+    handleFileInputChange: attachmentState.handleFileInputChange,
+    handlePaste: attachmentState.handlePaste,
+    handleDragOver: attachmentState.handleDragOver,
+    handleDragLeave: attachmentState.handleDragLeave,
+    handleDrop: attachmentState.handleDrop,
     toggle,
     close,
     submit,
@@ -369,7 +438,8 @@ export function VibeItemSteerPanel({
     );
   }
 
-  const trimmedEmpty = steer.draft.trim().length === 0;
+  const canSubmit = steer.draft.trim().length > 0 || steer.attachments.length > 0;
+  const atAttachmentLimit = steer.attachments.length >= steer.maxAttachments;
   const isCard = variant === "card";
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -385,7 +455,7 @@ export function VibeItemSteerPanel({
       (!event.shiftKey || event.metaKey || event.ctrlKey)
     ) {
       event.preventDefault();
-      if (!trimmedEmpty) {
+      if (canSubmit && !steer.sending) {
         void steer.submit();
       }
     }
@@ -400,17 +470,41 @@ export function VibeItemSteerPanel({
   return (
     <form
       id={steer.composerId}
+      data-drag-over={steer.isDragOver ? "true" : undefined}
       onSubmit={handleSubmit}
       onClick={stopSurfacePropagation}
       onPointerDown={stopSurfacePropagation}
       onMouseDown={stopSurfacePropagation}
       onKeyDown={(event) => event.stopPropagation()}
+      onDragOver={steer.handleDragOver}
+      onDragLeave={steer.handleDragLeave}
+      onDrop={steer.handleDrop}
       className={cn(
         "flex flex-col gap-1.5 rounded-lg border border-border/80 bg-muted/30 p-2 dark:bg-muted/20",
+        steer.isDragOver && "border-primary/70 bg-primary/5 ring-2 ring-ring/25",
         isCard ? "mt-0.5" : "",
         className,
       )}
     >
+      <input
+        ref={steer.fileInputRef}
+        type="file"
+        accept="image/*,.heic,.heif"
+        multiple
+        disabled={steer.sending}
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={steer.handleFileInputChange}
+        className="hidden"
+      />
+      <VibeSteerAttachmentStrip
+        attachments={steer.attachments}
+        maxAttachments={steer.maxAttachments}
+        disabled={steer.sending}
+        compact={isCard}
+        onRemove={steer.removeAttachment}
+        className={isCard ? undefined : "rounded-md border border-border/60"}
+      />
       <textarea
         ref={steer.textareaRef}
         rows={2}
@@ -426,6 +520,7 @@ export function VibeItemSteerPanel({
         aria-invalid={steer.error !== null ? true : undefined}
         aria-describedby={steer.error ? steer.errorId : steer.hintId}
         onChange={(event) => steer.setDraft(event.target.value)}
+        onPaste={steer.handlePaste}
         onKeyDown={handleKeyDown}
         className="w-full resize-none rounded-md border border-border/80 bg-background px-2 py-1.5 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:border-primary/60 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-xs"
       />
@@ -443,37 +538,89 @@ export function VibeItemSteerPanel({
       >
         <span id={steer.hintId} className="text-[10px] leading-tight text-muted-foreground">
           {steer.willQueue
-            ? "Saved for when work starts · Enter to save"
+            ? "Saved for when work starts · Paste images · Enter to save"
             : item.status === "reviewing"
-              ? "Interrupts review and sends to builder · Enter to send"
-              : "Sends to builder chat · Enter to send"}
+              ? "Interrupts review and sends to builder · Paste images · Enter to send"
+              : "Sends to builder chat · Paste images · Enter to send"}
         </span>
-        <div className={cn("flex shrink-0 items-center gap-1", isCard ? "justify-end" : "ml-auto")}>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            disabled={steer.sending}
-            className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
-            onClick={(event) => {
-              event.stopPropagation();
-              steer.close({ restoreFocus: true });
-            }}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            size="xs"
-            variant="default"
-            disabled={steer.sending || trimmedEmpty}
-            className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
-          >
-            <SendHorizontalIcon className="size-2.5" aria-hidden="true" />
-            {steer.sending ? (steer.willQueue ? "Saving…" : "Sending…") : "Send"}
-          </Button>
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap items-center gap-1",
+            isCard ? "w-full justify-between" : "ml-auto shrink-0",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={steer.sending || atAttachmentLimit}
+              aria-label="Attach images"
+              title={
+                atAttachmentLimit
+                  ? `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments allowed`
+                  : "Attach images (or paste)"
+              }
+              className={cn(
+                VIBE_CARD_INTERACTIVE_CONTROL_CLASS,
+                "text-muted-foreground hover:text-foreground",
+                isCard && "px-1.5",
+              )}
+              onClick={(event) => {
+                event.stopPropagation();
+                steer.openFilePicker();
+              }}
+            >
+              <PaperclipIcon className="size-2.5" aria-hidden="true" />
+              {isCard ? (
+                steer.attachments.length > 0 ? (
+                  <span data-slot="vibe-steer-attachment-count" className="tabular-nums">
+                    {steer.attachments.length}/{steer.maxAttachments}
+                  </span>
+                ) : null
+              ) : (
+                <span>Image</span>
+              )}
+            </Button>
+            {!isCard && steer.attachments.length > 0 ? (
+              <span
+                data-slot="vibe-steer-attachment-count"
+                className="inline-flex shrink-0 items-center rounded-full border border-border/75 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85 tabular-nums"
+              >
+                {steer.attachments.length}/{steer.maxAttachments}
+              </span>
+            ) : null}
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={steer.sending}
+              className={cn(VIBE_CARD_INTERACTIVE_CONTROL_CLASS, isCard && "px-1.5")}
+              onClick={(event) => {
+                event.stopPropagation();
+                steer.close({ restoreFocus: true });
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="xs"
+              variant="default"
+              disabled={steer.sending || !canSubmit}
+              className={VIBE_CARD_INTERACTIVE_CONTROL_CLASS}
+            >
+              <SendHorizontalIcon className="size-2.5" aria-hidden="true" />
+              {steer.sending ? (steer.willQueue ? "Saving…" : "Sending…") : "Send"}
+            </Button>
+          </div>
         </div>
       </div>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {steer.statusAnnouncement}
+      </span>
     </form>
   );
 }

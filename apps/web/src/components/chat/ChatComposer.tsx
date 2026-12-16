@@ -450,6 +450,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           togglePlanSidebar={togglePlanSidebar}
           handleRuntimeModeChange={handleRuntimeModeChange}
           activeContextWindow={model.activeContextWindow}
+          sharedBackendPickerConfig={model.sharedBackendPickerConfig}
+          sharedBackendContext={model.sharedBackendContext}
+          sharedBackendCompactLabel={model.sharedBackendCompactLabel}
           activeThreadSupportsConfigurableAutoCompaction={
             model.activeThreadSupportsConfigurableAutoCompaction
           }

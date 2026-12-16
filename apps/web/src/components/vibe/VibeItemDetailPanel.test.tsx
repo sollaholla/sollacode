@@ -3017,8 +3017,33 @@ describe("VibeItemDetailPanel review cards", () => {
       expect(buttons.some((btn) => btn.textContent?.includes("Stash local changes & retry"))).toBe(
         false,
       );
+      // Only a release-gate retest lets the owner override the review with Accept as-is.
+      expect(buttons.some((btn) => btn.textContent?.includes("Accept as Staged"))).toBe(false);
     } finally {
       await nonLocalPanel.unmount();
+    }
+
+    const retestPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        reviewInvalidatedThroughRound: 1,
+        attention: {
+          kind: "merge-blocked",
+          message:
+            "Retest before release. Files in the worktree changed after the passing review, so it no longer covers what would ship.",
+          at: "2026-12-11T10:00:00.000Z",
+        },
+      }),
+    });
+    try {
+      const buttons = Array.from(
+        retestPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      );
+      expect(buttons.some((btn) => btn.textContent?.includes("Retry merge"))).toBe(true);
+      expect(buttons.some((btn) => btn.textContent?.includes("Move to end of queue"))).toBe(true);
+      expect(buttons.some((btn) => btn.textContent?.includes("Accept as Staged"))).toBe(true);
+    } finally {
+      await retestPanel.unmount();
     }
   });
 
@@ -3074,7 +3099,7 @@ describe("VibeItemDetailPanel review cards", () => {
     try {
       const reviewsSection = findReviewsSection(panel.container);
       expect(reviewsSection.textContent).toContain(
-        "Reviews from before or at a merge conflict or deploy error cannot be accepted.",
+        "Reviews from before or at a merge conflict, deploy error, or failed release check cannot be accepted.",
       );
       const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
       expect(cards).toHaveLength(5);

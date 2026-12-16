@@ -176,6 +176,21 @@ export function sameVibeWorkspacePath(
 }
 
 /**
+ * Opens a release-gate pause: the release lacks review evidence for what would
+ * ship. Fresh review evidence clears it, and so does the owner's Accept as-is.
+ */
+export const VIBE_RELEASE_RETEST_PREFIX = "Retest before release.";
+
+/** True for a release-gate pause the owner may override with Accept as-is. */
+export function isVibeReleaseRetestPause(
+  attention: Pick<NonNullable<VibeItem["attention"]>, "kind" | "message"> | null | undefined,
+): boolean {
+  return (
+    attention?.kind === "merge-blocked" && attention.message.startsWith(VIBE_RELEASE_RETEST_PREFIX)
+  );
+}
+
+/**
  * True when a `merge-blocked` attention message indicates the checked-out target
  * workspace has overlapping uncommitted local changes or untracked files that
  * can be safely stashed via `git stash push --include-untracked`.
@@ -566,9 +581,9 @@ export type VibeReviewAcceptabilityReview = Pick<
 >;
 
 /**
- * True when a review round occurred before or at a merge conflict or deployment
- * error and must not be accepted (rolling back to it would discard the conflict
- * resolution or deploy fix).
+ * True when a review round occurred before or at a merge conflict, deployment
+ * error or failed release check and must not be accepted (rolling back to it
+ * would discard the conflict resolution or deploy fix, or ship a stale review).
  */
 export function isVibeReviewInvalidatedForAccept(
   item: VibeReviewAcceptabilityItem,
@@ -613,7 +628,7 @@ export function isVibeReviewAcceptable(
 /**
  * Returns the highest-round acceptable graded review for an item, or `null` when
  * none are eligible (for example, when all completed reviews occurred before or at
- * a merge conflict or deployment error).
+ * a merge conflict, deployment error or failed release check).
  */
 export function latestAcceptableVibeReview<T extends VibeReviewAcceptabilityReview>(
   item: VibeReviewAcceptabilityItem,
@@ -867,7 +882,7 @@ export function getVibeItemAcceptIneligibilityReason(
     return "Queued items have not started yet. Start the item first.";
   }
   if (item.status === "needs-you") {
-    if (item.attention?.kind === "merge-blocked") {
+    if (item.attention?.kind === "merge-blocked" && !isVibeReleaseRetestPause(item.attention)) {
       return "This item already finished review and is blocked on merging. Use Retry merge instead.";
     }
     if (item.attention?.kind === "setup-failed" || item.attention?.kind === "low-disk") {

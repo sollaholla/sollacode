@@ -33,12 +33,15 @@ import {
   inspectVibeWorktreeCleanupStatus,
   isBinaryArchivePath,
   isCleanZeroDriftReviewedWorktree,
+  isReleasePrepOnlyCheckout,
   isVibeNoOpAgainstTarget,
   isVibeWorktreeOfRepository,
   itemWorkingDirectory,
   landVibeItem,
   normalizeWorktreePathKey,
   parseWorktreeList,
+  parseWorktreeRegistrations,
+  pruneStaleVibeWorktreeRegistrations,
   prepareVibeMergeInWorktree,
   prepareVibeReviewWorktree,
   removeVibeReviewWorktree,
@@ -3504,5 +3507,268 @@ describe("vibe pipeline git efficiency optimizations", () => {
         expect(prepared.kind).toBe("clean");
         expect(mainRevParseCount).toBe(1);
       }),
+  );
+});
+
+describe("stale locked worktree registrations", () => {
+  const lockInitializing = (worktreePath: string) =>
+    git(repo, "worktree", "lock", "--reason", "initializing", worktreePath);
+
+  it("parses lock and prune state from porcelain -z output", () => {
+    const output = [
+      "worktree /repo\0HEAD aaa\0branch refs/heads/main\0\0",
+      "worktree /vr/a1b2c3-0/w\0HEAD bbb\0detached\0locked initializing\0\0",
+      "worktree /wt/user\0HEAD ccc\0detached\0locked\0\0",
+      "worktree /wt/gone\0HEAD ddd\0detached\0prunable gitdir file points to non-existent location\0\0",
+    ].join("");
+    expect(parseWorktreeRegistrations(output)).toEqual([
+      { path: "/repo", lockReason: null, prunable: false, isMain: true },
+      { path: "/vr/a1b2c3-0/w", lockReason: "initializing", prunable: false, isMain: false },
+      { path: "/wt/user", lockReason: "", prunable: false, isMain: false },
+      { path: "/wt/gone", lockReason: null, prunable: true, isMain: false },
+    ]);
+  });
+
+  it.effect("prunes an owned initializing-locked registration once it has gone stale", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const work = NodePath.join(scratch, "vr-slot", "w");
+      git(repo, "worktree", "add", "--detach", "--force", work, "main");
+      lockInitializing(work);
+      const owned = () => Effect.succeed(true);
+      // A fresh checkout within the default stillness window is never touched.
+      expect(
+        yield* pruneStaleVibeWorktreeRegistrations(runner, {
+          repositoryRoot: repo,
+          ownedPath: owned,
+        }),
+      ).toEqual([]);
+      expect(git(repo, "worktree", "list")).toContain("vr-slot");
+      // Once stale, it is unlocked, removed, and deregistered.
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        ownedPath: owned,
+        minAgeMs: 0,
+      });
+      expect(pruned.length).toBe(1);
+      expect(NodeFS.existsSync(work)).toBe(false);
+      expect(git(repo, "worktree", "list")).not.toContain("vr-slot");
+    }),
+  );
+
+  it.effect("prunes an owned initializing-locked registration whose checkout is gone", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const work = NodePath.join(scratch, "vr-gone", "w");
+      git(repo, "worktree", "add", "--detach", "--force", work, "main");
+      lockInitializing(work);
+      NodeFS.rmSync(work, { recursive: true, force: true });
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        ownedPath: () => Effect.succeed(true),
+        minAgeMs: 0,
+      });
+      expect(pruned.length).toBe(1);
+      expect(git(repo, "worktree", "list")).not.toContain("vr-gone");
+    }),
+  );
+
+  it.effect("keeps registrations that are unowned or locked for another reason", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const unowned = NodePath.join(scratch, "vr-unowned", "w");
+      git(repo, "worktree", "add", "--detach", "--force", unowned, "main");
+      lockInitializing(unowned);
+      const userLocked = NodePath.join(scratch, "wt-user");
+      git(repo, "worktree", "add", "--detach", "--force", userLocked, "main");
+      git(repo, "worktree", "lock", "--reason", "my usb drive", userLocked);
+      const ownedKey = normalizeWorktreePathKey(NodeFS.realpathSync(scratch));
+      const pruned = yield* pruneStaleVibeWorktreeRegistrations(runner, {
+        repositoryRoot: repo,
+        // Owns the user-locked path but not the unowned one, so neither the
+        // unowned initializing lock nor the owned user lock is pruned.
+        ownedPath: (worktreePath) =>
+          Effect.succeed(normalizeWorktreePathKey(worktreePath).startsWith(`${ownedKey}/wt-`)),
+        minAgeMs: 0,
+      });
+      expect(pruned).toEqual([]);
+      const listing = git(repo, "worktree", "list");
+      expect(listing).toContain("vr-unowned");
+      expect(listing).toContain("wt-user");
+    }),
+  );
+
+  it.effect("removes a review worktree whose registration is still locked", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const reviewPath = NodePath.join(scratch, "vibe-review-abc12345");
+      git(repo, "worktree", "add", "--detach", "--force", reviewPath, "main");
+      lockInitializing(reviewPath);
+      yield* removeVibeReviewWorktree(runner, {
+        repositoryRoot: repo,
+        worktreePath: reviewPath,
+      });
+      expect(NodeFS.existsSync(reviewPath)).toBe(false);
+      expect(git(repo, "worktree", "list")).not.toContain("vibe-review-abc12345");
+    }),
+  );
+});
+
+describe("isReleasePrepOnlyCheckout", () => {
+  const advanceMain = (file: string, text: string) => {
+    write(repo, file, text);
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", `main: ${file}`);
+  };
+  // A reviewed item commit, then `main` moves and release prep merges it in.
+  const reviewedThenPrepared = Effect.gen(function* () {
+    initRepo();
+    const worktree = makeItemWorktree();
+    write(worktree, "feature.txt", "reviewed work\n");
+    git(worktree, "add", "--all");
+    git(worktree, "commit", "--message", "feature");
+    const reviewed = yield* workspaceFingerprint(runner, worktree);
+    advanceMain("main.txt", "landed meanwhile\n");
+    const prepared = yield* prepareVibeMergeInWorktree(runner, {
+      root: repo,
+      worktree,
+      targetBranch: "main",
+      title: "Feature",
+    });
+    expect(prepared.kind).toBe("clean");
+    return { worktree, reviewed };
+  });
+  const check = (worktree: string, reviewed: string | null, current?: string | null) =>
+    Effect.gen(function* () {
+      return yield* isReleasePrepOnlyCheckout(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        reviewedFingerprint: reviewed,
+        currentFingerprint:
+          current === undefined ? yield* workspaceFingerprint(runner, worktree) : current,
+      });
+    });
+
+  it.effect("accepts the clean release-prep merge of the target", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      // HEAD is a real two-parent merge, so this exercises the merge-tree comparison.
+      expect(git(worktree, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts stacked release-prep merges after the target moved again", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      advanceMain("later.txt", "landed later\n");
+      const again = yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(again.kind).toBe("clean");
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts a fast-forward onto the target for a clean reviewed checkout", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      advanceMain("main.txt", "landed meanwhile\n");
+      yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(git(worktree, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "main"));
+      expect(yield* check(worktree, reviewed)).toBe(true);
+    }),
+  );
+
+  it.effect("accepts the leftover commit of a dirty reviewed checkout, and only that", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "reviewed but uncommitted\n");
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      advanceMain("main.txt", "landed meanwhile\n");
+      yield* prepareVibeMergeInWorktree(runner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+        title: "Feature",
+      });
+      expect(yield* check(worktree, reviewed)).toBe(true);
+
+      // The same merge without the reviewed files must not pass for that review.
+      const reviewedHead = git(worktree, "rev-parse", "HEAD~1~1");
+      git(worktree, "reset", "--hard", reviewedHead);
+      git(worktree, "merge", "--no-edit", "--no-ff", "main");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a commit made after the release-prep merge", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "feature.txt", "edited after review\n");
+      git(worktree, "commit", "--all", "--message", "sneaky");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a merge commit whose tree was edited", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "feature.txt", "folded into the merge\n");
+      git(worktree, "commit", "--all", "--amend", "--no-edit");
+      expect(git(worktree, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3);
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects tracked and untracked edits left in the checkout", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      write(worktree, "notes.txt", "untracked\n");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+      NodeFS.unlinkSync(NodePath.join(worktree, "notes.txt"));
+      expect(yield* check(worktree, reviewed)).toBe(true);
+      write(worktree, "feature.txt", "tracked edit\n");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("rejects a merge of a branch that is not on the target", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "reviewed work\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "feature");
+      const reviewed = yield* workspaceFingerprint(runner, worktree);
+      git(repo, "branch", "side", "main");
+      git(repo, "checkout", "side");
+      advanceMain("side.txt", "never reviewed\n");
+      git(repo, "checkout", "main");
+      git(worktree, "merge", "--no-edit", "--no-ff", "side");
+      expect(yield* check(worktree, reviewed)).toBe(false);
+    }),
+  );
+
+  it.effect("fails closed on unparsable or identical fingerprints", () =>
+    Effect.gen(function* () {
+      const { worktree, reviewed } = yield* reviewedThenPrepared;
+      expect(yield* check(worktree, null)).toBe(false);
+      expect(yield* check(worktree, "tree-v1:not-a-fingerprint")).toBe(false);
+      expect(yield* check(worktree, reviewed, null)).toBe(false);
+      expect(yield* check(worktree, reviewed, reviewed)).toBe(false);
+    }),
   );
 });

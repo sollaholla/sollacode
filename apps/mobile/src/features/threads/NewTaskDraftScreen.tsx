@@ -12,6 +12,7 @@ import {
   parseSideChatSlashCommand,
   sideChatRequestMessage,
 } from "@t3tools/shared/sollaFeatureMentions";
+import { coerceSelectionForChatMode } from "@t3tools/client-runtime/state/model-selection";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -251,6 +252,7 @@ export function NewTaskDraftScreen(props: {
     handleOptionsMenuAction,
     handleWorkspaceMenuAction,
     modelMenuActions,
+    modelPillBadge,
     optionsMenuActions,
     selectedEnvironmentLabel,
     workspaceLabel,
@@ -291,7 +293,14 @@ export function NewTaskDraftScreen(props: {
       return;
     }
     const draft = getComposerDraftSnapshot(draftKey);
-    const modelSelection = draft.modelSelection ?? flow.selectedModel;
+    const rawModelSelection = draft.modelSelection ?? flow.selectedModel;
+    const modelSelection =
+      rawModelSelection && flow.selectedEnvironmentServerConfig
+        ? coerceSelectionForChatMode(rawModelSelection, {
+            settings: flow.selectedEnvironmentServerConfig.settings,
+            providers: flow.selectedEnvironmentServerConfig.providers,
+          })
+        : rawModelSelection;
     const workspaceMode = draft.workspaceSelection?.mode ?? flow.workspaceMode;
     const selectedBranchName = draft.workspaceSelection?.branch ?? flow.selectedBranchName;
     const selectedWorktreePath =
@@ -492,7 +501,12 @@ export function NewTaskDraftScreen(props: {
         onPressAction={({ nativeEvent }) => handleModelMenuAction(nativeEvent.event)}
       >
         <ComposerToolbarTrigger
-          accessibilityLabel="Model"
+          accessibilityLabel={
+            modelPillBadge
+              ? `${flow.selectedModelOption?.label ?? "Model"}, ${modelPillBadge.text}`
+              : "Model"
+          }
+          badge={modelPillBadge}
           disabled={isIncomingShareTransferPending}
           iconNode={<ProviderIcon provider={flow.selectedModelOption?.providerDriver} size={16} />}
           label={flow.selectedModelOption?.label ?? "Model"}

@@ -106,6 +106,11 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   ...entries("/settings/general", "General", "Threads", [
     { title: "New threads", keywords: ["worktree", "local", "default mode", "draft"] },
     { title: "Start from origin", keywords: ["worktree", "branch", "remote"] },
+    {
+      title: "Chat Mode",
+      anchor: "setting-general-chat-mode",
+      keywords: ["shared backend", "standard", "dedicated", "pool", "cache", "worktree"],
+    },
     { title: "Resume unfinished threads on startup", keywords: ["resume", "restart", "crash"] },
     {
       title: "Agent mode answers for you",
@@ -132,6 +137,21 @@ export const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     { title: "Add project starts in", keywords: ["folder", "browser", "directory", "home"] },
   ]),
   ...entries("/settings/providers", "Providers", "Models", [
+    {
+      title: "Chat Mode",
+      anchor: "setting-chat-mode",
+      keywords: ["shared backend", "standard", "dedicated", "pool", "cache", "concurrency"],
+    },
+    {
+      title: "Backend concurrency",
+      anchor: "setting-shared-backend-concurrency",
+      keywords: ["shared backend", "slots", "parallel", "queue", "threads", "limit"],
+    },
+    {
+      title: "Shared Backend providers",
+      anchor: "setting-shared-backend-providers",
+      keywords: ["shared backend", "shared model", "rotate", "drain", "pool", "worktree"],
+    },
     { title: "Utility AI model", keywords: ["titles", "task drafting", "plan", "text generation"] },
     {
       title: "Solla skills",

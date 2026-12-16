@@ -50,11 +50,14 @@ export const VIBE_FAST_BUILDER_NOTE =
 const fastBuilderLines = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast ? [VIBE_FAST_BUILDER_NOTE, ""] : [];
 
+const STANDARD_SUBMIT_LINE =
+  "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.";
+
 const TOOLS_FOR_WORKER = [
   builderStorageGuidance,
   "Report progress as you go with the t3-code MCP tool `vibe_report_progress`: one short note per meaningful step, so the person watching the board can follow along.",
   'If you need another active or queued Vibe item on this same board to merge first (for example prerequisite changes, shared schema/API updates, or overlapping edits), do NOT ask the user to coordinate or unblock it: inspect sibling item IDs with `vibe_board` (`action: "get_board"`) and call `vibe_merge_wait` with `action: "wait"`, `itemId: "<target item id>"`, and a short `reason`. If `wait` returns `status: "waiting"`, end your turn immediately with AGENT_STOP on its own line so Solla frees your board concurrency slot and resumes this chat automatically once that item merges (or wakes you if it is deleted or cancelled). If `wait` returns `status: "already_merged"`, pull/merge the target branch into your worktree branch and continue immediately. Use `action: "status"` or `action: "clear"` if you need to inspect or clear your wait.',
-  "When the item is fully done and verified, call `vibe_submit_work` once with a summary of what you changed and how you verified it, then end with AGENT_STOP on its own line. An independent reviewer then grades the work.",
+  STANDARD_SUBMIT_LINE,
   "If only the owner can decide (accept, pause, grant access), ask with your question tool and wait, without calling `vibe_submit_work`. Only the owner answers it: after two minutes the board lists the item under Needs you with your question, and their answer resumes this chat.",
 ];
 
@@ -63,9 +66,7 @@ const FAST_SUBMIT_LINE =
 
 const toolsForWorker = (item: VibeItemBrief): ReadonlyArray<string> =>
   item.fast
-    ? TOOLS_FOR_WORKER.map((line) =>
-        line.startsWith("When the item is fully done") ? FAST_SUBMIT_LINE : line,
-      )
+    ? TOOLS_FOR_WORKER.map((line) => (line === STANDARD_SUBMIT_LINE ? FAST_SUBMIT_LINE : line))
     : TOOLS_FOR_WORKER;
 
 const hostResourceLines = (
@@ -894,12 +895,14 @@ export function vibeAutoTagPrompt(input: {
 export function vibeBoardSteerPrompt(input: {
   readonly projectTitle: string;
   readonly prompt: string;
+  readonly attachments?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly boardStatus: string;
   readonly allowedTags?: ReadonlyArray<string> | null;
   readonly openItems?: ReadonlyArray<VibeAutoIntakeOpenItemSummary>;
   readonly openItemsTruncatedCount?: number;
 }): string {
   const trimmed = input.prompt.trim();
+  const attachments = input.attachments ?? [];
   const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
   const hasPreloadedBoard = input.openItems !== undefined;
   const openItemsBlock = hasPreloadedBoard
@@ -928,7 +931,14 @@ export function vibeBoardSteerPrompt(input: {
     `You are handling a board-level Vibe steering request for project "${input.projectTitle}".`,
     "",
     "Board steering directive:",
-    trimmed,
+    trimmed.length > 0 ? trimmed : "(See attached media.)",
+    ...(attachments.length > 0
+      ? [
+          "",
+          "Attached media (already attached to this message; pass these exact `attachmentIds` when creating or updating a Vibe item):",
+          ...attachments.map((entry) => `- ${entry.id} (${entry.name})`),
+        ]
+      : []),
     ...openItemsBlock,
     "",
     "Instructions:",

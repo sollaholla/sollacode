@@ -313,6 +313,7 @@ const ItemDbRow = Schema.Struct({
   reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
   mergedCommit: NullableString,
   acceptedReleaseId: Schema.NullOr(VibeReleaseId),
+  ownerAcceptedFingerprint: NullableString,
   releaseApprovedAt: Schema.NullOr(IsoDateTime),
   releaseThreadId: Schema.NullOr(ThreadId),
   releaseDecision: Schema.NullOr(Schema.Literals(["approved", "changes-requested"])),
@@ -412,6 +413,9 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
         : null,
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
     ...(row.acceptedReleaseId ? { acceptedReleaseId: row.acceptedReleaseId } : {}),
+    ...(row.ownerAcceptedFingerprint
+      ? { ownerAcceptedFingerprint: row.ownerAcceptedFingerprint }
+      : {}),
     releaseApprovedAt: row.releaseApprovedAt,
     releaseThreadId: row.releaseThreadId,
     releaseDecision: row.releaseDecision,
@@ -510,6 +514,7 @@ const ITEM_COLUMNS = `
   review_acknowledgment_json AS "reviewAcknowledgment",
   merged_commit AS "mergedCommit",
   accepted_release_id AS "acceptedReleaseId",
+  owner_accepted_fingerprint AS "ownerAcceptedFingerprint",
   release_approved_at AS "releaseApprovedAt",
   release_thread_id AS "releaseThreadId",
   release_decision AS "releaseDecision",
@@ -1361,6 +1366,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           : null,
         mergedCommit: item.mergedCommit,
         acceptedReleaseId: item.releaseApprovedAt ? (item.acceptedReleaseId ?? null) : null,
+        ownerAcceptedFingerprint: item.ownerAcceptedFingerprint ?? null,
         releaseApprovedAt: item.releaseApprovedAt ?? null,
         releaseThreadId: item.releaseThreadId ?? null,
         releaseDecision: item.releaseDecision ?? null,
@@ -1401,7 +1407,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
             release_audit_json, review_acknowledgment_json, merged_commit,
-            accepted_release_id, release_approved_at, release_thread_id, release_decision, release_summary,
+            accepted_release_id, owner_accepted_fingerprint, release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
@@ -1421,7 +1427,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
             ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
-            ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.releaseApprovedAt},
+            ${values.mergedCommit}, ${values.acceptedReleaseId}, ${values.ownerAcceptedFingerprint}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
             ${values.releasePromptDispatchedAt}, ${values.releasePromptAttempts},
@@ -1472,6 +1478,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
             review_acknowledgment_json = ${values.reviewAcknowledgment},
             merged_commit = ${values.mergedCommit},
             accepted_release_id = ${values.acceptedReleaseId},
+            owner_accepted_fingerprint = ${values.ownerAcceptedFingerprint},
             release_approved_at = ${values.releaseApprovedAt},
             release_thread_id = ${values.releaseThreadId},
             release_decision = ${values.releaseDecision},
@@ -2759,7 +2766,7 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           FROM projection_thread_messages AS msg
           JOIN projection_threads AS t ON t.thread_id = msg.thread_id
           WHERE t.deleted_at IS NULL
-            AND t.thread_id LIKE 'vibe-intake:%'
+            AND (t.thread_id LIKE 'vibe-intake:%' OR t.thread_id LIKE 'vibe-steer:%')
             AND msg.role = 'user'
             AND msg.attachments_json IS NOT NULL
             AND msg.attachments_json != '[]'
@@ -2770,18 +2777,38 @@ const makeVibeStore = (options?: VibeStoreLayerOptions) =>
           }
           return referenced;
         }).pipe(Effect.mapError(mapStoreError("VibeStore.listReferencedAttachmentIds"))),
+      listThreadUserAttachmentIds: (threadId) =>
+        sql<{ readonly attachmentsJson: string }>`
+          SELECT attachments_json AS "attachmentsJson"
+          FROM projection_thread_messages
+          WHERE thread_id = ${threadId}
+            AND role = 'user'
+            AND attachments_json IS NOT NULL
+            AND attachments_json != '[]'
+        `.pipe(
+          Effect.map((rows) => {
+            const ids = new Set<string>();
+            for (const row of rows) {
+              const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+              for (const entry of parsed) ids.add(entry.id);
+            }
+            return ids;
+          }),
+          Effect.mapError(mapStoreError("VibeStore.listThreadUserAttachmentIds")),
+        ),
       findIntakeAttachmentsByIds: (projectId, ids) =>
         Effect.gen(function* () {
           if (ids.length === 0) return [];
           const wanted = new Set(ids);
           const found = new Map<string, ChatImageAttachment>();
           const intakePrefix = `vibe-intake:${projectId}:%`;
+          const steerPrefix = `vibe-steer:${projectId}:%`;
           const msgRows = yield* sql<{ readonly attachmentsJson: string }>`
           SELECT msg.attachments_json AS "attachmentsJson"
           FROM projection_thread_messages AS msg
           JOIN projection_threads AS t ON t.thread_id = msg.thread_id
           WHERE t.deleted_at IS NULL
-            AND t.thread_id LIKE ${intakePrefix}
+            AND (t.thread_id LIKE ${intakePrefix} OR t.thread_id LIKE ${steerPrefix})
             AND msg.role = 'user'
             AND msg.attachments_json IS NOT NULL
             AND msg.attachments_json != '[]'

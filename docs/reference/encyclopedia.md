@@ -153,6 +153,22 @@ iOS simulators and Android emulators on the environment's machine, managed in Se
 
 The live provider-backed runtime attached to a thread. Session shape is in [the orchestration contracts][1], and lifecycle is managed in [ProviderService.ts][14].
 
+#### Chat Mode
+
+The environment-wide execution mode in `ServerSettings.chatMode` ([server.ts](../../packages/contracts/src/settings/server.ts)) choosing between dedicated per-chat provider sessions (`"standard"`) and pooled warm provider sessions (`"shared-backend"`). See [shared-backend-mode.md](../user/shared-backend-mode.md).
+
+#### Shared Backend
+
+An app-wide Solla Code Chat Mode (`"shared-backend"`) that multiplexes eligible chats — including ordinary project chats, side chats, delegated chats, background workers, and concurrent Git worktrees — onto warm provider sessions to maximize prompt-cache reuse while keeping per-thread transcripts, directories, diffs, and checkpoints isolated. Ineligible turns and non-supporting providers fail closed to dedicated sessions via `SharedBackendEligibilityPolicy` ([eligibility.ts](../../apps/server/src/provider/sharedBackend/eligibility.ts)). See [shared-backend.md](../architecture/shared-backend.md).
+
+#### Shared Backend Pool
+
+One live multiplexed provider session managed by [SharedBackendPoolManager.ts](../../apps/server/src/provider/sharedBackend/SharedBackendPoolManager.ts) and [SharedBackendPool.ts](../../apps/server/src/provider/sharedBackend/SharedBackendPool.ts), keyed by provider instance, effective shared model, and `SharedBackendTrustBoundary` (anchored outside ephemeral worktrees at `anchorCwd`), communicating over scoped `shared-backend-mux` MCP tools ([tools.ts](../../apps/server/src/mcp/toolkits/sharedBackendMux/tools.ts)) and a driver-agnostic `SharedBackendSessionHost`. Live state streams to clients through `sharedBackend.subscribe` ([sharedBackend.ts](../../packages/contracts/src/sharedBackend.ts)).
+
+#### Backend Concurrency
+
+The maximum number of simultaneously active threads admitted to a Shared Backend Pool (`SharedBackendConcurrency`, `1–32`, default `4`, configured globally in `ServerSettings.sharedBackend.maxActiveThreads` or per provider instance and updated live via `sharedBackend.setConcurrency`). Additional turns queue in FIFO order with 1-based position reporting until a slot opens or the user cancels them.
+
 #### Runtime mode
 
 The safety/access mode for a thread or session. In [the contracts][1], the values are `approval-required`, `auto-accept-edits`, `auto`, and `full-access`. See [runtime-modes.md][18].

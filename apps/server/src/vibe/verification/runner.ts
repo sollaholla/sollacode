@@ -11,6 +11,7 @@ import {
   limitsFor,
 } from "./config.ts";
 import { parseUnittestSummary, runProcess, tail } from "./execute.ts";
+import { reapProcessesReferencing } from "./reap.ts";
 import { removeRunFolder } from "./removal.ts";
 import {
   ensurePrivateDirectory,
@@ -36,6 +37,7 @@ import {
   prepareRunDirectories,
   runDirectoryCandidates,
   runLayout,
+  runSlotScope,
   sandboxArgs,
   sandboxEnv,
   sandboxProfile,
@@ -523,9 +525,10 @@ async function inspectWorktreeState(
 function createRunRootDirectory(
   runsRoot: string,
   receiptId: string,
+  slotScope?: string,
   windows: boolean = isWindows,
 ): string {
-  const candidates = runDirectoryCandidates(receiptId, windows);
+  const candidates = runDirectoryCandidates(receiptId, windows, slotScope);
   let lastError: unknown;
   for (const name of candidates) {
     const candidate = NodePath.join(runsRoot, name);
@@ -540,6 +543,29 @@ function createRunRootDirectory(
     }
   }
   throw lastError;
+}
+
+// Run directories currently owned by a live run, so storage sweeps triggered
+// while a run is in flight never remove the folders it is working in.
+const activeRunPaths = new Set<string>();
+/** Absolute run paths a live verification run currently owns. */
+export function activeVerificationRunPaths(): ReadonlySet<string> {
+  return activeRunPaths;
+}
+
+/**
+ * Force-stops leftover processes still referencing this run's private
+ * directories (Windows only; POSIX kills the whole process group already) and
+ * reports how many it ended. Called after the command finishes — anything
+ * still alive then outlived the command — and again before removal, so open
+ * handles never leave the run directory behind.
+ */
+async function reapRunLeftovers(
+  paths: ReadonlyArray<string | null>,
+): Promise<ReadonlyArray<number>> {
+  const roots = paths.filter((path): path is string => path !== null);
+  if (roots.length === 0) return [];
+  return reapProcessesReferencing(roots);
 }
 
 /**
@@ -600,7 +626,12 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (diskStats.bavail * diskStats.bsize < limits.diskReserveBytes) {
         return finish("unsupported", "free disk space is below the reserve");
       }
-      const runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
+      const runRoot = createRunRootDirectory(
+        runsRoot,
+        receipt.receiptId,
+        runSlotScope(project.repositoryRoot),
+      );
+      activeRunPaths.add(runRoot);
       layoutBase = runLayout(runRoot);
       const emptyHooks = NodePath.join(layoutBase.root, "empty-hooks");
       hostTmp =
@@ -614,12 +645,17 @@ export async function runVerification(request: RunRequest): Promise<Verification
           "a private run temp directory outside stateDir could not be created",
         );
       }
+      activeRunPaths.add(hostTmp);
       const layout = runLayout(runRoot, hostTmp);
       NodeFS.mkdirSync(emptyHooks, { mode: 0o700 });
       receipt = { ...receipt, tree: identity.tree };
       saveReceipt(request.store, receipt);
 
       const gitEnv = hostVerificationEnv({ tmpDir: hostTmp, windows: isWindows });
+      // Git locks the registration while the checkout is written; an add that
+      // is killed or times out leaves that lock behind, so the registration
+      // must be deregistered in the cleanup below even when the add failed.
+      worktreeCreated = true;
       const worktreeAdd = await runProcess({
         program: project.git.path,
         args: [
@@ -631,13 +667,19 @@ export async function runVerification(request: RunRequest): Promise<Verification
           "worktree",
           "add",
           "--detach",
+          // Doubled: a crash mid-add can leave an initializing-locked
+          // registration for this freshly created slot path with its folder
+          // already swept; a single --force refuses locked-but-missing paths.
+          "--force",
           "--force",
           layout.work,
           identity.commit,
         ],
         cwd: runsRoot,
         env: gitEnv,
-        timeoutMs: 180_000,
+        // A checkout with tens of GiB of tracked assets takes minutes; a limit
+        // it can never meet turns every run into a leaked locked registration.
+        timeoutMs: 900_000,
         maxOutputBytes: 1024 * 1024,
         ...(signal ? { signal } : {}),
       });
@@ -651,7 +693,6 @@ export async function runVerification(request: RunRequest): Promise<Verification
             : "could not create verification worktree",
         );
       }
-      worktreeCreated = true;
 
       const isolatedPath =
         pathInsideDirectory(layout.work, runsRoot) &&
@@ -763,6 +804,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
         receipt = { ...receipt, worktreeAfter };
       }
 
+      // On Windows `taskkill /T` misses descendants whose parent already
+      // exited; anything still referencing the run directories after the
+      // command ended both outlived it and holds the directory open.
+      const leftovers = await reapRunLeftovers([layout.root, hostTmp]);
+      const survivors = outcome.survivors || leftovers.length > 0;
       const unittest = command.summary ? parseUnittestSummary(outcome.stderr) : undefined;
       receipt = {
         ...receipt,
@@ -771,7 +817,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
           signal: outcome.signal,
           timedOut: outcome.timedOut,
           outputLimit: outcome.outputLimit,
-          survivors: outcome.survivors,
+          survivors,
           durationMs: outcome.durationMs,
         },
         ...(unittest ? { unittest } : {}),
@@ -797,7 +843,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
       if (outcome.stoppedBy) return finish("failed", outcome.stoppedBy);
       if (outcome.timedOut) return finish("failed", "timed out");
       if (outcome.outputLimit) return finish("failed", "output exceeded its limit");
-      if (outcome.survivors) return finish("failed", "processes outlived the command");
+      if (survivors) return finish("failed", "processes outlived the command");
       if (
         worktreeBefore &&
         worktreeAfter &&
@@ -823,30 +869,42 @@ export async function runVerification(request: RunRequest): Promise<Verification
           : "the run could not complete",
       );
     } finally {
+      // End anything still holding the run directories before deregistering
+      // and removing them: open handles make both fail on Windows.
+      await reapRunLeftovers([layoutBase?.root ?? null, hostTmp]).catch(() => []);
       if (worktreeCreated && layoutBase) {
-        await runProcess({
-          program: project.git.path,
-          args: [
-            "-C",
-            project.repositoryRoot,
-            "worktree",
-            "remove",
-            "--force",
-            "--force",
-            "--",
-            layoutBase.work,
-          ],
-          cwd: runsRoot,
-          env: hostVerificationEnv({ tmpDir: hostTmp ?? NodeOS.tmpdir(), windows: isWindows }),
-          timeoutMs: 30_000,
-          maxOutputBytes: 64 * 1024,
-        }).catch(() => undefined);
+        const cleanupEnv = hostVerificationEnv({
+          tmpDir: hostTmp ?? NodeOS.tmpdir(),
+          windows: isWindows,
+        });
+        const gitCleanup = (args: ReadonlyArray<string>, timeoutMs: number) =>
+          runProcess({
+            program: project.git.path,
+            args: ["-C", project.repositoryRoot, ...args],
+            cwd: runsRoot,
+            env: cleanupEnv,
+            timeoutMs,
+            maxOutputBytes: 64 * 1024,
+          }).catch(() => undefined);
+        // An interrupted `worktree add` leaves the registration locked with
+        // the reason `initializing`; remove and prune both skip locked
+        // entries, so unlock first. Removing a multi-GiB checkout can take
+        // minutes, and a registration whose folder is already gone is only
+        // cleaned by prune.
+        await gitCleanup(["worktree", "unlock", layoutBase.work], 15_000);
+        await gitCleanup(
+          ["worktree", "remove", "--force", "--force", "--", layoutBase.work],
+          600_000,
+        );
+        await gitCleanup(["worktree", "prune"], 30_000);
       }
       if (hostTmp) {
         await removeRunFolder(hostTmp);
+        activeRunPaths.delete(hostTmp);
       }
       if (layoutBase) {
         await removeRunFolder(layoutBase.root);
+        activeRunPaths.delete(layoutBase.root);
       }
     }
   }
@@ -889,7 +947,12 @@ export async function runVerification(request: RunRequest): Promise<Verification
       signal,
       request.adHoc ? { skipSubmodules: true } : undefined,
     );
+    // Sandbox runs keep per-run random names: their LOCALAPPDATA and TEMP are
+    // already private per run (no external cache to key on the path), and a
+    // unique path keeps anything that escaped an earlier run from writing into
+    // a later run's snapshot. Slot reuse is a host-worktree concern.
     runRoot = createRunRootDirectory(runsRoot, receipt.receiptId);
+    activeRunPaths.add(runRoot);
     checkDiskBudget(runRoot, plan, limits.diskReserveBytes);
     runTmp =
       createRunTempDirectory(runsRoot, {
@@ -902,6 +965,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
         "a private run temp directory outside stateDir could not be created",
       );
     }
+    activeRunPaths.add(runTmp);
     const layout = runLayout(runRoot, runTmp);
     NodeFS.mkdirSync(layout.work, { mode: 0o700 });
     receipt = {
@@ -982,6 +1046,11 @@ export async function runVerification(request: RunRequest): Promise<Verification
         return undefined;
       },
     });
+    // On Windows `taskkill /T` misses descendants whose parent already exited;
+    // anything still referencing the run directories after the command ended
+    // both outlived it and holds the directory open.
+    const leftovers = await reapRunLeftovers([runRoot, runTmp]);
+    const survivors = outcome.survivors || leftovers.length > 0;
     const unittest = command.summary ? parseUnittestSummary(outcome.stderr) : undefined;
     receipt = {
       ...receipt,
@@ -990,7 +1059,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
         signal: outcome.signal,
         timedOut: outcome.timedOut,
         outputLimit: outcome.outputLimit,
-        survivors: outcome.survivors,
+        survivors,
         durationMs: outcome.durationMs,
       },
       ...(unittest ? { unittest } : {}),
@@ -1016,7 +1085,7 @@ export async function runVerification(request: RunRequest): Promise<Verification
     if (outcome.stoppedBy) return finish("failed", outcome.stoppedBy);
     if (outcome.timedOut) return finish("failed", "timed out");
     if (outcome.outputLimit) return finish("failed", "output exceeded its limit");
-    if (outcome.survivors) return finish("failed", "processes outlived the command");
+    if (survivors) return finish("failed", "processes outlived the command");
     if (outcome.exitCode !== 0)
       return finish("failed", `exited with ${outcome.exitCode ?? outcome.signal ?? "no status"}`);
     if (missing.length)
@@ -1036,12 +1105,16 @@ export async function runVerification(request: RunRequest): Promise<Verification
         : "the run could not complete",
     );
   } finally {
-    // Off the event loop: the command decides how much there is to delete.
+    // End anything still holding the run directories, then remove them. Off
+    // the event loop: the command decides how much there is to delete.
+    await reapRunLeftovers([runRoot, runTmp]).catch(() => []);
     if (runTmp) {
       await removeRunFolder(runTmp);
+      activeRunPaths.delete(runTmp);
     }
     if (runRoot) {
       await removeRunFolder(runRoot);
+      activeRunPaths.delete(runRoot);
     }
   }
 }

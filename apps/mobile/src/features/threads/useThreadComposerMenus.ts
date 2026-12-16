@@ -1,5 +1,14 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
+import {
+  coerceSelectionForChatMode,
+  selectModelWithHighEffort,
+} from "@t3tools/client-runtime/state/model-selection";
+import {
+  findSharedBackendPolicyConflicts,
+  isProviderSharedBackendSupported,
+  isSharedBackendChatMode,
+  resolveSharedBackendModelSelection,
+} from "@t3tools/client-runtime/state/shared-backend-selectors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type {
   EnvironmentId,
@@ -9,20 +18,32 @@ import type {
   RuntimeMode,
   ServerConfig as T3ServerConfig,
   ServerSettings,
+  SharedBackendStatusSnapshot,
 } from "@t3tools/contracts";
 import {
   modelAccessPoliciesAllow,
   threadModelPolicyChain,
 } from "@t3tools/shared/modelAccessPolicy";
 import { useCallback, useMemo } from "react";
+import { Alert } from "react-native";
 
-import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
+import { buildModelOptions, groupByProvider, providerDisplayLabel } from "../../lib/modelOptions";
 import {
   applyProviderOptionMenuEvent,
-  buildProviderOptionMenuActions,
   providerOptionsConfigurationLabel,
   resolveProviderOptionDescriptors,
 } from "../../lib/providerOptions";
+import { sharedBackendEnvironment } from "../../state/sharedBackend";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  buildComposerModelMenuActions,
+  buildComposerProviderOptionMenuActions,
+  buildSharedModelUpdateConfirmation,
+  formatComposerModelPillBadge,
+  parseComposerModelMenuEvent,
+} from "./sharedBackendComposer";
+
+const EMPTY_PROVIDERS: ReadonlyArray<NonNullable<T3ServerConfig>["providers"][number]> = [];
 
 export function useThreadComposerMenus(input: {
   readonly environmentId: EnvironmentId;
@@ -30,6 +51,7 @@ export function useThreadComposerMenus(input: {
   readonly serverConfig: T3ServerConfig | null;
   readonly policySettings: ServerSettings;
   readonly policyThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly sharedBackendSnapshot?: SharedBackendStatusSnapshot | null;
   readonly onUpdateModelSelection: (modelSelection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
   readonly onUpdateInteractionMode: (interactionMode: ProviderInteractionMode) => void;
@@ -45,11 +67,36 @@ export function useThreadComposerMenus(input: {
     policyThreads,
     selectedThread,
     serverConfig,
+    sharedBackendSnapshot = null,
   } = input;
 
-  const currentModelSelection = selectedThread.modelSelection;
+  const setSharedBackendInstanceModel = useAtomCommand(
+    sharedBackendEnvironment.setSharedBackendInstanceModel,
+  );
+  const providers = serverConfig?.providers ?? EMPTY_PROVIDERS;
+  const sharedBackendMode = isSharedBackendChatMode(policySettings);
+
+  const currentModelSelection = useMemo(
+    () =>
+      sharedBackendMode
+        ? coerceSelectionForChatMode(selectedThread.modelSelection, {
+            settings: policySettings,
+            providers,
+          })
+        : selectedThread.modelSelection,
+    [policySettings, providers, selectedThread.modelSelection, sharedBackendMode],
+  );
   const currentRuntimeMode = selectedThread.runtimeMode;
   const currentInteractionMode = selectedThread.interactionMode ?? "default";
+
+  const currentProvider = useMemo(
+    () =>
+      providers.find((provider) => provider.instanceId === currentModelSelection.instanceId) ??
+      null,
+    [currentModelSelection.instanceId, providers],
+  );
+  const currentProviderUsesSharedBackend =
+    sharedBackendMode && isProviderSharedBackendSupported(currentProvider);
 
   const modelPolicyChain = useMemo(
     () =>
@@ -75,6 +122,19 @@ export function useThreadComposerMenus(input: {
     [modelPolicyChain, policySettings.threadModelPolicies],
   );
   const selectedModelBlocked = !isModelAllowed(currentModelSelection);
+  const sharedBackendPolicyConflict = useMemo(() => {
+    if (!currentProviderUsesSharedBackend || !modelPolicyChain.complete) {
+      return null;
+    }
+    return (
+      findSharedBackendPolicyConflicts(modelPolicyChain.policies, currentModelSelection)[0] ?? null
+    );
+  }, [
+    currentModelSelection,
+    currentProviderUsesSharedBackend,
+    modelPolicyChain.complete,
+    modelPolicyChain.policies,
+  ]);
 
   // ── Model menu ───────────────────────────────────────────
   const modelOptions = useMemo(
@@ -88,6 +148,15 @@ export function useThreadComposerMenus(input: {
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
+  const modelPillBadge = useMemo(
+    () =>
+      formatComposerModelPillBadge({
+        settings: policySettings,
+        snapshot: sharedBackendSnapshot,
+        provider: currentProvider,
+      }),
+    [currentProvider, policySettings, sharedBackendSnapshot],
+  );
   const providerOptionDescriptors = useMemo(
     () =>
       resolveProviderOptionDescriptors({
@@ -102,32 +171,32 @@ export function useThreadComposerMenus(input: {
   );
   const modelMenuActions = useMemo<MenuAction[]>(
     () =>
-      providerGroups.map((group) => ({
-        id: `provider:${group.providerKey}`,
-        title: group.providerLabel,
-        subtitle: group.models.find(
-          (model) =>
-            model.selection.instanceId === currentModelSelection.instanceId &&
-            model.selection.model === currentModelSelection.model,
-        )?.label,
-        subactions: group.models.map((option) => ({
-          id: `model:${option.key}`,
-          title: option.label,
-          attributes: { disabled: !isModelAllowed(option.selection) },
-          state:
-            option.selection.instanceId === currentModelSelection.instanceId &&
-            option.selection.model === currentModelSelection.model
-              ? ("on" as const)
-              : undefined,
-        })),
-      })),
-    [providerGroups, currentModelSelection, isModelAllowed],
+      buildComposerModelMenuActions({
+        providerGroups,
+        providers,
+        currentModelSelection,
+        settings: policySettings,
+        snapshot: sharedBackendSnapshot,
+        isModelAllowed,
+      }),
+    [
+      currentModelSelection,
+      isModelAllowed,
+      policySettings,
+      providerGroups,
+      providers,
+      sharedBackendSnapshot,
+    ],
   );
 
   // ── Options menu ─────────────────────────────────────────
   const optionsMenuActions = useMemo<MenuAction[]>(
     () => [
-      ...buildProviderOptionMenuActions(providerOptionDescriptors),
+      ...buildComposerProviderOptionMenuActions({
+        descriptors: providerOptionDescriptors,
+        settings: policySettings,
+        provider: currentProvider,
+      }),
       {
         id: "options-runtime",
         title: "Runtime",
@@ -170,23 +239,89 @@ export function useThreadComposerMenus(input: {
         }),
       },
     ],
-    [currentInteractionMode, currentRuntimeMode, providerOptionDescriptors],
+    [
+      currentInteractionMode,
+      currentProvider,
+      currentRuntimeMode,
+      policySettings,
+      providerOptionDescriptors,
+    ],
   );
 
   // ── Menu handlers ────────────────────────────────────────
   function handleModelMenuAction(event: string) {
-    if (event === "model-restrictions") {
+    const parsed = parseComposerModelMenuEvent(event);
+    if (!parsed) {
+      return;
+    }
+    if (parsed.kind === "model-restrictions") {
       onOpenModelPolicy();
       return;
     }
-    if (!event.startsWith("model:")) {
+    if (parsed.kind === "switch-shared-provider") {
+      const sharedSelection = resolveSharedBackendModelSelection(
+        policySettings,
+        providers,
+        parsed.instanceId,
+      );
+      if (sharedSelection && isModelAllowed(sharedSelection)) {
+        onUpdateModelSelection(sharedSelection);
+      }
       return;
     }
-    const modelKey = event.slice("model:".length);
-    const option = modelOptions.find((o) => o.key === modelKey);
+    if (parsed.kind === "change-shared-model") {
+      const option = modelOptions.find((candidate) => candidate.key === parsed.modelKey);
+      if (!option || !isModelAllowed(option.selection)) {
+        return;
+      }
+      const existingShared = resolveSharedBackendModelSelection(
+        policySettings,
+        providers,
+        option.selection.instanceId,
+      );
+      const nextSharedSelection = selectModelWithHighEffort(
+        existingShared,
+        option.selection,
+        option.capabilities,
+      );
+      const provider = providers.find((entry) => entry.instanceId === option.selection.instanceId);
+      const providerLabel = provider ? providerDisplayLabel(provider) : option.providerLabel;
+      const confirmation = buildSharedModelUpdateConfirmation({
+        providerLabel,
+        nextModelLabel: option.label,
+        nextSelection: nextSharedSelection,
+        threadModelPolicies: policySettings.threadModelPolicies,
+      });
+      Alert.alert(confirmation.title, confirmation.message, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Update shared model",
+          onPress: () => {
+            void setSharedBackendInstanceModel({
+              environmentId,
+              input: {
+                instanceId: option.selection.instanceId,
+                modelSelection: nextSharedSelection,
+              },
+            }).then((result) => {
+              if (result._tag === "Success") {
+                onUpdateModelSelection(nextSharedSelection);
+              }
+            });
+          },
+        },
+      ]);
+      return;
+    }
+    const option = modelOptions.find((candidate) => candidate.key === parsed.modelKey);
     if (option && isModelAllowed(option.selection)) {
       onUpdateModelSelection(
-        selectModelWithHighEffort(currentModelSelection, option.selection, option.capabilities),
+        selectModelWithHighEffort(
+          currentModelSelection,
+          option.selection,
+          option.capabilities,
+          sharedBackendMode ? { settings: policySettings, providers } : undefined,
+        ),
       );
     }
   }
@@ -194,10 +329,45 @@ export function useThreadComposerMenus(input: {
   function handleOptionsMenuAction(event: string) {
     const providerOptions = applyProviderOptionMenuEvent(providerOptionDescriptors, event);
     if (providerOptions) {
-      onUpdateModelSelection({
+      const nextSelection: ModelSelection = {
         ...currentModelSelection,
         options: providerOptions,
-      });
+      };
+      if (currentProviderUsesSharedBackend && currentProvider) {
+        const nextDescriptors = resolveProviderOptionDescriptors({
+          capabilities: currentModelOption?.capabilities,
+          selections: providerOptions,
+        });
+        const nextLabel = providerOptionsConfigurationLabel(nextDescriptors);
+        const confirmation = buildSharedModelUpdateConfirmation({
+          providerLabel: providerDisplayLabel(currentProvider),
+          nextModelLabel: currentModelOption?.label ?? currentModelSelection.model,
+          nextSelection,
+          optionChangeSummary: `configuration to ${nextLabel}`,
+          threadModelPolicies: policySettings.threadModelPolicies,
+        });
+        Alert.alert(confirmation.title, confirmation.message, [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Update shared setting",
+            onPress: () => {
+              void setSharedBackendInstanceModel({
+                environmentId,
+                input: {
+                  instanceId: currentProvider.instanceId,
+                  modelSelection: nextSelection,
+                },
+              }).then((result) => {
+                if (result._tag === "Success") {
+                  onUpdateModelSelection(nextSelection);
+                }
+              });
+            },
+          },
+        ]);
+        return;
+      }
+      onUpdateModelSelection(nextSelection);
       return;
     }
     if (event.startsWith("options:runtime:")) {
@@ -213,7 +383,10 @@ export function useThreadComposerMenus(input: {
 
   return {
     selectedModelBlocked,
+    sharedBackendPolicyConflict,
+    currentModelSelection,
     currentModelOption,
+    modelPillBadge,
     configurationLabel,
     modelMenuActions,
     optionsMenuActions,

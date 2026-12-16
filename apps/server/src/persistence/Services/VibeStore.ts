@@ -71,6 +71,12 @@ export const VibeReleaseAudit = Schema.Struct({
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   acceptedReleaseId: Schema.optionalKey(Schema.NullOr(VibeReleaseId)),
+  /**
+   * Checkout fingerprint the owner shipped with Accept as Staged. The release
+   * gate treats exactly this checkout (plus Vibe's own release-prep merges) as
+   * approved even when it differs from the last passing review.
+   */
+  ownerAcceptedFingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
   releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeReviewId: Schema.NullOr(Schema.String),
   reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),
@@ -599,11 +605,15 @@ export interface VibeStoreShape {
     ReadonlyArray<{ readonly projectId: ProjectId; readonly attachmentIds: ReadonlyArray<string> }>,
     ProjectionRepositoryError
   >;
-  /** Attachment IDs still referenced by remaining Vibe items or live intake threads. */
+  /** Attachment IDs still referenced by remaining Vibe items or live intake/steer threads. */
   readonly listReferencedAttachmentIds: (
     excludeItemIds?: ReadonlyArray<VibeItemId>,
   ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
-  /** Restart-safe fallback resolving attachment metadata from persisted intake messages or items. */
+  /** Attachment IDs already dispatched on user messages in a specific thread. */
+  readonly listThreadUserAttachmentIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /** Restart-safe fallback resolving attachment metadata from persisted intake/steer messages or items. */
   readonly findIntakeAttachmentsByIds: (
     projectId: ProjectId,
     ids: ReadonlyArray<string>,

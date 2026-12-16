@@ -1339,7 +1339,7 @@ it.effect(
             return Effect.fail(
               new VibeInvalidRequestError({
                 detail:
-                  "Review round 3 cannot be accepted because it occurred before or at a merge conflict or deployment error.",
+                  "Review round 3 cannot be accepted because it occurred before or at a merge conflict, deployment error, or failed release check.",
               }),
             );
           },

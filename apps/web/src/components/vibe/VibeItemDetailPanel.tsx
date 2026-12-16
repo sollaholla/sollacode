@@ -14,6 +14,7 @@ import {
   VIBE_MAX_TAGS_PER_ITEM,
   type ChatImageAttachment,
   type EnvironmentId,
+  type UploadChatImageAttachment,
   type VibeItem,
   type VibeItemImage,
   type VibeItemPriority,
@@ -1301,7 +1302,7 @@ export function VibeItemDetailPanel({
     if (review !== null && !isVibeReviewAcceptable(item, review)) {
       setPendingAcceptReview(null);
       setError(
-        `Review round ${review.round} cannot be accepted because it occurred before or at a merge conflict or deployment error.`,
+        `Review round ${review.round} cannot be accepted because it occurred before or at a merge conflict, deployment error, or failed release check.`,
       );
       return;
     }
@@ -1832,10 +1833,17 @@ export function VibeItemDetailPanel({
     [item, recentReleases, reviews],
   );
   const handleSteerItem = useCallback(
-    async (message: string): Promise<VibeItemSteerOutcome> => {
+    async (
+      message: string,
+      attachments?: ReadonlyArray<UploadChatImageAttachment>,
+    ): Promise<VibeItemSteerOutcome> => {
       const result = await steerItem({
         environmentId,
-        input: { itemId: item.itemId, message },
+        input: {
+          itemId: item.itemId,
+          message,
+          ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -1854,7 +1862,7 @@ export function VibeItemDetailPanel({
     },
     [environmentId, item.itemId, steerItem],
   );
-  const steer = useVibeItemSteer({ item, onSteer: handleSteerItem });
+  const steer = useVibeItemSteer({ item, environmentId, onSteer: handleSteerItem });
 
   const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue || steer.eligible;
   const hasChatLinks = workflowChats.chats.length > 0;
@@ -3311,7 +3319,8 @@ export function VibeItemDetailPanel({
             </h3>
             {canAcceptAsIs && hasInvalidatedGradedReview ? (
               <p className="text-[11px] text-muted-foreground">
-                Reviews from before or at a merge conflict or deploy error cannot be accepted.
+                Reviews from before or at a merge conflict, deploy error, or failed release check
+                cannot be accepted.
               </p>
             ) : null}
             {canAcceptAsIs &&

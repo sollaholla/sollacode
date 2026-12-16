@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizeVibePathForCompare, sameVibeWorkspacePath } from "@t3tools/shared/vibe";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -301,6 +302,112 @@ export function vibeReviewWorktreePath(itemWorktreePath: string, itemId: string)
   return sameVibeWorkspacePath(candidate, itemWorktreePath) ? null : candidate;
 }
 
+// A full checkout of a large game or media repository (tens of GiB of tracked
+// assets) takes minutes; the old 60-120 s limits killed `git worktree add`
+// mid-write on every attempt, leaving an `initializing`-locked registration
+// behind each time and never producing a usable review checkout.
+export const REVIEW_WORKTREE_ADD_TIMEOUT_MS = 15 * 60_000;
+export const REVIEW_WORKTREE_REFRESH_TIMEOUT_MS = 10 * 60_000;
+
+/** One `git worktree list --porcelain -z` registration with its lock state. */
+export interface WorktreeRegistration {
+  readonly path: string;
+  readonly lockReason: string | null;
+  readonly prunable: boolean;
+  readonly isMain: boolean;
+}
+
+/** Parses `git worktree list --porcelain -z` including lock and prune state. */
+export function parseWorktreeRegistrations(stdout: string): ReadonlyArray<WorktreeRegistration> {
+  const entries: Array<WorktreeRegistration> = [];
+  for (const block of stdout.split("\0\0")) {
+    const fields = block.split("\0");
+    const first = fields[0];
+    if (!first || !first.startsWith("worktree ")) continue;
+    let lockReason: string | null = null;
+    let prunable = false;
+    for (const field of fields.slice(1)) {
+      if (field === "locked") lockReason = "";
+      else if (field.startsWith("locked ")) lockReason = field.slice("locked ".length);
+      else if (field === "prunable" || field.startsWith("prunable ")) prunable = true;
+    }
+    entries.push({
+      path: first.slice("worktree ".length),
+      lockReason,
+      prunable,
+      isMain: entries.length === 0,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Removes Git worktree registrations that an interrupted `git worktree add`
+ * left behind. Git locks a registration with the reason `initializing` while
+ * the checkout is written and unlocks it on success, so a kill or crash
+ * mid-add leaves the lock forever — and `git worktree prune`, `worktree
+ * remove --force` (single), and automatic cleanup all skip locked entries.
+ * Only registrations whose checkout path `ownedPath` accepts (disposable
+ * review worktrees and verification sandboxes) and whose checkout is missing
+ * or untouched for `minAgeMs` are unlocked and removed.
+ */
+export const pruneStaleVibeWorktreeRegistrations = Effect.fn("pruneStaleVibeWorktreeRegistrations")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly repositoryRoot: string;
+      readonly ownedPath: (worktreePath: string) => Effect.Effect<boolean>;
+      /** Minimum stillness of an existing checkout before it counts as abandoned. */
+      readonly minAgeMs?: number;
+    },
+  ) {
+    const minAgeMs = input.minAgeMs ?? 60 * 60_000;
+    const pruned: Array<string> = [];
+    const listing = yield* git
+      .run(input.repositoryRoot, ["worktree", "list", "--porcelain", "-z"], {
+        timeoutMs: 30_000,
+        maxOutputBytes: 4 * 1024 ** 2,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!listing || listing.exitCode !== 0 || listing.stdoutTruncated) return pruned;
+    const now = yield* Clock.currentTimeMillis;
+    let unlocked = false;
+    for (const entry of parseWorktreeRegistrations(listing.stdout)) {
+      // `initializing` is the reason Git itself writes during `worktree add`; a
+      // registration the user locked on purpose carries their own reason (or an
+      // empty one) and is never touched.
+      if (entry.isMain || entry.lockReason !== "initializing") continue;
+      if (!(yield* input.ownedPath(entry.path))) continue;
+      const stat = yield* Effect.tryPromise(() => NodeFSP.lstat(entry.path)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (minAgeMs > 0 && stat !== null && now - stat.mtimeMs < minAgeMs) continue;
+      const unlock = yield* git
+        .run(input.repositoryRoot, ["worktree", "unlock", entry.path], { timeoutMs: 15_000 })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!unlock || unlock.exitCode !== 0) continue;
+      unlocked = true;
+      if (stat !== null) {
+        const removed = yield* git
+          .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", entry.path], {
+            timeoutMs: 120_000,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (removed && removed.exitCode === 0) pruned.push(entry.path);
+        continue;
+      }
+      pruned.push(entry.path);
+    }
+    // A registration whose checkout is gone needs only the unlock plus a prune.
+    if (unlocked) {
+      yield* git
+        .run(input.repositoryRoot, ["worktree", "prune"], { timeoutMs: 30_000 })
+        .pipe(Effect.ignore);
+    }
+    return pruned;
+  },
+);
+
 /** Removes a disposable `vibe-review-*` worktree and prunes Git's worktree metadata. */
 export const removeVibeReviewWorktree = (
   git: VibeGitRunner,
@@ -311,9 +418,16 @@ export const removeVibeReviewWorktree = (
 ) =>
   Effect.gen(function* () {
     if (!NodePath.basename(input.worktreePath).startsWith("vibe-review-")) return;
+    // An interrupted `git worktree add` leaves the registration locked with the
+    // reason `initializing`; both `worktree remove` (single --force) and
+    // `worktree prune` skip locked entries, so unlock this disposable checkout
+    // first and remove it with the doubled --force that removes locked trees.
     yield* git
-      .run(input.repositoryRoot, ["worktree", "remove", "--force", input.worktreePath], {
-        timeoutMs: 30_000,
+      .run(input.repositoryRoot, ["worktree", "unlock", input.worktreePath], { timeoutMs: 15_000 })
+      .pipe(Effect.ignore);
+    yield* git
+      .run(input.repositoryRoot, ["worktree", "remove", "--force", "--force", input.worktreePath], {
+        timeoutMs: 60_000,
       })
       .pipe(Effect.ignore);
     yield* Effect.tryPromise(() =>
@@ -360,14 +474,16 @@ export const prepareVibeReviewWorktree = (
       if (belongsToRepo) {
         const checkedOut = yield* git
           .run(input.worktreePath, ["checkout", "--detach", "--force", input.commit], {
-            timeoutMs: 60_000,
+            timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
           })
           .pipe(Effect.result);
         if (checkedOut._tag === "Success" && checkedOut.success.exitCode === 0) {
           // `git clean -fd` (without `-x`) removes untracked reviewer scratch
           // while preserving gitignored symlinked `node_modules`.
           const cleaned = yield* git
-            .run(input.worktreePath, ["clean", "-fd"], { timeoutMs: 60_000 })
+            .run(input.worktreePath, ["clean", "-fd"], {
+              timeoutMs: REVIEW_WORKTREE_REFRESH_TIMEOUT_MS,
+            })
             .pipe(Effect.result);
           if (cleaned._tag === "Success" && cleaned.success.exitCode === 0) {
             yield* linkDeps;
@@ -394,7 +510,7 @@ export const prepareVibeReviewWorktree = (
       .run(
         input.repositoryRoot,
         ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-        { timeoutMs: 120_000 },
+        { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
       )
       .pipe(Effect.result);
     if (added._tag === "Failure" || added.success.exitCode !== 0) {
@@ -409,7 +525,7 @@ export const prepareVibeReviewWorktree = (
           .run(
             input.repositoryRoot,
             ["worktree", "add", "--detach", "--force", input.worktreePath, input.commit],
-            { timeoutMs: 120_000 },
+            { timeoutMs: REVIEW_WORKTREE_ADD_TIMEOUT_MS },
           )
           .pipe(Effect.result);
         if (added._tag === "Failure" || added.success.exitCode !== 0) {
@@ -2039,6 +2155,115 @@ export const isCleanZeroDriftReviewedWorktree = Effect.fn(
     input.reviewedCommit,
   ]);
   return ancestor.exitCode === 0;
+});
+
+/** Release prep adds at most one leftover commit plus a merge per target move; anything longer is not ours. */
+const RELEASE_PREP_MAX_COMMITS = 32;
+
+/**
+ * True when the only thing between the reviewed checkout and the current one is
+ * Vibe's own release preparation, so the review still describes the content:
+ *
+ * - the current checkout is clean (index and files equal HEAD's tree);
+ * - HEAD already belongs to `targetBranch`, or its first-parent chain reaches
+ *   the reviewed HEAD within a few commits, where each commit is either
+ *   - the leftover commit `prepareVibeMergeInWorktree` makes first, directly on
+ *     the reviewed HEAD with exactly the reviewed worktree's tree, or
+ *   - a two-parent merge of a commit already on `targetBranch` whose tree is
+ *     exactly what `git merge-tree` computes for its parents (no edits).
+ *
+ * Any other commit, a hand-resolved or amended merge, a dirty checkout, an
+ * unparsable fingerprint or a Git failure answers false, so real post-review
+ * edits still stop the release.
+ */
+export const isReleasePrepOnlyCheckout = Effect.fn("vibeGit.isReleasePrepOnlyCheckout")(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+    readonly reviewedFingerprint: string | null;
+    readonly currentFingerprint: string | null;
+  },
+): Effect.fn.Return<boolean, VibeGitError> {
+  const reviewed = checkoutFromFingerprint(input.reviewedFingerprint);
+  const current = checkoutFromFingerprint(input.currentFingerprint);
+  if (reviewed === null || current === null || current.head === reviewed.head) return false;
+  if (current.indexTree !== current.worktreeTree) return false;
+  const target = yield* localBranchHead(git, input.root, input.targetBranch);
+  if (target === null) return false;
+  const isAncestor = (commit: string, of: string) =>
+    git
+      .run(input.root, ["merge-base", "--is-ancestor", commit, of])
+      .pipe(Effect.map((result) => result.exitCode === 0));
+  const treeOf = (commit: string) =>
+    git
+      .run(input.root, ["rev-parse", "--verify", "--quiet", `${commit}^{tree}`])
+      .pipe(Effect.map((result) => (result.exitCode === 0 ? firstLine(result.stdout) : null)));
+
+  if ((yield* treeOf(current.head)) !== current.worktreeTree) return false;
+  if (!(yield* isAncestor(reviewed.head, current.head))) return false;
+  // Reviewed files that were never committed must arrive through the leftover commit.
+  const reviewedClean =
+    reviewed.indexTree === reviewed.worktreeTree &&
+    (yield* treeOf(reviewed.head)) === reviewed.worktreeTree;
+  // A fast-forward onto the target adds nothing the target does not already have.
+  if (reviewedClean && (yield* isAncestor(current.head, target))) return true;
+
+  const walk = yield* git.run(input.root, [
+    "rev-list",
+    "--first-parent",
+    `--max-count=${RELEASE_PREP_MAX_COMMITS + 1}`,
+    current.head,
+    `^${reviewed.head}`,
+  ]);
+  if (walk.exitCode !== 0) return false;
+  const commits = walk.stdout
+    .trim()
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0);
+  if (commits.length === 0 || commits.length > RELEASE_PREP_MAX_COMMITS) return false;
+  // Read every parent separately: `--first-parent` output need not list second parents.
+  const parents = yield* git.run(input.root, [
+    "rev-list",
+    "--no-walk=unsorted",
+    "--parents",
+    ...commits,
+  ]);
+  if (parents.exitCode !== 0) return false;
+  const parentsOf = new Map(
+    parents.stdout
+      .trim()
+      .split(/\r?\n/u)
+      .map((line) => line.split(" "))
+      .map(([commit, ...rest]) => [commit, rest] as const),
+  );
+  const chain = commits.map((commit) => [commit, ...(parentsOf.get(commit) ?? [])]);
+
+  for (let index = 0; index < chain.length; index += 1) {
+    const [commit, firstParent, secondParent, ...extra] = chain[index]!;
+    const below = index + 1 < chain.length ? chain[index + 1]![0] : reviewed.head;
+    if (!commit || !firstParent || firstParent !== below || extra.length > 0) return false;
+    const tree = yield* treeOf(commit);
+    if (tree === null) return false;
+    if (secondParent === undefined) {
+      // Only the leftover commit, directly on the reviewed HEAD, holding the reviewed files.
+      if (reviewedClean || firstParent !== reviewed.head || tree !== reviewed.worktreeTree) {
+        return false;
+      }
+      continue;
+    }
+    if (!reviewedClean && firstParent === reviewed.head) return false;
+    if (!(yield* isAncestor(secondParent, target))) return false;
+    const merged = yield* git.run(input.root, [
+      "merge-tree",
+      "--write-tree",
+      firstParent,
+      secondParent,
+    ]);
+    if (merged.exitCode !== 0 || firstLine(merged.stdout) !== tree) return false;
+  }
+  return true;
 });
 
 /**

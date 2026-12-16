@@ -29,6 +29,7 @@ import {
   BrainIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   FastForwardIcon,
   LoaderCircleIcon,
   MessageCircleIcon,
@@ -583,26 +584,42 @@ function ProposedPlanTimelineRow({
 }
 
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-  const { workingStatusLabel } = use(TimelineRowActivityCtx);
+  const { workingStatusLabel, workingStatusKind } = use(TimelineRowActivityCtx);
+  const isQueued = workingStatusKind === "queued";
   // The local clock keeps running from the last observed start time. Connection
   // state belongs to the Wi-Fi chip; fresh host data settles this row on reconnect.
   return (
-    <div className="py-0.5 pl-1">
+    <div className="py-0.5 pl-1" data-timeline-working-kind={isQueued ? "queued" : "working"}>
       <div className="flex items-center gap-2 pt-1 text-[12px] text-muted-foreground tabular-nums">
-        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400">
-          <AudioLinesIcon className="working-pillars size-3.5" aria-hidden />
-        </span>
-        <span>
-          {workingStatusLabel ? (
-            <>{workingStatusLabel}…</>
-          ) : row.createdAt ? (
-            <>
-              Working for <WorkingTimer createdAt={row.createdAt} />
-            </>
+        <span
+          className={cn(
+            "inline-flex size-5 shrink-0 items-center justify-center rounded-md",
+            isQueued
+              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              : "bg-[var(--gold-tint)] text-gold-600 dark:text-gold-400",
+          )}
+        >
+          {isQueued ? (
+            <ClockIcon className="size-3.5" aria-hidden />
           ) : (
-            "Working..."
+            <AudioLinesIcon className="working-pillars size-3.5" aria-hidden />
           )}
         </span>
+        {isQueued && workingStatusLabel ? (
+          <span role="status">{workingStatusLabel}</span>
+        ) : (
+          <span>
+            {workingStatusLabel ? (
+              <>{workingStatusLabel}…</>
+            ) : row.createdAt ? (
+              <>
+                Working for <WorkingTimer createdAt={row.createdAt} />
+              </>
+            ) : (
+              "Working..."
+            )}
+          </span>
+        )}
       </div>
     </div>
   );

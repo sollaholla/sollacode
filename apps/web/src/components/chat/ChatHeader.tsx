@@ -31,6 +31,7 @@ import {
 } from "../ProjectScriptsControl";
 import { isSingletonChat } from "~/lib/chatThreadActions";
 import { HostVitalsChip } from "./HostVitalsChip";
+import { SharedBackendHeaderControl } from "./SharedBackendHeaderControl";
 import { ThreadTitle } from "./ThreadTitle";
 import { OpenInPicker } from "./OpenInPicker";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -339,6 +340,7 @@ export const ChatHeader = memo(function ChatHeader({
           className="hidden sm:inline-flex"
           onActionChange={setMobileRemoteAction}
         />
+        <SharedBackendHeaderControl environmentId={activeThreadEnvironmentId} />
         {showOpenInPicker && (
           <OpenInPicker
             environmentId={activeThreadEnvironmentId}

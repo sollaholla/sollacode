@@ -1825,8 +1825,8 @@ describe("VibeBoardPage", () => {
     document.body.append(container);
     const { render, unmount } = renderBoard(container);
     const badgeLabels = () =>
-      Array.from(container.querySelectorAll('[data-slot="vibe-fast-mode-badge"]')).map((badge) =>
-        badge.getAttribute("aria-label"),
+      Array.from(container.querySelectorAll('[data-slot="vibe-fast-mode-badge"]')).map(
+        (badge) => badge.querySelector(".sr-only")?.textContent,
       );
     try {
       await render();

@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   isVibeDeployThreadId,
   NonNegativeInt,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   ProjectId,
   MessageId,
@@ -49,6 +50,7 @@ import {
 import { journalPath } from "./vibeSparse.ts";
 import {
   noRunnerGate,
+  resolveVerificationRunsDirectory,
   type RunnerGate,
   VibeVerification,
 } from "./verification/VibeVerification.ts";
@@ -97,6 +99,7 @@ import {
 } from "./VibeBoards.ts";
 import {
   VIBE_MAX_RELEASE_THREAD_RECOVERIES,
+  VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
   VIBE_MAX_PROMPT_RETRIES,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_OWNER_QUESTION_BOUND_MS,
@@ -2977,7 +2980,8 @@ describe("Vibe repository selection", () => {
           [141, "VibeBoardSteering"],
           [142, "VibeItemSchedules"],
           [143, "VibeItemRoleModels"],
-          [144, "VibeFastMode"],
+          [144, "VibeItemOwnerAcceptedFingerprint"],
+          [145, "VibeFastMode"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -11962,6 +11966,86 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "cleanupStorage sweeps orphaned verification sandboxes and prunes stale locked review registrations",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-vr-sweep-")),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+
+        // An abandoned verification sandbox folder from an interrupted run.
+        const runsDir = resolveVerificationRunsDirectory(stateDir, stateDir);
+        const staleRun = NodePath.join(runsDir, "a1b2c3-0");
+        NodeFS.mkdirSync(NodePath.join(staleRun, "w"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(staleRun, "w", "left.txt"), "leftover\n");
+
+        // An interrupted review checkout: registration locked `initializing`
+        // by Git itself during the add, its folder already gone.
+        const bucket = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucket, { recursive: true });
+        const reviewPath = NodePath.join(bucket, "vibe-review-stale123");
+        git(repo, "worktree", "add", "--detach", "--force", reviewPath, "main");
+        git(repo, "worktree", "lock", "--reason", "initializing", reviewPath);
+        NodeFS.rmSync(reviewPath, { recursive: true, force: true });
+        assert.include(git(repo, "worktree", "list"), "vibe-review-stale123");
+
+        const result = yield* boards.cleanupStorage({ projectId });
+        assert.isFalse(NodeFS.existsSync(staleRun));
+        assert.notInclude(git(repo, "worktree", "list"), "vibe-review-stale123");
+        assert.isTrue(
+          result.notes.some((note) => note.includes("verification sandbox")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+        assert.isTrue(
+          result.notes.some((note) => note.includes("stale locked Git worktree registration")),
+          `notes: ${result.notes.join(" | ")}`,
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true, worktreesDir }).pipe(
+            Layer.provideMerge(testServerConfig),
+          ),
+        ),
+      );
+    },
+  );
 });
 
 describe("Vibe review acceptance cutoff across merge conflicts and deploy errors", () => {
@@ -18932,6 +19016,226 @@ describe("inline item steering (steerItem)", () => {
   );
 
   it.effect(
+    "delivers attached images to an active worker thread and validates steer attachment limits/mime/size",
+    () => {
+      const stateDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "solla-vibe-live-steer-img-"),
+      );
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const world = newWorld();
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        ...mockupUpload,
+        name: name as UploadChatImageAttachment["name"],
+      });
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const item = yield* startItem(world, "Steer active worker with images");
+          assert.ok(item.workerThreadId);
+
+          const beforeTurns = turnStarts(world).length;
+          const steered = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "Match the padding in this screenshot.",
+            attachments: [makeUpload("padding.png")],
+          });
+          assert.strictEqual(steered.delivery, "thread");
+          assert.strictEqual(steered.threadId, item.workerThreadId);
+          assert.strictEqual(turnStarts(world).length, beforeTurns + 1);
+          const steerTurn = lastTurnStart(world);
+          assert.strictEqual(steerTurn.threadId, item.workerThreadId);
+          assert.strictEqual(steerTurn.message.text, "Match the padding in this screenshot.");
+          assert.strictEqual(steerTurn.message.attachments.length, 1);
+          assert.strictEqual(steerTurn.message.attachments[0]?.name, "padding.png");
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
+
+          // Image-only live steer succeeds and delivers the image attachment.
+          const imageOnly = yield* boards.steerItem({
+            itemId: item.itemId,
+            message: "",
+            attachments: [makeUpload("only-image.png")],
+          });
+          assert.strictEqual(imageOnly.delivery, "thread");
+          const imageOnlyTurn = lastTurnStart(world);
+          assert.strictEqual(imageOnlyTurn.message.text, "");
+          assert.strictEqual(imageOnlyTurn.message.attachments.length, 1);
+          assert.strictEqual(imageOnlyTurn.message.attachments[0]?.name, "only-image.png");
+
+          // Validation errors reject cleanly without dispatching turns or writing orphan files.
+          const filesBeforeInvalid = NodeFS.readdirSync(attachmentsDir).length;
+          const turnsBeforeInvalid = turnStarts(world).length;
+          const tooManyErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Too many",
+              attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 1 }, (_, i) =>
+                makeUpload(`extra-${i}.png`),
+              ),
+            }),
+          );
+          assert.strictEqual(tooManyErr._tag, "VibeInvalidRequestError");
+
+          const badMimeErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Bad mime",
+              attachments: [
+                {
+                  ...makeUpload("bad.txt"),
+                  mimeType: "text/plain" as UploadChatImageAttachment["mimeType"],
+                  dataUrl:
+                    "data:text/plain;base64,aGVsbG8=" as UploadChatImageAttachment["dataUrl"],
+                },
+              ],
+            }),
+          );
+          assert.strictEqual(badMimeErr._tag, "VibeInvalidRequestError");
+
+          const tooBigErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: item.itemId,
+              message: "Too big",
+              attachments: [
+                {
+                  ...makeUpload("huge.png"),
+                  sizeBytes: NonNegativeInt.make(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES + 1),
+                },
+              ],
+            }),
+          );
+          assert.strictEqual(tooBigErr._tag, "VibeInvalidRequestError");
+
+          assert.strictEqual(turnStarts(world).length, turnsBeforeInvalid);
+          assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, filesBeforeInvalid);
+        }).pipe(Effect.provide(makeLayer(world).pipe(Layer.provideMerge(testServerConfig)))),
+        Effect.sync(() => {
+          NodeFS.rmSync(stateDir, { recursive: true, force: true });
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "persists attached images on queued item steering without losing existing attachments, enforces per-item cap, and delivers them on start and resume",
+    () => {
+      const stateDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "solla-vibe-queued-steer-img-"),
+      );
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+      const world = newWorld();
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        ...mockupUpload,
+        name: name as UploadChatImageAttachment["name"],
+      });
+      return Effect.ensuring(
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, autoDequeue: false });
+
+          // 1. Fresh queued item with an existing attachment receives queued steer image.
+          const queued = yield* boards.createItem({
+            projectId,
+            title: "Queued ticket with images",
+            description: "Build from original and steered mockups.",
+            attachments: [makeUpload("original.png")],
+          });
+          assert.strictEqual(queued.attachments?.length, 1);
+
+          const steered = yield* boards.steerItem({
+            itemId: queued.itemId,
+            message: "Also match this hover state.",
+            attachments: [makeUpload("hover-state.png")],
+          });
+          assert.strictEqual(steered.delivery, "queued");
+          assert.isNull(steered.threadId);
+          assert.deepStrictEqual(
+            steered.item.attachments?.map((entry) => entry.name),
+            ["original.png", "hover-state.png"],
+          );
+
+          // Enforcing per-item cap when existing + new exceeds VIBE_MAX_ITEM_ATTACHMENTS.
+          const overflowErr = yield* Effect.flip(
+            boards.steerItem({
+              itemId: queued.itemId,
+              message: "Overflowing attachments",
+              attachments: Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS - 1 }, (_, i) =>
+                makeUpload(`overflow-${i}.png`),
+              ),
+            }),
+          );
+          assert.strictEqual(overflowErr._tag, "VibeInvalidRequestError");
+          assert.strictEqual((yield* getItem(queued.itemId)).attachments?.length, 2);
+
+          // Starting the queued item delivers both the original and queued-steer images.
+          yield* boards.startItem(queued.itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const startTurn = lastTurnStart(world);
+          assert.include(startTurn.message.text, "Also match this hover state.");
+          assert.deepStrictEqual(
+            startTurn.message.attachments.map((entry) => entry.name),
+            ["original.png", "hover-state.png"],
+          );
+
+          // Record delivery of the initial prompt before pausing/returning to queue,
+          // then verify resuming sends only the newly attached queued-steer image.
+          yield* settleTurn(world, {
+            threadId: startTurn.threadId,
+            messageId: startTurn.message.messageId,
+            state: "interrupted",
+          });
+
+          // 2. Return active item to queue, queue another steer with a new image, then resume:
+          // only the newly attached undelivered steer image is sent on resume without losing prior attachments.
+          yield* boards.moveItem({
+            itemId: queued.itemId,
+            beforeItemId: null,
+            pauseAutoDequeue: true,
+          });
+          const resumeSteered = yield* boards.steerItem({
+            itemId: queued.itemId,
+            message: "Update dark mode border too.",
+            attachments: [makeUpload("dark-border.png")],
+          });
+          assert.strictEqual(resumeSteered.delivery, "queued");
+          assert.deepStrictEqual(
+            resumeSteered.item.attachments?.map((entry) => entry.name),
+            ["original.png", "hover-state.png", "dark-border.png"],
+          );
+
+          yield* boards.startItem(queued.itemId);
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const resumeTurn = lastTurnStart(world);
+          assert.include(resumeTurn.message.text, "Update dark mode border too.");
+          assert.deepStrictEqual(
+            resumeTurn.message.attachments.map((entry) => entry.name),
+            ["dark-border.png"],
+          );
+        }).pipe(Effect.provide(makeLayer(world).pipe(Layer.provideMerge(testServerConfig)))),
+        Effect.sync(() => {
+          NodeFS.rmSync(stateDir, { recursive: true, force: true });
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "applies per-ticket Builder, Reviewer, and Advisor overrides with fallback to board defaults and null reset",
     () => {
       const world = newWorld();
@@ -20021,4 +20325,378 @@ describe("fast (expedited) mode", () => {
       assert.include(refused.message, "C1 requires independent execution proof");
     }).pipe(Effect.provide(makeLayer(world)));
   });
+});
+
+describe("release gate after the release-prep merge", () => {
+  const fallbackModel: ModelSelection = {
+    instanceId: ProviderInstanceId.make("provider-b"),
+    model: "gemini-4-neon",
+  };
+  const advanceMain = (world: World, file: string) => {
+    NodeFS.writeFileSync(NodePath.join(world.workspaceRoot, file), `${file} landed\n`);
+    gitOutput(world.workspaceRoot, "add", "--all");
+    gitOutput(world.workspaceRoot, "commit", "--message", `main: ${file}`);
+  };
+  const isMergeCommit = (checkout: string) =>
+    gitOutput(checkout, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length === 3;
+  const builderTurns = (world: World, threadId: ThreadId | null) =>
+    turnStarts(world).filter((command) => command.threadId === threadId).length;
+
+  /** Builds and passes an item, then lets `main` move so review has a real merge to prepare. */
+  const passReview = Effect.fn("test.passReview")(function* (world: World) {
+    const item = yield* startItem(world, "Release-prep merge item");
+    assert.ok(item.worktreePath);
+    NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "reviewed work\n");
+    const review = yield* handInAndOpenReview(world, item.itemId);
+    advanceMain(world, "main.txt");
+    yield* gradeAndSettle(world, review, passingGrades);
+    return { item, worktree: item.worktreePath, review };
+  });
+
+  /** Runs the scheduler until the Release Agent audit holds a prompt on the prepared merge. */
+  const auditPrepared = Effect.fn("test.auditPrepared")(function* (
+    itemId: VibeItemId,
+    worktree: string,
+  ) {
+    const scheduler = yield* VibeScheduler;
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    const auditing = yield* getItem(itemId);
+    assert.strictEqual(auditing.status, "merging", auditing.attention?.message);
+    assert.ok(auditing.releaseThreadId && auditing.releasePromptMessageId);
+    assert.isTrue(isMergeCommit(worktree), "release prep merged main into the worktree");
+    return auditing;
+  });
+
+  /** Approves the current audit and lands the item on main. */
+  const approveAndLand = Effect.fn("test.approveAndLand")(function* (
+    world: World,
+    itemId: VibeItemId,
+  ) {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const auditing = yield* getItem(itemId);
+    assert.strictEqual(auditing.status, "merging", auditing.attention?.message);
+    assert.ok(auditing.releaseThreadId);
+    yield* boards.submitReleaseDecision({
+      threadId: auditing.releaseThreadId,
+      verdict: "approve",
+      summary: "Release approved.",
+    });
+    yield* scheduler.drain;
+    const done = yield* getItem(itemId);
+    assert.strictEqual(done.status, "done", done.attention?.message);
+    assert.strictEqual(gitOutput(world.workspaceRoot, "rev-parse", "main"), done.mergedCommit);
+    return done;
+  });
+
+  /** The Release Agent hits a usage limit and the owner switches its model. */
+  const pauseOnUsageAndSwitchModel = Effect.fn("test.pauseOnUsageAndSwitchModel")(function* (
+    world: World,
+    itemId: VibeItemId,
+  ) {
+    const boards = yield* VibeBoards;
+    const auditing = yield* getItem(itemId);
+    assert.ok(auditing.releaseThreadId && auditing.releasePromptMessageId);
+    yield* settleTurn(world, {
+      threadId: auditing.releaseThreadId,
+      messageId: auditing.releasePromptMessageId,
+      state: "error",
+      lastError: "You've hit your usage limit. Resets at 5pm.",
+    });
+    yield* drainSettled;
+    const paused = yield* getItem(itemId);
+    assert.strictEqual(paused.attention?.kind, "usage-limit");
+    assert.match(paused.attention?.message ?? "", /^Release Agent paused/u);
+    yield* boards.updateBoard({ projectId, releaseModelSelection: fallbackModel });
+    const revived = yield* getItem(itemId);
+    assert.strictEqual(revived.status, "merging");
+    assert.isNull(revived.releaseThreadId, "the audit restarts from admission");
+    assert.isNull(revived.releaseAudit ?? null);
+  });
+
+  /** Puts the item where the previous release gate left it: paused, its passing round invalidated. */
+  const legacyPause = Effect.fn("test.legacyPause")(function* (itemId: VibeItemId) {
+    const store = yield* VibeStore;
+    const current = yield* getItem(itemId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* store.saveItem({
+      ...current,
+      status: "needs-you",
+      releaseThreadId: null,
+      releaseDecision: null,
+      releasePromptMessageId: null,
+      releasePromptDispatchedAt: null,
+      releasePromptAttempts: NonNegativeInt.make(0),
+      releaseWorkspaceFingerprint: null,
+      releaseAudit: null,
+      reviewInvalidatedThroughRound: NonNegativeInt.make(current.reviewRound),
+      attention: {
+        kind: "merge-blocked",
+        message: "Retest before release. The checkout no longer matches the reviewed revision",
+        at: now,
+      },
+      updatedAt: now,
+    });
+  });
+
+  it.effect("C1: a model change after the release-prep merge re-audits instead of pausing", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        const first = yield* auditPrepared(item.itemId, worktree);
+        yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const reaudit = yield* getItem(item.itemId);
+        assert.strictEqual(reaudit.status, "merging", reaudit.attention?.message);
+        assert.isNull(reaudit.attention);
+        assert.ok(reaudit.releasePromptMessageId);
+        assert.notStrictEqual(reaudit.releasePromptMessageId, first.releasePromptMessageId);
+        assert.isNull(reaudit.reviewInvalidatedThroughRound ?? null, "the passing review stands");
+
+        const done = yield* approveAndLand(world, item.itemId);
+        assert.strictEqual(
+          gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:feature.txt`),
+          "reviewed work",
+        );
+      }),
+    ),
+  );
+
+  it.effect("C2: Retry on an item the old gate paused lands without a new Builder round", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        yield* auditPrepared(item.itemId, worktree);
+        yield* legacyPause(item.itemId);
+        const builderTurnsBefore = builderTurns(world, item.workerThreadId);
+
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "merging");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const reaudit = yield* getItem(item.itemId);
+        assert.strictEqual(reaudit.status, "merging", reaudit.attention?.message);
+        assert.ok(reaudit.releaseThreadId);
+
+        yield* approveAndLand(world, item.itemId);
+        assert.strictEqual(builderTurns(world, item.workerThreadId), builderTurnsBefore);
+      }),
+    ),
+  );
+
+  it.effect("C3: Accept as-is on an item the old gate paused lands it without pausing again", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const { item, worktree } = yield* passReview(world);
+        yield* auditPrepared(item.itemId, worktree);
+        yield* legacyPause(item.itemId);
+
+        // The passing round is invalidated, so clients accept the checkout without a reviewId.
+        const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+        assert.strictEqual(accepted.status, "merging");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const next = yield* getItem(item.itemId);
+        assert.notStrictEqual(next.status, "needs-you", next.attention?.message);
+        if (next.status !== "done") yield* approveAndLand(world, item.itemId);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+      }),
+    ),
+  );
+
+  for (const releaseApproval of ["auto", "manual"] as const) {
+    it.effect(
+      `C3/C4: a real edit after review pauses with a way out, and Accept as-is ships it (${releaseApproval})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            yield* boards.updateBoard({ projectId, releaseApproval });
+            const { item, worktree } = yield* passReview(world);
+            if (releaseApproval === "manual") {
+              assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+              // Shipping a passed item from Release is not an override: the edit still stops it.
+              NodeFS.writeFileSync(NodePath.join(worktree, "feature.txt"), "edited after review\n");
+              yield* boards.shipRelease({ projectId });
+              yield* scheduler.drain;
+            } else {
+              yield* auditPrepared(item.itemId, worktree);
+              yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+              // An edit on top of the release-prep merge is still an edit.
+              NodeFS.writeFileSync(NodePath.join(worktree, "stray.txt"), "untracked edit\n");
+              yield* scheduler.drain;
+            }
+            const paused = yield* getItem(item.itemId);
+            assert.strictEqual(paused.status, "needs-you");
+            assert.strictEqual(paused.attention?.kind, "merge-blocked");
+            assert.strictEqual(paused.attention?.message, VIBE_CHECKOUT_CHANGED_AFTER_REVIEW);
+            assert.include(paused.attention?.message ?? "", "Move to end of queue");
+            assert.include(paused.attention?.message ?? "", "Accept as Staged");
+
+            // Retry cannot clear it while the edit is still there.
+            yield* boards.retryItem(item.itemId, "front");
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+
+            // Accept as Staged ships exactly the checkout the owner accepted.
+            const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+            if (releaseApproval === "manual") {
+              assert.strictEqual(accepted.status, "ready-to-release");
+              yield* boards.shipRelease({ projectId });
+            }
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const next = yield* getItem(item.itemId);
+            assert.notStrictEqual(next.status, "needs-you", next.attention?.message);
+            const done = next.status === "done" ? next : yield* approveAndLand(world, item.itemId);
+            const shipped =
+              releaseApproval === "manual"
+                ? gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:feature.txt`)
+                : gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:stray.txt`);
+            assert.strictEqual(
+              shipped,
+              releaseApproval === "manual" ? "edited after review" : "untracked edit",
+            );
+          }),
+        ),
+    );
+  }
+
+  for (const releaseApproval of ["auto", "manual"] as const) {
+    it.effect(
+      `C4: Accept as-is covers only the accepted checkout, not a later edit (${releaseApproval})`,
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            yield* boards.updateBoard({ projectId, releaseApproval });
+            const { item, worktree } = yield* passReview(world);
+            const edited = NodePath.join(worktree, "feature.txt");
+            if (releaseApproval === "manual") {
+              NodeFS.writeFileSync(edited, "edited after review\n");
+              yield* boards.shipRelease({ projectId });
+            } else {
+              yield* auditPrepared(item.itemId, worktree);
+              yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+              NodeFS.writeFileSync(edited, "edited after review\n");
+            }
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+
+            yield* boards.acceptItem({ itemId: item.itemId });
+            assert.ok((yield* getItem(item.itemId)).ownerAcceptedFingerprint);
+            // A change after the owner accepted is neither reviewed nor accepted.
+            NodeFS.writeFileSync(edited, "edited after acceptance\n");
+            if (releaseApproval === "manual") yield* boards.shipRelease({ projectId });
+            yield* scheduler.drain;
+            const paused = yield* getItem(item.itemId);
+            assert.strictEqual(paused.status, "needs-you");
+            assert.strictEqual(paused.attention?.message, VIBE_CHECKOUT_CHANGED_AFTER_REVIEW);
+
+            // Retry merge keeps the acceptance but still refuses the unaccepted edit.
+            yield* boards.retryItem(item.itemId, "front");
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.message,
+              VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+            );
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "ls-tree", "--name-only", "main", "feature.txt"),
+              "",
+              "nothing from the item reached main",
+            );
+          }),
+        ),
+    );
+  }
+
+  it.effect("C4: reverting the edit lets Retry continue, and requeue sends it to the Builder", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
+        const { item, worktree } = yield* passReview(world);
+        const edited = NodePath.join(worktree, "feature.txt");
+        NodeFS.writeFileSync(edited, "edited after review\n");
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          (yield* getItem(item.itemId)).attention?.message,
+          VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+        );
+
+        NodeFS.writeFileSync(edited, "reviewed work\n");
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "merging", resumed.attention?.message);
+        assert.ok(resumed.releaseThreadId, "the release audit started");
+
+        // The same pause, then Move to end of queue: back to the Builder.
+        yield* pauseOnUsageAndSwitchModel(world, item.itemId);
+        NodeFS.writeFileSync(edited, "edited again\n");
+        yield* scheduler.drain;
+        assert.strictEqual(
+          (yield* getItem(item.itemId)).attention?.message,
+          VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+        );
+        assert.strictEqual((yield* boards.retryItem(item.itemId, "end")).status, "queued");
+        const requeued = yield* getItem(item.itemId);
+        assert.isNull(requeued.releaseApprovedAt);
+        assert.include(requeued.resumeNote ?? "", "changed after the passing review");
+      }),
+    ),
+  );
+
+  for (const path of ["approved audit", "Accept as-is"] as const) {
+    it.effect(`a fast round's item lands through the release-prep gate (${path})`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, fastMode: true });
+          const { item, worktree, review } = yield* passReview(world);
+          assert.isTrue(review.fastMode, "the passing round was a fast round");
+          yield* auditPrepared(item.itemId, worktree);
+          if (path === "Accept as-is") {
+            yield* legacyPause(item.itemId);
+            const accepted = yield* boards.acceptItem({ itemId: item.itemId });
+            assert.strictEqual(accepted.status, "merging");
+            yield* scheduler.drain;
+            yield* scheduler.drain;
+            const next = yield* getItem(item.itemId);
+            assert.notStrictEqual(next.status, "needs-you", next.attention?.message);
+            if (next.status !== "done") yield* approveAndLand(world, item.itemId);
+          } else {
+            yield* approveAndLand(world, item.itemId);
+          }
+          const done = yield* getItem(item.itemId);
+          assert.strictEqual(done.status, "done", done.attention?.message);
+          assert.strictEqual(
+            gitOutput(world.workspaceRoot, "show", `${done.mergedCommit}:feature.txt`),
+            "reviewed work",
+          );
+        }),
+      ),
+    );
+  }
 });

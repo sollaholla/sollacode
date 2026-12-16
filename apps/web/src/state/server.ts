@@ -29,6 +29,7 @@ export const environmentServerConfigsAtom = createEnvironmentServerConfigsAtom({
 
 export interface SidebarEnvironmentServerMeta {
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly chatMode: ServerSettings["chatMode"];
   readonly environment: {
     readonly capabilities: ServerConfig["environment"]["capabilities"];
   };
@@ -56,6 +57,7 @@ function sidebarMetaMapsEqual(
     if (
       !other ||
       other.providers !== entry.providers ||
+      other.chatMode !== entry.chatMode ||
       !capabilitiesEqual(other.environment.capabilities, entry.environment.capabilities)
     ) {
       return false;
@@ -74,12 +76,14 @@ export const environmentSidebarServerMetaAtom = Atom.make((get) => {
     if (
       prev &&
       prev.providers === config.providers &&
+      prev.chatMode === config.settings.chatMode &&
       capabilitiesEqual(prev.environment.capabilities, config.environment.capabilities)
     ) {
       next.set(environmentId, prev);
     } else {
       next.set(environmentId, {
         providers: config.providers,
+        chatMode: config.settings.chatMode,
         environment: { capabilities: config.environment.capabilities },
       });
     }

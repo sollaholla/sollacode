@@ -135,10 +135,16 @@ export function ComposerToolbarScroller(props: {
   );
 }
 
+export interface ComposerToolbarBadge {
+  readonly text: string;
+  readonly tone?: "accent" | "warning" | "danger" | "neutral";
+}
+
 export function ComposerToolbarButton(props: {
   readonly icon?: ComponentProps<typeof SymbolView>["name"];
   readonly iconNode?: ReactNode;
   readonly label?: string;
+  readonly badge?: ComposerToolbarBadge | null;
   readonly accessibilityLabel?: string;
   readonly active?: boolean;
   readonly disabled?: boolean;
@@ -177,7 +183,10 @@ export function ComposerToolbarButton(props: {
 
   return (
     <Pressable
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityLabel={
+        props.accessibilityLabel ??
+        (props.label && props.badge ? `${props.label}, ${props.badge.text}` : props.label)
+      }
       accessibilityRole="button"
       disabled={props.disabled}
       onPress={props.onPress}
@@ -186,7 +195,8 @@ export function ComposerToolbarButton(props: {
         // so callers can lift it with max-w-full — flex-filling pills in the
         // thread composer stretch to the row's edge. The numeric maxWidth
         // prop still wins via the inline style below.
-        "h-11 max-w-[172px] flex-row items-center justify-center rounded-full active:opacity-70",
+        "h-11 flex-row items-center justify-center rounded-full active:opacity-70",
+        props.badge ? "max-w-[248px]" : "max-w-[172px]",
         isCircle ? "w-11" : "gap-2 px-3.5",
         variant === "primary"
           ? props.disabled
@@ -240,6 +250,36 @@ export function ComposerToolbarButton(props: {
         >
           {props.label}
         </Text>
+      ) : null}
+      {props.badge ? (
+        <View
+          className={cn(
+            "shrink-0 rounded-full px-1.5 py-0.5",
+            props.badge.tone === "danger"
+              ? "bg-danger/15"
+              : props.badge.tone === "warning"
+                ? "bg-amber-500/20"
+                : props.badge.tone === "accent"
+                  ? "bg-primary/15"
+                  : "bg-subtle-strong",
+          )}
+        >
+          <Text
+            numberOfLines={1}
+            className={cn(
+              "text-[10px] font-t3-semibold leading-tight",
+              props.badge.tone === "danger"
+                ? "text-danger"
+                : props.badge.tone === "warning"
+                  ? "text-amber-800 dark:text-amber-200"
+                  : props.badge.tone === "accent"
+                    ? "text-primary"
+                    : "text-foreground-muted",
+            )}
+          >
+            {props.badge.text}
+          </Text>
+        </View>
       ) : null}
       {props.showChevron === false ? null : (
         <SymbolView name="chevron.down" size={11} tintColor={iconTintColor} type="monochrome" />

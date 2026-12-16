@@ -564,9 +564,16 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "get_item_detail": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const itemDetail = yield* boards.itemDetail(itemId).pipe(Effect.mapError(mapErr));
+      // The board's default is in get_board; this names the item's own choice.
+      const fastChoice =
+        itemDetail.item.fastMode == null
+          ? "inherit board default"
+          : itemDetail.item.fastMode
+            ? "fast"
+            : "standard";
       return {
         action: input.action,
-        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews).`,
+        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews, fastMode=${fastChoice}).`,
         item: itemDetail.item,
         itemDetail,
       };
@@ -805,9 +812,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "cleanup_storage": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const storageCleanup = yield* boards.cleanupStorage(projectId).pipe(Effect.mapError(mapErr));
+      // The notes carry what else the cleanup did (verification sandbox
+      // sweeps, stale lock pruning); without them "Removed 0 worktree(s)"
+      // reads as if nothing happened.
+      const notes = storageCleanup.notes.join(" ").slice(0, 800);
       return {
         action: input.action,
-        detail: `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.`,
+        detail:
+          `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.` +
+          (notes ? ` ${notes}` : ""),
         storageCleanup,
       };
     }

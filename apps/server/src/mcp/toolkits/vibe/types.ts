@@ -444,7 +444,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
-      "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict or deployment error cannot be accepted). Omit to accept the latest eligible graded review or current work.",
+      "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict, deployment error, or failed release check cannot be accepted). Omit to accept the latest eligible graded review or current work.",
   }),
   attestCriterion: Schema.optional(Schema.NullOr(VibeCriterionId)).annotate({
     description:

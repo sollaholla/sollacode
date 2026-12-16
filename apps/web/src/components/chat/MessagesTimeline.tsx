@@ -84,6 +84,8 @@ interface MessagesTimelineProps {
   /** Auto-resume gap: latest turn settled but the server will start a continuation turn. */
   pendingContinuation?: boolean;
   workingStatusLabel?: string | null;
+  /** Distinguishes honest queued-for-slot status (static icon, no spinner) from active work. */
+  workingStatusKind?: "working" | "queued";
   /**
    * The environment hosting this thread is offline or reconnecting, so its
    * state is last-known rather than live.
@@ -176,6 +178,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   isWorking: showActivity,
   pendingContinuation = false,
   workingStatusLabel = null,
+  workingStatusKind = "working",
   environmentUnreachable = false,
   activeTurnInProgress,
   activeTurnStartedAt,
@@ -705,6 +708,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     () => ({
       isWorking,
       workingStatusLabel,
+      workingStatusKind,
       environmentUnreachable,
       isRevertingCheckpoint,
       activeTurnInProgress,
@@ -716,6 +720,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       isRevertingCheckpoint,
       isWorking,
       latestTurn?.turnId,
+      workingStatusKind,
       workingStatusLabel,
     ],
   );

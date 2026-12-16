@@ -60,6 +60,11 @@ const SSH_OPTIONS = [
   "StrictHostKeyChecking=accept-new",
   "-o",
   "LogLevel=ERROR",
+  // Some tunnel/relay paths (seen on the tailnet relay 2026-12-15) drop
+  // DSCP-marked packets after the TCP handshake, so the session hangs at the
+  // banner exchange. Plain best-effort marking connects reliably.
+  "-o",
+  "IPQoS=none",
 ] as const;
 // Backstop for the remote guarded installer, which bounds each of its own
 // steps (about 20 minutes in the worst case). Ending ssh does not stop the

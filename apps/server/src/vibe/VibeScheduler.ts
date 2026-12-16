@@ -81,6 +81,7 @@ import {
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
   resolveVibeFastMode,
+  VIBE_RELEASE_RETEST_PREFIX,
 } from "@t3tools/shared/vibe";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -181,6 +182,7 @@ import {
   headCommit,
   localBranchHead,
   isCleanZeroDriftReviewedWorktree,
+  isReleasePrepOnlyCheckout,
   isManagedVibeWorktreePath,
   isVibeNoOpAgainstTarget,
   itemWorkingDirectory,
@@ -219,6 +221,17 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
+
+/** Release pause for files changed after the passing review; names every way out. */
+export const VIBE_CHECKOUT_CHANGED_AFTER_REVIEW = `${VIBE_RELEASE_RETEST_PREFIX} Files in the worktree changed after the passing review, so it no longer covers what would ship. Revert those edits and Retry merge, choose Move to end of queue to send the item back to the Builder for a fresh review, or Accept as Staged to release the checkout as it stands.`;
+
+/**
+ * Release pause when Git cannot read the worktree to compare it with the review.
+ * Not a retest pause: Accept as-is could not record an unreadable checkout either.
+ */
+export const VIBE_CHECKOUT_UNREADABLE_AT_RELEASE =
+  "Git could not read the worktree to compare it with the passing review. Make sure the checkout exists and Git can read it, then Retry merge.";
+
 /** How often the stall watchdog looks, and how often it repeats its warning while stuck. */
 export const VIBE_SCHEDULER_STALL_CHECK_MS = 15_000;
 export const VIBE_SCHEDULER_STALL_RELOG_MS = 10 * 60_000;
@@ -1991,16 +2004,29 @@ export const make = Effect.gen(function* () {
           if (Option.isSome(item)) {
             if (item.value.status === "queued") return;
             // Agent-loop messages are excluded from the provider's carry walk.
-            // Include the current images on every brief until this chat accepts one.
+            // Include the current images on every brief until this chat accepts one,
+            // and include any newly added item attachments (e.g. from queued steering
+            // while paused/returned to queue) that have not yet been sent to this thread.
             const current = item.value;
             if (
               current.workerThreadId === input.threadId &&
               current.attachments?.length &&
               input.messageId ===
-                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}` &&
-              !(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}${current.itemId}:${current.promptSeq}`
             ) {
-              attachments = current.attachments;
+              if (!(yield* store.hasDeliveredBuilderPrompt(input.threadId, current.itemId))) {
+                attachments = current.attachments;
+              } else {
+                const deliveredIds = yield* store
+                  .listThreadUserAttachmentIds(input.threadId)
+                  .pipe(Effect.orElseSucceed((): ReadonlySet<string> => new Set()));
+                const undelivered = current.attachments.filter(
+                  (entry) => !deliveredIds.has(entry.id),
+                );
+                if (undelivered.length > 0) {
+                  attachments = undelivered;
+                }
+              }
             }
             if (item.value.status === "needs-you" || item.value.mergePriority) {
               const gate = yield* boards.activationGate(item.value.projectId);
@@ -5402,9 +5428,31 @@ export const make = Effect.gen(function* () {
             .latestReview(item.itemId)
             .pipe(Effect.mapError(storeFailure("checking release evidence"))),
         );
-        // An explicit Accept as-is is a human override, never a reviewer pass.
+        // Is the live checkout the given one, or that one plus only Vibe's own
+        // release-prep merges? A restarted audit or a Retry comes back to admission
+        // after release prep merged the target in; that merge is not an edit.
+        let liveFingerprint: string | null | undefined;
+        const checkoutCovers = (baseline: string | null | undefined) =>
+          Effect.gen(function* () {
+            if (!baseline) return false;
+            liveFingerprint ??= yield* workspaceFingerprint(boards.git, worktreePath).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (liveFingerprint === null) return false;
+            if (liveFingerprint === baseline) return true;
+            return yield* isReleasePrepOnlyCheckout(boards.git, {
+              root: repositoryRoot,
+              worktree: worktreePath,
+              targetBranch,
+              reviewedFingerprint: baseline,
+              currentFingerprint: liveFingerprint,
+            }).pipe(Effect.orElseSucceed(() => false));
+          });
+        // The owner's release overrides a missing or failed review. It overrides a
+        // passing one only for the exact checkout they accepted as-is: shipping a
+        // passed item from Release still has to match what the Reviewer saw.
         const explicitOverride =
-          latest?.status !== "passed" &&
+          (latest?.status !== "passed" || item.ownerAcceptedFingerprint != null) &&
           (yield* store
             .listShippingReleases(item.projectId)
             .pipe(Effect.mapError(storeFailure("checking release approval")))).some(
@@ -5413,7 +5461,8 @@ export const make = Effect.gen(function* () {
               (item.acceptedReleaseId
                 ? release.releaseId === item.acceptedReleaseId
                 : !release.autoApproved && release.createdAt === item.releaseApprovedAt),
-          );
+          ) &&
+          (latest?.status !== "passed" || (yield* checkoutCovers(item.ownerAcceptedFingerprint)));
         if (!explicitOverride) {
           const blockers = releaseBlockers(
             item,
@@ -5437,17 +5486,25 @@ export const make = Effect.gen(function* () {
               );
               return;
             }
-            const fingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (!fingerprint || fingerprint !== latest?.workspaceFingerprint)
-              blockers.push("The checkout no longer matches the reviewed revision");
+            if (!latest?.workspaceFingerprint) {
+              blockers.push("The passing review recorded no checkout to compare with");
+            } else if (!(yield* checkoutCovers(latest.workspaceFingerprint))) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                liveFingerprint === null
+                  ? VIBE_CHECKOUT_UNREADABLE_AT_RELEASE
+                  : VIBE_CHECKOUT_CHANGED_AFTER_REVIEW,
+                { invalidateReviews: liveFingerprint !== null },
+              );
+              return;
+            }
           }
           if (blockers.length) {
             yield* needsYou(
               item,
               "merge-blocked",
-              "Retest before release. " + blockers.join(". ").slice(0, 1200),
+              `${VIBE_RELEASE_RETEST_PREFIX} ${blockers.join(". ").slice(0, 1200)}`,
               { invalidateReviews: true },
             );
             return;
@@ -5535,6 +5592,8 @@ export const make = Effect.gen(function* () {
                   status: "working",
                   activeReviewId: null,
                   reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
+                  // The Builder's conflict fix is a new checkout the owner has not accepted.
+                  ownerAcceptedFingerprint: null,
                   releaseDecision: null,
                   releaseThreadId: null,
                   releasePromptMessageId: null,

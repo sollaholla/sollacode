@@ -34,6 +34,7 @@ import {
   isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
+  isVibeReleaseRetestPause,
   isVibeReleaseOpen,
   isVibeReleaseSupersededByDeploy,
   isVibeReviewAcceptable,
@@ -63,6 +64,7 @@ import {
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
   resolveVibeFastMode,
+  VIBE_RELEASE_RETEST_PREFIX,
 } from "./vibe.ts";
 
 const graded = (...grades: Array<"A+" | "A" | "A-" | "B+" | "B" | "F">) =>
@@ -974,6 +976,22 @@ describe("Vibe item accept gating and outcome descriptions", () => {
         attention: { kind: "review-cap", message: "Reached limit", at: "2026-12-10T10:00:00.000Z" },
       }),
     ).toBe(true);
+    // A release-gate retest is the owner's call: Accept as-is overrides the missing evidence.
+    const retest = {
+      ...baseItem,
+      status: "needs-you" as const,
+      attention: {
+        kind: "merge-blocked" as const,
+        message: `${VIBE_RELEASE_RETEST_PREFIX} Files in the worktree changed after the passing review.`,
+        at: "2026-12-10T10:00:00.000Z",
+      },
+    };
+    expect(isVibeReleaseRetestPause(retest.attention)).toBe(true);
+    expect(canAcceptVibeItem(retest)).toBe(true);
+    expect(
+      isVibeReleaseRetestPause({ ...retest.attention, kind: "release-commit-blocked" as const }),
+    ).toBe(false);
+    expect(isVibeReleaseRetestPause(null)).toBe(false);
 
     for (const ineligible of [
       { ...baseItem, status: "queued" as const },

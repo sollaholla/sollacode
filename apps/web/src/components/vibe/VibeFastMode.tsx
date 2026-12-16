@@ -60,14 +60,14 @@ export function VibeFastModeBadge({
     <span
       data-slot="vibe-fast-mode-badge"
       title={`${description}. ${VIBE_FAST_MODE_SUMMARY}`}
-      aria-label={description}
       className={cn(
         "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300",
         className,
       )}
     >
       <ZapIcon aria-hidden="true" className="size-2.5" />
-      Fast
+      <span aria-hidden="true">Fast</span>
+      <span className="sr-only">{description}</span>
     </span>
   );
 }
