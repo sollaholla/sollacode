@@ -118,20 +118,38 @@ describe("McpToolCatalog", () => {
     expect(orchestratorTools).toContain("vibe_board");
     expect(orchestratorTools).not.toContain("workspace_consult");
 
-    // Vibe reviewer chats never receive vibe_board even if collaboration were present.
+    // Vibe reviewer chats receive standard MCP tools (including read-only vibe_board,
+    // collaboration, preview, and terminals) along with reviewer-specific Vibe tools.
     const reviewerTools = mcpToolsForThreadScope({
       threadId: ThreadId.make("vibe-review:item-1:1"),
       capabilities: new Set([...DEFAULT_MCP_CAPABILITIES, "vibe"]),
     }).map((tool) => tool.name);
-    expect(reviewerTools).toEqual([
-      "thread_artifact",
-      "thread_history_query",
-      "vibe_ci_receipts",
-      "vibe_report_progress",
-      "vibe_submit_review",
-      "vibe_verification",
-    ]);
-    expect(reviewerTools).not.toContain("vibe_board");
+    expect(reviewerTools).toContain("vibe_board");
+    expect(reviewerTools).toContain("workspace_consult");
+    expect(reviewerTools).toContain("thread_collaboration");
+    expect(reviewerTools).toContain("thread_artifact");
+    expect(reviewerTools).toContain("thread_history_query");
+    expect(reviewerTools).toContain("preview_snapshot");
+    expect(reviewerTools).toContain("vibe_ci_receipts");
+    expect(reviewerTools).toContain("vibe_report_progress");
+    expect(reviewerTools).toContain("vibe_submit_review");
+    expect(reviewerTools).toContain("vibe_verification");
+    expect(reviewerTools).not.toContain("agent_builder");
+    expect(reviewerTools).not.toContain("agent_workspace");
+
+    // Vibe advisor chats receive standard MCP tools including vibe_board and collaboration,
+    // without reviewer-only vibe_ci_receipts.
+    const advisorTools = mcpToolsForThreadScope({
+      threadId: ThreadId.make("vibe-advisor:item-1:start"),
+      capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
+    }).map((tool) => tool.name);
+    expect(advisorTools).toContain("vibe_board");
+    expect(advisorTools).toContain("workspace_consult");
+    expect(advisorTools).toContain("thread_collaboration");
+    expect(advisorTools).toContain("thread_artifact");
+    expect(advisorTools).toContain("thread_history_query");
+    expect(advisorTools).toContain("preview_snapshot");
+    expect(advisorTools).not.toContain("vibe_ci_receipts");
   });
 
   it("computes only newly added tools relative to a known baseline", () => {

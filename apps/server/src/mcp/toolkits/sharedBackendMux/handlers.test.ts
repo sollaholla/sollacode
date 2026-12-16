@@ -192,7 +192,7 @@ describe("SharedBackendMuxToolkit HTTP scoping, isolation, and hardening", () =>
         const reviewerCred = yield* registry.issue({
           threadId: ThreadId.make("vibe-review:item-1"),
           providerInstanceId: instanceId,
-          capabilities: new Set(McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES),
+          capabilities: new Set([...McpSessionRegistry.DEFAULT_MCP_CAPABILITIES, "vibe"]),
         });
 
         yield* broker.register({

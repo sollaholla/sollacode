@@ -3468,11 +3468,38 @@ routing.layer("ProviderServiceLive routing", (it) => {
           yield* provider.stopSession({ threadId });
           return scope?.capabilities;
         });
+      const sql = yield* SqlClient.SqlClient;
+      const vibeCwd = NodePath.resolve("fixture-capabilities");
+      const reviewerThreadId = asThreadId("vibe-review:cap-item:1");
+      const advisorThreadId = asThreadId("vibe-advisor:cap-item:start");
+      const releaseThreadId = asThreadId("vibe-release:cap-item:abcd");
+      yield* sql`INSERT OR IGNORE INTO vibe_boards(project_id,status,max_concurrent_agents,target_grade,max_review_rounds,created_at,updated_at)
+        VALUES('p-cap','running',2,'A',4,'now','now')`;
+      yield* sql`INSERT OR REPLACE INTO vibe_items(item_id,project_id,title,description,status,position,advisor_thread_id,worktree_path,active_review_id,review_round_limit,created_at,updated_at)
+        VALUES('cap-item','p-cap','Capability check','','reviewing',1,${advisorThreadId},${vibeCwd},'cap-r1',4,'now','now')`;
+      yield* sql`INSERT OR REPLACE INTO vibe_reviews(review_id,item_id,round,reviewer_thread_id,status,target_grade,grades_json,prompt_message_id,created_at)
+        VALUES('cap-r1','cap-item',1,${reviewerThreadId},'running','A','[]','prompt','now')`;
+
       const orchestrator = yield* capabilitiesOf(asThreadId(ORCHESTRATOR_THREAD_ID));
       const ordinary = yield* capabilitiesOf(asThreadId("thread-ordinary-capabilities"));
+      const reviewer = yield* capabilitiesOf(reviewerThreadId);
+      const advisor = yield* capabilitiesOf(advisorThreadId);
+      const release = yield* capabilitiesOf(releaseThreadId);
       assert.isTrue(orchestrator?.has("agent-builder"));
       assert.isTrue(ordinary?.has("collaboration"));
       assert.isFalse(ordinary?.has("agent-builder"));
+      for (const vibeRole of [reviewer, advisor, release]) {
+        assert.isTrue(vibeRole?.has("artifacts"));
+        assert.isTrue(vibeRole?.has("collaboration"));
+        assert.isTrue(vibeRole?.has("history"));
+        assert.isTrue(vibeRole?.has("preview"));
+        assert.isTrue(vibeRole?.has("terminals"));
+        assert.isFalse(vibeRole?.has("app-update"));
+        assert.isFalse(vibeRole?.has("agent-builder"));
+      }
+      assert.isTrue(reviewer?.has("vibe"));
+      assert.isFalse(advisor?.has("vibe"));
+      assert.isTrue(release?.has("vibe"));
     }).pipe(
       Effect.provide(
         McpSessionRegistry.layer.pipe(

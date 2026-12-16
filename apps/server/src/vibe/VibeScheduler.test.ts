@@ -1049,7 +1049,8 @@ describe("interrupted reviewer", () => {
           );
           assert.notInclude(item.attention?.message ?? "", "private diagnostic");
           if (signal === "isolation") {
-            assert.include(item.attention?.message ?? "", "restricted tools");
+            assert.include(item.attention?.message ?? "", "refused the review");
+            assert.notInclude(item.attention?.message ?? "", "restricted tools");
             const restarted = yield* makeScheduler;
             for (let interval = 0; interval < 2; interval++) {
               yield* TestClock.adjust(
@@ -1127,7 +1128,8 @@ describe("interrupted reviewer", () => {
         "Codex could not verify the connected Solla review tools.",
       );
       yield* drainSettled;
-      assert.include((yield* getItem(itemId)).attention?.message ?? "", "restricted tools");
+      assert.include((yield* getItem(itemId)).attention?.message ?? "", "refused the review");
+      assert.notInclude((yield* getItem(itemId)).attention?.message ?? "", "restricted tools");
       yield* boards.retryItem(itemId, "front");
       yield* settleTurn(world, { threadId, messageId: review.promptMessageId, state: "completed" });
       yield* scheduler.drain;
@@ -1150,7 +1152,7 @@ describe("interrupted reviewer", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("resumes a verified incomplete review with restricted access", () => {
+  it.effect("resumes a verified incomplete review with full access", () => {
     const world = newWorld();
     return Effect.gen(function* () {
       const { review, threadId, starts } = yield* start(world);

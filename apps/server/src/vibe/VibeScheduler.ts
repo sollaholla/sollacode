@@ -58,7 +58,6 @@ import { type ProvenReceipt, runnerGateFor } from "./verification/VibeVerificati
 import {
   emittedAgentStop,
   isProviderAuthenticationFailure,
-  isReviewerIsolationFailure,
   isTerminalProviderRefusal,
   stripAgentStopToken,
 } from "@t3tools/shared/agentMode";
@@ -460,16 +459,12 @@ function retryableExhaustion(detail: string | null) {
 function reviewerStartProblem(reason: string | null): string | null {
   const detail = exhaustedReason(reason) ?? reason ?? "";
   const pause = classifyThreadPause(detail);
-  if (isReviewerIsolationFailure(detail))
-    return "The reviewer could not verify its restricted tools or sandbox. Check the provider configuration or switch reviewer models.";
   if (isProviderAuthenticationFailure(detail) || pause === "signed-out")
     return "The reviewer needs authentication. Sign in to the selected account.";
   if (isUsageLockedError(detail))
     return "The reviewer hit a usage or credit limit. Check the account limits or switch accounts.";
   if (pause === "model-unavailable" || detail.startsWith("Provider switch failed"))
     return "The reviewer model is unavailable. Select another model or account.";
-  if (detail.includes("cannot enforce background-only Vibe reviews"))
-    return "This provider cannot enforce background-only Vibe reviews. Switch the Reviewer model.";
   if (detail.startsWith("Provider rejected the request as invalid"))
     return "The provider rejected the review request. Check the model and attachments.";
   if (isTerminalProviderRefusal(detail) || pause === "access-refused")
