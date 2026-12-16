@@ -1,4 +1,9 @@
 import { reviewChoices, reviewRetry, reviewShape } from "./reviewSubmission.ts";
+import {
+  changeScopedChecksRule,
+  OWNER_WAIVER_POLICY,
+  PREEXISTING_FAILURE_POLICY,
+} from "./scopePolicy.ts";
 import { builderStorageGuidance } from "./worktreePressure.ts";
 import {
   isVibeWorkerThreadId,
@@ -121,6 +126,38 @@ const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.description.trim().length > 0 ? item.description.trim() : "(No further description.)",
 ];
 
+/** The delta a Builder-stage prompt scopes its checks to. */
+const builderDelta = (item: VibeItemBrief): string =>
+  item.workspace.kind === "worktree" && item.workspace.baseBranch
+    ? `your diff against \`${item.workspace.baseBranch}\``
+    : "this item's change";
+
+/** The shared scope policy, as every Builder-stage prompt carries it. */
+const builderScopeLines = (item: VibeItemBrief, delta?: string): ReadonlyArray<string> => [
+  changeScopedChecksRule(delta ?? builderDelta(item)),
+  PREEXISTING_FAILURE_POLICY,
+  OWNER_WAIVER_POLICY,
+  "",
+];
+
+/**
+ * Owner steering surfaced to Reviewer and Release stages so explicit owner
+ * waivers and scope decisions survive the handoff from the Builder.
+ */
+const ownerSteeringBlock = (
+  steering: string | null | undefined,
+  stage: "review" | "release",
+): ReadonlyArray<string> =>
+  steering && steering.trim().length > 0
+    ? [
+        stage === "review"
+          ? "Owner steering recorded on this item (it may postdate the Builder's work). Owner decisions here that waive or descope checks bind this review; new asks the Builder has not seen yet are not findings against this revision — note them for the next round instead."
+          : "Owner steering recorded on this item. Owner decisions here that waive or descope checks bind this audit.",
+        steering.trim(),
+        "",
+      ]
+    : [];
+
 export const VIBE_QUEUED_STEERING_HEADER = "Steering instructions from the owner:";
 
 const indentSteeringBullet = (message: string): string =>
@@ -163,6 +200,28 @@ export function appendQueuedSteeringNote(
 const steeringNotesBlock = (note: string | null | undefined): ReadonlyArray<string> =>
   note && note.trim().length > 0 ? [note.trim(), ""] : [];
 
+/** The note prefixes the board writes when the owner steers an item. */
+export const QUEUED_STEER_NOTE_PREFIX = "Queued steer: ";
+export const STEERED_BUILDER_NOTE_PREFIX = "Steered builder: ";
+const OWNER_STEER_NOTE_PREFIXES = [QUEUED_STEER_NOTE_PREFIX, STEERED_BUILDER_NOTE_PREFIX] as const;
+
+/**
+ * Rebuilds the owner's steering history for an item from its durable notes, so
+ * explicit waivers and scope decisions survive into Reviewer and Release
+ * handoffs after the Builder consumed its resume note.
+ */
+export function ownerSteeringFromNotes(
+  notes: ReadonlyArray<{ readonly kind: string; readonly text: string }>,
+): string | null {
+  const bullets = notes.flatMap((note) => {
+    if (note.kind !== "system") return [];
+    const prefix = OWNER_STEER_NOTE_PREFIXES.find((entry) => note.text.startsWith(entry));
+    const text = prefix ? note.text.slice(prefix.length).trim() : "";
+    return text.length > 0 ? [indentSteeringBullet(text)] : [];
+  });
+  return bullets.length > 0 ? [VIBE_QUEUED_STEERING_HEADER, ...bullets].join("\n") : null;
+}
+
 const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArray<string> =>
   guidance && guidance.trim().length > 0 ? ["Advisor guidance:", guidance.trim(), ""] : [];
 
@@ -185,8 +244,9 @@ export function vibeWorkerStartPrompt(
     ...(item.fast
       ? [VIBE_FAST_BUILDER_NOTE]
       : [
-          "Visually verify everything that can be visually verified, and prove behavior with tests.",
+          "Prove the behavior this item changes with tests, and visually verify what the change makes visible.",
         ]),
+    ...builderScopeLines(item),
     "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
     "",
     "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
@@ -253,6 +313,7 @@ export function vibeWorkerRevisionPrompt(input: {
       : []),
     ...advisorGuidanceBlock(input.advisorGuidance),
     ...fastBuilderLines(input.item),
+    ...builderScopeLines(input.item),
     input.item.fast
       ? "Where you believe a finding is wrong, show why with exact file:line references rather than arguing it."
       : "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
@@ -276,8 +337,12 @@ export function vibeWorkerMergeConflictPrompt(input: {
     "",
     input.item.fast
       ? `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, and commit. Fast mode: skip test runs. The item is reviewed again afterwards.`
-      : `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, run the tests, and commit. The item is reviewed again afterwards.`,
+      : `Merge \`${base}\` into your branch in your worktree, resolve every conflict so both sides' intent survives, re-run the checks that cover the merged result, and commit. The item is reviewed again afterwards.`,
     "",
+    ...builderScopeLines(
+      input.item,
+      `the merged result (\`git diff ${base}..HEAD\` after the merge, your conflict resolutions included)`,
+    ),
     ...toolsForWorker(input.item),
   ].join("\n");
 }
@@ -306,6 +371,7 @@ export function vibeWorkerResumePrompt(input: {
       : [""]),
     ...advisorGuidanceBlock(input.advisorGuidance),
     ...fastBuilderLines(input.item),
+    ...builderScopeLines(input.item),
     ...toolsForWorker(input.item),
     ...hostResourceLines(input.item.hostResources),
   ].join("\n");
@@ -327,8 +393,9 @@ export function vibeAdvisorStartPrompt(item: VibeItemBrief, steeringNote?: strin
     "- Architectural fit, invariants, and edge cases the Builder could easily miss.",
     item.fast
       ? "- Fast mode: the Builder will not run tests or visual checks, so name what to re-read to confirm the work is complete."
-      : "- What tests and visual/runtime checks will prove the work is complete.",
+      : "- The smallest sufficient tests and visual/runtime checks that prove the affected behavior — selected from the change and its plausible impact, never unrelated suites or setup.",
     "",
+    ...builderScopeLines(item, "the change this item will make"),
     "Read only. Do not edit, create, delete, or commit any files.",
     "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
   ].join("\n");
@@ -358,6 +425,7 @@ export function vibeAdvisorStuckPrompt(input: {
       : []),
     "Give the Builder a clear root-cause diagnosis and a concrete step-by-step recovery plan to resolve every finding cleanly.",
     "",
+    ...builderScopeLines(input.item),
     "Read only. Do not edit, create, delete, or commit any files.",
     "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
   ].join("\n");
@@ -380,6 +448,8 @@ export function vibeReviewerPrompt(input: {
   readonly workerSummary: string | null;
   readonly reviewWorktreePath?: string | null;
   readonly reviewedCommit?: string | null;
+  /** Owner steering recorded on the item, so explicit waivers survive the handoff. */
+  readonly ownerSteering?: string | null;
 }): string {
   const reviewCheckoutLine = input.reviewWorktreePath
     ? `Your disposable review worktree is ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""}. It is deleted automatically when this review completes, so you may freely ${input.item.fast ? "read files, write temporary notes, or run read-only commands" : "build, run tests, write temporary files, or run any commands"} inside it. Compare it with \`${input.item.workspace.baseBranch ?? "main"}\` to see what changed. Never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout — modifying the Builder's worktree immediately pauses execution for user review.`
@@ -389,6 +459,7 @@ export function vibeReviewerPrompt(input: {
     "",
     ...itemBlock(input.item),
     "",
+    ...ownerSteeringBlock(input.ownerSteering, "review"),
     reviewCheckoutLine,
     ...(input.workerSummary && input.workerSummary.trim().length > 0
       ? ["", "The agent who did the work says:", input.workerSummary.trim()]
@@ -404,7 +475,7 @@ export function vibeReviewerPrompt(input: {
     "",
     input.item.fast
       ? "Grade every discipline from A+ down to F. Fast mode: the owner opted this item into fast (expedited) review, so do not run tests, builds, browsers or visual checks. Review the change statically, trace the affected code paths to verify every criterion, and give concrete feedback on what you think is best. Grade code quality and every other discipline exactly as in a standard review, and do not lower a grade for missing test runs or screenshots. Name the exact file, line, and code path for every finding."
-      : "Grade every discipline from A+ down to F. Independently run the project's tests, builds, scripts, or remote/SSH checks in your review worktree to verify every criterion. Name the exact file, line, and reproduction or code path for every finding.",
+      : "Grade every discipline from A+ down to F. Independently verify every criterion in your review worktree with the narrowest sufficient tests, builds, scripts, or remote/SSH checks, selected from the reviewed diff and its plausible impact. Name the exact file, line, and reproduction or code path for every finding.",
     ...(input.item.workspace.kind === "worktree" && input.item.workspace.baseBranch
       ? [
           `If the Builder reports the item is already satisfied on \`${input.item.workspace.baseBranch}\` with zero diff, verify every acceptance criterion against the current checkout. If every criterion genuinely passes as-is, award passing grades so Solla can mark the item Done and skip deployment cleanly.`,
@@ -449,6 +520,8 @@ export function vibeReviewerFollowUpPrompt(input: {
   readonly priorPassedCommit?: string | null;
   readonly reviewWorktreePath?: string | null;
   readonly reviewedCommit?: string | null;
+  /** Owner steering recorded on the item, so explicit waivers survive the handoff. */
+  readonly ownerSteering?: string | null;
 }): string {
   const locked = (input.lockedDisciplines ?? [])
     .map(sanitizeDisciplineLabel)
@@ -459,6 +532,7 @@ export function vibeReviewerFollowUpPrompt(input: {
   return [
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
+    ...ownerSteeringBlock(input.ownerSteering, "review"),
     input.reviewWorktreePath
       ? `Your disposable review worktree has been updated to ${input.reviewWorktreePath}${input.reviewedCommit ? ` (detached at commit \`${input.reviewedCommit.slice(0, 12)}\`)` : ""} for branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`). ${input.item.fast ? "Inspect the code there" : "Run your verification commands there"} — never modify the Builder's worktree (${input.item.workspace.directory}) or the main checkout.`
       : `The Builder revised the work in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""}.`,
@@ -516,6 +590,8 @@ export function vibeReleaseAgentPrompt(input: {
   readonly suggestedNextVersion?: string | null;
   /** Fast (expedited) release: audit the candidate merge statically without running tests. */
   readonly fast?: boolean;
+  /** Owner steering recorded on the item, so explicit waivers survive the handoff. */
+  readonly ownerSteering?: string | null;
 }): string {
   const reviewHistory =
     input.priorReviews.length > 0
@@ -567,8 +643,15 @@ export function vibeReleaseAgentPrompt(input: {
             : []),
         ]),
     "",
+    ...ownerSteeringBlock(input.ownerSteering, "release"),
     "Prior review history on this item:",
     ...reviewHistory,
+    "",
+    changeScopedChecksRule(
+      `the candidate merge diff (\`git diff ${input.targetBranch}..HEAD\`), conflict resolutions included`,
+    ),
+    `${PREEXISTING_FAILURE_POLICY} A failure that already reproduces on \`${input.targetBranch}\` without this merge is not a release blocker.`,
+    OWNER_WAIVER_POLICY,
     "",
     "Audit checklist:",
     `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, and has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`.`,
@@ -659,6 +742,9 @@ export function vibeDeployAgentPrompt(input: {
           `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
         ]
       : []),
+    `- ${changeScopedChecksRule("the complete delta from the last deployed version to this pinned candidate — every carried release included, not only the newest item; when the last deployed baseline is unknown, this release's changes and their concrete risks")} Owner-configured workflow files and custom deploy instructions run as written; this scope rule governs only the checks you add beyond them.`,
+    `- ${PREEXISTING_FAILURE_POLICY} Report such a pre-existing issue in your summary; it fails this deploy only if it breaks this deployment's own build, install, migration, or smoke path.`,
+    `- ${OWNER_WAIVER_POLICY}`,
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.fast
@@ -761,9 +847,10 @@ export function vibeWorkerReleaseKickbackPrompt(input: {
         ]
       : []),
     "",
+    ...builderScopeLines(input.item, "the required fixes and the merged result"),
     input.item.fast
       ? "Fix every issue above, commit your changes on your branch (fast mode: skip test runs), and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line."
-      : "Fix every issue above, verify with tests/checks, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
+      : "Fix every issue above, verify with checks that cover those fixes and the merged result, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
 
@@ -839,7 +926,7 @@ export function vibeAutoIntakePrompt(input: {
     '   - If the relevant work is actively running in a thread, notify that thread via `workspace_consult` (`action: "ask"`, `waitMs: 0`) with the new details so the active agent incorporates it right away.',
     '3. Otherwise, if no existing item or thread fits, create a new Vibe item via `vibe_board` (`action: "create_item"`) with:',
     "   - A crisp, specific `title`.",
-    "   - A self-contained Markdown `description` (clear goal, observed issue/context, and concrete acceptance criteria).",
+    '   - A self-contained Markdown `description` (clear goal, observed issue/context, and concrete acceptance criteria). Scope acceptance criteria to what this request actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the request actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`) and `priority` (`blocker`, `high`, `medium`, or `low`).",
     `   - 1–3 \`tags\` chosen STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Do NOT invent new tags or repeat \`itemType\`/\`priority\` values (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "   - `attachmentIds` for any attached media above.",
@@ -944,6 +1031,7 @@ export function vibeBoardSteerPrompt(input: {
     "Instructions:",
     "- Use the `vibe_board` MCP tool (`get_board`, `get_item_detail`, `create_item`, `update_item`, `move_item`, `delete_item`, `clear_done`, `retry_item`, `requeue_item`, `start_item`, `auto_tag`, `rename_tag`, `update_board`, etc.) to inspect and carry out the user's directive across this project's Vibe board.",
     "- Inspect full item details (`get_item_detail`) or repository/git history before deleting or heavily modifying tickets so you do not remove valid work by mistake.",
+    '- When writing or editing briefs, scope acceptance criteria to what each item actually changes and its real dependencies: include a conditional project instruction ("when touching X, do Y") only when the item actually touches X, and never paste project-wide checklists or unrelated suite requirements into criteria.',
     `- When creating or updating tags, choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}.`,
     "- Focus on managing tickets, priorities, queue order, and board state — do NOT implement code changes directly unless the user explicitly asked for code edits.",
     "- Once finished, reply with a concise summary of every board change you made (and any items you kept as-is and why) so the user can review or send follow-ups here, then end with AGENT_STOP on its own line.",
