@@ -43,6 +43,11 @@ import { modelClassOf } from "./modelClass.ts";
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import {
+  isProviderSharedBackendSupported,
+  isSharedBackendChatMode,
+  resolveSharedBackendModelSelection,
+} from "./sharedBackendSelectors.ts";
+import {
   assignableProvider,
   isBulkSwitchableThread,
   providerAllowedForThread,
@@ -378,6 +383,42 @@ function resolveRemoteTargetForEnvironment(input: {
   readonly targetDriver: string | null;
 }): { readonly provider: ServerProvider; readonly selection: ModelSelection } | null {
   const ready = input.config.providers.filter(assignableProvider);
+  const sharedBackendMode = isSharedBackendChatMode(input.config.settings);
+
+  if (sharedBackendMode) {
+    const exactShared = ready.find(
+      (provider) =>
+        provider.instanceId === input.targetSelection.instanceId &&
+        isProviderSharedBackendSupported(provider),
+    );
+    const byDriverShared =
+      exactShared !== undefined || !input.targetDriver
+        ? []
+        : ready.filter(
+            (provider) =>
+              provider.driver === input.targetDriver && isProviderSharedBackendSupported(provider),
+          );
+    const sharedProvider =
+      exactShared ?? (byDriverShared.length === 1 ? byDriverShared[0] : undefined);
+    if (sharedProvider) {
+      const sharedSelection = resolveSharedBackendModelSelection(
+        input.config.settings,
+        input.config.providers,
+        sharedProvider.instanceId,
+      );
+      if (
+        sharedSelection &&
+        sharedProvider.models.some((model) => model.slug === sharedSelection.model)
+      ) {
+        return {
+          provider: sharedProvider,
+          selection: sharedSelection,
+        };
+      }
+      return null;
+    }
+  }
+
   const exact = ready.find(
     (provider) =>
       provider.instanceId === input.targetSelection.instanceId &&
@@ -476,12 +517,23 @@ export function findUsageLockedSwitchTargets(input: {
       return null;
     }
     if (envId === input.sourceEnvironmentId) {
+      const provider = config.providers.find(
+        (entry) => entry.instanceId === input.targetSelection.instanceId,
+      );
+      const selection =
+        isSharedBackendChatMode(config.settings) &&
+        isProviderSharedBackendSupported(provider) &&
+        provider
+          ? (resolveSharedBackendModelSelection(
+              config.settings,
+              config.providers,
+              provider.instanceId,
+            ) ?? input.targetSelection)
+          : input.targetSelection;
       const resolved = {
         config,
-        provider: config.providers.find(
-          (entry) => entry.instanceId === input.targetSelection.instanceId,
-        ),
-        selection: input.targetSelection,
+        provider,
+        selection,
       };
       resolvedByEnv.set(envId, resolved);
       return resolved;
