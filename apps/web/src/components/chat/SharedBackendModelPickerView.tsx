@@ -1,9 +1,12 @@
 import { selectModelWithHighEffort } from "@t3tools/client-runtime/state/model-selection";
 import {
+  describeSharedBackendAffectedChats,
+  formatSharedBackendModelLabel,
   isProviderSharedBackendSupported,
   resolveSharedBackendConcurrency,
   resolveSharedBackendModelSelection,
   selectInstanceSharedBackendSummary,
+  type SharedBackendAffectedChats,
   type SharedBackendSettingsLike,
 } from "@t3tools/client-runtime/state/shared-backend-selectors";
 import {
@@ -77,6 +80,21 @@ export interface SharedBackendModelPickerConfig {
     | ((maxActiveThreads: SharedBackendConcurrency) => void | Promise<unknown>)
     | undefined;
   readonly onOpenSettings?: (() => void) | undefined;
+  /**
+   * Chats a change to `instanceId`'s shared model would reach, read once when
+   * the change is staged so the picker never subscribes to every chat.
+   */
+  readonly previewAffectedChats?:
+    | ((instanceId: ProviderInstanceId) => SharedBackendAffectedChats)
+    | undefined;
+}
+
+interface PendingSharedModelChange {
+  readonly instanceId: ProviderInstanceId;
+  readonly selection: ModelSelection;
+  readonly resolvedSlug: string;
+  readonly label: string;
+  readonly affected: SharedBackendAffectedChats | null;
 }
 
 type SharedBackendPickerSubView =
@@ -172,7 +190,16 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
     sharedBackend,
   } = props;
 
-  const [subView, setSubView] = useState<SharedBackendPickerSubView>({ kind: "pools" });
+  const [subView, setSubViewState] = useState<SharedBackendPickerSubView>({ kind: "pools" });
+  // A shared model change waits here for an explicit Apply; leaving the
+  // sub-view drops it.
+  const [pendingSharedChange, setPendingSharedChange] = useState<PendingSharedModelChange | null>(
+    null,
+  );
+  const setSubView = useCallback((next: SharedBackendPickerSubView) => {
+    setPendingSharedChange(null);
+    setSubViewState(next);
+  }, []);
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [updatingConcurrency, setUpdatingConcurrency] = useState(false);
@@ -404,7 +431,7 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
       setSearchQuery("");
       setSubView({ kind: "dedicated-models", instanceId: row.entry.instanceId });
     },
-    [modelOptionsByInstance, onInstanceModelChange],
+    [modelOptionsByInstance, onInstanceModelChange, setSubView],
   );
 
   const handleSelectSubViewModel = useCallback(
@@ -424,15 +451,14 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
           { instanceId: subViewEntry.instanceId, model: resolvedSlug },
           providerModel?.capabilities,
         );
-        void sharedBackend.onUpdateInstanceModel(subViewEntry.instanceId, nextSelection);
-        // Pool-scoped: only a chat already on this pool follows the new model.
-        // Chats on other providers stay put; selecting the pool row is a separate choice.
-        if (subViewEntry.instanceId === activeInstanceId) {
-          onInstanceModelChange(subViewEntry.instanceId, resolvedSlug);
-        } else {
-          setSearchQuery("");
-          setSubView({ kind: "pools" });
-        }
+        // Staged, not written: the strip below shows who it reaches and waits for Apply.
+        setPendingSharedChange({
+          instanceId: subViewEntry.instanceId,
+          selection: nextSelection,
+          resolvedSlug,
+          label: formatSharedBackendModelLabel(subViewEntry, nextSelection),
+          affected: sharedBackend.previewAffectedChats?.(subViewEntry.instanceId) ?? null,
+        });
         return;
       }
 
@@ -441,7 +467,6 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
       }
     },
     [
-      activeInstanceId,
       getModelDisabledReason,
       modelOptionsByInstance,
       onInstanceModelChange,
@@ -451,6 +476,21 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
       subViewEntry,
     ],
   );
+
+  const applyPendingSharedChange = useCallback(() => {
+    const pending = pendingSharedChange;
+    if (!pending) return;
+    void sharedBackend.onUpdateInstanceModel(pending.instanceId, pending.selection);
+    // Pool-scoped: only a chat already on this pool follows the new model.
+    // Chats on other providers stay put; selecting the pool row is a separate choice.
+    if (pending.instanceId === activeInstanceId) {
+      setPendingSharedChange(null);
+      onInstanceModelChange(pending.instanceId, pending.resolvedSlug);
+    } else {
+      setSearchQuery("");
+      setSubView({ kind: "pools" });
+    }
+  }, [activeInstanceId, onInstanceModelChange, pendingSharedChange, setSubView, sharedBackend]);
 
   const modelJumpShortcutContext = useMemo(
     () =>
@@ -540,6 +580,13 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
       setUpdatingConcurrency(false);
     }
   };
+
+  const pendingSummary = pendingSharedChange?.affected
+    ? describeSharedBackendAffectedChats(pendingSharedChange.affected, {
+        kind: "model",
+        targetLabel: pendingSharedChange.label,
+      })
+    : null;
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
@@ -993,7 +1040,8 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
                   : null;
                 const isSelected =
                   subView.kind === "change-shared-model"
-                    ? subViewCurrentSharedSelection?.model === option.slug
+                    ? (pendingSharedChange?.resolvedSlug ??
+                        subViewCurrentSharedSelection?.model) === option.slug
                     : subViewEntry?.instanceId === activeInstanceId && model === option.slug;
                 const jumpLabel = jumpTargets.labels.get(option.slug) ?? null;
 
@@ -1041,6 +1089,51 @@ export const SharedBackendModelPickerView = memo(function SharedBackendModelPick
             </div>
           )}
         </div>
+
+        {/* Staged shared model change: nothing is written until Apply. */}
+        {subView.kind === "change-shared-model" &&
+        subViewEntry &&
+        pendingSharedChange?.instanceId === subViewEntry.instanceId ? (
+          <div
+            className={cn(
+              "shrink-0 border-t border-border/60 bg-foreground/[0.03] px-3 py-2 text-xs",
+              fullScreen && "px-4",
+            )}
+            data-shared-backend-pending-change={subViewEntry.instanceId}
+            role="status"
+          >
+            {pendingSummary ? (
+              <>
+                <p className="font-medium text-foreground">{pendingSummary.headline}</p>
+                {pendingSummary.detail ? (
+                  <p className="mt-0.5 text-muted-foreground">{pendingSummary.detail}</p>
+                ) : null}
+              </>
+            ) : (
+              <p className="font-medium text-foreground">
+                Switch every chat on the {subViewEntry.displayName} pool to{" "}
+                {pendingSharedChange.label}? Working chats finish their current turn first.
+              </p>
+            )}
+            <div className="mt-2 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPendingSharedChange(null)}
+                className="relative inline-flex h-6 items-center rounded-md px-2 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={applyPendingSharedChange}
+                data-shared-backend-apply-model="true"
+                className="relative inline-flex h-6 items-center rounded-md bg-primary px-2 font-medium text-primary-foreground transition-colors hover:bg-primary/90 pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Model restrictions footer */}
         {onManageModelRestrictions ? (
